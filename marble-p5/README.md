@@ -44,6 +44,8 @@ At `38c8ab0`, the [iPhone SE keyboard comparison](comparisons/retest-se-dark-ax1
 | iPhone SE (3rd generation) | [New agent and Share skill](screenshots/retest-38c8ab0/iphonese3-light-ax1-sheets) | [Chat, keyboard and Profile](screenshots/retest-38c8ab0/iphonese3-dark-ax1-chat-profile), [Threads](screenshots/retest-38c8ab0/iphonese3-dark-ax1-threads) |
 | 13-inch iPad Pro | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-light-ax1-sheets) | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-dark-ax1-sheets) |
 
+The `06dcdf7` iPhone 14 Pro Max dark AX1 retest covers Model, Permissions, Memory & Skills, What Marble can use, About this host, Change host, and Add schedule. The [before-and-after comparison](comparisons/nested-settings-dark-ax1-06dcdf7.png) shows the opaque titles and the full Memory prompt. [Screenshots](screenshots/retest-06dcdf7/iphone14promax-dark-ax1-nested) · [Recording](recordings/settings-iphone14promax-dark-ax1-06dcdf7.mp4)
+
 ## Typography comparisons
 
 | Screen | Light | Dark |
@@ -66,13 +68,14 @@ At `38c8ab0`, the [iPhone SE keyboard comparison](comparisons/retest-se-dark-ax1
 - At `ceaad1c`, the visible transcript avatars rotate and pulse during a turn, then settle. The same avatars stay upright and static with Reduce Motion enabled. [Dark recording](recordings/avatar-iphone17pro-dark-ceaad1c.mp4) · [Light Reduce Motion recording](recordings/avatar-iphone17pro-light-reduce-ceaad1c.mp4) · [Direct chat frames](comparisons/ceaad-dark-transcript-working-keyboard-106-116s.png) · [Everyone frames](comparisons/ceaad-dark-everyone-working-36-46s.png) · [Reduce Motion frames](comparisons/ceaad-reduce-light-transcript-working-113-123s.png) · [Screenshots](screenshots/retest-ceaad1c)
 - The iPhone 17 Pro avatar recordings at `63afc126` show the roster and chat header in [light](recordings/a63-17pro-light-avatar.mp4), Everyone and direct chat in [dark](recordings/a63-17pro-dark-avatar.mp4), and [Reduce Motion enabled](recordings/a63-17pro-light-reduce.mp4). The frame sequences show [idle breathing](comparisons/a63-light-idle-crops.png), [a larger rotation and pulse while working](comparisons/a63-light-working-crops.png), and a static avatar with Reduce Motion [at rest](comparisons/a63-reduce-idle-crops.png) and [while working](comparisons/a63-reduce-working-crops.png).
 - The P5 app flow was recorded in [light](recordings/final-iphone17pro-light-main.mp4) and [dark](recordings/final-iphone17pro-dark-main.mp4). The [host version mismatch recording](recordings/final-iphone17pro-light-mm.mp4) uses the disposable fixture.
+- The `06dcdf7` light iPhone 17 Pro run shows the memory source sheet, skill saving, selection and deselection in the cleanup card, Delete selected, and Restore. The run skipped editing the remembered text. [Screenshots](screenshots/retest-06dcdf7/iphone17pro-light-knowledge) · [Recording](recordings/pruning-iphone17pro-light-06dcdf7.mp4)
 
 ## Unsigned Release IPA
 
-The [release verification manifest](MANIFEST-38c8ab0.md) records the build environment and local checks.
+The [release verification manifest](MANIFEST-06dcdf7.md) records the build environment and local checks.
 
-[GlassMarble 0.2.0 (6)](GlassMarble-38c8ab0.ipa) was built for arm64 iOS with Xcode 26.6 from `38c8ab01ef261407f95347ae1a222afbdfa5dc1f`.
+[GlassMarble 0.2.0 (6)](GlassMarble-06dcdf7.ipa) was built for arm64 iOS with Xcode 26.6 from `06dcdf794f969fa5216e1a0452e02e07ac473d6a`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,362,236 bytes | `14424c1ac1ddd9f84a56ceebab14eaef984da37d8d79e036d17fa228608f6789` |
+| 2,364,427 bytes | `437384c4034c3e4206a9267279a42f31481741182ea3995fcbe115c4886fcf36` |

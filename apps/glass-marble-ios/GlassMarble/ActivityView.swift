@@ -86,6 +86,7 @@ struct ActivityView: View {
             .listSectionSpacing(24)
         }
         .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
         .alert("Pause the host?", isPresented: $confirmStop) {

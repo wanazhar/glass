@@ -45,6 +45,7 @@ struct ConversationListView: View {
             }
         }
         .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Conversations")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search conversations")

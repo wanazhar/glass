@@ -43,20 +43,20 @@ struct MarbleRootView: View {
                     get: { navigation.state.tab }, set: { navigation.selectTab($0) }
                 )) {
                     Tab("Agents", systemImage: "person.2", value: MarbleTab.marbles) {
-                        MarblesTabView().marbleHostNotices()
+                        MarblesTabView()
                     }
                     .accessibilityIdentifier("tab.marbles")
                     Tab("Everyone", systemImage: "bubble.left.and.bubble.right", value: MarbleTab.everyone) {
-                        EveryoneTabView().marbleHostNotices()
+                        EveryoneTabView()
                     }
                     .accessibilityIdentifier("tab.everyone")
                     Tab("Activity", systemImage: "waveform.path", value: MarbleTab.activity) {
-                        NavigationStack { ActivityView(isRootTab: true) }.marbleHostNotices()
+                        NavigationStack { ActivityView(isRootTab: true) }
                     }
                     .accessibilityIdentifier("tab.activity")
                     .badge(store.state.approvals.count + store.memory.suggestions.count)
                     Tab("Settings", systemImage: "gearshape", value: MarbleTab.settings) {
-                        NavigationStack { SettingsView() }.marbleHostNotices()
+                        NavigationStack { SettingsView() }
                     }
                     .accessibilityIdentifier("tab.settings")
                 }
@@ -84,13 +84,15 @@ struct MarbleRootView: View {
     }
 }
 
-private extension View {
-    func marbleHostNotices() -> some View {
-        modifier(MarbleHostNoticePlacement())
+extension View {
+    func marbleHostNotices(visible: Bool = true) -> some View {
+        marbleChatBar(edge: .bottom) {
+            if visible { MarbleHostNotices() }
+        }
     }
 }
 
-private struct MarbleHostNoticePlacement: ViewModifier {
+struct MarbleHostNotices: View {
     @EnvironmentObject private var store: MarbleStore
     @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
 
@@ -99,29 +101,18 @@ private struct MarbleHostNoticePlacement: ViewModifier {
         return "\(endpoint.displayHost)@\(commit)"
     }
 
-    private var notices: some View {
-        MarbleHostNotices(showBuildNotice: store.hostVersionMismatch && hostBuildKey != dismissedHostBuild) {
-            dismissedHostBuild = hostBuildKey ?? ""
-        }
+    private var showBuildNotice: Bool {
+        store.hostVersionMismatch && hostBuildKey != dismissedHostBuild
     }
 
-    func body(content: Content) -> some View {
-        content
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                notices
-            }
+    var body: some View {
+        notices
             .onChange(of: hostBuildKey, initial: true) { _, current in
                 if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
             }
     }
-}
 
-private struct MarbleHostNotices: View {
-    @EnvironmentObject private var store: MarbleStore
-    var showBuildNotice: Bool
-    var dismissBuildNotice: () -> Void
-
-    var body: some View {
+    @ViewBuilder private var notices: some View {
         if store.control.paused || showBuildNotice {
             VStack(alignment: .leading, spacing: 4) {
                 if store.control.paused {
@@ -152,7 +143,9 @@ private struct MarbleHostNotices: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("host.versionMismatch")
                         Spacer(minLength: 0)
-                        Button(action: dismissBuildNotice) {
+                        Button {
+                            dismissedHostBuild = hostBuildKey ?? ""
+                        } label: {
                             Image(systemName: "xmark")
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())

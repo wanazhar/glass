@@ -64,6 +64,7 @@ struct EveryoneView: View {
             .listRowBackground(MarbleTheme.card)
         }
         .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Everyone")
         .animation(reduceMotion ? nil : .default, value: threads)
         .toolbar {

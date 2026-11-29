@@ -88,6 +88,7 @@ struct SettingsView: View {
         }
         .listSectionSpacing(18)
         .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Settings")
         .navigationDestination(for: MarbleSettingsRoute.self) { $0.destination }
         .alert("Pause the host?", isPresented: $confirmStop) {

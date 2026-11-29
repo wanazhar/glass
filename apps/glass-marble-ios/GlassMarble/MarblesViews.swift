@@ -288,6 +288,7 @@ struct MarblesView: View {
         .animation(reduceMotion ? nil : .default, value: store.prism.marbles)
         .contentMargins(.bottom, sizeClass == .compact ? 32 : 0, for: .scrollContent)
         .marbleFormBackground()
+        .marbleHostNotices(visible: selection == nil)
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
         }

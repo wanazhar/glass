@@ -752,7 +752,12 @@ extension View {
     }
 
     func marbleComposerInset(@ViewBuilder content: () -> some View) -> some View {
-        marbleChatBar(edge: .bottom, content: content)
+        marbleChatBar(edge: .bottom) {
+            VStack(spacing: 0) {
+                MarbleHostNotices()
+                content()
+            }
+        }
     }
 
     func marbleFollowsLatest(hasMessages: Bool, searchJump: UUID? = nil, outgoing: UUID? = nil,

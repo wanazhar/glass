@@ -65,7 +65,8 @@ actor DemoTransport: GlassHTTPTransport {
             let search = param("q") ?? ""
             let archived = param("archived") == "true"
             let matches = threads.filter {
-                ($0.archived == true) == archived && (search.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(search))
+                if !id.isEmpty { return $0.id == id }
+                return ($0.archived == true) == archived && (search.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(search))
             }
             let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(matches))
             return try response(url, ["threads": rows, "offset": 0, "total_threads": matches.count,

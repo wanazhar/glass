@@ -143,9 +143,9 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
             guard let url = request.url, url.path == "/api/threads" else { return (200, Self.status) }
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             if query == [URLQueryItem(name: "id", value: "older-archived")] {
-                return (200, #"{"threads":[{"session":"older-archived","archived":true}]}"#)
+                return (200, #"{"threads":[{"session":"older-archived","archived":true}],"offset":0}"#)
             }
-            return (200, #"{"threads":[{"session":"recent-active"}]}"#)
+            return (200, #"{"threads":[{"session":"recent-active"}],"offset":0}"#)
         }
         let threads = ThreadsModel(app: model)
         await threads.reload()

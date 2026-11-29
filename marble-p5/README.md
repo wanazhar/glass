@@ -2,17 +2,21 @@
 
 The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Default, XXXL and AX1 are the Simulator’s `large`, `extra-extra-extra-large`, and `accessibility-medium` text sizes.
 
-## Design review and build 7
+## Design review and build 9
 
-The [release and Simulator manifest](MANIFEST-6e98026.md) records the captures and verification for `6e98026`. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
+The [release and Simulator manifest](MANIFEST-0afacf3.md) records the captures and verification for `0afacf3`. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
 
-[Download GlassMarble 0.2.0 (7)](GlassMarble-6e98026.ipa)
+The [build 7 design review captures](MANIFEST-6e98026.md) document the earlier retest.
 
-GlassMarble 0.2.0 (7), from `6e980263eb200aac5288c9a80ddffe4efa19d71a`.
+### Unsigned Release IPA
+
+[Download GlassMarble 0.2.0 (9)](GlassMarble-0afacf3.ipa)
+
+GlassMarble 0.2.0 (9), from `0afacf336ff11a94a069af7380be9a1fa70e8bea`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,399,887 bytes | `5d2e9ed562ebbcb230a3e56faeda2a5e3f8577934c9dbd03bcd96d991b3bffc3` |
+| 2,423,300 bytes | `87efd4f9886dff792fc741f68c6d0f022d441b9f2353e54e8e34b7594f3bda4b` |
 
 The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries. The app is `com.wanazhar.glassmarble` with `NSSupportsLiveActivities=true`. The extension is `com.wanazhar.glassmarble.LiveActivity`. The app embeds the full release revision.
 

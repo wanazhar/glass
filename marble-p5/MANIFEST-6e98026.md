@@ -4,7 +4,7 @@
 
 ## Unsigned Release IPA
 
-[Download the IPA](GlassMarble-6e98026.ipa)
+[Historical build 7 IPA](https://github.com/wanazhar/glass/blob/7989e8638247234b46c5f854c8e1d1ca2dad38dc/marble-p5/GlassMarble-6e98026.ipa)
 
 GlassMarble 0.2.0 (7), from `6e980263eb200aac5288c9a80ddffe4efa19d71a`.
 
@@ -29,13 +29,15 @@ The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries.
 
 ## iOS 26.5 Simulator
 
-The design-review captures below were recorded from the packaged source revision `6e980263`. Earlier layouts and behavior are linked with their original revisions in the [evidence index](README.md).
+The design-review captures below were recorded from the packaged source revision `6e980263`. Earlier layouts, later fixes, and the current release are linked with their original revisions in the [evidence index](README.md).
 
 | Check | Before | Build 7 after |
 | --- | --- | --- |
-| Paused Settings and Everyone | [iPad floating tab bar crossing the notice](screenshots/design-before-59650dd/paused-settings-ipad-light.png) | [iPad comparison](comparisons/p5-design-ipad-paused.png), [iPad Everyone](screenshots/design-after-6e98026/ipad-light/paused-everyone.png), [iPad resumed](screenshots/design-after-6e98026/ipad-light/resumed.png), [iPhone Settings](screenshots/design-after-6e98026/iphone14promax-light/paused-settings.png), [iPhone Everyone](screenshots/design-after-6e98026/iphone14promax-light/paused-everyone.png) |
+| Paused Settings and Everyone | [iPhone build 6 Settings and green Everyone indicator](screenshots/design-before-95d57d6/iphone14promax-light-settings-activity.png), [iPad floating tab bar crossing the notice](screenshots/design-before-59650dd/paused-settings-ipad-light.png) | [iPad comparison](comparisons/p5-design-ipad-paused.png), [iPad Everyone](screenshots/design-after-6e98026/ipad-light/paused-everyone.png), [iPad resumed](screenshots/design-after-6e98026/ipad-light/resumed.png), [iPhone Settings](screenshots/design-after-6e98026/iphone14promax-light/paused-settings.png), [iPhone Everyone](screenshots/design-after-6e98026/iphone14promax-light/paused-everyone.png) |
 | Jump to latest | [iPhone 14 Pro Max light with short content](screenshots/design-before-59650dd/jump-after-short-reply-iphone14promax-light.png), [iPhone SE comparison](comparisons/p5-design-se-jump.png) | iPhone 14 Pro Max light [short](screenshots/design-after-6e98026/iphone14promax-light/short-no-jump.png), [scrolled up](screenshots/design-after-6e98026/iphone14promax-light/long-scrolled-up.png), [after tapping Jump](screenshots/design-after-6e98026/iphone14promax-light/long-after-jump.png). iPhone SE dark AX1 [short](screenshots/design-after-6e98026/iphonese3-dark-ax1/short-no-jump.png), [scrolled up](screenshots/design-after-6e98026/iphonese3-dark-ax1/long-scrolled-up.png), [after tapping Jump](screenshots/design-after-6e98026/iphonese3-dark-ax1/long-after-jump.png). |
 | Avatar with the keyboard hidden | [Earlier P5 avatar recordings](README.md#p5-feature-and-behavior-captures) | iPhone 14 Pro Max [working](screenshots/design-after-6e98026/iphone14promax-light/working-avatar-keyboard-hidden.png) and [settled](screenshots/design-after-6e98026/iphone14promax-light/settled-avatar-keyboard-hidden.png). iPhone SE dark AX1 [working](screenshots/design-after-6e98026/iphonese3-dark-ax1/working-avatar-keyboard-hidden.png) and [settled](screenshots/design-after-6e98026/iphonese3-dark-ax1/settled-avatar-keyboard-hidden.png). |
-| Stop one Everyone responder in the app |  | iPhone 17 Pro light [Stop Lead](screenshots/design-after-6e98026/iphone17pro-light/everyone-stop-lead.png) and [Engineer working afterward](screenshots/design-after-6e98026/iphone17pro-light/everyone-engineer-after-stop.png). The fixture recorded Lead as cancelled and Engineer as completed. |
+| Stop one Everyone responder in the app |  | iPhone 14 Pro Max light [Stop Lead](screenshots/design-after-6e98026/iphone14promax-light/everyone-stop-lead.png) and [Engineer working afterward](screenshots/design-after-6e98026/iphone14promax-light/everyone-engineer-after-stop.png). The fixture recorded Lead as cancelled and Engineer as completed. |
+| Live Activity Stop |  | iPhone 14 Pro Max [expanded Island with Engineer using a tool](screenshots/design-after-6e98026/iphone14promax-light/island-expanded-tool.png), [Island after Stop](screenshots/design-after-6e98026/iphone14promax-light/island-after-stop.png), [Lock Screen with Marble thinking](screenshots/design-after-6e98026/iphone14promax-light/lock-screen-stop.png), and [Lock Screen after Stop](screenshots/design-after-6e98026/iphone14promax-light/lock-screen-after-stop.png). |
+| Concurrent work in the Island |  | [Marble working directly](screenshots/design-after-6e98026/iphone14promax-light/direct-turn-working.png) while [the compact Island shows Engineer](screenshots/design-after-6e98026/iphone14promax-light/island-compact-one-visible.png). Build 7 shows one agent’s status in the Island during overlap. |
 
 The [iPhone 14 Pro Max recording](recordings/avatar-iphone14promax-light-keyboard-hidden-6e98026.mp4) shows Engineer’s avatar while working, streaming and settling with the keyboard hidden.

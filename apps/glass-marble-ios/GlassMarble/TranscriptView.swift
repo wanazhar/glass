@@ -908,7 +908,7 @@ private struct MarbleFollowLatest: ViewModifier {
             }
             .onChange(of: outgoing) { _, send in
                 if send != nil && follow.following && !phase.isUserScrolling {
-                    jumpToLatest()
+                    correctBottomAfterLayout()
                 }
             }
             .onDisappear {
@@ -952,7 +952,7 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     private func scrollToEnd() {
-        position.scrollTo(edge: .bottom)
+        position.scrollTo(id: MarbleTranscriptEnd.rowID, anchor: .bottom)
     }
 
     private func correctBottomAfterLayout() {

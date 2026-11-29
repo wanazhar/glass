@@ -682,10 +682,16 @@ final class MarbleEvidenceTests: XCTestCase {
         field.tap()
         field.typeText("Approve the report draft")
         button("Send").tap()
-        check(app.staticTexts["Write to workspace"])
+        let approval = app.staticTexts["Write to workspace"]
+        check(approval)
+        let transcript = app.scrollViews.firstMatch
+        let message = transcript.staticTexts["Approve the report draft"]
+        let visibleTranscript = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            message.isHittable || approval.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleTranscript], timeout: 5), .completed)
         let approve = button("Allow")
         let decline = button("Deny")
-        let transcript = app.scrollViews.firstMatch
         for _ in 0..<3 where !approve.isHittable { transcript.swipeUp(velocity: .slow) }
         XCTAssertTrue(approve.isHittable)
         XCTAssertGreaterThanOrEqual(decline.frame.minX, app.frame.minX + 16)

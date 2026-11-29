@@ -4,19 +4,19 @@ The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Defa
 
 ## Design review and build 9
 
-The [release and Simulator manifest](MANIFEST-8b907b0.md) records the captures and verification for `8b907b0`. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
+The IPA below uses `8cf83df`. Its Simulator retest is in progress. The [prior build 9 manifest](MANIFEST-8b907b0.md) records the `8b907b0` captures. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
 
 The [build 7 captures](MANIFEST-6e98026.md) and the [earlier build 9 retest](MANIFEST-0afacf3.md) document intermediate revisions.
 
 ### Unsigned Release IPA
 
-[Download GlassMarble 0.2.0 (9)](GlassMarble-8b907b0.ipa)
+[Download GlassMarble 0.2.0 (9)](GlassMarble-8cf83df.ipa)
 
-GlassMarble 0.2.0 (9), from `8b907b0837a45cab833112f0793057908a23c38a`.
+GlassMarble 0.2.0 (9), from `8cf83df71706b020a4aee3ef1c646bdebefe1e03`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,427,676 bytes | `bce8d6d3a4f47b2d67748f5483b3a50a6d9039dd2bcd4631020bc301c682f692` |
+| 2,428,184 bytes | `4e56a2ffdcb3a0fa2c657a0dbc869a44d9d52af41665043a5857d9c0b201a12a` |
 
 The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries. The app is `com.wanazhar.glassmarble` with `NSSupportsLiveActivities=true`. The extension is `com.wanazhar.glassmarble.LiveActivity`. The app embeds the full release revision.
 

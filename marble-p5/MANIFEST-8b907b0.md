@@ -4,7 +4,7 @@
 
 ## Unsigned Release IPA
 
-[Download the IPA](GlassMarble-8b907b0.ipa)
+[Historical build 9 IPA](https://github.com/wanazhar/glass/blob/2cf7a3cebe9b43030ca87791703073fba8b44e46/marble-p5/GlassMarble-8b907b0.ipa)
 
 GlassMarble 0.2.0 (9), from `8b907b0837a45cab833112f0793057908a23c38a`.
 
@@ -29,7 +29,7 @@ The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries.
 
 ## iOS 26.5 Simulator
 
-These captures use build 9 from `8b907b0837a45cab833112f0793057908a23c38a`, the revision embedded in the IPA. The broader design matrix is still running.
+These captures use build 9 from `8b907b0837a45cab833112f0793057908a23c38a`, the revision embedded in the historical IPA. This revision intermittently stalled in the app after Stop Lead. The [evidence index](README.md) links to the latest revision.
 
 | Design check | Before | Build 9 |
 | --- | --- | --- |

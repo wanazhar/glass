@@ -34,13 +34,14 @@ Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max compari
 | iPhone SE (3rd generation) | [New agent and Share skill, AX1](screenshots/retest-32f5f3a/iphonese3-light-ax1-sheets) | [Profile and pre-fix chat keyboard, AX1](screenshots/retest-32f5f3a/iphonese3-dark-ax1-chat-profile) |
 | 13-inch iPad Pro | [Connection and Profile, default](screenshots/retest-32f5f3a/ipad-light-default-settings), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-light-ax1-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1-sheets) |
 
-### Release revision retest
+### Layout retest at `38c8ab0`
 
 At `38c8ab0`, the [iPhone SE keyboard comparison](comparisons/retest-se-dark-ax1-keyboard.png) shows the draft clear of the empty-state hint, and the [iPad New agent comparison](comparisons/retest-ipad-dark-ax1-new-agent.png) shows the solid title bar above the scrolled form.
 
 | Simulator | Light AX1 | Dark AX1 |
 | --- | --- | --- |
-| iPhone SE (3rd generation) | [New agent and Share skill](screenshots/retest-38c8ab0/iphonese3-light-ax1-sheets) | [Chat, keyboard and Profile](screenshots/retest-38c8ab0/iphonese3-dark-ax1-chat-profile) |
+| iPhone 14 Pro Max | | [Connection and Profile](screenshots/retest-38c8ab0/iphone14promax-dark-ax1-settings), [scrolling recording](recordings/settings-iphone14promax-dark-ax1-38c8ab0.mp4) |
+| iPhone SE (3rd generation) | [New agent and Share skill](screenshots/retest-38c8ab0/iphonese3-light-ax1-sheets) | [Chat, keyboard and Profile](screenshots/retest-38c8ab0/iphonese3-dark-ax1-chat-profile), [Threads](screenshots/retest-38c8ab0/iphonese3-dark-ax1-threads) |
 | 13-inch iPad Pro | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-light-ax1-sheets) | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-dark-ax1-sheets) |
 
 ## Typography comparisons
@@ -60,6 +61,7 @@ At `38c8ab0`, the [iPhone SE keyboard comparison](comparisons/retest-se-dark-ax1
 - [iPhone and iPad in light and dark](screenshots/p5-c12b589) and [iPhone 17 Pro in light and dark](screenshots/p5-78828f9) contain the individual P5 captures.
 - Private-memory consent at `231fbba` shows the request, memory picker, and reply after consent on the iPhone 17 Pro in light mode at AX1. [Original screenshots](screenshots/consent-231fbba/iphone17pro-light-ax1) · [Recording](recordings/consent-iphone17pro-light-ax1-231fbba.mp4)
 - [Lock Screen and Dynamic Island](screenshots/live-activity) includes phase, elapsed time, a compact presentation, expanded Stop and Stopping, and the stale Lock Screen. The recordings show [phase changes and completion](recordings/live-activity-run2-finish.mp4) and [Stop and dismissal](recordings/live-activity-run3-exp-stop.mp4).
+- The `38c8ab0` iPhone 14 Pro Max dark retest shows Engineer in the compact and expanded Dynamic Island, with Stop visible during the tool phase. [Screenshots](screenshots/retest-38c8ab0/iphone14promax-dark-live-activity) · [Recording](recordings/live-activity-iphone14promax-dark-38c8ab0.mp4)
 - The `32f5f3a` avatar retest shows the roster, Everyone, and direct chat through idle, active, and settled states. [Light recording](recordings/avatar-iphone17pro-light-32f5f3a.mp4) · [Dark recording](recordings/avatar-iphone17pro-dark-32f5f3a.mp4)
 - The iPhone 17 Pro avatar recordings at `63afc126` show the roster and chat header in [light](recordings/a63-17pro-light-avatar.mp4), Everyone and direct chat in [dark](recordings/a63-17pro-dark-avatar.mp4), and [Reduce Motion enabled](recordings/a63-17pro-light-reduce.mp4). The frame sequences show [idle breathing](comparisons/a63-light-idle-crops.png), [a larger rotation and pulse while working](comparisons/a63-light-working-crops.png), and a static avatar with Reduce Motion [at rest](comparisons/a63-reduce-idle-crops.png) and [while working](comparisons/a63-reduce-working-crops.png).
 - The P5 app flow was recorded in [light](recordings/final-iphone17pro-light-main.mp4) and [dark](recordings/final-iphone17pro-dark-main.mp4). The [host version mismatch recording](recordings/final-iphone17pro-light-mm.mp4) uses the disposable fixture.

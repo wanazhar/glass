@@ -952,7 +952,13 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     private func scrollToEnd() {
+        // Resolve the lazy end row before following the edge as rows grow.
         position.scrollTo(id: MarbleTranscriptEnd.rowID, anchor: .bottom)
+        Task { @MainActor in
+            await Task.yield()
+            guard follow.following && !phase.isUserScrolling else { return }
+            position.scrollTo(edge: .bottom)
+        }
     }
 
     private func correctBottomAfterLayout() {

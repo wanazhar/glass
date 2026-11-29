@@ -33,15 +33,34 @@ struct MarbleWorkWidget: Widget {
                         .font(.footnote)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            details(context)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            stop(context)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                details(context)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                stop(context)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                details(context)
+                                stop(context).frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            details(context)
-                            stop(context).frame(maxWidth: .infinity, alignment: .trailing)
+                        if let work = concurrentWork(context) {
+                            let names = work.names.formatted(.list(type: .and))
+                            let remaining = work.count - work.names.count
+                            ViewThatFits(in: .horizontal) {
+                                Group {
+                                    if remaining > 0 {
+                                        Text("Also working: \(names) and \(remaining) more")
+                                    } else {
+                                        Text("Also working: \(names)")
+                                    }
+                                }
+                                .fixedSize()
+                                Text("\(work.count) other active turns")
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -49,15 +68,23 @@ struct MarbleWorkWidget: Widget {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 4) {
                         avatar(context, size: 14)
-                        Text(context.state.agentName)
-                            .font(.caption2)
-                            .fixedSize()
+                        Group {
+                            if let work = concurrentWork(context) {
+                                Text("\(work.count + 1) active")
+                            } else {
+                                Text(context.state.agentName)
+                            }
+                        }
+                        .font(.caption2)
+                        .fixedSize()
                     }
                     avatar(context, size: 17)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(context.state.agentName)
-                .accessibilityValue(status(context))
+                .accessibilityValue(concurrentWork(context).map {
+                    Text("\(status(context)). \($0.count + 1) active turns")
+                } ?? status(context))
             } compactTrailing: {
                 if context.isStale {
                     Text("—").accessibilityLabel("Status unavailable")
@@ -74,6 +101,10 @@ struct MarbleWorkWidget: Widget {
             }
             .keylineTint(MarbleAvatarAppearance.fill(for: context.state.hue))
         }
+    }
+
+    private func concurrentWork(_ context: Context) -> MarbleWorkActivityAttributes.ConcurrentWork? {
+        context.isStale ? nil : context.state.concurrentWork
     }
 
     private func lockScreenDetails(_ context: Context) -> some View {

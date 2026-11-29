@@ -3,6 +3,11 @@ import AppIntents
 import Foundation
 
 struct MarbleWorkActivityAttributes: ActivityAttributes {
+    struct ConcurrentWork: Codable, Hashable {
+        let names: [String]
+        let count: Int
+    }
+
     struct ContentState: Codable, Hashable {
         let taskID: String
         let agentName: String
@@ -12,6 +17,7 @@ struct MarbleWorkActivityAttributes: ActivityAttributes {
         let phase: MarbleWorkPhase
         let startedAt: Date
         var toolLabel: String? = nil
+        var concurrentWork: ConcurrentWork? = nil
     }
 
     let hostID: String

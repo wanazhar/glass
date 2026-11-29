@@ -59,7 +59,13 @@ final class MarbleWorkActivity {
             }
         }
         let now = Date.now
-        for state in states {
+        for var state in states {
+            // The Island can choose either activity. Give each one the same view of the other turns.
+            if states.count > 1 {
+                let id = state.taskID
+                let peers = states.lazy.filter { $0.taskID != id }.prefix(2)
+                state.concurrentWork = .init(names: peers.map(\.agentName), count: states.count - 1)
+            }
             let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(45))
             if var presentation = presentations[state.taskID] {
                 if presentation.content.state == state {

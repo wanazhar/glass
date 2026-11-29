@@ -874,14 +874,18 @@ private struct MarbleFollowLatest: ViewModifier {
                 canScrollToBottom = new.canScroll && distance > 12
                 updateFollow(
                     distance: distance,
-                    userMoved: phase.isUserScrolling && old.offset != new.offset && !resized
+                    userMoved: phase.isUserScrolling && phase != .tracking && old.offset != new.offset && !resized
                 )
                 guard hasMessages, new.viewport > 0, new.bottom > 0 else { return }
                 let initialLayout = !positionedHistory
                 positionedHistory = true
                 if follow.following && !phase.isUserScrolling && abs(distance) > 1
                     && (resized || (initialLayout && searchJump == nil)) {
-                    correctBottomAfterLayout()
+                    // SwiftUI can scroll to an estimated edge while a lazy stack
+                    // grows. Only use that edge once the transcript genuinely overflows.
+                    correctBottomAfterLayout(followGrowth: old.canScroll && new.canScroll
+                        && new.bottom > old.bottom + 1 && new.viewport == old.viewport
+                        && new.topInset == old.topInset && distance > 12)
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -937,7 +941,7 @@ private struct MarbleFollowLatest: ViewModifier {
     private func jumpToLatest() {
         follow.jumpToLatest()
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            scrollToEnd()
+            position.scrollTo(edge: .bottom)
         }
     }
 
@@ -952,16 +956,10 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     private func scrollToEnd() {
-        // Resolve the lazy end row before following the edge as rows grow.
         position.scrollTo(id: MarbleTranscriptEnd.rowID, anchor: .bottom)
-        Task { @MainActor in
-            await Task.yield()
-            guard follow.following && !phase.isUserScrolling else { return }
-            position.scrollTo(edge: .bottom)
-        }
     }
 
-    private func correctBottomAfterLayout() {
+    private func correctBottomAfterLayout(followGrowth: Bool = false) {
         guard measurement.followCorrection == nil else { return }
         // Writing to ScrollPosition inside the lazy stack's geometry update
         // can trigger another layout before the first transaction completes.
@@ -969,7 +967,12 @@ private struct MarbleFollowLatest: ViewModifier {
             await Task.yield()
             guard !Task.isCancelled else { return }
             measurement.followCorrection = nil
-            if follow.following && !phase.isUserScrolling { scrollToEnd() }
+            guard follow.following && !phase.isUserScrolling else { return }
+            if followGrowth && canScrollToBottom && !endIsVisible {
+                position.scrollTo(edge: .bottom)
+            } else {
+                scrollToEnd()
+            }
         }
     }
 }

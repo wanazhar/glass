@@ -9,7 +9,8 @@ final class RoundThreeUITests: XCTestCase {
         let settings = app.buttons["tab.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 8))
         app.descendants(matching: .any)["thread.harbor-1"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 8))
+        // An unreachable thread retries on its own, offering "Try now" while it waits.
+        XCTAssertTrue(app.buttons["Try now"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.textViews["composer.field"].exists)
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["conversation.back"].tap() }
         app.descendants(matching: .any)["thread.harbor-0"].firstMatch.tap()
@@ -56,7 +57,7 @@ final class RoundThreeUITests: XCTestCase {
             XCTAssertTrue(staging.isHittable)
             capture(appearance, "sidebar-search")
             staging.tap()
-            XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["Try now"].waitForExistence(timeout: 8))
             capture(appearance, "disconnected")
         }
     }
@@ -81,6 +82,212 @@ final class RoundThreeUITests: XCTestCase {
         XCTAssertTrue(skip.waitForExistence(timeout: 8))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46)).tap()
         XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLaunchRipplesFollowADragThenHandOffToTheEmptyChat() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        for appearance in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-GlassDemo", "-glass.theme", appearance, "-GlassLensPreview", "empty", "-GlassHoldSplash"]
+            app.launch()
+            let skip = app.buttons["Skip"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 8))
+            // Playing with the water keeps the launch screen up.
+            let points = [(0.2, 0.3), (0.8, 0.36), (0.25, 0.6), (0.75, 0.66), (0.5, 0.5)]
+            for (from, to) in zip(points, points.dropFirst()) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: from.0, dy: from.1))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to.0, dy: to.1)),
+                           withVelocity: 600, thenHoldForDuration: 0.05)
+            }
+            XCTAssertTrue(skip.exists)
+            capture(appearance, "splash-after-drag")
+            sleep(1)
+            XCTAssertTrue(app.staticTexts["Tap to continue"].exists)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(app.descendants(matching: .any)["conversation.empty"].firstMatch.waitForExistence(timeout: 3))
+            sleep(1)
+            capture(appearance, "empty-after-handoff")
+        }
+    }
+
+    @MainActor
+    func testEveryScreenSharesTheSettingsTypeScale() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        for appearance in ["light", "dark"] {
+            let app = launch(appearance)
+            XCTAssertTrue(app.buttons["conversation.back"].waitForExistence(timeout: 8))
+            capture(appearance, "type-01-new-chat")
+            app.buttons["conversation.back"].tap()
+            let settings = app.buttons["tab.settings"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 8))
+            settings.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+            capture(appearance, "type-02-settings")
+            for (index, route) in ["appearance", "notifications", "connection", "voice", "defaults", "diagnostics", "about"].enumerated() {
+                let row = app.buttons["settings.\(route)"]
+                guard row.waitForExistence(timeout: 4) else { continue }
+                if !row.isHittable { app.swipeUp() }
+                row.tap()
+                sleep(1)
+                capture(appearance, "type-\(String(format: "%02d", index + 3))-\(route)")
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                _ = app.navigationBars["Settings"].waitForExistence(timeout: 4)
+                app.swipeDown()
+            }
+            app.terminate()
+
+            let chat = launch(appearance)
+            chat.buttons["conversation.back"].tap()
+            let thread = chat.descendants(matching: .any)["thread.harbor-0"].firstMatch
+            XCTAssertTrue(thread.waitForExistence(timeout: 8))
+            thread.tap()
+            let model = chat.buttons["composer.model"]
+            XCTAssertTrue(model.waitForExistence(timeout: 8))
+            model.tap()
+            XCTAssertTrue(chat.buttons["Claude Opus 4.7"].waitForExistence(timeout: 8))
+            chat.swipeUp()
+            sleep(1)
+            capture(appearance, "type-10-model-picker")
+            chat.terminate()
+        }
+    }
+
+    @MainActor
+    func testDeletingSeveralOlderThreadsRemovesEachAtOnce() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        let app = launch("light")
+        app.buttons["conversation.back"].tap()
+        let ids = ["harbor-3", "harbor-4", "harbor-5", "harbor-6", "harbor-0"]
+        for id in ids {
+            let row = app.descendants(matching: .any)["thread.\(id)"].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.swipeLeft()
+            let delete = app.buttons["Delete"]
+            XCTAssertTrue(delete.waitForExistence(timeout: 3))
+            delete.tap()
+            XCTAssertTrue(gone(row, within: 1), "\(id) leaves at once, before the host answers")
+            capture("light", "delete-\(id)")
+            XCTAssertFalse(app.activityIndicators.firstMatch.exists, "no spinner while the host deletes")
+        }
+        sleep(2)
+        for id in ids {
+            XCTAssertFalse(app.descendants(matching: .any)["thread.\(id)"].exists, "\(id) stays deleted")
+        }
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "thread.harbor-7").count, 1)
+        capture("light", "delete-after")
+        app.terminate()
+
+        let failing = launch("dark", options: ["-GlassDemoDeleteFails", "YES"])
+        failing.buttons["conversation.back"].tap()
+        let row = failing.descendants(matching: .any)["thread.harbor-4"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.swipeLeft()
+        failing.buttons["Delete"].tap()
+        XCTAssertTrue(gone(row, within: 1))
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "the row comes back when the host refuses")
+        let error = failing.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Couldn’t delete'")).firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 3))
+        XCTAssertEqual(failing.descendants(matching: .any).matching(identifier: "thread.harbor-4").count, 1)
+        capture("dark", "delete-rollback")
+    }
+
+    @MainActor
+    func testFullSwipeKeepsTheThreadAndModelSearchMatchesDisplayNames() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        let app = launch("light")
+        app.buttons["conversation.back"].tap()
+        let row = app.descendants(matching: .any)["thread.harbor-3"].firstMatch
+        XCTAssertTrue(settled(row))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).press(
+            forDuration: 0.05,
+            thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: -0.1, dy: 0.5)),
+            withVelocity: .fast,
+            thenHoldForDuration: 0
+        )
+        sleep(2)
+        XCTAssertTrue(row.exists, "a full swipe only reveals Delete")
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        capture("light", "full-swipe-reveals-delete")
+        app.terminate()
+
+        for appearance in ["light", "dark"] {
+            let chat = launch(appearance)
+            chat.buttons["conversation.back"].tap()
+            let thread = chat.descendants(matching: .any)["thread.harbor-0"].firstMatch
+            XCTAssertTrue(settled(thread))
+            thread.tap()
+            let model = chat.buttons["composer.model"]
+            XCTAssertTrue(model.waitForExistence(timeout: 8))
+            model.tap()
+            let search = chat.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 8))
+            search.tap()
+            search.typeText("DeepSeek V4.1 Flash")
+            let match = chat.buttons.matching(NSPredicate(format: "label CONTAINS 'DeepSeek V4.1 Flash'")).firstMatch
+            XCTAssertTrue(match.waitForExistence(timeout: 4), "the shown name finds its model")
+            sleep(1)
+            capture(appearance, "model-search-display-name")
+            chat.terminate()
+        }
+    }
+
+    /// Waits until the element stops moving, so a tap lands on it rather than where it was mid-slide.
+    private func settled(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        let deadline = Date.now.addingTimeInterval(timeout)
+        var last = element.frame
+        repeat {
+            usleep(150_000)
+            let frame = element.frame
+            if frame == last, element.isHittable { return true }
+            last = frame
+        } while Date.now < deadline
+        return false
+    }
+
+    private func gone(_ element: XCUIElement, within seconds: TimeInterval) -> Bool {
+        // Polled by hand: a predicate expectation only checks about once a second.
+        let deadline = Date.now.addingTimeInterval(seconds)
+        repeat {
+            if !element.exists { return true }
+            usleep(50_000)
+        } while Date.now < deadline
+        return false
+    }
+
+    @MainActor
+    func testThreadsDrawerSlidesFromTheLeadingEdge() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        for appearance in ["light", "dark"] {
+            let app = launch(appearance, options: ["-GlassLensPreview", "active"])
+            let menu = app.buttons["conversation.back"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 8))
+            let row = app.staticTexts["Threads"].firstMatch
+            // An edge swipe drags the drawer open; a tap outside closes it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)),
+                       withVelocity: 500, thenHoldForDuration: 0.1)
+            XCTAssertTrue(hittable(row))
+            capture(appearance, "drawer-open")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            XCTAssertTrue(hittable(menu))
+            XCTAssertFalse(row.isHittable)
+            // The menu button opens it; a swipe back toward the edge closes it.
+            menu.tap()
+            XCTAssertTrue(hittable(row))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.6)),
+                       withVelocity: 600, thenHoldForDuration: 0)
+            XCTAssertTrue(hittable(menu))
+            capture(appearance, "drawer-closed")
+        }
+    }
+
+    private func hittable(_ element: XCUIElement) -> Bool {
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: element)
+        return XCTWaiter.wait(for: [settled], timeout: 3) == .completed
     }
 
     @MainActor
@@ -230,7 +437,9 @@ final class RoundThreeUITests: XCTestCase {
 
         let app = launch("light", options: options)
         app.buttons["conversation.back"].tap()
-        app.buttons["tab.desktop"].tap()
+        let desktop = app.buttons["tab.desktop"]
+        XCTAssertTrue(settled(desktop), "the drawer finishes sliding in")
+        desktop.tap()
         XCTAssertTrue(app.navigationBars["Desktop"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["Start desktop"].waitForExistence(timeout: 8))
         capture("light", "desktop-xl")

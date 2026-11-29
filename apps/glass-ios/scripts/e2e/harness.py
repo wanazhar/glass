@@ -367,6 +367,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 deltas.append("".join(words[i:i + n]))
                 i += n
             pause = [rng.choice([0.03, 0.08, 0.2, 0.5, 0.9]) for _ in deltas]
+            if "stalls" in last:
+                # A host that goes quiet for seconds at a time, then catches up in one go.
+                for k in range(4, len(pause), 9):
+                    pause[k] = 3.5
         elif lines:
             words = [f"Line {i + 1} of a long streamed reply keeps going with enough words to wrap. " for i in range(int(lines.group(1)))]
             deltas, pause = [w + ("\n\n" if i % 2 else "") for i, w in enumerate(words)], 0.15

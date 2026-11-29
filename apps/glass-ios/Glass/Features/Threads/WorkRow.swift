@@ -116,12 +116,12 @@ struct WorkGroup {
 
 struct WorkRow: View {
     let group: WorkGroup
-    let durations: [String: Duration]
+    let conversation: ConversationModel
     var open: (ActivityDetail) -> Void
     @AppStorage(ToolDensity.key) private var density: ToolDensity = .compact
-    @State private var expansion: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var expanded: Bool {
+        let expansion = conversation.workExpansion[group.id]
         #if DEBUG
         if expansion == nil, LensPreview.current == .workLog || LensPreview.current == .ipad { return true }
         #endif
@@ -134,7 +134,7 @@ struct WorkRow: View {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.04)) {
-                    expansion = !expanded
+                    conversation.workExpansion[group.id] = !expanded
                 }
             } label: {
                 HStack(spacing: Design.gap) {
@@ -156,14 +156,19 @@ struct WorkRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .font(.subheadline.weight(.semibold))
+            .font(Design.header)
             .foregroundStyle(Design.ink)
             .accessibilityHint(expanded ? "Collapses work log" : "Expands work log")
             .accessibilityIdentifier(group.activity != nil ? "conversation.activity" : "timeline.work")
             if expanded {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(group.steps) { entry in
-                        WorkStep(entry: entry, duration: durations[entry.id], open: open)
+                        WorkStep(entry: entry, duration: conversation.timeline.toolDurations[entry.id], open: open,
+                                 showsReasoning: Binding(get: { conversation.expandedReasoning.contains(entry.id) },
+                                                         set: { expanded in
+                            if expanded { conversation.expandedReasoning.insert(entry.id) }
+                            else { conversation.expandedReasoning.remove(entry.id) }
+                        }))
                     }
                     if let activity = group.activity, !group.steps.contains(where: {
                         if case .tool(_, _, _, _, nil) = $0 { return true }
@@ -171,7 +176,7 @@ struct WorkRow: View {
                     }) {
                         HStack(spacing: Design.gap) {
                             ActivityIndicator().tint(Design.accent).frame(width: 18).accessibilityHidden(true)
-                            Text(activity).font(.footnote)
+                            Text(activity).font(Design.caption)
                         }
                         .frame(minHeight: Design.control)
                     }
@@ -180,6 +185,13 @@ struct WorkRow: View {
                 .background(alignment: .leading) {
                     Rectangle().fill(Design.accent.opacity(0.44)).frame(width: 1).padding(.vertical, Design.gap)
                 }
+            } else if group.activity == "Reasoning",
+                      case .reasoning(_, let text) = group.steps.last {
+                Text("…" + String(text.suffix(140)).trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(Design.caption)
+                    .foregroundStyle(Design.muted)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("timeline.reasoning.preview")
             }
         }
         .padding(.horizontal, 13)
@@ -197,9 +209,9 @@ struct RunRecovery: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.gap) {
             Label(group.failures ?? "Run stopped", systemImage: "exclamationmark.octagon.fill")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Design.failure)
+                .font(Design.header).foregroundStyle(Design.failure)
             if let cause = group.cause {
-                Text(cause).font(.subheadline).foregroundStyle(Design.ink)
+                Text(cause).font(Design.secondary).foregroundStyle(Design.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let detail = group.failedCommands.last, let command = detail.command {
@@ -207,13 +219,13 @@ struct RunRecovery: View {
                     HStack(alignment: .firstTextBaseline, spacing: Design.gap) {
                         Image(systemName: "terminal").foregroundStyle(Design.failure)
                         VStack(alignment: .leading, spacing: Design.small) {
-                            Text(command.command).font(.footnote.monospaced().weight(.medium))
+                            Text(command.command).font(Design.mono.weight(.medium))
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(command.exitCode.map { "Exit \($0) · View output" } ?? "View output")
-                                .font(.caption).foregroundStyle(Design.failure)
+                                .font(Design.caption).foregroundStyle(Design.failure)
                         }
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Design.muted)
+                        Image(systemName: "chevron.right").font(Design.caption).foregroundStyle(Design.muted)
                     }
                     .frame(minHeight: Design.control)
                     .padding(.horizontal, 12).padding(.vertical, 4)
@@ -241,7 +253,7 @@ private struct WorkStep: View {
     var duration: Duration?
     var open: (ActivityDetail) -> Void
     @Environment(\.openSavedActivity) private var openSavedActivity
-    @State private var showsReasoning = false
+    @Binding var showsReasoning: Bool
 
     nonisolated static func kind(_ entry: TimelineEntry) -> Kind {
         guard case .tool(_, let name, _, _, _) = entry else { return .other }
@@ -260,7 +272,7 @@ private struct WorkStep: View {
                 showsReasoning.toggle()
             }
             if showsReasoning {
-                Text(text).font(.footnote).foregroundStyle(Design.muted)
+                Text(text).font(Design.caption).foregroundStyle(Design.muted)
                     .textSelection(.enabled).padding(.leading, 26).padding(.bottom, Design.gap)
             }
         case .tool(let id, let name, let summary, let output, let failed):
@@ -293,7 +305,7 @@ private struct WorkStep: View {
                             Text("+\(file.patch.added)").foregroundStyle(Design.success)
                             Text("−\(file.patch.removed)").foregroundStyle(Design.failure)
                         }
-                        .font(.caption.monospaced())
+                        .font(Design.mono)
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(Design.inset, in: .capsule)
                         .frame(minHeight: Design.control)

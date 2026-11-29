@@ -154,7 +154,7 @@ struct AccentAction: View {
                 if let icon { Image(systemName: icon) }
                 Text(title)
             }
-            .font(.subheadline.weight(.semibold))
+            .font(Design.header)
             .padding(.horizontal, Design.padding)
             .frame(minHeight: Design.control)
             .foregroundStyle(Design.onAccent)

@@ -29,6 +29,12 @@ final class ScreenshotTourUITests: XCTestCase {
             let failed = app.buttons["agents.child.replay"].label
             XCTAssertTrue(done.contains("Done") && done.contains("All 18 delivery tests pass"))
             XCTAssertTrue(failed.contains("Failed") && failed.contains("The replay fixture is missing"))
+            if !tablet {
+                app.buttons["conversation.back"].tap()
+                XCTAssertTrue(app.buttons["thread.delegation"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["threads.agents.delegation"].exists)
+                app.buttons["thread.delegation"].tap()
+            }
             try captureRound8(appearance, "agents-expanded")
             delivery.tap()
             let seededReply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The retry timer can enqueue")).firstMatch

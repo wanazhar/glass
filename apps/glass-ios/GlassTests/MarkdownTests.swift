@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Glass
 
@@ -13,6 +14,15 @@ import Testing
 }
 
 @MainActor @Suite struct MarkdownTests {
+    @Test func longCodeUsesBoundedTextViewsWithoutLosingLines() {
+        let code = (1...95).map { "# checkpoint \($0)" }.joined(separator: "\n") + "\n"
+        let chunks = CodeBlock.textChunks(AttributedString(code))
+        #expect(chunks.count == 3)
+        #expect(chunks.allSatisfy { $0.characters.filter(\.isNewline).count < 32 })
+        #expect(chunks.map { String($0.characters) }.joined(separator: "\n") == code)
+        #expect(CodeBlock.textChunks(AttributedString("  print(\"ok\")")) == [AttributedString("  print(\"ok\")")])
+    }
+
     @Test func truncatedPreviewsDoNotRenderIncompleteCode() {
         for (fence, content) in [("```", "let first = 1"), ("~~~", "let first = 1"), ("````", "```\n````suffix")] {
             let partial = "Summary.\n\n\(fence)swift\n\(content)\n\nlet second"

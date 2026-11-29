@@ -29,6 +29,7 @@ struct OverviewView: View {
                     .accessibilityIdentifier("host.connecting")
             }
         }
+        .settingsStyle()
         .navigationTitle("Host")
         .confirmationDialog("Forget this host?", isPresented: $confirmingForget, titleVisibility: .visible) {
             Button("Forget Host", role: .destructive) { model.forget() }
@@ -69,7 +70,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Path")
                 Text(status.workspace)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(Design.mono)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }

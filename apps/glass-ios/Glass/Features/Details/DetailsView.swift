@@ -137,7 +137,7 @@ struct AttachedFilesView: View {
                             Text((attachment.path as NSString).lastPathComponent)
                             if let bytes = attachment.bytes {
                                 Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(Design.caption).foregroundStyle(.secondary)
                             }
                         }
                         .swipeActions {

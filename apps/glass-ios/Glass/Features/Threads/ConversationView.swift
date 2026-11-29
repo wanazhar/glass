@@ -6,10 +6,11 @@ struct ConversationView: View {
     var threads: ThreadsModel
     var goBack: () -> Void
     var openAgent: (Teammate) -> Void = { _ in }
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var following = true
     @State private var atBottom = true
+    @State private var restoredPosition = false
+    @State private var position = ScrollPosition()
     @State private var showingInfo = false
     @State private var activityDetail: ActivityDetail?
     @State private var interactionHeight: CGFloat = 0
@@ -25,9 +26,9 @@ struct ConversationView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        ScrollViewReader { proxy in
+        Group {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Design.padding) {
+                VStack(alignment: .leading, spacing: Design.padding) {
                     if conversation.hasEarlier {
                         Button {
                             Task { await conversation.loadOlder() }
@@ -52,7 +53,7 @@ struct ConversationView: View {
                         switch row {
                         case .message(let entry): TimelineRow(entry: entry, endsTurn: turnEnds.contains(row.id))
                         case .work(let group):
-                            WorkRow(group: group, durations: conversation.timeline.toolDurations, open: { detail in
+                            WorkRow(group: group, conversation: conversation, open: { detail in
                                 activityDetail = detail
                             })
                         case .agents(let entry):
@@ -60,44 +61,49 @@ struct ConversationView: View {
                         }
                     }
                     Color.clear.frame(height: Design.transcriptEnd)
-                        .id(Self.bottom)
                 }
                 .padding(.horizontal, Design.padding)
                 .padding(.top, Design.gap)
                 .frame(maxWidth: Design.readingWidth)
                 .frame(maxWidth: .infinity)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(conversation.transcriptOffset == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(conversation.timeline.isEmpty ? .center : .bottom, for: .alignment)
+            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+            .scrollPosition($position)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.visibleRect.maxY >= geometry.contentSize.height - Design.gap
-            } action: { _, bottom in
-                atBottom = bottom
+            .onScrollGeometryChange(for: TranscriptGeometry.self) { TranscriptGeometry($0) } action: { _, geometry in
+                atBottom = geometry.atBottom
+                if restoredPosition, !following {
+                    conversation.transcriptOffset = geometry.offset
+                }
             }
-            // The bottom stays pinned while the reply grows, every frame, without an animated scroll that can
-            // land on a lazy row's estimated position and leave the transcript blank.
-            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.height - geometry.contentInsets.bottom
-            } action: { _, _ in
-                if following { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+                geometry.contentSize.height - geometry.containerSize.height
+                    + geometry.contentInsets.top + geometry.contentInsets.bottom
+            } action: { _, bottom in
+                if following, restoredPosition { position.scrollTo(y: max(0, bottom)) }
             }
             .onScrollPhaseChange { old, phase in
                 if phase == .interacting { following = false }
-                if phase == .idle, old != .animating { following = atBottom }
+                if phase == .idle, old == .interacting || old == .decelerating {
+                    following = atBottom
+                    if following { conversation.transcriptOffset = nil }
+                }
             }
             .onChange(of: conversation.timeline.interaction?.id) { _, id in
-                if id != nil { resume(proxy) }
+                if id != nil, following { resume() }
             }
-            .onChange(of: rows.last?.id) { _, _ in
-                if following { proxy.scrollTo(Self.bottom, anchor: .bottom) }
-            }
-            .onChange(of: conversation.timeline.isActive) { _, _ in
-                // The finished reply replaces the streamed one; settle on its real height, not the estimate.
-                guard following else { return }
-                Task { @MainActor in proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            .task(id: conversation.loadedHistory) {
+                guard conversation.loadedHistory, !restoredPosition else { return }
+                if let offset = conversation.transcriptOffset {
+                    following = false
+                    position.scrollTo(y: offset)
+                } else {
+                    position.scrollTo(edge: .bottom)
+                }
+                restoredPosition = true
             }
             .safeAreaInset(edge: .top, spacing: Design.gap) {
                 header
@@ -108,8 +114,8 @@ struct ConversationView: View {
                         agentFooter
                     } else {
                         checklistButton
-                        bottomBar(onFieldFocus: { resume(proxy) })
-                            .overlay(alignment: .top) { jumpToLatest(proxy) }
+                        bottomBar(onFieldFocus: resume)
+                            .overlay(alignment: .top) { jumpToLatest }
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -202,16 +208,6 @@ struct ConversationView: View {
             if preview == .diff, let diff = LensPreview.firstDiff(in: conversation.timeline) { activityDetail = diff }
         }
         #endif
-        .onChange(of: scenePhase) { _, phase in
-            guard conversation.parent == nil else { return }
-            // iOS suspends sockets in the background. The cached chat stays on screen and a fresh
-            // stream resumes from the last event id the moment Glass is active again.
-            switch phase {
-            case .active: Task { await conversation.resumeNow() }
-            case .background: conversation.suspend()
-            default: conversation.composer.flushDraft()
-            }
-        }
     }
 
 
@@ -227,7 +223,6 @@ struct ConversationView: View {
         case .conversations, .search: goBack()
         }
     }
-    private static let bottom = "timeline.bottom"
 
     private var emptyState: some View {
         NewChatView(workspace: conversation.thread.workspace) { suggestion in
@@ -257,7 +252,7 @@ struct ConversationView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
                         .foregroundStyle(notice.isError ? .red : .accentColor)
-                    Text(notice.text).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(notice.text).font(Design.caption).frame(maxWidth: .infinity, alignment: .leading)
                     Button("Dismiss", systemImage: "xmark") {
                         conversation.dismissNotice()
                         conversation.error = nil
@@ -317,7 +312,7 @@ struct ConversationView: View {
         let tasks = conversation.composer.checklist
         if !tasks.isEmpty {
             Button("\(tasks.filter(\.isDone).count) of \(tasks.count)", systemImage: "checklist") { showingChecklist = true }
-                .font(.caption)
+                .font(Design.caption)
                 .glassButtonStyle()
                 .accessibilityIdentifier("conversation.checklist")
         }
@@ -325,11 +320,11 @@ struct ConversationView: View {
 
     /// Shown only once the reader has scrolled away from the newest message, floating clear of the composer
     /// so it never changes the transcript's layout.
-    private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
+    private var jumpToLatest: some View {
         let shown = !following && !atBottom
         return ZStack {
             if shown {
-                Button { resume(proxy) } label: {
+                Button(action: resume) {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Design.ink)
@@ -350,9 +345,20 @@ struct ConversationView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: shown)
     }
 
-    private func resume(_ proxy: ScrollViewProxy) {
+    private func resume() {
         following = true
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+        conversation.transcriptOffset = nil
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { position.scrollTo(edge: .bottom) }
+    }
+
+    private struct TranscriptGeometry: Equatable {
+        let offset: CGFloat
+        let atBottom: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            offset = max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            atBottom = geometry.visibleRect.maxY >= geometry.contentSize.height - Design.gap
+        }
     }
 
     private var secretsBlocked: String? {
@@ -368,7 +374,7 @@ struct ConversationView: View {
                 VStack(spacing: 1) {
                     Text(conversation.title).font(Design.headline).lineLimit(1)
                     if let model = conversation.agent?.friendlyModel {
-                        Text(model).font(.caption2).foregroundStyle(Design.muted)
+                        Text(model).font(Design.caption).foregroundStyle(Design.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: Design.control)
@@ -403,7 +409,7 @@ struct ConversationView: View {
             .disabled(conversation.agent?.isWorking != true)
             .accessibilityIdentifier("agent.stop")
         }
-        .font(.subheadline.weight(.semibold))
+        .font(Design.header)
         .buttonStyle(.plain)
         .padding(.horizontal, Design.padding)
         .glassEffect(.regular, in: Capsule())

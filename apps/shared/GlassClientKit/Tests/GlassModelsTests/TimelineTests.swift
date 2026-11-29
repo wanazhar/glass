@@ -1,6 +1,44 @@
 import Foundation
 import GlassModels
 import Testing
+
+@Test func cancelledReplyIsNotASuccessfulCompletion() throws {
+    var timeline = Timeline()
+    timeline.apply(.turnStart(requestID: nil, text: "Write code", alreadyRecorded: false))
+    timeline.apply(.text(delta: "partial reply"))
+    let stopped = try JSONDecoder().decode(GlassEvent.self, from: Data(#"{"t":"done","stop":"cancelled"}"#.utf8))
+    #expect(stopped == .replyStopped(reason: "cancelled"))
+    timeline.apply(stopped)
+    #expect(!timeline.isActive && timeline.replyWasStopped)
+    timeline.apply(.turnStart(requestID: nil, text: "Try again", alreadyRecorded: false))
+    timeline.apply(.done)
+    #expect(!timeline.isActive && !timeline.replyWasStopped)
+}
+
+@Test func commandSnapshotDoesNotCountAsAReplyAndSettles() throws {
+    let snapshot = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[]}"#.utf8))
+    var timeline = Timeline()
+    timeline.applySnapshot(snapshot)
+    #expect(timeline.isActive && !timeline.isReplyActive)
+    timeline.apply(.commandDone)
+    #expect(!timeline.isActive && timeline.activity == nil)
+    timeline.apply(.commandStart(name: "review"))
+    #expect(timeline.isActive && !timeline.isReplyActive)
+    timeline.apply(.commandDone)
+    timeline.apply(.turnStart(requestID: nil, text: "Write code", alreadyRecorded: false))
+    #expect(timeline.isReplyActive)
+    let writing = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[{"t":"text","delta":"hi"}]}"#.utf8))
+    timeline.applySnapshot(writing)
+    #expect(timeline.isReplyActive)
+}
+
+@Test func waitingSnapshotAlreadyCountsAsAReply() throws {
+    let waiting = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[{"t":"waiting"}]}"#.utf8))
+    var timeline = Timeline()
+    timeline.applySnapshot(waiting)
+    #expect(timeline.isReplyActive && timeline.activity == "Waiting for the model")
+}
+
 @Test func toolDurationUsesMatchingLiveEvents() {
     var timeline = Timeline()
     let started = ContinuousClock.now
@@ -283,6 +321,16 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
             .user(id: "rec-100", text: "go"),
             .reasoning(id: "rec-200", text: "Check the file."),
         ])
+    }
+
+    @Test func waitingMarkerDoesNotDuplicateSavedReasoning() throws {
+        var timeline = Timeline()
+        let history = try Self.page([(200, #"{"k":"reasoning","t":"Check the"}"#)], before: 0)
+        let frame = try decode(EventFrame.self, #"{"reset":true,"active":true,"live":[{"t":"waiting"},{"t":"reasoning","delta":"Check "},{"t":"reasoning","delta":"the file"}]}"#)
+        timeline.reset(history: history, frame: frame)
+        timeline.apply(.reasoning(delta: "."))
+        #expect(timeline.isReplyActive && timeline.activity == "Reasoning")
+        #expect(timeline.entries == [.reasoning(id: "rec-200", text: "Check the file.")])
     }
 
     @Test func olderWindowsWithNothingVisibleAreNotEarlierMessages() throws {

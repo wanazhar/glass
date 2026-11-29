@@ -17,6 +17,13 @@ struct GlassApp: App {
     init() {
         Attention.install()
         KeepAlive.install()
+        ReplyLiveActivity.clearPreviousLaunch()
+        // One title treatment on every screen: the semibold Dynamic Type titles of the main Settings page.
+        let bar = UINavigationBar.appearance()
+        bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle)
+            .scaledFont(for: .systemFont(ofSize: 34, weight: .semibold))]
+        bar.titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline)
+            .scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))]
     }
 
     var body: some Scene {
@@ -54,17 +61,19 @@ struct RootView: View {
                 ThreadsView()
             }
         }
-        .accessibilityHidden(showsSplash && !reduceMotion)
+        .accessibilityHidden(showsSplash)
         .overlay {
-            if showsSplash && !reduceMotion {
-                LaunchView(sample: launchSample, skip: finishLaunch)
-                    .transition(.opacity)
+            if showsSplash {
+                LaunchView(sample: launchSample, reduced: reduceMotion) { showsSplash = false }
             }
         }
         .preferredColorScheme(theme.colorScheme)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.phase == .unpaired)
         .task(id: model.endpoint) {
             if model.phase == .connecting { await model.refresh() }
+        }
+        .onOpenURL { url in
+            if let id = ReplyActivityAttributes.threadID(from: url) { model.pendingThreadLink = id }
         }
         #if DEBUG
         .task(id: scenePhase) {
@@ -73,27 +82,14 @@ struct RootView: View {
             }
         }
         #endif
-        .task(id: reduceMotion) {
-            if reduceMotion {
-                showsSplash = false
-                return
-            }
-            guard showsSplash, demoLaunchFrame == nil else { return }
-            try? await Task.sleep(for: .seconds(LaunchView.duration))
-            if !Task.isCancelled { finishLaunch() }
-        }
     }
 
     private var launchSample: Double? {
         switch demoLaunchFrame {
         case "start": 0
-        case "ripple": 0.23
+        case "ripple": 0.45
         case "handoff": LaunchView.duration
         default: nil
         }
-    }
-
-    private func finishLaunch() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showsSplash = false }
     }
 }

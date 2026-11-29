@@ -65,6 +65,9 @@ final class ThreadsModel {
     private let app: AppModel
     private var conversations: [String: ConversationModel] = [:]
     private var knownThreads: [String: ThreadSummary] = [:]
+    /// Threads removed from the list whose server delete has not finished; a reload in the meantime must
+    /// not bring them back.
+    private var deleting: Set<String> = []
     private var request = 0
     private var retitled: Set<String> = []
     private var clearError: Task<Void, Never>?
@@ -72,6 +75,29 @@ final class ThreadsModel {
     init(app: AppModel) { self.app = app }
 
     func thread(_ id: String) -> ThreadSummary? { knownThreads[id] }
+
+    func resolveThread(_ id: String) async -> ThreadSummary? {
+        if let cached = knownThreads[id] { return cached }
+        guard !deleting.contains(id), let api = app.api,
+              let thread = try? await api.thread(id), !Task.isCancelled, !deleting.contains(id)
+        else { return nil }
+        knownThreads[id] = thread
+        return thread
+    }
+    func openConversation(_ id: String) -> ConversationModel? { conversations[id] }
+
+    func suspendConversations() {
+        for conversation in conversations.values { conversation.suspend() }
+    }
+
+    func resumeConversations() async {
+        let active = conversations.values.filter { $0.thread.id == selection || $0.timeline.isActive }
+        for conversation in active { await conversation.resumeNow() }
+    }
+
+    func flushDrafts() {
+        for conversation in conversations.values { conversation.composer.flushDraft() }
+    }
 
     /// Sidebar titles by thread. Generated titles that would repeat get a number, so each row reads differently.
     func titles() -> [String: String] {
@@ -117,7 +143,7 @@ final class ThreadsModel {
         do {
             let page = try await api.threads(offset: 0, query: query, project: project, archived: archived)
             guard request == revision, !Task.isCancelled else { return }
-            threads = page.threads
+            threads = page.threads.filter { !deleting.contains($0.id) }
             for thread in threads { knownThreads[thread.id] = thread }
             if query.isEmpty, project.isEmpty || projects.isEmpty { projects = page.projects ?? projects }
             total = page.totalThreads
@@ -138,7 +164,7 @@ final class ThreadsModel {
             let page = try await api.threads(offset: offset, query: query, project: project, archived: archived)
             guard request == revision, !Task.isCancelled else { return }
             let known = Set(threads.map(\.id))
-            threads += page.threads.filter { !known.contains($0.id) }
+            threads += page.threads.filter { !known.contains($0.id) && !deleting.contains($0.id) }
             for thread in page.threads { knownThreads[thread.id] = thread }
             nextOffset = page.nextOffset
         } catch {
@@ -166,6 +192,39 @@ final class ThreadsModel {
             selection = created.id
         } catch {
             fail(error)
+        }
+    }
+
+    /// Removes the row at once and deletes on the host in the background. If the host refuses, the row
+    /// returns where it was and a short error explains why.
+    func delete(_ thread: ThreadSummary) {
+        guard let api = app.api, let index = threads.firstIndex(where: { $0.id == thread.id }),
+              deleting.insert(thread.id).inserted else { return }
+        let removed = threads.remove(at: index)
+        total = total.map { max(0, $0 - 1) }
+        if selection == thread.id { selection = nil }
+        let open = conversations.removeValue(forKey: thread.id)
+        open?.stop()
+        Task {
+            do {
+                if open != nil || thread.writerActive == true {
+                    _ = try? await api.close(thread.id, sourceRef: thread.sourceRef)
+                }
+                try await api.updateThread(thread, .delete)
+                knownThreads.removeValue(forKey: thread.id)
+                // The host's list shifted up by one under the next page.
+                nextOffset = nextOffset.map { max(0, $0 - 1) }
+            } catch {
+                if !threads.contains(where: { $0.id == thread.id }) {
+                    threads.insert(removed, at: min(index, threads.count))
+                    total = total.map { $0 + 1 }
+                }
+                let failure = error as? GlassError ?? .invalidResponse(error.localizedDescription)
+                if failure.isUnauthorized { app.handle(failure) } else {
+                    show("Couldn’t delete “\(removed.lensTitle)”. \(failure.localizedDescription)")
+                }
+            }
+            deleting.remove(thread.id)
         }
     }
 
@@ -211,7 +270,11 @@ final class ThreadsModel {
             app.handle(error)
             return
         }
-        self.error = error.localizedDescription
+        show(error.localizedDescription)
+    }
+
+    private func show(_ message: String) {
+        error = message
         clearError?.cancel()
         clearError = Task {
             try? await Task.sleep(for: .seconds(5))

@@ -60,6 +60,8 @@ public struct LiveEvents: Sendable {
                         continuation.yield(.reconnecting(attempt: attempt, reason: message))
                     }
                     try? await Task.sleep(for: delay(attempt))
+                    // Retry on a fresh socket: the pooled one may be the reason this attempt failed.
+                    if !Task.isCancelled { await client.resetConnections() }
                 }
                 continuation.finish()
             }

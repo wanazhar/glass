@@ -135,6 +135,28 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
         #expect(conversation.connectionMessage == "The studio Mac is offline.")
     }
 
+    @Test func archivedThreadLinkResolvesWithoutChangingTheSidebar() async throws {
+        let transport = happyTransport()
+        let model = AppModel(defaults: defaults, store: store, transport: transport)
+        await model.pair(with: Self.link)
+        transport.set { request in
+            guard let url = request.url, url.path == "/api/threads" else { return (200, Self.status) }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if query == [URLQueryItem(name: "id", value: "older-archived")] {
+                return (200, #"{"threads":[{"session":"older-archived","archived":true}],"offset":0}"#)
+            }
+            return (200, #"{"threads":[{"session":"recent-active"}],"offset":0}"#)
+        }
+        let threads = ThreadsModel(app: model)
+        await threads.reload()
+        #expect(threads.thread("older-archived") == nil)
+        let linked = try #require(await threads.resolveThread("older-archived"))
+        #expect(linked.archived == true)
+        #expect(threads.thread(linked.id) == linked)
+        #expect(threads.threads.map(\.id) == ["recent-active"])
+        #expect(!threads.archived)
+    }
+
     @Test func demoDraftsDoNotCarryOverBetweenLaunches() {
         let thread = ThreadSummary(session: "harbor-0")
         let first = AppModel.demo()
@@ -376,6 +398,14 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
     #expect(ModelName.friendly("  ") == nil)
 }
 
+@Test func liveReplyLinkRoundTripsTheThreadID() throws {
+    let attributes = ReplyActivityAttributes(threadID: "studio/backup?primary+secondary", startedAt: .now)
+    let url = try #require(attributes.url)
+    #expect(ReplyActivityAttributes.threadID(from: url) == attributes.threadID)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "glass-ios://thread?id=")!) == nil)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "https://thread?id=example")!) == nil)
+}
+
 @Test @MainActor func sidebarMetadataNeverRepeatsTheSectionOrTrailsASeparator() throws {
     var thread = ThreadSummary(session: "a", title: "Plan")
     #expect(ThreadListView.metadata(for: thread, section: "Today").isEmpty)
@@ -398,4 +428,47 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
     let long = ThreadSummary.excerpt("Check https://example.com/" + String(repeating: "a", count: 300) + " please")
     #expect(long?.count == 60)
     #expect(long?.hasSuffix("…") == true)
+}
+
+@Test @MainActor func deletingThreadsBackToBackRemovesThemAtOnceWithoutStaleRows() async throws {
+    let model = AppModel.demo()
+    await model.refresh()
+    let threads = ThreadsModel(app: model)
+    await threads.reload()
+    let doomed = Array(threads.threads.suffix(3))
+    threads.selection = doomed[1].id
+    let total = threads.total
+    for thread in doomed { threads.delete(thread) }
+    // Gone before the host has answered, and the deleted selection is cleared.
+    #expect(doomed.allSatisfy { gone in !threads.threads.contains { $0.id == gone.id } })
+    #expect(threads.selection == nil)
+    #expect(threads.total == total.map { $0 - 3 })
+    await threads.reload()
+    for _ in 0..<100 where doomed.contains(where: { threads.thread($0.id) != nil }) {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    await threads.reload()
+    let ids = threads.threads.map(\.id)
+    #expect(Set(ids).count == ids.count)
+    #expect(doomed.allSatisfy { gone in !ids.contains(gone.id) })
+    #expect(threads.error == nil)
+}
+
+@Test @MainActor func inactiveSceneLeavesTheOpenStreamAlone() async throws {
+    let model = AppModel.demo()
+    await model.refresh()
+    let threads = ThreadsModel(app: model)
+    await threads.reload()
+    let summary = try #require(threads.thread("harbor-0"))
+    let conversation = threads.conversation(for: summary)
+    await conversation.start()
+    defer { conversation.stop() }
+    for _ in 0..<100 where conversation.connection != .live { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(conversation.connection == .live)
+    for _ in 0..<5 {
+        // Control Center, the recording countdown or a Live Activity: inactive, then active again.
+        conversation.composer.flushDraft()
+        await conversation.resumeNow()
+        #expect(conversation.connection == .live)
+    }
 }

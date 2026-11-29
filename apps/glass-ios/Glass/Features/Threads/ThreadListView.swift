@@ -19,6 +19,7 @@ struct ThreadsView: View {
 
 private struct ConversationShell: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -26,6 +27,8 @@ private struct ConversationShell: View {
     @Bindable var threads: ThreadsModel
     @State private var sidebar = true
     @State private var drawer = false
+    /// The finger's travel while it drags the drawer open or shut.
+    @State private var drawerDrag: CGFloat = 0
     @State private var child: ConversationModel?
     @State private var openingChild: Task<Void, Never>?
 
@@ -40,6 +43,23 @@ private struct ConversationShell: View {
         .onChange(of: threads.selection, initial: true) { _, id in
             Attention.visibleThread = id
             if child?.parent?.thread.id != id { child = nil }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: Task { await threads.resumeConversations() }
+            case .background: threads.suspendConversations()
+            default: threads.flushDrafts()
+            }
+        }
+        .task(id: app.pendingThreadLink) {
+            guard let id = app.pendingThreadLink else { return }
+            let thread = await threads.resolveThread(id)
+            guard !Task.isCancelled, app.pendingThreadLink == id else { return }
+            app.pendingThreadLink = nil
+            guard thread != nil else { return }
+            app.selectedTab = .threads
+            child = nil
+            open(id)
         }
         .task(id: selectedThread?.id) {
             guard let selectedThread else { return }
@@ -93,6 +113,7 @@ private struct ConversationShell: View {
                         .frame(width: min(355, geometry.size.width * (child == nil ? 0.32 : 0.29)))
                         .padding(.leading, Design.gap)
                         .padding(.vertical, Design.gap)
+                        .transition(.move(edge: .leading))
                 }
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -117,55 +138,68 @@ private struct ConversationShell: View {
     private var compact: some View {
         GeometryReader { geometry in
             let width = min(360, geometry.size.width * 0.88)
+            let progress = min(1, max(0, ((drawer ? width : 0) + drawerDrag) / width))
             ZStack(alignment: .leading) {
                 NavigationStack {
                     detail
                         .navigationDestination(isPresented: Binding(get: { child != nil }, set: { if !$0 { child = nil } })) {
                             if let child {
                                 childView(child)
-                                    .overlay(alignment: .leading) {
-                                        Color.clear.frame(width: 20)
-                                            .contentShape(Rectangle())
-                                            .gesture(DragGesture(minimumDistance: 24).onEnded { value in
-                                                if value.translation.width > 55 { self.child = nil }
-                                            })
-                                            .accessibilityHidden(true)
-                                    }
                             }
                         }
                 }
                     .environment(\.sidebarOpen, drawer)
-                    .blur(radius: drawer && !reduceTransparency ? 12 : 0)
+                    // The chat makes room for the drawer: it moves aside and dims, it never shrinks.
+                    .offset(x: progress * 56)
                     .accessibilityHidden(drawer)
-                if drawer {
-                    Color.black.opacity(scheme == .dark ? 0.32 : 0.06)
+                if drawer || drawerDrag != 0 {
+                    Color.black.opacity((scheme == .dark ? 0.42 : 0.16) * progress)
                         .ignoresSafeArea()
+                        .contentShape(.rect)
                         .onTapGesture { setDrawer(false) }
+                        .gesture(drawerGesture(width))
                         .accessibilityHidden(true)
-                    sidebarPanel(ThreadListView(threads: threads, choose: open, new: newChat, close: { setDrawer(false) }))
+                }
+                // Mounted only while showing, so the closed drawer is gone for VoiceOver and hit testing.
+                if drawer || drawerDrag != 0 {
+                sidebarPanel(ThreadListView(threads: threads, choose: open, new: newChat, close: { setDrawer(false) }))
                     .frame(width: width)
                     .padding(.leading, Design.gap)
                     .padding(.vertical, Design.gap)
-                    .transition(.opacity)
                     .overlay(alignment: .trailing) {
                         Color.clear.frame(width: 18)
                             .contentShape(Rectangle())
-                            .gesture(DragGesture(minimumDistance: 24).onEnded { value in
-                                if value.translation.width < -70 { setDrawer(false) }
-                            })
+                            .gesture(drawerGesture(width))
                             .accessibilityHidden(true)
                     }
-                } else if child == nil {
+                    .offset(x: (progress - 1) * (width + Design.gap + 24))
+                    .allowsHitTesting(drawer)
+                    .transition(.move(edge: .leading))
+                }
+                if !drawer, child == nil {
                     Color.clear
-                        .frame(width: 18)
+                        .frame(width: 20)
                         .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 22).onEnded { value in
-                            if value.translation.width > 50 { setDrawer(true) }
-                        })
+                        .gesture(drawerGesture(width))
                         .accessibilityHidden(true)
                 }
             }
         }
+    }
+
+    /// Follows the finger from the leading edge (or back toward it) and settles open or shut on release.
+    private func drawerGesture(_ width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { value in
+                if !drawer, drawerDrag == 0 {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+                drawerDrag = drawer ? min(0, value.translation.width) : max(0, value.translation.width)
+            }
+            .onEnded { value in
+                let moved = value.translation.width, flung = value.predictedEndTranslation.width
+                setDrawer(drawer ? moved > -width * 0.35 && flung > -width * 0.5 : moved > width * 0.35 || flung > width * 0.5)
+            }
     }
 
     private var selectedThread: ThreadSummary? {
@@ -207,19 +241,23 @@ private struct ConversationShell: View {
     }
 
     private func open(_ id: String) {
-        threads.selection = id
         setDrawer(false)
+        if threads.selection != id { threads.selection = id }
     }
 
     private func toggleSidebar() {
         if sizeClass == .compact { setDrawer(!drawer) }
-        else { sidebar.toggle() }
+        else { withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) { sidebar.toggle() } }
     }
 
     private func setDrawer(_ open: Bool) {
         // The composer hides under the panel, so it must not keep the keyboard (or a hardware Return) either.
         if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.06)) { drawer = open }
+        if open, !drawer { Task { await threads.reload() } }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0)) {
+            drawer = open
+            drawerDrag = 0
+        }
     }
 }
 
@@ -233,7 +271,6 @@ struct ThreadListView: View {
     @State private var expandedParents: Set<String> = []
     @State private var rename: ThreadSummary?
     @State private var name = ""
-    @State private var delete: ThreadSummary?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
@@ -275,13 +312,6 @@ struct ThreadListView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Delete Conversation?", isPresented: Binding(get: { delete != nil }, set: { if !$0 { delete = nil } }), titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let delete { Task { await threads.update(delete, .delete) } }
-            }
-        } message: {
-            Text(delete?.displayTitle ?? "")
-        }
     }
 
     private func list(_ groups: [(label: String, threads: [ThreadSummary])], titles: [String: String]) -> some View {
@@ -293,7 +323,7 @@ struct ThreadListView: View {
             }
             if let error = threads.error {
                 Text(error)
-                    .font(.footnote)
+                    .font(Design.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("threads.error")
             }
@@ -308,7 +338,7 @@ struct ThreadListView: View {
                                     openAgent(conversation, agent)
                                 } label: {
                                     Label(agent.title, systemImage: "arrow.turn.down.right")
-                                        .font(.subheadline)
+                                        .font(Design.secondary)
                                         .foregroundStyle(Design.accent)
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, minHeight: Design.control, alignment: .leading)
@@ -325,7 +355,7 @@ struct ThreadListView: View {
                         }
                     }
                 } header: {
-                    Text(section.label).font(.subheadline.weight(.semibold))
+                    Text(section.label).font(Design.header)
                         .textCase(nil)
                         .foregroundStyle(Design.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -417,7 +447,7 @@ struct ThreadListView: View {
                 .accessibilityIdentifier("tab.desktop")
             }
         }
-        .font(.subheadline.weight(.semibold))
+        .font(Design.header)
         .lineLimit(1)
         .padding(.horizontal, Design.padding)
         .padding(.bottom, Design.padding)
@@ -457,23 +487,23 @@ struct ThreadListView: View {
     }
 
     private func row(_ thread: ThreadSummary, title: String, section: String) -> some View {
-        let conversation = openAgent == nil ? nil : threads.conversation(for: thread)
+        let conversation = openAgent == nil ? threads.openConversation(thread.id) : threads.conversation(for: thread)
         let working = conversation?.agents.count(where: \.isWorking) ?? 0
         let selected = threads.selection == thread.id
         return HStack(spacing: 0) {
             Button { choose(thread.id) } label: {
-                ThreadRow(thread: thread, title: title, section: section, selected: selected)
+                ThreadRow(thread: thread, title: title, section: section, selected: selected, conversation: conversation)
                     .contentShape(.capsule)
                     .contentShape(.contextMenuPreview, .capsule)
             }
             .accessibilityAddTraits(threads.selection == thread.id ? .isSelected : [])
             .accessibilityIdentifier("thread.\(thread.id)")
-            if working > 0 {
+            if openAgent != nil, working > 0 {
                 Button {
                     if !expandedParents.insert(thread.id).inserted { expandedParents.remove(thread.id) }
                 } label: {
                     Label("\(working) working", systemImage: expandedParents.contains(thread.id) ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
+                        .font(Design.caption.weight(.semibold))
                         .foregroundStyle(Design.accent)
                         .padding(.trailing, Design.padding)
                         .frame(minHeight: Design.control)
@@ -495,7 +525,7 @@ struct ThreadListView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .task(id: thread.running) {
-            guard thread.running == true, thread.id != threads.selection else { return }
+            guard openAgent != nil, thread.running == true, thread.id != threads.selection else { return }
             await conversation?.watchAgents()
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) { pin(thread) }
@@ -528,7 +558,10 @@ struct ThreadListView: View {
     }
 
     private func remove(_ thread: ThreadSummary) -> some View {
-        Button("Delete", systemImage: "trash", role: .destructive) { delete = thread }
+        Button("Delete", systemImage: "trash", role: .destructive) {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(reduceMotion ? nil : .default) { threads.delete(thread) }
+        }
     }
 
     private var sections: [(label: String, threads: [ThreadSummary])] {
@@ -577,15 +610,27 @@ private struct ThreadRow: View {
     var title: String
     var section: String
     var selected: Bool
+    var conversation: ConversationModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.subheadline.weight(selected ? .semibold : .medium))
+            Text(title).font(Design.secondary.weight(selected ? .semibold : .medium))
                 .foregroundStyle(Design.ink)
             HStack(spacing: Design.small) {
-                if thread.running == true { ActivityIndicator().tint(Design.accent).accessibilityLabel("Running now") }
-                Text(ThreadListView.metadata(for: thread, section: section)).font(.caption).foregroundStyle(Design.muted)
+                if let start = conversation?.replyStartedAt, let conversation {
+                    ActivityIndicator().tint(Design.accent).accessibilityHidden(true)
+                    ReplyElapsed(start: start, phase: conversation.replyPhase.rawValue)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let detail = ThreadListView.modelOrOrigin(for: thread) { Text("· \(detail)") }
+                } else if thread.running == true, conversation?.replyStatusKnown != true {
+                    ActivityIndicator().tint(Design.accent).accessibilityHidden(true)
+                    Text("Working")
+                    if let detail = ThreadListView.modelOrOrigin(for: thread) { Text("· \(detail)") }
+                } else {
+                    Text(ThreadListView.metadata(for: thread, section: section))
+                }
             }
+            .font(Design.caption).foregroundStyle(Design.muted)
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
@@ -596,6 +641,10 @@ private struct ThreadRow: View {
 }
 
 extension ThreadListView {
+    fileprivate static func modelOrOrigin(for thread: ThreadSummary) -> String? {
+        thread.model.flatMap(ModelName.friendly) ?? thread.originNote
+    }
+
     /// "3:13 PM · DeepSeek V4.1 Flash": a time that adds to the section header, then the model or origin.
     static func metadata(for thread: ThreadSummary, section: String, now: Date = .now) -> String {
         var time: String?
@@ -607,7 +656,7 @@ extension ThreadListView {
             default: time = date.formatted(.dateTime.month(.abbreviated).day())
             }
         }
-        let detail = thread.model.flatMap(ModelName.friendly) ?? thread.originNote
+        let detail = modelOrOrigin(for: thread)
         return [time, detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
     }
 }

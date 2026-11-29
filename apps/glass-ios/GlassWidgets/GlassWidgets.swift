@@ -6,7 +6,96 @@ import WidgetKit
 @main
 struct GlassWidgets: WidgetBundle {
     var body: some Widget {
+        ReplyLiveActivityWidget()
         ConnectionLiveActivity()
+    }
+}
+
+struct ReplyLiveActivityWidget: Widget {
+    typealias Context = ActivityViewContext<ReplyActivityAttributes>
+
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: ReplyActivityAttributes.self) { context in
+            HStack(alignment: .top, spacing: 12) {
+                mark(context, size: 34)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(context.state.title).font(.headline).privacySensitive()
+                    details(context)
+                    tail(context)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(16)
+            .activityBackgroundTint(nil)
+            .widgetURL(context.attributes.url)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    mark(context, size: 26, onIsland: true)
+                        .padding(.leading, 8)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(context.state.title).font(.headline).lineLimit(1).privacySensitive()
+                        details(context)
+                        tail(context)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                }
+            } compactLeading: {
+                mark(context, size: 20, onIsland: true)
+            } compactTrailing: {
+                if context.isStale {
+                    Image(systemName: "pause.fill").font(.caption)
+                } else if context.state.phase.isActive {
+                    ViewThatFits(in: .horizontal) {
+                        Text(context.state.phase.rawValue).fixedSize()
+                        Image(systemName: context.state.phase == .writing ? "pencil" : "ellipsis")
+                    }
+                    .font(.caption2.weight(.semibold))
+                } else {
+                    Image(systemName: context.state.phase == .finished ? "checkmark" : "exclamationmark")
+                }
+            } minimal: {
+                mark(context, size: 20, onIsland: true)
+            }
+            .widgetURL(context.attributes.url)
+        }
+    }
+
+    private func mark(_ context: Context, size: CGFloat, onIsland: Bool = false) -> some View {
+        ActivityLensMark(stale: context.isStale, pulse: false, onIsland: onIsland)
+            .frame(width: size, height: size)
+    }
+
+    private func details(_ context: Context) -> some View {
+        HStack(spacing: 4) {
+            Text(context.isStale ? "Updates paused" : context.state.phase.rawValue).fixedSize()
+            if !context.isStale, context.state.phase.isActive {
+                Text("·")
+                Text(timerInterval: context.attributes.startedAt ... .distantFuture, countsDown: false)
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .leading)
+            }
+            if let model = context.state.model {
+                Text("·")
+                Text(model).lineLimit(1)
+            }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func tail(_ context: Context) -> some View {
+        if !context.state.tail.isEmpty {
+            Text(context.state.tail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .privacySensitive()
+        }
     }
 }
 

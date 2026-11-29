@@ -65,7 +65,8 @@ actor DemoTransport: GlassHTTPTransport {
             let search = param("q") ?? ""
             let archived = param("archived") == "true"
             let matches = threads.filter {
-                ($0.archived == true) == archived && (search.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(search))
+                if !id.isEmpty { return $0.id == id }
+                return ($0.archived == true) == archived && (search.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(search))
             }
             let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(matches))
             return try response(url, ["threads": rows, "offset": 0, "total_threads": matches.count,
@@ -79,6 +80,8 @@ actor DemoTransport: GlassHTTPTransport {
             return try response(url, ["session": id, "originLabel": "Created in Glass"])
         case "/api/history":
             let records: [[String: any Sendable]] = switch id {
+            case "harbor-0" where UserDefaults.standard.bool(forKey: "GlassDemoLongCode"):
+                Self.longCodeHistory
             case "harbor-0": preview == nil ? Self.history : Self.titleHistory(ipad: preview == .ipad, log: preview == .workLog)
             case "harbor-1": preview == nil
                 ? [["k": "user", "t": "Check why staging stops responding after deployment."]]
@@ -93,6 +96,13 @@ actor DemoTransport: GlassHTTPTransport {
             }
             return try response(url, ["before": 0, "records": records.enumerated().map { ["index": $0.offset + 1, "record": $0.element] }])
         case "/api/thread-preferences":
+            if body["action"]?.stringValue == "delete" {
+                // A slow host, so the list has to remove the row without waiting for it.
+                try await Task.sleep(for: .seconds(1.2))
+                if UserDefaults.standard.bool(forKey: "GlassDemoDeleteFails") {
+                    return try response(url, ["error": "The host is busy. Try again."], status: 503)
+                }
+            }
             if let index = threads.firstIndex(where: { $0.id == id }) {
                 switch body["action"]?.stringValue {
                 case "pin": threads[index].pinned = body["value"]?.boolValue
@@ -166,7 +176,8 @@ actor DemoTransport: GlassHTTPTransport {
             guard let request = message["request_id"]?.stringValue else { return }
             let result: [String: Any] = switch message["name"]?.stringValue {
             case "model": ["models": preview == nil
-                ? ["Claude Sonnet 4.6", "Claude Opus 4.7", "GPT-5.4", "Gemini 3.1 Pro"]
+                ? ["Claude Sonnet 4.6", "Claude Opus 4.7", "GPT-5.4", "Gemini 3.1 Pro",
+                   "deepseek/deepseek-v4.1-flash-1017-free", "qwen/qwen3-coder-480b-a35b-instruct-turbo"]
                 : ["Opus 4.7", "Sonnet 4.6", "GPT-5.4", "Gemini 3.1 Pro"]]
             case "usage": ["reported_prompt_total": 18240, "reported_output": 2681, "known_cost_subtotal_usd": 0.08]
             case "context": ["workspace": workspace, "used": preview == nil ? "18,240 tokens" : "38K / 200K"]
@@ -177,6 +188,30 @@ actor DemoTransport: GlassHTTPTransport {
             let prompt = message["text"]?.stringValue ?? "Keep going"
             try emit([["t": "turn_start", "text": prompt], ["t": "waiting"]], to: id)
             turn?.cancel()
+            if ProcessInfo.processInfo.arguments.contains("-GlassLongStreamingDemo") {
+                turn = Task { [weak self] in
+                    let reasoning = [
+                        "Check the cursor boundary before changing the retry path.",
+                        " Compare the saved cursor with the first event returned after reconnect.",
+                        " Keep completed records intact and replay only the unfinished work."
+                    ]
+                    for (index, chunk) in reasoning.enumerated() {
+                        try? await Task.sleep(for: index == 0 ? .seconds(1) : .seconds(3))
+                        guard !Task.isCancelled else { return }
+                        try? await self?.emit([["t": "reasoning", "delta": chunk]], to: id)
+                    }
+                    try? await self?.emit([["t": "text", "delta": "The sync loop follows the last committed cursor.\n\n"]], to: id)
+                    let pages = UserDefaults.standard.integer(forKey: "GlassDemoReplyPages")
+                    for page in 1...(pages > 0 ? pages : 20) {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        let chunk = "Page \(page): the saved cursor advances after the incoming records are committed.\n\n"
+                        try? await self?.emit([["t": "text", "delta": chunk]], to: id)
+                    }
+                    try? await self?.emit([["t": "done"]], to: id)
+                }
+                return
+            }
             turn = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
@@ -230,6 +265,10 @@ actor DemoTransport: GlassHTTPTransport {
         {"type":"chart","data":{"title":"Retries per run","kind":"pie","series":[{"points":[{"x":"Network","y":12.75},{"x":"Local cache","y":7.25}]}]}}
         ```
         """]
+    ]
+
+    private static let longCodeHistory: [[String: any Sendable]] = [
+        ["k": "assistant", "t": "```swift\n" + (1...40).map { "let line\($0) = \($0)" }.joined(separator: "\n") + "\n```"],
     ]
 
     private static let history: [[String: any Sendable]] = [

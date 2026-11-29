@@ -13,6 +13,8 @@ struct DiagnosticsView: View {
             Section("This iPhone") {
                 row("App", "\(model.info.displayName) \(model.info.versionLabel)")
                 row("Client protocol", "v\(GlassClientKitVersion.supportedProtocolVersion)")
+                row("Reply Live Activity", ReplyLiveActivityDiagnostics.shared.lastResult)
+                    .accessibilityIdentifier("diag.replyLiveActivity")
                 if let endpoint = model.endpoint {
                     row("Host", endpoint.origin).accessibilityIdentifier("diag.origin")
                     row("Transport", endpoint.transportLabel)
@@ -45,6 +47,7 @@ struct DiagnosticsView: View {
             }
         }
         .overlay { if loading && report == nil { ProgressView() } }
+        .settingsStyle()
         .navigationTitle("Diagnostics")
         .refreshable { await load() }
         .task { if report == nil { await load() } }
@@ -117,8 +120,8 @@ private struct CheckRow: View {
         let status = check["status"]?.stringValue ?? ""
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text((check["area"]?.stringValue ?? "").capitalized).font(.subheadline.weight(.medium))
-                Text(check["detail"]?.stringValue ?? "").font(.footnote).foregroundStyle(.secondary)
+                Text((check["area"]?.stringValue ?? "").capitalized).font(Design.secondary.weight(.medium))
+                Text(check["detail"]?.stringValue ?? "").font(Design.caption).foregroundStyle(.secondary)
             }
         } icon: {
             Image(systemName: symbol(status)).foregroundStyle(color(status))

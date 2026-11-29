@@ -1615,10 +1615,7 @@ impl PrismPool {
                 return;
             }
             if reply.cancelled {
-                if everyone {
-                    continue;
-                }
-                return;
+                continue;
             }
             handoff.clone_from(&reply.text);
             if !reply.text.is_empty() {
@@ -2448,16 +2445,10 @@ impl PrismPool {
             request_id,
             input,
         };
-        // Everyone task IDs stop one responder. The round flag still stops
-        // all responders when a message supersedes the round or the host stops.
-        let (cancel, round_cancel) = match &group {
-            Some(group) if group.everyone_entry.is_some() => (
-                Arc::new(AtomicBool::new(false)),
-                Some(group.cancel.as_ref()),
-            ),
-            Some(group) => (Arc::clone(group.cancel), None),
-            None => (Arc::new(AtomicBool::new(false)), None),
-        };
+        // Task IDs stop one responder. The registered round flag also stops
+        // the remaining responders when a new message or the host stops the round.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let round_cancel = group.as_ref().map(|group| group.cancel.as_ref());
         let cancel_requested = || {
             cancel.load(Ordering::Relaxed)
                 || round_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))

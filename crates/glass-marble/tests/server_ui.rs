@@ -2809,23 +2809,47 @@ fn everyone_threads_run_sequential_handoffs_in_the_group_round_engine() {
 
 #[test]
 fn stopping_one_everyone_responder_keeps_the_remaining_responders() {
+    assert_single_responder_stop_preserves_round(true);
+}
+
+#[test]
+fn stopping_one_group_responder_keeps_the_remaining_responders() {
+    assert_single_responder_stop_preserves_round(false);
+}
+
+fn assert_single_responder_stop_preserves_round(everyone: bool) {
     if !python3_available() {
         return;
     }
-    let fixture = NamedTurnFixture::with_args("everyone-stop-one", vec!["--group-rounds".into()]);
-    fixture.state.lock().unwrap().prism.install_template();
-    let (status, thread) = fixture.post(
-        "/api/threads",
-        json!({"conversation_id":"everyone","title":"Stop one"}),
+    let fixture = NamedTurnFixture::with_args(
+        if everyone {
+            "everyone-stop-one"
+        } else {
+            "group-stop-one"
+        },
+        vec!["--group-rounds".into()],
     );
+    fixture.state.lock().unwrap().prism.install_template();
+    let thread_spec = if everyone {
+        json!({"conversation_id":"everyone","title":"Stop one"})
+    } else {
+        json!({"conversation_id":"group-chats","title":"Stop one","group":{"members":["engineer"]}})
+    };
+    let (status, thread) = fixture.post("/api/threads", thread_spec);
     assert_eq!(status, 201);
     let prompt = "@Lead @Engineer Pause Lead";
     let (status, body) = fixture.post(
-        "/api/everyone",
+        if everyone {
+            "/api/everyone"
+        } else {
+            "/api/turns"
+        },
         json!({"threadId":thread["thread"]["id"],"text":prompt}),
     );
     assert_eq!(status, 202, "{body}");
-    assert_eq!(body["answering"], json!(["Lead", "Engineer"]));
+    if everyone {
+        assert_eq!(body["answering"], json!(["Lead", "Engineer"]));
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     let lead = loop {
         if let Some(lead) = fixture.state.lock().unwrap().tasks.iter().find(|task| {

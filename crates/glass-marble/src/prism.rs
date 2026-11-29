@@ -1433,7 +1433,11 @@ impl PrismPool {
         let mut visited = Vec::new();
         let mut replies = Vec::<(String, String)>::new();
         let mut handoff = String::new();
-        for index in 0..route.map_or(4, |route| route.ids.len()) {
+        let mut planned = route.into_iter().flat_map(|route| &route.ids);
+        // Explicitly selected responders keep their places. Handoffs can fill
+        // the rest of the same four-turn budget used by ordinary group chats.
+        let mut handoffs_left = route.map_or(0, |route| 4_usize.saturating_sub(route.ids.len()));
+        for _ in 0..route.map_or(4, |route| route.ids.len() + handoffs_left) {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -1476,9 +1480,10 @@ impl PrismPool {
                 };
                 let mut agents: Vec<_> = group.members.iter().filter_map(|id| roster(id)).collect();
                 agents.retain(|agent| !visited.contains(&agent.id));
-                let first_mentioned = |text: &str| {
+                let first_mentioned = |text: &str, exclude: &[String]| {
                     agents
                         .iter()
+                        .filter(|agent| !exclude.contains(&agent.id))
                         .filter_map(|agent| {
                             mentioned(text, agent).map(|position| (position, agent))
                         })
@@ -1489,12 +1494,20 @@ impl PrismPool {
                 let agent = if let Some(task) = retry {
                     agents.iter().find(|agent| agent.id == task.marble_id)
                 } else if let Some(route) = route {
-                    agents.iter().find(|agent| agent.id == route.ids[index])
+                    let handoff_agent = (handoffs_left > 0)
+                        .then(|| first_mentioned(&handoff, &route.ids))
+                        .flatten();
+                    if handoff_agent.is_some() {
+                        handoffs_left -= 1;
+                    }
+                    handoff_agent.or_else(|| {
+                        planned.find_map(|id| agents.iter().find(|agent| agent.id == *id))
+                    })
                 } else if visited.is_empty() {
                     lead()
                 } else {
-                    first_mentioned(&handoff)
-                        .or_else(|| first_mentioned(message))
+                    first_mentioned(&handoff, &[])
+                        .or_else(|| first_mentioned(message, &[]))
                         .or_else(|| {
                             visited
                                 .is_empty()
@@ -1517,9 +1530,6 @@ impl PrismPool {
                         })
                 };
                 let Some(agent) = agent.cloned() else {
-                    if route.is_some() {
-                        continue;
-                    }
                     return;
                 };
                 let available = state
@@ -1567,6 +1577,9 @@ impl PrismPool {
                 }
                 (agent, context)
             };
+            if everyone {
+                handoff.clear();
+            }
             visited.push(agent.id.clone());
             let root = match self.workspace_root(&agent) {
                 Ok(root) => root,

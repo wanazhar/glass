@@ -2772,9 +2772,10 @@ fn everyone_threads_run_sequential_handoffs_in_the_group_round_engine() {
     let id = body["thread"]["id"].as_str().unwrap();
     let (status, body) = fixture.post(
         "/api/everyone",
-        json!({"threadId":id,"text":"@Lead @Engineer @Reviewer Verify the handoff"}),
+        json!({"threadId":id,"text":"@Lead Verify the handoff"}),
     );
     assert_eq!(status, 202, "{body}");
+    assert_eq!(body["answering"], json!(["Lead"]));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let entries = everyone_entries(&fixture.state);

@@ -12,7 +12,7 @@ struct MarbleAvatar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
-    @State private var inViewport = false
+    @State private var inViewport = true
 
     var body: some View {
         let color = MarbleAvatarAppearance.fill(for: hue)
@@ -27,10 +27,7 @@ struct MarbleAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .onGeometryChange(for: Bool.self) { geometry in
-            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
-            return CGRect(origin: .zero, size: viewport.size).intersects(geometry.frame(in: .scrollView))
-        } action: { inViewport = $0 }
+        .onScrollVisibilityChange(threshold: 0.01) { inViewport = $0 }
         .onAppear { appeared = true }
         .onDisappear { appeared = false }
         .accessibilityHidden(true)

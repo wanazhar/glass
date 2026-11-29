@@ -4,9 +4,13 @@ public protocol GlassHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
     /// Opens a streaming response (SSE). Chunks arrive as the server flushes them.
     func stream(_ request: URLRequest) async throws -> (AsyncThrowingStream<Data, any Error>, HTTPURLResponse)
+    /// Drops idle pooled sockets so the next request dials a fresh connection.
+    func resetConnections() async
 }
 
 extension GlassHTTPTransport {
+    public func resetConnections() async {}
+
     /// Sends a request body, reporting bytes sent. Transports without progress report once at the end.
     public func upload(_ request: URLRequest, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> (Data, HTTPURLResponse) {
         let result = try await send(request)
@@ -43,9 +47,14 @@ public final class URLSessionTransport: NSObject, GlassHTTPTransport, URLSession
         return (data, http)
     }
 
+    /// A socket that went quiet while iOS suspended Glass or the network changed can sit in the pool looking
+    /// healthy; a request sent on it hangs until timeout without ever reaching the host.
+    public func resetConnections() async {
+        await session.reset()
+    }
+
     public func stream(_ request: URLRequest) async throws -> (AsyncThrowingStream<Data, any Error>, HTTPURLResponse) {
-        var request = request
-        request.timeoutInterval = 60
+        // Each stream's timeout is its idle limit: callers set it from how often their host writes.
         let (bytes, response) = try await session.bytes(for: request, delegate: self)
         guard let http = response as? HTTPURLResponse else { throw GlassError.invalidResponse("not HTTP") }
         let chunks = AsyncThrowingStream<Data, any Error> { continuation in

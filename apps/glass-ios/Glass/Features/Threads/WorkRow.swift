@@ -156,7 +156,7 @@ struct WorkRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .font(.subheadline.weight(.semibold))
+            .font(Design.header)
             .foregroundStyle(Design.ink)
             .accessibilityHint(expanded ? "Collapses work log" : "Expands work log")
             .accessibilityIdentifier(group.activity != nil ? "conversation.activity" : "timeline.work")
@@ -171,7 +171,7 @@ struct WorkRow: View {
                     }) {
                         HStack(spacing: Design.gap) {
                             ActivityIndicator().tint(Design.accent).frame(width: 18).accessibilityHidden(true)
-                            Text(activity).font(.footnote)
+                            Text(activity).font(Design.caption)
                         }
                         .frame(minHeight: Design.control)
                     }
@@ -197,9 +197,9 @@ struct RunRecovery: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.gap) {
             Label(group.failures ?? "Run stopped", systemImage: "exclamationmark.octagon.fill")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Design.failure)
+                .font(Design.header).foregroundStyle(Design.failure)
             if let cause = group.cause {
-                Text(cause).font(.subheadline).foregroundStyle(Design.ink)
+                Text(cause).font(Design.secondary).foregroundStyle(Design.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let detail = group.failedCommands.last, let command = detail.command {
@@ -207,13 +207,13 @@ struct RunRecovery: View {
                     HStack(alignment: .firstTextBaseline, spacing: Design.gap) {
                         Image(systemName: "terminal").foregroundStyle(Design.failure)
                         VStack(alignment: .leading, spacing: Design.small) {
-                            Text(command.command).font(.footnote.monospaced().weight(.medium))
+                            Text(command.command).font(Design.mono.weight(.medium))
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(command.exitCode.map { "Exit \($0) · View output" } ?? "View output")
-                                .font(.caption).foregroundStyle(Design.failure)
+                                .font(Design.caption).foregroundStyle(Design.failure)
                         }
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Design.muted)
+                        Image(systemName: "chevron.right").font(Design.caption).foregroundStyle(Design.muted)
                     }
                     .frame(minHeight: Design.control)
                     .padding(.horizontal, 12).padding(.vertical, 4)
@@ -260,7 +260,7 @@ private struct WorkStep: View {
                 showsReasoning.toggle()
             }
             if showsReasoning {
-                Text(text).font(.footnote).foregroundStyle(Design.muted)
+                Text(text).font(Design.caption).foregroundStyle(Design.muted)
                     .textSelection(.enabled).padding(.leading, 26).padding(.bottom, Design.gap)
             }
         case .tool(let id, let name, let summary, let output, let failed):
@@ -293,7 +293,7 @@ private struct WorkStep: View {
                             Text("+\(file.patch.added)").foregroundStyle(Design.success)
                             Text("−\(file.patch.removed)").foregroundStyle(Design.failure)
                         }
-                        .font(.caption.monospaced())
+                        .font(Design.mono)
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(Design.inset, in: .capsule)
                         .frame(minHeight: Design.control)

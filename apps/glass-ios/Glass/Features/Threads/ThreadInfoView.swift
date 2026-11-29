@@ -93,8 +93,8 @@ struct ThreadInfoView: View {
 
     private func metric(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: Design.small) {
-            Text(label).font(.subheadline).foregroundStyle(Design.muted)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(label).font(Design.secondary).foregroundStyle(Design.muted)
+            Text(value).font(Design.headline).monospacedDigit()
         }
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)

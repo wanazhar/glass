@@ -399,3 +399,46 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
     #expect(long?.count == 60)
     #expect(long?.hasSuffix("…") == true)
 }
+
+@Test @MainActor func deletingThreadsBackToBackRemovesThemAtOnceWithoutStaleRows() async throws {
+    let model = AppModel.demo()
+    await model.refresh()
+    let threads = ThreadsModel(app: model)
+    await threads.reload()
+    let doomed = Array(threads.threads.suffix(3))
+    threads.selection = doomed[1].id
+    let total = threads.total
+    for thread in doomed { threads.delete(thread) }
+    // Gone before the host has answered, and the deleted selection is cleared.
+    #expect(doomed.allSatisfy { gone in !threads.threads.contains { $0.id == gone.id } })
+    #expect(threads.selection == nil)
+    #expect(threads.total == total.map { $0 - 3 })
+    await threads.reload()
+    for _ in 0..<100 where doomed.contains(where: { threads.thread($0.id) != nil }) {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    await threads.reload()
+    let ids = threads.threads.map(\.id)
+    #expect(Set(ids).count == ids.count)
+    #expect(doomed.allSatisfy { gone in !ids.contains(gone.id) })
+    #expect(threads.error == nil)
+}
+
+@Test @MainActor func inactiveSceneLeavesTheOpenStreamAlone() async throws {
+    let model = AppModel.demo()
+    await model.refresh()
+    let threads = ThreadsModel(app: model)
+    await threads.reload()
+    let summary = try #require(threads.thread("harbor-0"))
+    let conversation = threads.conversation(for: summary)
+    await conversation.start()
+    defer { conversation.stop() }
+    for _ in 0..<100 where conversation.connection != .live { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(conversation.connection == .live)
+    for _ in 0..<5 {
+        // Control Center, the recording countdown or a Live Activity: inactive, then active again.
+        conversation.composer.flushDraft()
+        await conversation.resumeNow()
+        #expect(conversation.connection == .live)
+    }
+}

@@ -52,20 +52,21 @@ struct HostSettingsView: View {
                 }
                 Section {
                 } footer: {
-                    Text(snapshot.applies.isEmpty ? "Changes apply to new conversations on this host." : snapshot.applies)
+                    Text(snapshot.applies.isEmpty ? "Changes apply to new conversations on this host." : snapshot.applies).settingsNote()
                 }
             }
         }
         .disabled(settings.saving)
         .overlay { if settings.snapshot == nil, settings.loading { ProgressView() } }
         .refreshable { await settings.load() }
+        .settingsStyle()
         .navigationTitle(section.title)
         .toolbar {
             if settings.saving {
                 ToolbarItem(placement: .status) { ProgressView() }
             } else if let feedback = settings.feedback, !settings.failed {
                 ToolbarItem(placement: .status) {
-                    Text(feedback).font(.footnote).foregroundStyle(.secondary)
+                    Text(feedback).font(Design.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings.saved")
                 }
             }
@@ -92,7 +93,7 @@ struct PreferenceField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if kind == .textarea {
-                Text(title).font(.footnote).foregroundStyle(.secondary)
+                Text(title).font(Design.caption).foregroundStyle(.secondary)
                 TextField(title, text: value, axis: .vertical).lineLimit(4...16)
                     .accessibilityIdentifier("settings.field.\(key)")
             } else {
@@ -142,7 +143,7 @@ private struct GeneralSettings: View {
     var body: some View {
         let defaults = snapshot.defaults
         let active = snapshot.connections.first { $0.id == snapshot.activeConnection }
-        Section("Model") {
+        Section(header: SettingsHeader("Model")) {
             if !snapshot.connections.isEmpty {
                 Picker("Default connection", selection: Binding {
                     snapshot.activeConnection ?? ""
@@ -184,7 +185,7 @@ private struct GeneralSettings: View {
         } header: {
             Text("Responses")
         } footer: {
-            Text("Leave the reasoning allowance empty to use the provider default. Enable image input only for models that support images.")
+            Text("Leave the reasoning allowance empty to use the provider default. Enable image input only for models that support images.").settingsNote()
         }
         Section {
             PreferenceField(title: "Spending limit (USD)", key: "cost_limit", saved: display(defaults.costLimit), kind: .number,
@@ -192,7 +193,7 @@ private struct GeneralSettings: View {
         } header: {
             Text("Spending")
         } footer: {
-            Text("Per new conversation. Empty means no limit; existing conversations keep their own limit.")
+            Text("Per new conversation. Empty means no limit; existing conversations keep their own limit.").settingsNote()
         }
     }
 }
@@ -214,12 +215,12 @@ private struct ConnectionSettings: View {
             ForEach(snapshot.connections) { account in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(account.name).font(.headline)
+                        Text(account.name).font(Design.headline)
                         if account.id == snapshot.activeConnection {
-                            Text("Default").font(.caption).foregroundStyle(.secondary)
+                            Text("Default").font(Design.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Text("\(account.provider) · \(account.endpoint)").font(.footnote).foregroundStyle(.secondary)
+                    Text("\(account.provider) · \(account.endpoint)").font(Design.caption).foregroundStyle(.secondary)
                 }
                 PreferenceField(title: "Model", key: "connection-model-\(account.id)", saved: account.model,
                                 settings: settings) { .connectionModel(id: account.id, model: $0) }
@@ -231,7 +232,7 @@ private struct ConnectionSettings: View {
         } header: {
             Text("Saved connections")
         } footer: {
-            Text("Shared across this host. Credentials stay on the host.")
+            Text("Shared across this host. Credentials stay on the host.").settingsNote()
         }
         Section {
             Button("Add Connection") { adding = true }
@@ -292,7 +293,7 @@ private struct ConnectionForm: View {
                         .textContentType(.newPassword)
                 } footer: {
                     Text(callback == nil ? "Sent once over HTTPS and stored on the host, not on this iPhone."
-                                         : "After signing in, paste the final localhost URL from the browser.")
+                                         : "After signing in, paste the final localhost URL from the browser.").settingsNote()
                 }
                 if settings.failed, let feedback = settings.feedback {
                     Text(feedback).foregroundStyle(.red)
@@ -300,6 +301,7 @@ private struct ConnectionForm: View {
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .settingsStyle()
             .navigationTitle(callback == nil ? "Add Connection" : "Complete Sign-in")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -331,7 +333,7 @@ private struct ToolSettings: View {
 
     var body: some View {
         if !snapshot.availableMods.isEmpty {
-            Section("Mods") {
+            Section(header: SettingsHeader("Mods")) {
                 ForEach(snapshot.availableMods, id: \.self) { name in
                     Toggle(name, isOn: Binding { snapshot.defaults.mods.contains(name) } set: { on in
                         let mods = snapshot.defaults.mods.filter { $0 != name } + (on ? [name] : [])
@@ -340,7 +342,7 @@ private struct ToolSettings: View {
                 }
             }
         }
-        Section("Extensions") {
+        Section(header: SettingsHeader("Extensions")) {
             if snapshot.extensions.isEmpty { Text("No extensions installed on this host.").foregroundStyle(.secondary) }
             ForEach(snapshot.extensions) { bundle in
                 Toggle(isOn: Binding { bundle.enabled } set: { on in
@@ -357,13 +359,13 @@ private struct ToolSettings: View {
             ForEach(snapshot.skills) { skill in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(skill.name)
-                    if !skill.description.isEmpty { Text(skill.description).font(.footnote).foregroundStyle(.secondary) }
+                    if !skill.description.isEmpty { Text(skill.description).font(Design.caption).foregroundStyle(.secondary) }
                 }
             }
         } header: {
             Text("Skills")
         } footer: {
-            Text("An existing folder on the host. Leave empty to use no additional folder.")
+            Text("An existing folder on the host. Leave empty to use no additional folder.").settingsNote()
         }
     }
 }
@@ -383,7 +385,7 @@ private struct InstructionSettings: View {
         } header: {
             Text("Shared instructions")
         } footer: {
-            Text("Sent with every new conversation on this host.")
+            Text("Sent with every new conversation on this host.").settingsNote()
         }
         ForEach(snapshot.profiles) { profile in
             Section {
@@ -397,10 +399,10 @@ private struct InstructionSettings: View {
             } header: {
                 Text(profile.name)
             } footer: {
-                Text(profile.workspaces.isEmpty ? "Not assigned to a workspace." : profile.workspaces.joined(separator: " · "))
+                Text(profile.workspaces.isEmpty ? "Not assigned to a workspace." : profile.workspaces.joined(separator: " · ")).settingsNote()
             }
         }
-        Section("New profile") {
+        Section(header: SettingsHeader("New profile")) {
             TextField("Profile name", text: $newProfile)
                 .textInputAutocapitalization(.never)
                 .onSubmit(create)
@@ -447,9 +449,9 @@ private struct AdvancedSettings: View {
         } footer: {
             Text(snapshot.defaults.sandboxManaged
                  ? "Shell confinement is managed by the host administrator. Existing conversations keep their current settings."
-                 : "Applies when a new conversation starts. Existing conversations keep their current settings.")
+                 : "Applies when a new conversation starts. Existing conversations keep their current settings.").settingsNote()
         }
-        Section("Settings file") {
+        Section(header: SettingsHeader("Settings file")) {
             LabeledContent("Scope", value: snapshot.scope)
             LabeledContent("Revision", value: String(snapshot.revision.prefix(12)))
         }

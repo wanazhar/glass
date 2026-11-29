@@ -23,7 +23,7 @@ struct ComponentBlock: View {
             CodeBlock(code: source, language: "json")
         } else {
             Text("Preparing view…")
-                .font(.footnote)
+                .font(Design.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("component.pending")
         }
@@ -47,11 +47,11 @@ struct ComponentView: View {
         VStack(alignment: .leading, spacing: 10) {
             if title != nil || component.example {
                 HStack(alignment: .firstTextBaseline) {
-                    if let title { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
+                    if let title { Text(title).font(Design.headline).accessibilityAddTraits(.isHeader) }
                     Spacer(minLength: 8)
                     if component.example {
                         Text("Example data")
-                            .font(.caption)
+                            .font(Design.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
@@ -192,7 +192,7 @@ private struct Pill: View {
 
     var body: some View {
         Text(text)
-            .font(.caption)
+            .font(Design.caption)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .foregroundStyle(tone == nil || tone == "neutral" ? Color.primary : color)
@@ -217,7 +217,7 @@ private struct Rating: View {
                 Text(rating, format: .number.precision(.fractionLength(1)))
                 if let reviews { Text("(\(reviews))").foregroundStyle(.secondary) }
             }
-            .font(.footnote)
+            .font(Design.caption)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Rated \(rating.formatted(.number.precision(.fractionLength(1)))) out of 5")
         }
@@ -245,7 +245,7 @@ private struct IconListView: View {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item["title"]?.text ?? "")
-                        if let caption = item["caption"]?.text { Text(caption).font(.footnote).foregroundStyle(.secondary) }
+                        if let caption = item["caption"]?.text { Text(caption).font(Design.caption).foregroundStyle(.secondary) }
                     }
                 } icon: {
                     Image(systemName: symbol(item["icon"]?.text)).foregroundStyle(.tint)
@@ -262,9 +262,9 @@ private struct EntitiesView: View {
             ForEach(Array(data.list("items").enumerated()), id: \.offset) { _, item in
                 let title = item["title"]?.text ?? ""
                 if let url = webURL(item["url"]?.text) {
-                    Link(title, destination: url).font(.subheadline).underline(pattern: .dot)
+                    Link(title, destination: url).font(Design.secondary).underline(pattern: .dot)
                 } else {
-                    Text(title).font(.subheadline)
+                    Text(title).font(Design.secondary)
                 }
             }
         }
@@ -285,15 +285,15 @@ private struct KPIView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if let icon = data["icon"]?.text { Image(systemName: symbol(icon)).foregroundStyle(.secondary) }
-                Text(shown["value"]?.text ?? "").font(.title.weight(.semibold)).monospacedDigit()
+                Text(shown["value"]?.text ?? "").font(Design.display).monospacedDigit()
                 if let delta = shown["delta"]?.text {
                     let trend = shown["trend"]?.text
                     Label(delta, systemImage: trend == "down" ? "arrow.down.right" : trend == "up" ? "arrow.up.right" : "arrow.right")
-                        .font(.subheadline)
+                        .font(Design.secondary)
                         .foregroundStyle(trend == "down" ? .red : trend == "up" ? .green : .secondary)
                 }
             }
-            if let subtitle = data["subtitle"]?.text { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
+            if let subtitle = data["subtitle"]?.text { Text(subtitle).font(Design.caption).foregroundStyle(.secondary) }
             if !ranges.isEmpty {
                 Picker("Range", selection: $range) {
                     Text("Now").tag(String?.none)
@@ -353,7 +353,7 @@ private struct CopyView: View {
     var body: some View {
         let text = data["text"]?.text ?? ""
         HStack {
-            Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(3)
+            Text(text).font(Design.mono).textSelection(.enabled).lineLimit(3)
             Spacer(minLength: 8)
             Button(data["label"]?.text ?? "Copy", systemImage: "doc.on.doc") { copy(text) }
                 .buttonStyle(.bordered)
@@ -379,7 +379,7 @@ private struct ChoicesView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(value).foregroundStyle(.primary)
-                            if let subtitle = option["subtitle"]?.text { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
+                            if let subtitle = option["subtitle"]?.text { Text(subtitle).font(Design.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()
                         Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
@@ -432,7 +432,7 @@ private struct FormView: View {
                     }
                 case "checkbox":
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(label).font(.subheadline)
+                        Text(label).font(Design.secondary)
                         ForEach(options(field), id: \.self) { option in
                             Toggle(option, isOn: Binding(get: { sets[id, default: []].contains(option) },
                                                          set: { on in if on { sets[id, default: []].insert(option) } else { sets[id]?.remove(option) } }))
@@ -441,7 +441,7 @@ private struct FormView: View {
                 case "slider":
                     let low = field["min"]?.number ?? 0, high = max(low + 1, field["max"]?.number ?? 100)
                     VStack(alignment: .leading) {
-                        Text("\(label): \(values[id] ?? JSONValue.number(low).text ?? "")").font(.subheadline)
+                        Text("\(label): \(values[id] ?? JSONValue.number(low).text ?? "")").font(Design.secondary)
                         Slider(value: Binding(get: { Double(values[id] ?? "") ?? low }, set: { values[id] = JSONValue.number($0).text }),
                                in: low...high, step: field["step"]?.number ?? 1)
                             .accessibilityLabel(label)
@@ -574,14 +574,14 @@ struct ChartView: View {
                 let label = point.series.isEmpty ? point.x : "\(point.x) · \(point.series)"
                 let value = point.y.formatted(.number.precision(.fractionLength(0...340)))
                 LabeledContent(label, value: value)
-                    .font(.caption.monospacedDigit())
+                    .font(Design.caption.monospacedDigit())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(label)
                     .accessibilityValue(value)
                     .accessibilityIdentifier("component.chart.value")
             }
             if let caption = joined(data["x_label"]?.text, data["y_label"]?.text) {
-                Text(caption).font(.caption).foregroundStyle(.secondary)
+                Text(caption).font(Design.caption).foregroundStyle(.secondary)
             }
         }
         .onChange(of: data) { _, _ in
@@ -620,7 +620,7 @@ private struct RemoteImage: View {
             } else {
                 Label(alt ?? "Image unavailable", systemImage: "photo").foregroundStyle(.secondary)
             }
-            if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
+            if let caption { Text(caption).font(Design.caption).foregroundStyle(.secondary) }
         }
     }
 }
@@ -638,7 +638,7 @@ private struct CardView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if kind == "video" { Image(systemName: "play.rectangle").foregroundStyle(.secondary) }
                 if kind == "file" { Image(systemName: "doc").foregroundStyle(.secondary) }
-                if let url = webURL(item["url"]?.text) { Link(title, destination: url).font(.headline) } else { Text(title).font(.headline) }
+                if let url = webURL(item["url"]?.text) { Link(title, destination: url).font(Design.headline) } else { Text(title).font(Design.headline) }
             }
             let detail: String? = switch kind {
             case "product": joined(item["price"]?.text, item["merchant"]?.text)
@@ -647,19 +647,19 @@ private struct CardView: View {
             case "file": joined(item["kind"]?.text, item["size"]?.text, item["path"]?.text)
             default: joined(item["subtitle"]?.text, item["area"]?.text, item["price"]?.text)
             }
-            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
-            if let body = item["body"]?.text { Text(body).font(.callout) }
+            if let detail { Text(detail).font(Design.secondary).foregroundStyle(.secondary) }
+            if let body = item["body"]?.text { Text(body).font(Design.secondary) }
             Rating(rating: item["rating"]?.number, reviews: item["reviews"]?.text)
             if kind == "business" {
                 ForEach([("mappin", item["address"]?.text), ("clock", item["hours"]?.text), ("phone", item["phone"]?.text)], id: \.0) { icon, value in
-                    if let value { Label(value, systemImage: icon).font(.footnote) }
+                    if let value { Label(value, systemImage: icon).font(Design.caption) }
                 }
             }
             if kind == "product", !item.list("badges").isEmpty {
                 Flow { ForEach(Array(item.list("badges").enumerated()), id: \.offset) { Pill(text: $0.element.text ?? "", tone: nil) } }
             }
             if let excerpt = item["excerpt"]?.text {
-                Text(excerpt).font(.system(.caption, design: .monospaced)).lineLimit(8).foregroundStyle(.secondary)
+                Text(excerpt).font(Design.mono).lineLimit(8).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -684,7 +684,7 @@ private struct MapComponent: View {
             .frame(height: 220)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             ForEach(Array(pins.enumerated()), id: \.offset) { _, pin in
-                Text(pin.0).font(.footnote)
+                Text(pin.0).font(Design.caption)
             }
         }
     }
@@ -738,7 +738,7 @@ private struct ProgressComponent: View {
                     .tint(.accentColor)
                 VStack(alignment: .leading) {
                     Text(label)
-                    if let caption = data["caption"]?.text { Text(caption).font(.footnote).foregroundStyle(.secondary) }
+                    if let caption = data["caption"]?.text { Text(caption).font(Design.caption).foregroundStyle(.secondary) }
                 }
             }
         } else {
@@ -746,7 +746,7 @@ private struct ProgressComponent: View {
                 ProgressView(value: value) {
                     HStack { Text(label); Spacer(); Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
                 }
-                if let caption = data["caption"]?.text { Text(caption).font(.footnote).foregroundStyle(.secondary) }
+                if let caption = data["caption"]?.text { Text(caption).font(Design.caption).foregroundStyle(.secondary) }
             }
         }
     }
@@ -764,9 +764,9 @@ private struct TimelineComponent: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(step["title"]?.text ?? "").fontWeight(status == "current" ? .semibold : .regular)
-                            if let time = step["time"]?.text { Text(time).font(.footnote).foregroundStyle(.secondary) }
+                            if let time = step["time"]?.text { Text(time).font(Design.caption).foregroundStyle(.secondary) }
                         }
-                        if let detail = step["detail"]?.text { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                        if let detail = step["detail"]?.text { Text(detail).font(Design.caption).foregroundStyle(.secondary) }
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -791,9 +791,9 @@ private struct ReservationView: View {
     var data: JSONValue
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(data["venue"]?.text ?? "").font(.headline)
+            Text(data["venue"]?.text ?? "").font(Design.headline)
             let party = data["party_size"]?.text.map { "\($0) people" }
-            if let detail = joined(data["date"]?.text, party) { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+            if let detail = joined(data["date"]?.text, party) { Text(detail).font(Design.secondary).foregroundStyle(.secondary) }
             Flow(spacing: 8) {
                 ForEach(Array(data.list("slots").enumerated()), id: \.offset) { _, slot in
                     let time = slot["time"]?.text ?? ""
@@ -814,12 +814,12 @@ private struct SourcesView: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(data.list("items").enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(index + 1)").font(Design.caption.monospacedDigit()).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         let title = item["title"]?.text ?? ""
                         if let url = webURL(item["url"]?.text) { Link(title, destination: url) } else { Text(title) }
-                        if let site = item["site"]?.text { Text(site).font(.caption).foregroundStyle(.secondary) }
-                        if let snippet = item["snippet"]?.text { Text(snippet).font(.footnote).foregroundStyle(.secondary) }
+                        if let site = item["site"]?.text { Text(site).font(Design.caption).foregroundStyle(.secondary) }
+                        if let snippet = item["snippet"]?.text { Text(snippet).font(Design.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -842,7 +842,7 @@ private struct WritingView: View {
                         Text(label).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
                         Text(value)
                     }
-                    .font(.subheadline)
+                    .font(Design.secondary)
                 }
             }
             Divider()
@@ -863,7 +863,7 @@ private struct WritingView: View {
             }
             .buttonStyle(.bordered)
             .labelStyle(.titleAndIcon)
-            .font(.subheadline)
+            .font(Design.secondary)
         }
     }
 }
@@ -874,15 +874,15 @@ private struct WeatherView: View {
         let current = data["current"] ?? .null
         let unit = data["unit"]?.text == "F" ? "°F" : "°C"
         VStack(alignment: .leading, spacing: 8) {
-            if let location = data["location"]?.text, data["title"] == nil { Text(location).font(.headline) }
+            if let location = data["location"]?.text, data["title"] == nil { Text(location).font(Design.headline) }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: symbol(current["icon"]?.text, default: "thermometer.medium")).symbolRenderingMode(.multicolor)
-                Text("\(current["temp"]?.text ?? "–")\(unit)").font(.largeTitle.weight(.semibold)).monospacedDigit()
+                Text("\(current["temp"]?.text ?? "–")\(unit)").font(Design.display).monospacedDigit()
                 Text(current["condition"]?.text ?? "").foregroundStyle(.secondary)
             }
             let high = current["high"]?.text.map { "High \($0)°" }, low = current["low"]?.text.map { "Low \($0)°" }
             if let line = joined(high, low, current["humidity"]?.text.map { "Humidity \($0)" }, current["wind"]?.text.map { "Wind \($0)" }) {
-                Text(line).font(.footnote).foregroundStyle(.secondary)
+                Text(line).font(Design.caption).foregroundStyle(.secondary)
             }
             let forecast = data.list("forecast")
             if !forecast.isEmpty {
@@ -895,11 +895,11 @@ private struct WeatherView: View {
                         Spacer()
                         Text("\(day["high"]?.text ?? "–")° / \(day["low"]?.text ?? "–")°").monospacedDigit()
                     }
-                    .font(.subheadline)
+                    .font(Design.secondary)
                     .accessibilityElement(children: .combine)
                 }
             }
-            if let asOf = data["as_of"]?.text { Text("As of \(asOf)").font(.caption).foregroundStyle(.secondary) }
+            if let asOf = data["as_of"]?.text { Text("As of \(asOf)").font(Design.caption).foregroundStyle(.secondary) }
         }
     }
 }
@@ -909,19 +909,19 @@ private struct SportsView: View {
     var body: some View {
         let team = { (side: JSONValue?) in
             VStack(spacing: 2) {
-                Text(side?["name"]?.text ?? "").font(.subheadline).multilineTextAlignment(.center)
-                Text(side?["score"]?.text ?? "–").font(.title.weight(.semibold)).monospacedDigit()
+                Text(side?["name"]?.text ?? "").font(Design.secondary).multilineTextAlignment(.center)
+                Text(side?["score"]?.text ?? "–").font(Design.display).monospacedDigit()
             }
             .frame(maxWidth: .infinity)
         }
         VStack(spacing: 6) {
             HStack {
                 team(data["home"])
-                Text(data["status"]?.text ?? "").font(.caption).foregroundStyle(.secondary)
+                Text(data["status"]?.text ?? "").font(Design.caption).foregroundStyle(.secondary)
                 team(data["away"])
             }
             if let detail = joined(data["league"]?.text, data["time"]?.text, data["venue"]?.text) {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(detail).font(Design.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -932,10 +932,10 @@ private struct CurrencyView: View {
     var data: JSONValue
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(data["converted"]?.text ?? "") \(data["to"]?.text ?? "")").font(.title.weight(.semibold)).monospacedDigit()
+            Text("\(data["converted"]?.text ?? "") \(data["to"]?.text ?? "")").font(Design.display).monospacedDigit()
             let asOf = data["as_of"]?.text.map { "as of \($0)" }
             Text(joined("\(data["amount"]?.text ?? "") \(data["from"]?.text ?? "") at \(data["rate"]?.text ?? "")", asOf) ?? "")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(Design.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -951,9 +951,9 @@ private struct ResultRows: View {
                 VStack(alignment: .leading, spacing: 2) {
                     let title = kind == "flights" ? "\(item["depart"]?.text ?? "") → \(item["arrive"]?.text ?? "")" : item["title"]?.text ?? ""
                     HStack(alignment: .firstTextBaseline) {
-                        if let url = webURL(item["url"]?.text) { Link(title, destination: url).font(.headline) } else { Text(title).font(.headline) }
+                        if let url = webURL(item["url"]?.text) { Link(title, destination: url).font(Design.headline) } else { Text(title).font(Design.headline) }
                         Spacer()
-                        if let price = item["price"]?.text { Text(price).font(.subheadline.weight(.semibold)) }
+                        if let price = item["price"]?.text { Text(price).font(Design.header) }
                     }
                     let stops = item["stops"]?.number.map { $0 == 0 ? "Nonstop" : "\(Int($0)) stop\($0 > 1 ? "s" : "")" }
                     let detail: String? = switch kind {
@@ -961,11 +961,11 @@ private struct ResultRows: View {
                     case "jobs": joined(item["company"]?.text, item["location"]?.text)
                     default: joined(item["source"]?.text, item["published"]?.text)
                     }
-                    if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                    if let detail { Text(detail).font(Design.secondary).foregroundStyle(.secondary) }
                     if kind == "jobs", let extra = joined(item["salary"]?.text, item["posted"]?.text) {
-                        Text(extra).font(.footnote).foregroundStyle(.secondary)
+                        Text(extra).font(Design.caption).foregroundStyle(.secondary)
                     }
-                    if let summary = item["summary"]?.text { Text(summary).font(.footnote) }
+                    if let summary = item["summary"]?.text { Text(summary).font(Design.caption) }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -981,18 +981,18 @@ private struct FlowComponent: View {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: symbol(step["icon"]?.text, default: "\(min(index + 1, 50)).circle"))
-                        .font(.title3)
+                        .font(Design.headline)
                         .foregroundStyle(.tint)
                         .frame(width: 28)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(step["title"]?.text ?? "").font(.subheadline.weight(.semibold))
-                        if let detail = step["detail"]?.text { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                        Text(step["title"]?.text ?? "").font(Design.header)
+                        if let detail = step["detail"]?.text { Text(detail).font(Design.caption).foregroundStyle(.secondary) }
                     }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Step \(index + 1): \(step["title"]?.text ?? "")")
                 if index < steps.count - 1 {
-                    Image(systemName: "arrow.down").font(.caption).foregroundStyle(.tertiary).frame(width: 28).padding(.vertical, 4)
+                    Image(systemName: "arrow.down").font(Design.caption).foregroundStyle(.tertiary).frame(width: 28).padding(.vertical, 4)
                         .accessibilityHidden(true)
                 }
             }

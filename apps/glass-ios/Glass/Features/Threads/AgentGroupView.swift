@@ -53,7 +53,7 @@ struct AgentGroupView: View {
                                     summary.fixedSize()
                                     if let elapsed = longest(at: time.date) {
                                         Text(workElapsed(elapsed))
-                                            .font(.caption).monospacedDigit().foregroundStyle(Design.muted)
+                                            .font(Design.caption).monospacedDigit().foregroundStyle(Design.muted)
                                             .accessibilityLabel("Longest: \(workElapsed(elapsed))")
                                             .fixedSize()
                                     }
@@ -63,9 +63,9 @@ struct AgentGroupView: View {
                             }
                             Spacer(minLength: 0)
                             Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.caption.weight(.semibold)).accessibilityHidden(true)
+                                .font(Design.caption.weight(.semibold)).accessibilityHidden(true)
                         }
-                        .font(.subheadline.weight(.semibold))
+                        .font(Design.header)
                         .padding(.horizontal, Design.padding)
                         .frame(minHeight: Design.control)
                         .contentShape(.capsule)
@@ -120,12 +120,12 @@ struct AgentGroupView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: Design.small) {
-                            Text(agent.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(agent.agentStatusTitle).font(.caption.weight(.semibold))
+                            Text(agent.title).font(Design.header).lineLimit(1)
+                            Text(agent.agentStatusTitle).font(Design.caption.weight(.semibold))
                                 .foregroundStyle(agent.isWorking ? Design.accent : agent.isFailed ? Design.failure : Design.muted)
                         }
                         Text(agentHeadline(agent.isWorking ? agent.activity ?? "Working" : nonempty(agent.result) ?? agent.agentStatusTitle))
-                            .font(.footnote).foregroundStyle(Design.muted).lineLimit(1)
+                            .font(Design.caption).foregroundStyle(Design.muted).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     if agent.isWorking {
@@ -133,10 +133,10 @@ struct AgentGroupView: View {
                             if let model = agent.friendlyModel { Text(model).lineLimit(1) }
                             if let elapsed = agent.elapsed(at: now) { Text(workElapsed(elapsed)).monospacedDigit() }
                         }
-                        .font(.caption2).foregroundStyle(Design.muted)
+                        .font(Design.caption).foregroundStyle(Design.muted)
                     }
                     if !agent.isFailed {
-                        Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
+                        Image(systemName: "chevron.right").font(Design.caption).accessibilityHidden(true)
                     }
                 }
                 .frame(minHeight: Design.control)
@@ -152,7 +152,7 @@ struct AgentGroupView: View {
             }
             if agent.isFailed {
                 Button("Retry") { control(agent, retry: true) }
-                    .font(.caption.weight(.semibold))
+                    .font(Design.caption.weight(.semibold))
                     .frame(minWidth: Design.control, minHeight: Design.control)
                     .buttonStyle(.plain)
                     .foregroundStyle(Design.accent)

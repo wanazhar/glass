@@ -257,7 +257,7 @@ struct ConversationView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
                         .foregroundStyle(notice.isError ? .red : .accentColor)
-                    Text(notice.text).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(notice.text).font(Design.caption).frame(maxWidth: .infinity, alignment: .leading)
                     Button("Dismiss", systemImage: "xmark") {
                         conversation.dismissNotice()
                         conversation.error = nil
@@ -317,7 +317,7 @@ struct ConversationView: View {
         let tasks = conversation.composer.checklist
         if !tasks.isEmpty {
             Button("\(tasks.filter(\.isDone).count) of \(tasks.count)", systemImage: "checklist") { showingChecklist = true }
-                .font(.caption)
+                .font(Design.caption)
                 .glassButtonStyle()
                 .accessibilityIdentifier("conversation.checklist")
         }
@@ -368,7 +368,7 @@ struct ConversationView: View {
                 VStack(spacing: 1) {
                     Text(conversation.title).font(Design.headline).lineLimit(1)
                     if let model = conversation.agent?.friendlyModel {
-                        Text(model).font(.caption2).foregroundStyle(Design.muted)
+                        Text(model).font(Design.caption).foregroundStyle(Design.muted)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: Design.control)
@@ -403,7 +403,7 @@ struct ConversationView: View {
             .disabled(conversation.agent?.isWorking != true)
             .accessibilityIdentifier("agent.stop")
         }
-        .font(.subheadline.weight(.semibold))
+        .font(Design.header)
         .buttonStyle(.plain)
         .padding(.horizontal, Design.padding)
         .glassEffect(.regular, in: Capsule())

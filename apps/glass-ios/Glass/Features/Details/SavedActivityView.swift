@@ -18,7 +18,7 @@ struct SavedActivityView: View {
             ScrollView([.vertical, .horizontal]) {
                 if let page {
                     Text(page.text)
-                        .font(.system(.footnote, design: .monospaced))
+                        .font(Design.mono)
                         .textSelection(.enabled)
                         .padding()
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -43,7 +43,7 @@ struct SavedActivityView: View {
                     .disabled(previous.isEmpty || loading)
                     Spacer()
                     if let page {
-                        Text(progress(page)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        Text(progress(page)).font(Design.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     Spacer()
                     Button("Next", systemImage: "chevron.right") {

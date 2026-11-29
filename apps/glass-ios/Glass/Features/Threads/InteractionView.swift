@@ -17,11 +17,11 @@ struct InteractionView: View {
         VStack(alignment: .leading, spacing: 12) {
             switch interaction.kind {
             case .approval(let reason, let operation):
-                Text("Approval needed").font(.headline)
-                if !reason.isEmpty { Text(reason).font(.subheadline) }
+                Text("Approval needed").font(Design.headline)
+                if !reason.isEmpty { Text(reason).font(Design.secondary) }
                 if let summary = Self.summary(operation) {
                     Text(summary)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(Design.mono)
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
                         .textSelection(.enabled)
@@ -37,13 +37,13 @@ struct InteractionView: View {
                     await composer.answer(interaction, Interaction.answers(answers(questions)))
                 }
             case .secret(let purpose, let destination, let secure):
-                Text("Secret requested").font(.headline)
-                if !purpose.isEmpty { Text(purpose).font(.subheadline) }
+                Text("Secret requested").font(Design.headline)
+                if !purpose.isEmpty { Text(purpose).font(Design.secondary) }
                 if !destination.isEmpty {
-                    LabeledContent("Sent to", value: destination).font(.footnote)
+                    LabeledContent("Sent to", value: destination).font(Design.caption)
                 }
                 if let reason = secretsAllowed ?? (secure ? nil : "This host can’t receive secrets securely. Enter it on the host instead.") {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("interaction.secret.unavailable")
+                    Text(reason).font(Design.caption).foregroundStyle(.secondary).accessibilityIdentifier("interaction.secret.unavailable")
                     actions(primary: nil, secondary: "Decline") {}
                 } else {
                     SecureField("Secret", text: $secret)
@@ -54,7 +54,7 @@ struct InteractionView: View {
                         .padding(10)
                         .background(Color(.tertiarySystemBackground), in: .rect(cornerRadius: 10, style: .continuous))
                         .accessibilityIdentifier("interaction.secret.field")
-                    Text("Sent once over HTTPS and never stored on this iPhone.").font(.caption).foregroundStyle(.secondary)
+                    Text("Sent once over HTTPS and never stored on this iPhone.").font(Design.caption).foregroundStyle(.secondary)
                     actions(primary: "Send secret", secondary: "Decline", enabled: !secret.isEmpty && secret.utf8.count <= 4096) {
                         var value = secret
                         secret = ""
@@ -62,11 +62,11 @@ struct InteractionView: View {
                     }
                 }
             case .other(let kind):
-                Text("The host is waiting for input this version of Glass can’t show (\(kind)).").font(.subheadline)
+                Text("The host is waiting for input this version of Glass can’t show (\(kind)).").font(Design.secondary)
                 actions(primary: nil, secondary: "Decline") {}
             }
             if !canWrite {
-                Text("Take control to answer.").font(.footnote).foregroundStyle(.secondary)
+                Text("Take control to answer.").font(Design.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,7 +79,7 @@ struct InteractionView: View {
 
     private func questionView(_ question: Interaction.Question, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(question.text).font(.subheadline.weight(.semibold))
+            Text(question.text).font(Design.header)
             ForEach(question.options, id: \.label) { option in
                 let chosen = selections[index, default: []].contains(option.label)
                 Button {
@@ -94,7 +94,7 @@ struct InteractionView: View {
                             .foregroundStyle(chosen ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(option.label).foregroundStyle(.primary)
-                            if let detail = option.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                            if let detail = option.detail { Text(detail).font(Design.caption).foregroundStyle(.secondary) }
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: Design.control, alignment: .leading)

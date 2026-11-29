@@ -15,13 +15,13 @@ struct TeammatesView: View {
                 Button { open(agent) } label: {
                     VStack(alignment: .leading, spacing: Design.small) {
                         HStack {
-                            Text(agent.title).font(.body.weight(.medium))
+                            Text(agent.title).font(Design.body.weight(.medium))
                             Spacer()
-                            Text(agent.agentStatusTitle).font(.caption)
+                            Text(agent.agentStatusTitle).font(Design.caption)
                                 .foregroundStyle(agent.isWorking ? Design.accent : Design.muted)
                         }
                         if let result = agent.isWorking ? agent.activity : agent.result ?? agent.task, !result.isEmpty {
-                            Text(agentHeadline(result)).font(.footnote).foregroundStyle(Design.muted).lineLimit(1)
+                            Text(agentHeadline(result)).font(Design.caption).foregroundStyle(Design.muted).lineLimit(1)
                         }
                     }
                     .padding(.leading, CGFloat(max(0, min(agent.depth ?? 1, 4) - 1)) * Design.gap)
@@ -33,6 +33,7 @@ struct TeammatesView: View {
                 .accessibilityIdentifier("teammates.row")
             }
         }
+        .settingsStyle()
         .navigationTitle("Teammates")
         .refreshable { await conversation.refreshAgents() }
     }

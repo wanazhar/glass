@@ -13,9 +13,9 @@ struct PairingView: View {
             Form {
                 VStack(alignment: .leading, spacing: Design.gap) {
                     LensMark().frame(width: 48, height: 48)
-                    Text("Connect to your workspace").font(.title2.weight(.semibold))
+                    Text("Connect to your workspace").font(Design.title)
                     Text("Keep working with the conversations and files already on your host.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(Design.secondary).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Color.clear)
                 if let reason = model.repairReason {
@@ -23,7 +23,7 @@ struct PairingView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Pair again")
-                                Text(reason).font(.footnote).foregroundStyle(.secondary)
+                                Text(reason).font(Design.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
                             Image(systemName: "key.slash").foregroundStyle(.orange)
@@ -35,7 +35,7 @@ struct PairingView: View {
 
                 Section {
                     TextField("https://host.tailnet.ts.net#owner=…", text: $link, axis: .vertical)
-                        .font(.system(.body, design: .monospaced))
+                        .font(Design.body.monospaced())
                         .lineLimit(1...4)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -46,7 +46,7 @@ struct PairingView: View {
                         .accessibilityIdentifier("pair.link")
                     if let error = model.pairingError {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
+                            .font(Design.caption)
                             .foregroundStyle(.red)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("pair.error")

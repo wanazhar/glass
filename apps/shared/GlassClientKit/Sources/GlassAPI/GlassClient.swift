@@ -96,7 +96,14 @@ public actor GlassClient {
     }
 
     public func open(_ id: String, sourceRef: String? = nil) async throws(GlassError) -> ThreadConnection {
-        try await decode(ThreadConnection.self, from: try Self.post("/api/open", Self.threadBody(id, sourceRef)))
+        var request = try Self.post("/api/open", Self.threadBody(id, sourceRef))
+        // Opening is a small call; failing fast lets the caller retry on a fresh socket.
+        request.timeout = 12
+        return try await decode(ThreadConnection.self, from: request)
+    }
+
+    public func resetConnections() async {
+        await transport.resetConnections()
     }
 
     public func close(_ id: String, sourceRef: String? = nil) async throws(GlassError) -> ThreadConnection {
@@ -121,7 +128,9 @@ public actor GlassClient {
         }
         guard credential != .none else { throw .unauthorized("Pair this iPhone with your host to continue") }
         var request = GlassRequest.get("/api/events", query: Self.threadQuery(id, sourceRef))
-        request.timeout = 60
+        // The host writes a frame at least every 15 s, so a socket quiet for longer has died (a NAT
+        // mapping lost while the phone slept or changed networks) and is replaced.
+        request.timeout = 25
         var urlRequest = try GlassRequestBuilder.urlRequest(for: request, endpoint: endpoint, credential: credential, secretCapability: nil)
         urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         if let resume { urlRequest.setValue(resume.description, forHTTPHeaderField: "Last-Event-ID") }

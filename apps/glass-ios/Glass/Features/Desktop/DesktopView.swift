@@ -92,7 +92,7 @@ struct DesktopView: View {
                         Button { Task { await model.start(option) } } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(option.label)
-                                Text(summary(option)).font(.footnote).foregroundStyle(.secondary)
+                                Text(summary(option)).font(Design.caption).foregroundStyle(.secondary)
                             }
                         }
                         .disabled(!option.available)
@@ -151,7 +151,7 @@ struct DesktopView: View {
                     .offset(pan)
                     if !model.disconnected, model.frame != nil, !model.switchingWidth, model.picture == .connecting || model.picture == .idle {
                         Label("Reconnecting", systemImage: "arrow.triangle.2.circlepath")
-                            .font(.caption.weight(.semibold))
+                            .font(Design.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .floatingGlass()
@@ -161,7 +161,7 @@ struct DesktopView: View {
                     if status.youHaveControl && pointer == .trackpad {
                         let spot = viewport.screenPoint(for: model.cursor)
                         Image(systemName: "cursorarrow")
-                            .font(.title3)
+                            .font(Design.headline)
                             .foregroundStyle(.white, .black)
                             .shadow(color: .black, radius: 1)
                             .position(x: spot.x + 6, y: spot.y + 9)
@@ -185,7 +185,7 @@ struct DesktopView: View {
                 .overlay {
                     if model.disconnected {
                         Button("Reconnect", systemImage: "arrow.clockwise") { model.reconnect() }
-                            .font(.callout.weight(.semibold))
+                            .font(Design.header)
                             .padding(.horizontal, Design.padding)
                             .padding(.vertical, Design.gap)
                             .frame(minWidth: Design.control, minHeight: Design.control)
@@ -259,12 +259,12 @@ struct DesktopView: View {
 
     private func statusPanel(_ status: DesktopStatus) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(status.controlSummary).font(.subheadline.weight(.semibold))
-            Text(pictureSummary).font(.footnote).foregroundStyle(.secondary)
+            Text(status.controlSummary).font(Design.header)
+            Text(pictureSummary).font(Design.caption).foregroundStyle(.secondary)
             if showStats {
                 Text(model.stats.summary + " · \(model.streamWidth) px"
                      + (model.lastResumeMs.map { "\nBack live \($0) ms after returning" } ?? ""))
-                    .font(.caption.monospacedDigit())
+                    .font(Design.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("desktop.stats")
             }
@@ -273,11 +273,11 @@ struct DesktopView: View {
                     : "Tap to click. Two-finger tap or touch and hold to right-click. Two fingers scroll. Pinch to zoom.")
                  : (status.lease == "read-only" ? "Nobody can use the mouse or keyboard. Take control to use them."
                     : "Glass is using the mouse and keyboard. Take control to use them yourself."))
-                .font(.caption)
+                .font(Design.caption)
                 .foregroundStyle(.secondary)
                 .padding(.top, 2)
             if let message = model.error ?? status.error {
-                Label(message, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                Label(message, systemImage: "exclamationmark.triangle").font(Design.caption).foregroundStyle(.secondary)
                     .padding(.top, 2)
             }
         }
@@ -358,7 +358,7 @@ struct DesktopView: View {
             }
             .scrollIndicators(.hidden)
             Text("iPhone keeps shortcuts like ⌘Tab and ⌘Space for itself, so they can’t be sent. Use Ctrl and Alt above, or the keys on a connected keyboard.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Design.caption).foregroundStyle(.secondary)
         }
     }
 

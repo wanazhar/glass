@@ -18,7 +18,7 @@ struct FolderView: View {
     var body: some View {
         List {
             if let usage {
-                Text(usage).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("files.usage")
+                Text(usage).font(Design.caption).foregroundStyle(.secondary).accessibilityIdentifier("files.usage")
             }
             ForEach(entries.filter { showHidden || !$0.isHidden }) { entry in
                 let child = BrowsePage(path: resolved ?? path, entries: []).child(entry)
@@ -69,7 +69,7 @@ struct FolderView: View {
             Spacer()
             if let bytes = entry.bytes ?? entry.size, !entry.isDirectory {
                 Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(Design.caption).foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("files.entry")
@@ -226,17 +226,17 @@ struct FileEditorView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal).padding(.vertical, 6)
+                    Text(error).font(Design.caption).foregroundStyle(.red).padding(.horizontal).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("editor.error")
                 }
                 if !conversation.canWrite {
-                    Text("Take control of the conversation to save.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Take control of the conversation to save.").font(Design.caption).foregroundStyle(.secondary)
                         .padding(.horizontal).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 TextEditor(text: $text)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(Design.mono)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .disabled(revision == nil)

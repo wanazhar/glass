@@ -13,7 +13,7 @@ struct RichBlockView: View {
         if let failure {
             VStack(alignment: .leading, spacing: 4) {
                 CodeBlock(code: source, language: "mermaid")
-                Text(failure).font(.caption).foregroundStyle(.secondary)
+                Text(failure).font(Design.caption).foregroundStyle(.secondary)
             }
         } else {
             RenderWebView(source: source, dark: colorScheme == .dark, height: $height, failure: $failure)

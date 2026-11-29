@@ -23,9 +23,9 @@ struct ChangesView: View {
                                          expected: changes.expected, reload: load)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(file.path).font(.body.monospaced()).lineLimit(2).truncationMode(.head)
+                                    Text(file.path).font(Design.body.monospaced()).lineLimit(2).truncationMode(.head)
                                     Text(file.isStaged ? "\(file.summary), staged" : file.summary)
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(Design.caption).foregroundStyle(.secondary)
                                 }
                             }
                             .accessibilityIdentifier("changes.file")
@@ -77,12 +77,12 @@ struct DiffView: View {
                 PatchCounts(added: patches.reduce(0) { $0 + $1.added },
                             removed: patches.reduce(0) { $0 + $1.removed })
                 if let error {
-                    Text(error).font(.footnote).foregroundStyle(.red).padding(12)
+                    Text(error).font(Design.caption).foregroundStyle(.red).padding(12)
                         .accessibilityIdentifier("changes.error")
                 }
                 if !conversation.canWrite {
                     Text("Take control of the conversation to stage or discard.")
-                        .font(.footnote).foregroundStyle(.secondary).padding(12)
+                        .font(Design.caption).foregroundStyle(.secondary).padding(12)
                 }
                 if hunks.isEmpty {
                     Text(file.isStaged ? "This file is staged." : "No line changes to show. The file may be new, binary or only renamed.")
@@ -95,7 +95,7 @@ struct DiffView: View {
                         PatchRows(patch: patches[index])
                         if hunk.changesMode {
                             Text("This file’s permissions changed too. Stage or discard the whole file.")
-                                .font(.footnote)
+                                .font(Design.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -106,7 +106,7 @@ struct DiffView: View {
                                 Button("Discard", role: .destructive) { discarding = hunk }
                                     .accessibilityIdentifier("changes.discardHunk")
                             }
-                            .font(.footnote)
+                            .font(Design.caption)
                             .buttonStyle(.glass)
                             .buttonBorderShape(.capsule)
                             .disabled(!canAct)

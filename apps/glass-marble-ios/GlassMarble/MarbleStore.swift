@@ -87,6 +87,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var threadUpdates: [String: MarbleThread] = [:]
     @Published private(set) var threadEventSequences: [String: UInt64] = [:]
     @Published private(set) var threadHostRevision: UInt64 = 0
+    @Published private(set) var threadStreamRevision: UInt64 = 0
     private var everyoneThreadRequest: UInt64 = 0
     private var threadTaskIds: Set<String> = []
     private var chatsRevision: Int = -1
@@ -2174,6 +2175,8 @@ final class MarbleStore: ObservableObject {
                             // A restart can land between /healthz and /api/events.
                             if cursor < self.sequence { break stream }
                             delivery.opened(at: cursor, keepingAlive: self.backgroundConnection.isKeepingAlive)
+                            // Empty threads may be created without an SSE event.
+                            self.threadStreamRevision &+= 1
                             self.backoffSeconds = 1
                             let connectedAt = Date.now
                             self.streamConnectedAt = connectedAt

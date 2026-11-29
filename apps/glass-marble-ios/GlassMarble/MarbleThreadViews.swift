@@ -16,6 +16,7 @@ struct EveryoneView: View {
     private struct RefreshKey: Equatable {
         let updates: [String: MarbleThread]
         let revision: UInt64
+        let streamRevision: UInt64
     }
 
     var body: some View {
@@ -107,7 +108,8 @@ struct EveryoneView: View {
             .navigationTitle("Archived")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .task(id: RefreshKey(updates: store.threadUpdates, revision: store.threadHostRevision)) { await load() }
+        .task(id: RefreshKey(updates: store.threadUpdates, revision: store.threadHostRevision,
+                             streamRevision: store.threadStreamRevision)) { await load() }
         .refreshable { await load(reportFailure: true) }
     }
 

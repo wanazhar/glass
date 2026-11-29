@@ -76,6 +76,29 @@ final class ThreadsModel {
 
     func thread(_ id: String) -> ThreadSummary? { knownThreads[id] }
 
+    func resolveThread(_ id: String) async -> ThreadSummary? {
+        if let cached = knownThreads[id] { return cached }
+        guard !deleting.contains(id), let api = app.api,
+              let thread = try? await api.thread(id), !Task.isCancelled, !deleting.contains(id)
+        else { return nil }
+        knownThreads[id] = thread
+        return thread
+    }
+    func openConversation(_ id: String) -> ConversationModel? { conversations[id] }
+
+    func suspendConversations() {
+        for conversation in conversations.values { conversation.suspend() }
+    }
+
+    func resumeConversations() async {
+        let active = conversations.values.filter { $0.thread.id == selection || $0.timeline.isActive }
+        for conversation in active { await conversation.resumeNow() }
+    }
+
+    func flushDrafts() {
+        for conversation in conversations.values { conversation.composer.flushDraft() }
+    }
+
     /// Sidebar titles by thread. Generated titles that would repeat get a number, so each row reads differently.
     func titles() -> [String: String] {
         var result: [String: String] = [:]

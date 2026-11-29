@@ -135,6 +135,28 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
         #expect(conversation.connectionMessage == "The studio Mac is offline.")
     }
 
+    @Test func archivedThreadLinkResolvesWithoutChangingTheSidebar() async throws {
+        let transport = happyTransport()
+        let model = AppModel(defaults: defaults, store: store, transport: transport)
+        await model.pair(with: Self.link)
+        transport.set { request in
+            guard let url = request.url, url.path == "/api/threads" else { return (200, Self.status) }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if query == [URLQueryItem(name: "id", value: "older-archived")] {
+                return (200, #"{"threads":[{"session":"older-archived","archived":true}],"offset":0}"#)
+            }
+            return (200, #"{"threads":[{"session":"recent-active"}],"offset":0}"#)
+        }
+        let threads = ThreadsModel(app: model)
+        await threads.reload()
+        #expect(threads.thread("older-archived") == nil)
+        let linked = try #require(await threads.resolveThread("older-archived"))
+        #expect(linked.archived == true)
+        #expect(threads.thread(linked.id) == linked)
+        #expect(threads.threads.map(\.id) == ["recent-active"])
+        #expect(!threads.archived)
+    }
+
     @Test func demoDraftsDoNotCarryOverBetweenLaunches() {
         let thread = ThreadSummary(session: "harbor-0")
         let first = AppModel.demo()
@@ -374,6 +396,14 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
     #expect(ModelName.friendly("openai/gpt-4o-mini") == "GPT 4o Mini")
     #expect(ModelName.friendly("qwen/qwen3-coder:free") == "Qwen3 Coder")
     #expect(ModelName.friendly("  ") == nil)
+}
+
+@Test func liveReplyLinkRoundTripsTheThreadID() throws {
+    let attributes = ReplyActivityAttributes(threadID: "studio/backup?primary+secondary", startedAt: .now)
+    let url = try #require(attributes.url)
+    #expect(ReplyActivityAttributes.threadID(from: url) == attributes.threadID)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "glass-ios://thread?id=")!) == nil)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "https://thread?id=example")!) == nil)
 }
 
 @Test @MainActor func sidebarMetadataNeverRepeatsTheSectionOrTrailsASeparator() throws {

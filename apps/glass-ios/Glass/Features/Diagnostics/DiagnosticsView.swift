@@ -13,6 +13,8 @@ struct DiagnosticsView: View {
             Section("This iPhone") {
                 row("App", "\(model.info.displayName) \(model.info.versionLabel)")
                 row("Client protocol", "v\(GlassClientKitVersion.supportedProtocolVersion)")
+                row("Reply Live Activity", ReplyLiveActivityDiagnostics.shared.lastResult)
+                    .accessibilityIdentifier("diag.replyLiveActivity")
                 if let endpoint = model.endpoint {
                     row("Host", endpoint.origin).accessibilityIdentifier("diag.origin")
                     row("Transport", endpoint.transportLabel)

@@ -19,6 +19,7 @@ struct ThreadsView: View {
 
 private struct ConversationShell: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -42,6 +43,23 @@ private struct ConversationShell: View {
         .onChange(of: threads.selection, initial: true) { _, id in
             Attention.visibleThread = id
             if child?.parent?.thread.id != id { child = nil }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: Task { await threads.resumeConversations() }
+            case .background: threads.suspendConversations()
+            default: threads.flushDrafts()
+            }
+        }
+        .task(id: app.pendingThreadLink) {
+            guard let id = app.pendingThreadLink else { return }
+            let thread = await threads.resolveThread(id)
+            guard !Task.isCancelled, app.pendingThreadLink == id else { return }
+            app.pendingThreadLink = nil
+            guard thread != nil else { return }
+            app.selectedTab = .threads
+            child = nil
+            open(id)
         }
         .task(id: selectedThread?.id) {
             guard let selectedThread else { return }
@@ -223,8 +241,8 @@ private struct ConversationShell: View {
     }
 
     private func open(_ id: String) {
-        threads.selection = id
         setDrawer(false)
+        if threads.selection != id { threads.selection = id }
     }
 
     private func toggleSidebar() {
@@ -469,18 +487,18 @@ struct ThreadListView: View {
     }
 
     private func row(_ thread: ThreadSummary, title: String, section: String) -> some View {
-        let conversation = openAgent == nil ? nil : threads.conversation(for: thread)
+        let conversation = openAgent == nil ? threads.openConversation(thread.id) : threads.conversation(for: thread)
         let working = conversation?.agents.count(where: \.isWorking) ?? 0
         let selected = threads.selection == thread.id
         return HStack(spacing: 0) {
             Button { choose(thread.id) } label: {
-                ThreadRow(thread: thread, title: title, section: section, selected: selected)
+                ThreadRow(thread: thread, title: title, section: section, selected: selected, conversation: conversation)
                     .contentShape(.capsule)
                     .contentShape(.contextMenuPreview, .capsule)
             }
             .accessibilityAddTraits(threads.selection == thread.id ? .isSelected : [])
             .accessibilityIdentifier("thread.\(thread.id)")
-            if working > 0 {
+            if openAgent != nil, working > 0 {
                 Button {
                     if !expandedParents.insert(thread.id).inserted { expandedParents.remove(thread.id) }
                 } label: {
@@ -507,7 +525,7 @@ struct ThreadListView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .task(id: thread.running) {
-            guard thread.running == true, thread.id != threads.selection else { return }
+            guard openAgent != nil, thread.running == true, thread.id != threads.selection else { return }
             await conversation?.watchAgents()
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) { pin(thread) }
@@ -592,15 +610,27 @@ private struct ThreadRow: View {
     var title: String
     var section: String
     var selected: Bool
+    var conversation: ConversationModel?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(Design.secondary.weight(selected ? .semibold : .medium))
                 .foregroundStyle(Design.ink)
             HStack(spacing: Design.small) {
-                if thread.running == true { ActivityIndicator().tint(Design.accent).accessibilityLabel("Running now") }
-                Text(ThreadListView.metadata(for: thread, section: section)).font(Design.caption).foregroundStyle(Design.muted)
+                if let start = conversation?.replyStartedAt, let conversation {
+                    ActivityIndicator().tint(Design.accent).accessibilityHidden(true)
+                    ReplyElapsed(start: start, phase: conversation.replyPhase.rawValue)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if let detail = ThreadListView.modelOrOrigin(for: thread) { Text("· \(detail)") }
+                } else if thread.running == true, conversation?.replyStatusKnown != true {
+                    ActivityIndicator().tint(Design.accent).accessibilityHidden(true)
+                    Text("Working")
+                    if let detail = ThreadListView.modelOrOrigin(for: thread) { Text("· \(detail)") }
+                } else {
+                    Text(ThreadListView.metadata(for: thread, section: section))
+                }
             }
+            .font(Design.caption).foregroundStyle(Design.muted)
         }
         .lineLimit(1)
         .accessibilityElement(children: .combine)
@@ -611,6 +641,10 @@ private struct ThreadRow: View {
 }
 
 extension ThreadListView {
+    fileprivate static func modelOrOrigin(for thread: ThreadSummary) -> String? {
+        thread.model.flatMap(ModelName.friendly) ?? thread.originNote
+    }
+
     /// "3:13 PM · DeepSeek V4.1 Flash": a time that adds to the section header, then the model or origin.
     static func metadata(for thread: ThreadSummary, section: String, now: Date = .now) -> String {
         var time: String?
@@ -622,7 +656,7 @@ extension ThreadListView {
             default: time = date.formatted(.dateTime.month(.abbreviated).day())
             }
         }
-        let detail = thread.model.flatMap(ModelName.friendly) ?? thread.originNote
+        let detail = modelOrOrigin(for: thread)
         return [time, detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
     }
 }

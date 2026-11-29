@@ -17,6 +17,8 @@ public struct Timeline: Sendable, Hashable {
     /// A snapshot or control event has said whether this client may write. Until then `canWrite` is a guess.
     public private(set) var controlKnown = false
     public private(set) var isActive = false
+    public var isReplyActive: Bool { isActive && hasReplyEvent }
+    public private(set) var replyWasStopped = false
     public private(set) var disconnected = false
     public private(set) var largeRecordOmitted = false
     public private(set) var savedOutputs: [String: Int] = [:]
@@ -25,6 +27,7 @@ public struct Timeline: Sendable, Hashable {
     public private(set) var interaction: Interaction?
 
     private var seenRecords: Set<Int> = []
+    private var hasReplyEvent = false
     private var liveSerial = 0
     private var streamID: String?
     private var toolStarted: [String: ContinuousClock.Instant] = [:]
@@ -116,10 +119,15 @@ public struct Timeline: Sendable, Hashable {
         canWrite = frame.canWrite
         controlKnown = frame.control?["can_write"]?.boolValue != nil
         isActive = frame.active
+        hasReplyEvent = frame.live.contains(where: Self.isReplyEvent)
+        replyWasStopped = false
         disconnected = false
         notice = nil
         interaction = frame.interaction.flatMap(Interaction.init)
         var live = frame.live[...]
+        if case .waiting? = live.first {
+            apply(live.removeFirst())
+        }
         if frame.active,
            case .reasoning(let id, let saved) = entries.last,
            id.hasPrefix("rec-") {
@@ -150,11 +158,20 @@ public struct Timeline: Sendable, Hashable {
 
     public mutating func dismissNotice() { notice = nil }
 
+    private static func isReplyEvent(_ event: GlassEvent) -> Bool {
+        switch event {
+        case .turnStart, .waiting, .text, .reasoning, .tool, .toolEnd: true
+        default: false
+        }
+    }
+
     public mutating func apply(_ event: GlassEvent, now: ContinuousClock.Instant = .now) {
+        if Self.isReplyEvent(event) { hasReplyEvent = true }
         switch event {
         case .turnStart(_, let text, let alreadyRecorded):
             finishStream()
             isActive = true
+            replyWasStopped = false
             if let text, !text.isEmpty, !alreadyRecorded { entries.append(.user(id: nextID("user"), text: text)) }
             activity = "Working"
         case .text(let delta):
@@ -202,7 +219,8 @@ public struct Timeline: Sendable, Hashable {
                 finishStream()
                 entries.append(.tool(id: callID ?? nextID("tool"), name: "tool", summary: "", output: body, failed: failed))
             }
-        case .done:
+        case .done, .replyStopped:
+            if case .replyStopped = event { replyWasStopped = true } else { replyWasStopped = false }
             toolStarted.removeAll(keepingCapacity: true)
             finishStream()
             isActive = false
@@ -233,8 +251,12 @@ public struct Timeline: Sendable, Hashable {
             self.canWrite = canWrite
             controlKnown = true
         case .commandStart(let name):
+            isActive = true
+            hasReplyEvent = false
             activity = name.map { "Working · /\($0)" } ?? "Working"
         case .commandDone:
+            isActive = false
+            hasReplyEvent = false
             activity = nil
         case .meta(let value):
             if let elapsed = value["turn_seconds"]?.doubleValue, elapsed >= 0, elapsed < Double(Int.max) {

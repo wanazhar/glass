@@ -866,10 +866,12 @@ struct CodeBlock: View {
     var language: String
     @State private var copied = false
     @Environment(\.previewHTML) private var previewHTML
+    @Environment(\.fadingStream) private var fadingStream
 
     private var isHTML: Bool { ["html", "htm", "xhtml"].contains(language.lowercased()) }
 
     var body: some View {
+        let chunks = Self.textChunks(highlighted)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "Code" : language)
@@ -884,11 +886,7 @@ struct CodeBlock: View {
                         .accessibilityLabel("Preview page")
                         .accessibilityIdentifier("code.preview")
                 }
-                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    UIPasteboard.general.string = code
-                    copied = true
-                    Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                }
+                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", action: copyCode)
                 .font(.caption)
                 .labelStyle(.iconOnly)
                 .frame(minWidth: Design.control, minHeight: Design.control)
@@ -896,17 +894,54 @@ struct CodeBlock: View {
             }
             .padding(.horizontal, Design.padding)
             Divider().overlay(Design.line)
-            Text(highlighted)
-                .font(.system(.footnote, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
-                .selectableUnlessStreaming()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Design.padding)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
+                    let text = Text(chunk.characters.isEmpty ? AttributedString(" ") : chunk)
+                        .font(.system(.footnote, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if chunks.count == 1 {
+                        text.selectableUnlessStreaming()
+                    } else if fadingStream {
+                        text
+                    } else {
+                        text.contentShape(Rectangle())
+                            .contextMenu {
+                                Button("Copy", systemImage: "doc.on.doc", action: copyCode)
+                                    .accessibilityIdentifier("code.copyBlock")
+                            }
+                    }
+                }
+            }
+            .padding(Design.padding)
         }
         .background(Design.terminal, in: .rect(cornerRadius: Design.corner))
         .overlay { RoundedRectangle(cornerRadius: Design.corner).strokeBorder(Design.line) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.code")
+    }
+
+    private func copyCode() {
+        UIPasteboard.general.string = code
+        copied = true
+        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+    }
+
+    static func textChunks(_ text: AttributedString) -> [AttributedString] {
+        let characters = text.characters
+        var chunks: [AttributedString] = []
+        var start = characters.startIndex
+        var lines = 0
+        for index in characters.indices where characters[index].isNewline {
+            lines += 1
+            if lines == 32 {
+                chunks.append(AttributedString(text[start..<index]))
+                start = characters.index(after: index)
+                lines = 0
+            }
+        }
+        chunks.append(AttributedString(text[start...]))
+        return chunks
     }
 
     private var highlighted: AttributedString {

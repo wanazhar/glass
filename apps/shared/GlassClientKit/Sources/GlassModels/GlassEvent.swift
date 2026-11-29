@@ -36,6 +36,7 @@ public enum GlassEvent: Sendable, Hashable, Decodable {
     case tool(callID: String?, name: String, command: String)
     case toolEnd(callID: String?, output: String, summary: String, truncated: Bool)
     case done
+    case replyStopped(reason: String)
     case waiting
     case queued(requestID: String?)
     case duplicate(message: String?)
@@ -67,7 +68,12 @@ public enum GlassEvent: Sendable, Hashable, Decodable {
         case "reasoning": self = .reasoning(delta: s("delta") ?? "")
         case "tool": self = .tool(callID: s("call_id"), name: s("name") ?? "tool", command: s("command") ?? "")
         case "tool_end": self = .toolEnd(callID: s("call_id"), output: s("output") ?? "", summary: s("summary") ?? "", truncated: b("truncated"))
-        case "done": self = .done
+        case "done":
+            if let stop = s("stop"), stop != "finished" {
+                self = .replyStopped(reason: stop)
+            } else {
+                self = .done
+            }
         case "waiting": self = .waiting
         case "queued": self = .queued(requestID: s("request_id"))
         case "duplicate": self = .duplicate(message: s("message"))

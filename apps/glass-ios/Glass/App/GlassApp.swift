@@ -17,6 +17,7 @@ struct GlassApp: App {
     init() {
         Attention.install()
         KeepAlive.install()
+        ReplyLiveActivity.clearPreviousLaunch()
         // One title treatment on every screen: the semibold Dynamic Type titles of the main Settings page.
         let bar = UINavigationBar.appearance()
         bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle)
@@ -70,6 +71,9 @@ struct RootView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.phase == .unpaired)
         .task(id: model.endpoint) {
             if model.phase == .connecting { await model.refresh() }
+        }
+        .onOpenURL { url in
+            if let id = ReplyActivityAttributes.threadID(from: url) { model.pendingThreadLink = id }
         }
         #if DEBUG
         .task(id: scenePhase) {

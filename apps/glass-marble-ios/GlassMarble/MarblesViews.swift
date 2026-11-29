@@ -347,6 +347,7 @@ struct MarbleListSkeleton: View {
             }
             .redacted(reason: .placeholder)
             .accessibilityHidden(true)
+            .marbleRowBackground()
         }
     }
 }
@@ -403,6 +404,7 @@ struct NewMarbleView: View {
             }
             if let creationError {
                 Text(creationError).foregroundStyle(MarbleTheme.problem)
+                    .marbleRowBackground()
             }
         }
         .marbleFormBackground()

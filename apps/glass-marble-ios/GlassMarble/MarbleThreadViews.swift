@@ -28,12 +28,14 @@ struct EveryoneView: View {
                                      systemImage: "bubble.left.and.bubble.right") {
                         MarbleInlineButton(title: "Retry") { Task { await load(reportFailure: true) } }
                     }
+                    .marbleRowBackground()
                 } else {
                     MarbleListSkeleton()
                 }
             } else if active.isEmpty {
                 MarbleEmptyState("No threads yet", description: Text("Start a thread to talk with Everyone."),
                                  systemImage: "bubble.left.and.bubble.right")
+                    .marbleRowBackground()
             }
             ForEach(active) { thread in
                 NavigationLink(value: ChatRoute.thread(thread.id)) {

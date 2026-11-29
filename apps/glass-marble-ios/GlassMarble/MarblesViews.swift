@@ -405,6 +405,8 @@ struct NewMarbleView: View {
         .background(MarbleTheme.paper)
         .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -580,7 +582,6 @@ struct MarbleChatScreen: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @State private var draft = ""
-    @State private var composerFocused = false
     @State private var creatingChat = false
 
     private var marble: MarblePrismMarble? {
@@ -674,8 +675,8 @@ struct MarbleChatScreen: View {
                     } else if entries.isEmpty && store.historyErrors.contains(marble.conversationId) {
                         MarbleHistoryUnavailable { await store.openMarbleHistory(marble) }
                     } else if entries.isEmpty && !thinking {
-                        let compactEditor = composerFocused && sizeClass == .compact && typeSize >= .xxxLarge
-                        MarbleEmptyState("Nothing yet", description: compactEditor
+                        let compactLayout = sizeClass == .compact && typeSize >= .xxxLarge
+                        MarbleEmptyState("Nothing yet", description: compactLayout
                                          ? nil : Text("Say hello — \(marble.name) answers in its own voice."))
                     }
                     let transcript = MarbleReasoningAssociation(entries)
@@ -732,8 +733,7 @@ struct MarbleChatScreen: View {
                             await store.stop(marble)
                         }
                     }
-                },
-                onFocusChange: { composerFocused = $0 }
+                }
             )
         }
     }

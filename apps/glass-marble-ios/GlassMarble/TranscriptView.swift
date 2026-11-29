@@ -596,8 +596,6 @@ struct ComposerBar: View {
     var onSteer: (String) async -> Bool = { _ in false }
     var onStop: () -> Void
     var onDictate: (() -> Void)? = nil
-    var onFocusChange: ((Bool) -> Void)? = nil
-    @FocusState private var focused: Bool
 
     private var action: MarbleSteer.Action {
         MarbleSteer.action(isWorking: isWorking, canSteer: canSteer)
@@ -623,7 +621,6 @@ struct ComposerBar: View {
             }
             field
         }
-        .onChange(of: focused) { _, value in onFocusChange?(value) }
     }
 
     private var field: some View {
@@ -642,7 +639,6 @@ struct ComposerBar: View {
             )
             .font(.body)
             .lineLimit(1...(typeSize >= .xxxLarge ? 2 : 6))
-            .focused($focused)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .accessibilityIdentifier("composer.field")

@@ -776,6 +776,7 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
     @State private var canScrollToBottom = false
+    @State private var endIsVisible = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
 
@@ -831,6 +832,9 @@ private struct MarbleFollowLatest: ViewModifier {
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.5) { visibleIDs in
+                endIsVisible = visibleIDs.contains(MarbleTranscriptEnd.rowID)
+            }
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
                 if newPhase.isUserScrolling {
@@ -907,7 +911,9 @@ private struct MarbleFollowLatest: ViewModifier {
                 measurement.followCorrection = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                if hasMessages && follow.showJumpButton && canScrollToBottom {
+                // The lazy stack's estimated height can lag behind a reply
+                // settling. The end row confirms there's still more to see.
+                if hasMessages && follow.showJumpButton && canScrollToBottom && !endIsVisible {
                     Button {
                         jumpToLatest()
                     } label: {

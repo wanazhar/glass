@@ -189,7 +189,7 @@ struct MarbleAvatarChoices {
         "finance": ("diamond", 105), "shopper": ("triangle", 180)
     ]
     private static let shapes = MarbleMentions.glyphs
-        + ["diamond", "triangle", "capsule", "petal", "cross", "moon", "clover"]
+        + ["diamond", "triangle", "petal", "cross", "moon", "clover", "capsule"]
         + (1...32).map { "roster-\($0)" }
 
     private var usedGlyphs = Set(MarbleAvatarChoices.builtIns.values.map { $0.glyph })

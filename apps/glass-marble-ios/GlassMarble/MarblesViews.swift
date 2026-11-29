@@ -150,8 +150,6 @@ struct EveryoneHistoryView: View {
         .background(MarbleTheme.paper)
         .navigationTitle("Everyone")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -289,8 +287,7 @@ struct MarblesView: View {
         .toolbar { ToolbarItem(placement: .topBarTrailing) { MarbleNavConnection() } }
         .animation(reduceMotion ? nil : .default, value: store.prism.marbles)
         .contentMargins(.bottom, sizeClass == .compact ? 32 : 0, for: .scrollContent)
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
         }
@@ -328,10 +325,12 @@ struct MarbleNavConnection: View {
     @EnvironmentObject private var store: MarbleStore
 
     var body: some View {
-        Image(systemName: store.connection == .live ? "circle.fill" : "circle.dotted")
+        Image(systemName: store.control.paused ? "pause.circle.fill" :
+                store.connection == .live ? "circle.fill" : "circle.dotted")
             .font(.footnote)
-            .foregroundStyle(store.connection == .live ? .green : .secondary)
-            .accessibilityLabel(store.statusLabel)
+            .foregroundStyle(store.control.paused ? MarbleTheme.waiting :
+                store.connection == .live ? .green : MarbleTheme.muted)
+            .accessibilityLabel(store.control.paused ? "Paused" : store.statusLabel)
     }
 }
 
@@ -401,12 +400,9 @@ struct NewMarbleView: View {
                 Text(creationError).foregroundStyle(MarbleTheme.problem)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -511,7 +507,9 @@ private struct MarbleAgentCardFields: View {
                 TextField("Default", value: $card.toolCallLimit, format: .number)
                     .accessibilityLabel("Tool call limit")
                     .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
                     .frame(minWidth: 88, maxWidth: 120, minHeight: 44)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             MarbleAdaptiveRow {
                 Text("Time limit (seconds)")
@@ -519,7 +517,9 @@ private struct MarbleAgentCardFields: View {
                 TextField("Default", value: $card.turnTimeoutSecs, format: .number)
                     .accessibilityLabel("Time limit in seconds")
                     .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
                     .frame(minWidth: 88, maxWidth: 120, minHeight: 44)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         Section {
@@ -576,8 +576,6 @@ private struct MarbleLookPicker: View {
 /// One marble's own chat — its durable conversation, which the first message
 /// creates on the host — with its info a tap away.
 struct MarbleChatScreen: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.horizontalSizeClass) private var sizeClass
     var marbleId: String
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
@@ -675,9 +673,8 @@ struct MarbleChatScreen: View {
                     } else if entries.isEmpty && store.historyErrors.contains(marble.conversationId) {
                         MarbleHistoryUnavailable { await store.openMarbleHistory(marble) }
                     } else if entries.isEmpty && !thinking {
-                        let compactLayout = sizeClass == .compact && typeSize >= .xxxLarge
-                        MarbleEmptyState("Nothing yet", description: compactLayout
-                                         ? nil : Text("Say hello — \(marble.name) answers in its own voice."))
+                        MarbleEmptyState("Nothing yet",
+                                         description: Text("Say hello — \(marble.name) answers in its own voice."))
                     }
                     let transcript = MarbleReasoningAssociation(entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
@@ -719,7 +716,6 @@ struct MarbleChatScreen: View {
                 draft: $draft,
                 isWorking: working,
                 placeholder: "Message \(marble.name)",
-                workingPlaceholder: "Correct \(marble.name)’s reply",
                 steerReady: active?.isRunning == true,
                 onSend: { store.send($0, to: target, entries: durable) },
                 onSteer: {
@@ -826,12 +822,9 @@ struct MarbleInfoView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .onAppear {
             guard !personaLoaded, let marble else { return }
             personaLoaded = true

@@ -29,7 +29,7 @@ struct MemoryView: View {
                     Button { skill = item } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.name).foregroundStyle(MarbleTheme.ink)
-                            Text(item.whenToUse).font(.subheadline).foregroundStyle(MarbleTheme.muted)
+                            MarbleInlineMarkdown(item.whenToUse).font(.subheadline).foregroundStyle(MarbleTheme.muted)
                             if let teacher = item.learnedFrom {
                                 Text("Learned from \(store.knowledgeAgentName(teacher)), \(knowledgeDate(item.createdAt))")
                                     .font(.caption).foregroundStyle(MarbleTheme.muted)
@@ -68,12 +68,9 @@ struct MemoryView: View {
             }
             .listRowBackground(MarbleTheme.card)
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Memory & Skills")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .task { await store.refresh() }
         .sheet(item: $editing) { fact in
             SavedKnowledgeView(item: .memory(fact), titleOverride: "Edit memory")
@@ -156,8 +153,7 @@ struct RecentlyDeletedView: View {
             }
             .listRowBackground(MarbleTheme.card)
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Recently Deleted")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -247,8 +243,7 @@ struct SavedKnowledgeView: View {
                 if let error = store.errorMessage { Text(error).foregroundStyle(MarbleTheme.problem) }
             }
             .disabled(readOnly)
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle(titleOverride ?? title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -276,8 +271,7 @@ struct SavedKnowledgeView: View {
                     .frame(minHeight: 44)
                     .listRowBackground(MarbleTheme.card)
                 }
-                .scrollContentBackground(.hidden)
-                .background(MarbleTheme.paper)
+                .marbleFormBackground()
                 .navigationTitle("Share skill")
                 .navigationBarTitleDisplayMode(.inline)
             }
@@ -351,9 +345,12 @@ struct MarbleKnowledgeCards: View {
         ForEach((store.memory.consentRequests ?? []).filter { $0.taskId == entry.taskId && $0.threadId == entry.threadId }) { request in
             let hasMemory = store.memory.facts.contains { $0.owner == request.owner }
             VStack(alignment: .leading, spacing: 8) {
-                Text("Use a private memory here?").font(.subheadline.weight(.semibold))
-                Text(hasMemory ? "Only the memory you choose can be used in this chat." : "There are no saved memories to choose from.")
-                    .font(.footnote).foregroundStyle(MarbleTheme.muted)
+                Text(hasMemory ? "Use a private memory here?" : "No private memories available")
+                    .font(.subheadline.weight(.semibold))
+                if hasMemory {
+                    Text("Only the memory you choose can be used in this chat.")
+                        .font(.footnote).foregroundStyle(MarbleTheme.muted)
+                }
                 MarbleAdaptiveRow {
                     consentActions(request, hasMemory: hasMemory, chooseMemory: chooseMemory)
                 }
@@ -367,7 +364,7 @@ struct MarbleKnowledgeCards: View {
     @ViewBuilder
     private func consentActions(_ request: MarbleMemoryConsent, hasMemory: Bool,
                                 chooseMemory: @escaping (MarbleMemoryConsent) -> Void) -> some View {
-        MarbleInlineButton(title: "Not now", expands: true) {
+        MarbleInlineButton(title: hasMemory ? "Not now" : "Dismiss", expands: true) {
             Task { await store.updateKnowledge(id: request.id, .resolveConsent) }
         }
         if hasMemory {
@@ -401,8 +398,7 @@ struct MarbleMemoryConsentPicker: View {
                 }
                 .listRowBackground(MarbleTheme.card)
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Allow in this chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -491,8 +487,7 @@ private struct MemoryDecisionView: View {
                     Text(error).foregroundStyle(MarbleTheme.problem)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

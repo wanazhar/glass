@@ -63,8 +63,7 @@ struct EveryoneView: View {
             }
             .listRowBackground(MarbleTheme.card)
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Everyone")
         .animation(reduceMotion ? nil : .default, value: threads)
         .toolbar {
@@ -103,8 +102,7 @@ struct EveryoneView: View {
                 }
                 .listRowBackground(MarbleTheme.card)
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Archived")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -249,8 +247,7 @@ private struct MarbleFindView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in this chat")
@@ -299,8 +296,7 @@ private struct MarbleThreadInbox: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Threads")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
@@ -371,8 +367,6 @@ private struct MarbleThreadView: View {
         }
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .background(MarbleTheme.paper)
         .toolbarVisibility(.hidden, for: .tabBar)
         .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
@@ -480,8 +474,10 @@ private struct MarbleThreadView: View {
         let conversationId = page.thread.conversationId
         let presentation = store.outgoingPresentation(page.entries, to: target, conversationId: conversationId)
         let reserved = Set(presentation.entries.filter { $0.kind == "pending" }.map(\.speaker))
-        let workingGroupNames = page.thread.group == nil ? [] : store.state.tasks
-            .filter { $0.isRunning && $0.conversationId.hasPrefix("everyone-session-\(id)__") }
+        let runningResponders = store.state.tasks.filter {
+            $0.isRunning && $0.conversationId.hasPrefix("everyone-session-\(id)__")
+        }
+        let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
         return MarbleJumpTimeline(
             entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
@@ -489,6 +485,7 @@ private struct MarbleThreadView: View {
             workingNames: presentation.responders.filter { !reserved.contains($0) }.map { id in
                 store.prism.marbles.first { $0.id == id }?.name ?? page.thread.participants.first ?? "Marble"
             } + workingGroupNames,
+            runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
             chooseMemory: { memoryConsent = $0 },
             footer: page.thread.group?.suggestions.first.map { suggestion in
@@ -548,8 +545,7 @@ private struct MarbleGroupInfo: View {
             Form {
                 Section("Members") { MarbleGroupMemberPicker(members: $members) }
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Thread info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -673,6 +669,7 @@ private struct MarbleJumpTimeline: View {
     var parentId: String?
     var outgoing: UUID? = nil
     var workingNames: [String] = []
+    var runningResponders: [MarbleTask] = []
     var loadOlder: MarbleOlderHistoryLoader? = nil
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
     var footer: (() -> AnyView)? = nil
@@ -720,6 +717,13 @@ private struct MarbleJumpTimeline: View {
                     ForEach(workingNames, id: \.self) { name in
                         let agent = store.prism.marbles.first { $0.name == name }
                         MarbleThinkingBubble(name: name, speaker: agent.map(store.rosterStyle(for:)))
+                    }
+                    ForEach(runningResponders) { responder in
+                        let agent = store.agentName(for: responder.id) ?? "Marble"
+                        MarbleInlineButton(title: "Stop \(agent)", role: .destructive) {
+                            Task { await store.cancel(responder) }
+                        }
+                        .accessibilityIdentifier("thread.stopResponder.\(responder.id)")
                     }
                     if let footer { footer() }
                     MarbleTranscriptEnd(bottomPadding: 16)
@@ -774,8 +778,6 @@ private struct MarbleHistoryView: View {
             }
             .navigationTitle(conversationId == everyoneConversationId ? "Everyone" : store.state.conversation(conversationId)?.title ?? "Chat")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .toolbarVisibility(.hidden, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -1,5 +1,20 @@
 import SwiftUI
 
+/// Description text can contain inline Markdown while still wrapping as one paragraph.
+struct MarbleInlineMarkdown: View {
+    let source: String
+
+    init(_ source: String) {
+        self.source = source
+    }
+
+    var body: some View {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnly)
+        let markdown = try? AttributedString(markdown: source, options: options)
+        Text(markdown ?? AttributedString(source))
+    }
+}
+
 /// Native rendering of a reply's Markdown: quotes, lists, tables, code, and
 /// links. Parsing lives in `MarbleMarkdown`; this view only draws its blocks,
 /// so it can be swapped for the shared rich components when they land.

@@ -126,11 +126,17 @@ final class FixtureDecodeTests: XCTestCase {
     }
 
     func testHostVersionWarnsOnlyWhenKnownCommitsDiffer() {
-        let build = MarbleHealth.Build(version: "0.3.14", gitCommit: "198e346c0000", gitCommitShort: "198e346c")
+        let first = "198e346cc960afc2dc17d1f39f2db93a124d55de"
+        let second = String(first.dropLast()) + "1"
+        let build = MarbleHealth.Build(version: "0.3.14", gitCommit: first, gitCommitShort: "198e346c")
         XCTAssertFalse(build.differs(from: nil))
         XCTAssertFalse(build.differs(from: "$(MARBLE_GIT_COMMIT)"))
         XCTAssertFalse(build.differs(from: "198E346"))
-        XCTAssertTrue(build.differs(from: "198e346c0010"))
+        XCTAssertFalse(build.differs(from: first.uppercased()))
+        XCTAssertTrue(build.differs(from: second))
+        var merge = build
+        merge.equivalentGitCommit = second
+        XCTAssertFalse(merge.differs(from: second))
     }
 
     func testLeanStateDecodes() throws {

@@ -69,7 +69,7 @@ struct ActivityView: View {
                 Text("New messages wait until you resume. What is already running keeps going.")
             }
 
-            Section(header: Text("Recent decisions").padding(.top, 8)) {
+            Section("Recent decisions") {
                 if store.control.ledger.isEmpty {
                     Text("Marble has not asked to do anything yet.")
                         .font(.footnote)
@@ -84,6 +84,7 @@ struct ActivityView: View {
                 }
             }
         }
+        .listSectionSpacing(12)
         .marbleFormBackground()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)

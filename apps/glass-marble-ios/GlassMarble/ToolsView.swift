@@ -58,8 +58,6 @@ struct WhatMarbleCanUseView: View {
             .marbleFormBackground()
             .navigationTitle("What Marble can use")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .task { await store.loadTools() }
     }
 }
@@ -81,7 +79,7 @@ private struct ToolRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !detail.isEmpty {
-                Text(detail)
+                MarbleInlineMarkdown(detail)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

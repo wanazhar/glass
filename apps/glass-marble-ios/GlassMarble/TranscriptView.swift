@@ -334,7 +334,7 @@ struct MarbleEntryView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if let speaker {
                 HStack(spacing: 7) {
-                    MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 20,
+                    MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30,
                                  isWorking: settledAt == nil && task.map(store.isTaskWorking) == true,
                                  settledAt: settledAt)
                     Text(speaker.name)
@@ -429,8 +429,10 @@ struct MarbleToolRow: View {
                         detail("Output", tool.details?.output ?? "")
                     }
                     .padding(16)
+                    .frame(maxWidth: 660, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .marbleFormBackground()
                 .navigationTitle(tool.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { showsDetails = false } }
@@ -445,6 +447,9 @@ struct MarbleToolRow: View {
                 .font(.body)
                 .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(MarbleTheme.card, in: MarbleTheme.panel)
     }
 }
 
@@ -587,7 +592,6 @@ struct ComposerBar: View {
     var isDictating: Bool = false
     var notice: String? = nil
     var placeholder: String = "Message"
-    var workingPlaceholder: String = "Add to what Marble is doing"
     /// False where the host cannot take a correction mid-turn.
     var canSteer: Bool = true
     var steerReady: Bool = true
@@ -633,7 +637,7 @@ struct ComposerBar: View {
                 dictationButton
             }
             TextField(
-                action == .steer ? workingPlaceholder : placeholder,
+                action == .steer ? "Add a follow-up" : placeholder,
                 text: $draft,
                 axis: .vertical
             )
@@ -771,7 +775,7 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
-    @State private var beyondViewport = false
+    @State private var canScrollToBottom = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
 
@@ -815,13 +819,15 @@ private struct MarbleFollowLatest: ViewModifier {
         var distanceFromTop: Double {
             Double(offset + topInset)
         }
+
+        var canScroll: Bool { bottom + topInset > viewport + 1 }
     }
 
     func body(content: Content) -> some View {
         content
-            .marbleChatScrollEdges()
+            .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
-            .defaultScrollAnchor(searchJump == nil ? .bottom : .top, for: .initialOffset)
+            .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
@@ -856,7 +862,7 @@ private struct MarbleFollowLatest: ViewModifier {
                 measurement.offset = new.offset + new.topInset
                 let resized = old.viewport != new.viewport || old.bottom != new.bottom || old.topInset != new.topInset
                 let distance = new.distanceFromBottom
-                beyondViewport = distance > new.viewport && new.viewport > 0
+                canScrollToBottom = new.canScroll && distance > 12
                 updateFollow(
                     distance: distance,
                     userMoved: phase.isUserScrolling && old.offset != new.offset && !resized
@@ -901,7 +907,7 @@ private struct MarbleFollowLatest: ViewModifier {
                 measurement.followCorrection = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                if follow.showJumpButton && beyondViewport {
+                if hasMessages && follow.showJumpButton && canScrollToBottom {
                     Button {
                         jumpToLatest()
                     } label: {
@@ -970,10 +976,15 @@ struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(MarbleDecisionWords.action(tool: approval.tool))
                 .font(.subheadline.weight(.semibold))
-            Text(approval.argumentsSummary)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if case .object(let parameters) = approval.arguments {
+                ForEach(parameters.keys.sorted(), id: \.self) { key in
+                    if let value = parameters[key] {
+                        parameter(key, value: value.summary)
+                    }
+                }
+            } else if approval.arguments != .null {
+                parameter("Details", value: approval.arguments.summary)
+            }
             if let conflict = approval.conflict, !conflict.isEmpty {
                 Label(conflict, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -985,6 +996,20 @@ struct ApprovalCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .marbleFloating(in: MarbleTheme.panel)
+    }
+
+    private func parameter(_ key: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(key.replacingOccurrences(of: "_", with: " ").capitalized)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(MarbleTheme.muted)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(MarbleTheme.ink)
+                .textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var actions: some View {

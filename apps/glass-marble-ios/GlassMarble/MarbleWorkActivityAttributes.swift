@@ -11,6 +11,7 @@ struct MarbleWorkActivityAttributes: ActivityAttributes {
         let isEveryone: Bool
         let phase: MarbleWorkPhase
         let startedAt: Date
+        var toolLabel: String? = nil
     }
 
     let hostID: String

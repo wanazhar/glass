@@ -268,9 +268,9 @@ final class MarbleStore: ObservableObject {
     /// disagree about what Marble is doing.
     var statusLabel: String {
         if connectionPaused { return "Disconnected" }
+        if control.paused || presence.status == "paused" { return "Paused" }
         if isWorking { return "Working" }
         if presence.status == "waiting" { return "Waiting" }
-        if presence.status == "paused" || control.paused { return "Paused" }
         if presence.status == "working" { return "Working" }
         return status.label
     }
@@ -473,7 +473,8 @@ final class MarbleStore: ObservableObject {
                     || task.conversationId.hasPrefix("everyone-session-")
                     || everyoneTaskIds.contains(task.id),
                 phase: workProgress.phase(for: task.id),
-                startedAt: task.at == 0 ? now : min(now, Date(timeIntervalSince1970: Double(task.at) / 1_000))
+                startedAt: task.at == 0 ? now : min(now, Date(timeIntervalSince1970: Double(task.at) / 1_000)),
+                toolLabel: workProgress.tool(for: task.id).map { MarbleDecisionWords.action(tool: $0) }
             )
         }
         workActivity.present(content, hostID: MarbleWorkActivity.hostID(endpoint.baseURL),

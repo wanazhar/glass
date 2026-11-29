@@ -6,7 +6,6 @@ enum MarbleTheme {
     static let onTint = adaptive(0xFFFFFF, 0x282022)
     static let card = adaptive(0xFFFBF6, 0x2D2523)
     static let wash = adaptive(0xEEE3E0, 0x3C2C32)
-    static let chatWash = adaptive(0xF4DCD2, 0x3E2931)
     static let ink = adaptive(0x282022, 0xFFF4E9)
     static let muted = adaptive(0x695B59, 0xCBB9AD)
     static let line = adaptive(0xE2D6CB, 0x51443F)
@@ -109,6 +108,7 @@ struct MarbleValueRow: View {
                 Text(title)
                 Spacer(minLength: 0)
                 valueLabel
+                    .multilineTextAlignment(.trailing)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
@@ -175,24 +175,18 @@ extension View {
         safeAreaBar(edge: edge, spacing: 0, content: content)
     }
 
-    func marbleChatScrollEdges() -> some View {
-        scrollEdgeEffectStyle(.hard, for: .top)
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+    func marbleScrollEdges() -> some View {
+        scrollEdgeEffectStyle(.soft, for: .all)
     }
 
     func marbleFormBackground() -> some View {
         scrollContentBackground(.hidden)
+            .marbleScrollEdges()
             .background { MarbleTheme.paper.ignoresSafeArea() }
     }
 
     func marbleNewChatBackground() -> some View {
-        background {
-            MarbleTheme.paper.overlay(alignment: .top) {
-                LinearGradient(colors: [MarbleTheme.chatWash, MarbleTheme.paper],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .ignoresSafeArea()
-        }
+        background { MarbleTheme.paper.ignoresSafeArea() }
     }
 
     func marbleChatHeader() -> some View {
@@ -228,6 +222,7 @@ struct MarbleTitleView: View {
 
     private var connectionText: String? {
         if store.needsToken { return "Access token expired" }
+        if store.control.paused { return "Paused" }
         if store.connectionPaused { return "Not connected" }
         switch store.connection {
         case .idle: return "Not connected"
@@ -356,7 +351,7 @@ struct MarbleThinkingBubble: View {
     var body: some View {
         HStack(spacing: 10) {
             if let speaker, let hue = speaker.hue {
-                MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 22, isWorking: true)
+                MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30, isWorking: true)
             }
             MarbleWorkingDots()
                 .padding(.horizontal, 12)

@@ -86,7 +86,6 @@ struct SettingsView: View {
                 Text("Cancels every running turn and pauses the host.")
             }
         }
-        .environment(\.defaultMinListRowHeight, 44)
         .listSectionSpacing(18)
         .marbleFormBackground()
         .navigationTitle("Settings")
@@ -129,19 +128,20 @@ private struct MarbleSettingsLabel: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: systemImage)
-                .font(.subheadline)
-                .frame(width: 24)
+                .font(.body)
+                .frame(width: 26)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline)
+                Text(title).font(.body)
                 if let detail {
                     detail.font(.footnote).foregroundStyle(MarbleTheme.muted)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(minHeight: 44, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -180,10 +180,11 @@ struct ConnectionSettingsView: View {
             }
         }
         .marbleFormBackground()
+        .frame(maxWidth: 660)
+        .frame(maxWidth: .infinity)
+        .background { MarbleTheme.paper.ignoresSafeArea() }
         .navigationTitle("Connection")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .sheet(isPresented: $showsChangeHost) {
             NavigationStack { ChangeHostView() }
         }
@@ -438,8 +439,6 @@ struct PermissionsView: View {
         .marbleFormBackground()
         .navigationTitle("Permissions")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
     }
 
     private var footer: String {
@@ -469,7 +468,7 @@ struct PermissionsView: View {
 struct ModelSettingsView: View {
     var body: some View {
         Form {
-            Section { ModelPickerRow() }
+            ModelPickerRow()
         }
         .marbleFormBackground()
         .navigationTitle("Model")
@@ -501,32 +500,51 @@ struct AboutHostView: View {
 private struct ModelPickerRow: View {
     @EnvironmentObject private var store: MarbleStore
     @State private var draft = ""
-    @State private var loaded = false
+    @State private var saving = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("engine default", text: $draft)
+        Section {
+            option("Engine default", model: "")
+            if !store.model.isEmpty {
+                option(store.model, model: store.model)
+            }
+        }
+        Section("Custom model") {
+            TextField("Model identifier", text: $draft)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .frame(minHeight: 44)
-            Text(store.model.isEmpty ? "Using engine default" : "Using \(store.model)")
-                .font(.footnote)
-                .foregroundStyle(MarbleTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            MarbleAdaptiveRow {
-                MarbleInlineButton(title: "Apply", expands: true) {
-                    Task { await store.setModel(draft.isEmpty ? nil : draft) }
-                }
-                MarbleInlineButton(title: "Use engine default", expands: true) {
-                    draft = ""
-                    Task { await store.setModel(nil) }
+            Button("Use custom model") {
+                choose(draft.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private func option(_ title: String, model: String) -> some View {
+        Button { choose(model) } label: {
+            HStack {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if store.model == model {
+                    Image(systemName: "checkmark").foregroundStyle(MarbleTheme.tint)
                 }
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            draft = store.model
+        .foregroundStyle(MarbleTheme.ink)
+        .accessibilityAddTraits(store.model == model ? .isSelected : [])
+        .disabled(saving)
+    }
+
+    private func choose(_ model: String) {
+        guard !saving, model != store.model else { return }
+        saving = true
+        Task {
+            await store.setModel(model.isEmpty ? nil : model)
+            if store.model == model { draft = "" }
+            saving = false
         }
     }
 }

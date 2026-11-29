@@ -86,7 +86,6 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
 
     var id: String { requestId }
 
-    var argumentsSummary: String { arguments.summary }
 }
 
 struct MarbleToolDetails: Codable, Equatable {
@@ -775,17 +774,20 @@ struct MarbleHealth: Decodable, Equatable {
         var version: String
         var gitCommit: String
         var gitCommitShort: String
+        var equivalentGitCommit: String? = nil
+
+        private func fullCommit(_ value: String?) -> String? {
+            guard let value = value?.lowercased(), [40, 64].contains(value.utf8.count),
+                  value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return nil }
+            return value
+        }
+
+        var commitID: String? { fullCommit(gitCommit) }
 
         func differs(from appCommit: String?) -> Bool {
-            func commit(_ value: String?) -> String? {
-            guard let value, (7...64).contains(value.count),
-                      value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-                else { return nil }
-                return value
-            }
-            guard let app = commit(appCommit?.lowercased()), let host = commit(gitCommit.lowercased())
-            else { return false }
-            return !app.hasPrefix(host) && !host.hasPrefix(app)
+            guard let app = fullCommit(appCommit), let host = commitID else { return false }
+            return app != host && app != fullCommit(equivalentGitCommit)
         }
     }
 

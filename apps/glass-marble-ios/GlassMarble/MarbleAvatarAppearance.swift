@@ -67,7 +67,7 @@ struct MarbleSilhouette: Shape {
         case "triangle":
             vertices = [point(0.5, 0), point(1, 0.92), point(0, 0.92)]
         case "capsule":
-            return Capsule().path(in: rect.insetBy(dx: rect.width * 0.24, dy: 0))
+            return Capsule().path(in: rect.insetBy(dx: rect.width * 0.12, dy: 0))
         case "petal":
             vertices = [point(0.04, 0.2), point(0.61, 0), point(0.98, 0.4),
                         point(0.8, 0.96), point(0.28, 0.89)]

@@ -91,23 +91,35 @@ private extension View {
 }
 
 private struct MarbleHostNoticePlacement: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @EnvironmentObject private var store: MarbleStore
+    @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
+
+    private var hostBuildKey: String? {
+        guard let endpoint = store.endpoint, let commit = store.hostBuild?.commitID else { return nil }
+        return "\(endpoint.displayHost)@\(commit)"
+    }
 
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            if sizeClass != .regular { MarbleHostNotices() }
+            MarbleHostNotices(showBuildNotice: store.hostVersionMismatch && hostBuildKey != dismissedHostBuild) {
+                dismissedHostBuild = hostBuildKey ?? ""
+            }
             content
-            if sizeClass == .regular { MarbleHostNotices() }
+        }
+        .onChange(of: hostBuildKey, initial: true) { _, current in
+            if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
         }
     }
 }
 
 private struct MarbleHostNotices: View {
     @EnvironmentObject private var store: MarbleStore
+    var showBuildNotice: Bool
+    var dismissBuildNotice: () -> Void
 
     var body: some View {
-        if store.control.paused || store.hostVersionMismatch {
-            VStack(alignment: .leading, spacing: 8) {
+        if store.control.paused || showBuildNotice {
+            VStack(alignment: .leading, spacing: 4) {
                 if store.control.paused {
                     MarbleAdaptiveRow(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -130,16 +142,22 @@ private struct MarbleHostNotices: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("host.paused")
                 }
-                if store.hostVersionMismatch {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Image(systemName: "info.circle").accessibilityHidden(true)
-                        Text("Marble and your host are on different builds.")
+                if showBuildNotice {
+                    HStack(spacing: 8) {
+                        Label("Marble and your host are on different builds.", systemImage: "info.circle")
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("host.versionMismatch")
+                        Spacer(minLength: 0)
+                        Button(action: dismissBuildNotice) {
+                            Image(systemName: "xmark")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss build notice")
                     }
                     .font(.footnote)
                     .foregroundStyle(MarbleTheme.muted)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("host.versionMismatch")
                 }
             }
             .frame(maxWidth: 660, alignment: .leading)

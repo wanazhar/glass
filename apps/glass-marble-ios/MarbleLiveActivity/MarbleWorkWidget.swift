@@ -1,5 +1,6 @@
 import ActivityKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 struct MarbleWorkWidget: Widget {
@@ -8,7 +9,7 @@ struct MarbleWorkWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MarbleWorkActivityAttributes.self) { context in
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
                     lockScreenDetails(context)
                     Spacer(minLength: 0)
                     stop(context)
@@ -19,7 +20,9 @@ struct MarbleWorkWidget: Widget {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -30,10 +33,16 @@ struct MarbleWorkWidget: Widget {
                         .font(.footnote)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 12) {
-                        details(context)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        stop(context)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            details(context)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            stop(context)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            details(context)
+                            stop(context).frame(maxWidth: .infinity, alignment: .trailing)
+                        }
                     }
                 }
             } compactLeading: {
@@ -103,7 +112,12 @@ struct MarbleWorkWidget: Widget {
         } else {
             switch context.state.phase {
             case .thinking: phase = "Thinking"
-            case .tool: phase = "Running a tool"
+            case .tool:
+                if let tool = context.state.toolLabel {
+                    phase = "Using a tool · \(tool)"
+                } else {
+                    phase = "Running a tool"
+                }
             case .replying: phase = "Replying"
             case .stopping: phase = "Stopping"
             }
@@ -126,12 +140,12 @@ struct MarbleWorkWidget: Widget {
         Button(intent: MarbleStopTurnIntent(taskID: context.state.taskID, hostID: context.attributes.hostID)) {
             Text("Stop")
                 .font(.footnote)
-                .frame(minWidth: 44, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .buttonBorderShape(.capsule)
-        .tint(.red)
+        .tint(.red.opacity(0.85))
         .disabled(context.state.phase == .stopping && !context.isStale)
     }
 }

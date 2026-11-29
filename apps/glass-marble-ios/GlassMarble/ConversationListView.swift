@@ -26,6 +26,7 @@ struct ConversationListView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44)
                         }
+                        .listRowBackground(MarbleTheme.card)
                     }
                 }
             }
@@ -43,6 +44,7 @@ struct ConversationListView: View {
                 .listRowBackground(MarbleTheme.card)
             }
         }
+        .marbleFormBackground()
         .navigationTitle("Conversations")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search conversations")
@@ -113,6 +115,7 @@ struct ConversationListView: View {
                 NavigationLink(value: ChatRoute.searchHit(
                     conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                 )) { MarbleSearchRow(hit: hit) }
+                    .listRowBackground(MarbleTheme.card)
             }
         }
     }
@@ -128,6 +131,7 @@ struct ConversationListView: View {
                 MarbleEmptyState("No chats yet", description: Text("Start one with the compose button."))
             }
         }
+        .listRowBackground(MarbleTheme.card)
     }
 
     private func conversationRow(_ conversation: MarbleConversation) -> some View {
@@ -209,8 +213,7 @@ struct ArchivedChatsView: View {
                 .listRowBackground(MarbleTheme.card)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Archived")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -346,8 +349,7 @@ private struct MarbleGroupComposer: View {
                 }
                 .listRowBackground(MarbleTheme.card)
             }
-            .scrollContentBackground(.hidden)
-            .marbleNewChatBackground()
+            .marbleFormBackground()
             .navigationTitle("New group chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

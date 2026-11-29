@@ -3,7 +3,7 @@ import Foundation
 struct MarbleWorkProgress {
     private struct Turn {
         var phase: MarbleWorkPhase = .thinking
-        var tools: Set<String> = []
+        var tools: [String: String] = [:]
         var finished = false
     }
 
@@ -12,6 +12,7 @@ struct MarbleWorkProgress {
 
     func isFinished(_ id: String) -> Bool { turns[id]?.finished == true }
     func phase(for id: String) -> MarbleWorkPhase { turns[id]?.phase ?? .thinking }
+    func tool(for id: String) -> String? { turns[id]?.tools.values.sorted().first(where: { !$0.isEmpty }) }
 
     /// Return true only when the presentation might need an update.
     mutating func apply(_ event: MarbleEvent) -> Bool {
@@ -32,10 +33,10 @@ struct MarbleWorkProgress {
             guard !turn.finished, turn.phase != .stopping else { return false }
             switch event.kind {
             case "tool_start":
-                turn.tools.insert(event.data.callId ?? "")
+                turn.tools[event.data.callId ?? ""] = event.data.name ?? event.data.tool ?? ""
                 turn.phase = .tool
             case "tool_end":
-                guard turn.tools.remove(event.data.callId ?? "") != nil else { return false }
+                guard turn.tools.removeValue(forKey: event.data.callId ?? "") != nil else { return false }
                 turn.phase = turn.tools.isEmpty ? .thinking : .tool
             default:
                 if turn.tools.isEmpty { turn.phase = .replying }
@@ -49,5 +50,6 @@ struct MarbleWorkProgress {
         }
         turns[id] = turn
         return turn.finished != previous.finished || turn.phase != previous.phase
+            || tool(for: id) != previous.tools.values.sorted().first(where: { !$0.isEmpty })
     }
 }

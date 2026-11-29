@@ -9,70 +9,95 @@ final class MarbleWorkActivity {
     private typealias LiveActivity = Activity<MarbleWorkActivityAttributes>
 
     private static let log = Logger(subsystem: "com.wanazhar.glassmarble", category: "work-activity")
-    private var activity: LiveActivity?
-    private var lastContent: ActivityContent<State>?
-    private var updateTask: Task<Void, Never>?
-    private var dismissedTaskID: String?
+    private struct Presentation {
+        let activity: LiveActivity
+        var content: ActivityContent<State>
+    }
 
-    var taskID: String? { lastContent?.state.taskID ?? activity?.content.state.taskID }
+    private var hostID: String?
+    private var presentations: [String: Presentation] = [:]
+    private var dismissedTasks: Set<String> = []
+    private var updateTask: Task<Void, Never>?
+
     var hasActivity: Bool {
-        guard let activity else { return false }
-        return activity.activityState == .active || activity.activityState == .stale
+        presentations.values.contains {
+            $0.activity.activityState == .active || $0.activity.activityState == .stale
+        }
     }
 
     static func hostID(_ url: URL) -> String {
         SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func present(_ state: State?, hostID: String, canStart: Bool, streamIsLive: Bool) {
-        if let activity, activity.attributes.hostID != hostID {
+    func present(_ states: [State], hostID: String, canStart: Bool, streamIsLive: Bool) {
+        if self.hostID != hostID {
             end()
-        }
-        if activity == nil {
-            activity = LiveActivity.activities.first {
-                $0.attributes.hostID == hostID && ($0.activityState == .active || $0.activityState == .stale)
+            let activities = LiveActivity.activities.filter {
+                $0.activityState == .active || $0.activityState == .stale
             }
-            lastContent = activity?.content
+            for activity in activities {
+                let id = activity.content.state.taskID
+                if activity.attributes.hostID == hostID && presentations[id] == nil {
+                    presentations[id] = Presentation(activity: activity, content: activity.content)
+                } else {
+                    enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
+                }
+            }
+            self.hostID = hostID
         }
-        guard let state else {
-            end()
-            return
-        }
-        if let activity, activity.activityState == .dismissed || activity.activityState == .ended {
-            dismissedTaskID = taskID
-            self.activity = nil
-            lastContent = nil
+
+        let running = Set(states.map(\.taskID))
+        dismissedTasks.formIntersection(running)
+        for (id, presentation) in presentations {
+            let activity = presentation.activity
+            if !running.contains(id) {
+                presentations.removeValue(forKey: id)
+                enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
+            } else if activity.activityState == .dismissed || activity.activityState == .ended {
+                presentations.removeValue(forKey: id)
+                dismissedTasks.insert(id)
+            }
         }
         let now = Date.now
-        let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(45))
-        if let activity {
-            if let lastContent, lastContent.state == state {
-                guard streamIsLive, (lastContent.staleDate ?? now).timeIntervalSince(now) <= 25 else { return }
-            }
-            lastContent = content
-            let previous = updateTask
-            updateTask = Task {
-                await previous?.value
-                await activity.update(content)
-            }
-        } else if canStart, dismissedTaskID != state.taskID, ActivityAuthorizationInfo().areActivitiesEnabled {
-            do {
-                activity = try LiveActivity.request(attributes: .init(hostID: hostID), content: content, pushType: nil)
-                lastContent = content
-            } catch {
-                Self.log.debug("Could not start work Live Activity: \(error.localizedDescription, privacy: .public)")
+        for state in states {
+            let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(45))
+            if var presentation = presentations[state.taskID] {
+                if presentation.content.state == state {
+                    guard streamIsLive, (presentation.content.staleDate ?? now).timeIntervalSince(now) <= 25 else {
+                        continue
+                    }
+                }
+                presentation.content = content
+                presentations[state.taskID] = presentation
+                let activity = presentation.activity
+                enqueue { await activity.update(content) }
+            } else if canStart, !dismissedTasks.contains(state.taskID), ActivityAuthorizationInfo().areActivitiesEnabled {
+                do {
+                    let activity = try LiveActivity.request(
+                        attributes: .init(hostID: hostID), content: content, pushType: nil
+                    )
+                    presentations[state.taskID] = Presentation(activity: activity, content: content)
+                } catch {
+                    Self.log.debug("Could not start work Live Activity: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
     }
 
     func end() {
-        guard let activity else { return }
-        self.activity = nil
-        lastContent = nil
+        for presentation in presentations.values {
+            let activity = presentation.activity
+            enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+        presentations.removeAll()
+        dismissedTasks.removeAll()
+    }
+
+    private func enqueue(_ update: @escaping @MainActor () async -> Void) {
         let previous = updateTask
         updateTask = Task {
             await previous?.value
-            await activity.end(nil, dismissalPolicy: .immediate)
+            await update()
         }
     }
 

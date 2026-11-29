@@ -458,14 +458,12 @@ final class MarbleStore: ObservableObject {
 
     private func syncWorkActivity() {
         guard let endpoint, !needsToken, !connectionPaused else { return }
-        let current = workActivity.taskID
         let running = state.tasks.filter { $0.isRunning && !workProgress.isFinished($0.id) }
-        let task = running.first { $0.id == current } ?? running.max { $0.at < $1.at }
-        let content = task.map { task -> MarbleWorkActivity.State in
+        let now = Date.now
+        let content = running.sorted { $0.at > $1.at }.map { task -> MarbleWorkActivity.State in
             let agent = prism.marbles.first { $0.id == task.marbleId || activeTaskIds(for: $0).contains(task.id) }
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))
-            let now = Date.now
             return .init(
                 taskID: task.id, agentName: agent?.name ?? "Marble",
                 glyph: style?.glyph ?? "circle", hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
@@ -481,7 +479,7 @@ final class MarbleStore: ObservableObject {
                              canStart: !appInBackground, streamIsLive: streamConnectedAt != nil)
         if workActivity.hasActivity {
             backgroundConnection.endActivity()
-        } else if content == nil, workBackgroundTask != .invalid {
+        } else if content.isEmpty, workBackgroundTask != .invalid {
             let backgroundTask = workBackgroundTask
             Task {
                 await workActivity.waitForChanges()

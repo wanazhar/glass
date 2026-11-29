@@ -34,6 +34,15 @@ Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max compari
 | iPhone SE (3rd generation) | [New agent and Share skill, AX1](screenshots/retest-32f5f3a/iphonese3-light-ax1-sheets) | [Profile and pre-fix chat keyboard, AX1](screenshots/retest-32f5f3a/iphonese3-dark-ax1-chat-profile) |
 | 13-inch iPad Pro | [Connection and Profile, default](screenshots/retest-32f5f3a/ipad-light-default-settings), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-light-ax1-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1-sheets) |
 
+### Release revision retest
+
+At `38c8ab0`, the [iPhone SE keyboard comparison](comparisons/retest-se-dark-ax1-keyboard.png) shows the draft clear of the empty-state hint, and the [iPad New agent comparison](comparisons/retest-ipad-dark-ax1-new-agent.png) shows the solid title bar above the scrolled form.
+
+| Simulator | Light AX1 | Dark AX1 |
+| --- | --- | --- |
+| iPhone SE (3rd generation) | [New agent and Share skill](screenshots/retest-38c8ab0/iphonese3-light-ax1-sheets) | [Chat, keyboard and Profile](screenshots/retest-38c8ab0/iphonese3-dark-ax1-chat-profile) |
+| 13-inch iPad Pro | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-light-ax1-sheets) | [New agent and Share skill](screenshots/retest-38c8ab0/ipad-dark-ax1-sheets) |
+
 ## Typography comparisons
 
 | Screen | Light | Dark |

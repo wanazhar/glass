@@ -19,7 +19,9 @@ Release revision `38c8ab01ef261407f95347ae1a222afbdfa5dc1f` is based on `198e346
 
 ## Simulator evidence
 
-The [evidence index](README.md) identifies the revision of each set. The audit matrix covers iPhone 14 Pro Max, iPhone SE (3rd generation), and 13-inch iPad Pro in light and dark using default, XXXL, and AX1 text. The fixtures run locally. The host mismatch notice is expected when the installed app and fixture host carry different revisions.
+The [evidence index](README.md) identifies the revision of each set. The audit ran on iPhone 14 Pro Max, iPhone SE (3rd generation), and 13-inch iPad Pro in light and dark using default, XXXL, and AX1 text. The fixtures run locally. The host mismatch notice is expected when the installed app and fixture host carry different revisions.
 
 - [Connection, Profile, agent sheets and skill sharing at 32f5f3a](screenshots/retest-32f5f3a)
 - [Connection title comparison](comparisons/connection-dark-ax1.png), [Profile title comparison](comparisons/profile-title-dark-ax1.png), and [Profile role wrapping comparison](comparisons/profile-role-dark-ax1.png)
+- The release build passed all four compact chat assertions on iPhone SE at dark AX1. The draft wrapped above the keyboard. Profile was also opened and scrolled. [Original screenshots](screenshots/retest-38c8ab0/iphonese3-dark-ax1-chat-profile) · [Keyboard comparison](comparisons/retest-se-dark-ax1-keyboard.png)
+- The release build passed the New agent and Share skill retests on iPhone SE at light AX1 and on iPad at light and dark AX1. [Original screenshots](screenshots/retest-38c8ab0) · [New agent comparison](comparisons/retest-ipad-dark-ax1-new-agent.png)

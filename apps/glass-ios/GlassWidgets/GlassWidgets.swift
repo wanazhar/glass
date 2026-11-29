@@ -19,7 +19,7 @@ struct ReplyLiveActivityWidget: Widget {
             HStack(alignment: .top, spacing: 12) {
                 mark(context, size: 34)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(context.state.title).font(.headline)
+                    Text(context.state.title).font(.headline).privacySensitive()
                     details(context)
                     tail(context)
                 }
@@ -36,7 +36,7 @@ struct ReplyLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(context.state.title).font(.headline).lineLimit(1)
+                        Text(context.state.title).font(.headline).lineLimit(1).privacySensitive()
                         details(context)
                         tail(context)
                     }
@@ -94,6 +94,7 @@ struct ReplyLiveActivityWidget: Widget {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .privacySensitive()
         }
     }
 }

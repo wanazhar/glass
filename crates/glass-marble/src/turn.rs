@@ -453,6 +453,7 @@ fn run_attempt(
     let limit_reply = budget.reply();
     if let Err(error) = outcome
         && limit_reply.is_none()
+        && !cancel.is_requested()
     {
         if let Some(turn) = live.as_deref_mut() {
             turn.progress("", &reasoning);
@@ -476,7 +477,7 @@ fn run_attempt(
     if let Some(reply) = limit_reply {
         text = reply;
     }
-    if text.trim_start().starts_with("[Generation failed]") {
+    if !cancel.is_requested() && text.trim_start().starts_with("[Generation failed]") {
         return Err(MarbleError::Protocol(
             "provider_rejected: model returned a generation failure".into(),
         ));
@@ -496,10 +497,7 @@ fn run_attempt(
     if !text.is_empty() {
         conversation.publish("text", serde_json::json!({"text": text}));
     }
-    let cancelled = options
-        .cancel
-        .map(|requested| requested.load(Ordering::Relaxed))
-        .unwrap_or(false);
+    let cancelled = cancel.is_requested();
     if !cancelled && text.trim().is_empty() && group_action.is_none() {
         return Err(MarbleError::Protocol(
             "provider returned an empty reply".into(),

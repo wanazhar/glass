@@ -247,7 +247,7 @@ pub struct CancelToken<'a> {
 }
 
 impl CancelToken<'_> {
-    fn is_requested(self) -> bool {
+    pub(crate) fn is_requested(self) -> bool {
         self.requested.load(Ordering::Relaxed)
             || self
                 .round_cancel

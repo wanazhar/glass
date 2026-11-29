@@ -9221,17 +9221,19 @@ fn everyone_thread_message_interrupts_the_active_round() {
         if !replies.is_empty() {
             assert_eq!(replies.len(), 1);
             assert_eq!(replies[0].text, "The handoff is ready for the team.");
+            assert!(!entries.iter().any(|entry| entry.kind == "failure"));
             let guard = state.lock().unwrap();
             assert_eq!(guard.tasks.len(), 2);
-            assert_eq!(
-                guard
-                    .tasks
-                    .iter()
-                    .find(|task| task.prompt == "@Ada Pause this round")
-                    .unwrap()
-                    .status,
-                "cancelled",
-            );
+            let interrupted = guard
+                .tasks
+                .iter()
+                .find(|task| task.prompt == "@Ada Pause this round")
+                .unwrap();
+            assert_eq!(interrupted.status, "cancelled");
+            assert!(!guard.transcript.iter().any(|entry| {
+                entry.task_id == interrupted.id
+                    && matches!(entry.kind.as_str(), "pending" | "failure")
+            }));
             assert!(guard.control.queue.is_empty());
             break;
         }

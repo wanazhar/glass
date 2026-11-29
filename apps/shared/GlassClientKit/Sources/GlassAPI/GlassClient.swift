@@ -78,6 +78,11 @@ public actor GlassClient {
         case pin(Bool), archive(Bool), rename(String), delete
     }
 
+    public func thread(_ id: String) async throws(GlassError) -> ThreadSummary? {
+        let page = try await decode(ThreadPage.self, from: .get("/api/threads", query: [URLQueryItem(name: "id", value: id)]))
+        return page.threads.first { $0.id == id }
+    }
+
     public func updateThread(_ thread: ThreadSummary, _ change: ThreadChange) async throws(GlassError) {
         let (action, value): (String, JSONValue) = switch change {
         case .pin(let value): ("pin", .bool(value))

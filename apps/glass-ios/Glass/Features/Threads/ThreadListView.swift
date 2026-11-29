@@ -53,10 +53,10 @@ private struct ConversationShell: View {
         }
         .task(id: app.pendingThreadLink) {
             guard let id = app.pendingThreadLink else { return }
-            if threads.thread(id) == nil { await threads.reload() }
+            let thread = await threads.resolveThread(id)
             guard !Task.isCancelled, app.pendingThreadLink == id else { return }
             app.pendingThreadLink = nil
-            guard threads.thread(id) != nil else { return }
+            guard thread != nil else { return }
             app.selectedTab = .threads
             child = nil
             open(id)

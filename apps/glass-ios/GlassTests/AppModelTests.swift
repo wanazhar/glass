@@ -135,6 +135,28 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
         #expect(conversation.connectionMessage == "The studio Mac is offline.")
     }
 
+    @Test func archivedThreadLinkResolvesWithoutChangingTheSidebar() async throws {
+        let transport = happyTransport()
+        let model = AppModel(defaults: defaults, store: store, transport: transport)
+        await model.pair(with: Self.link)
+        transport.set { request in
+            guard let url = request.url, url.path == "/api/threads" else { return (200, Self.status) }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if query == [URLQueryItem(name: "id", value: "older-archived")] {
+                return (200, #"{"threads":[{"session":"older-archived","archived":true}]}"#)
+            }
+            return (200, #"{"threads":[{"session":"recent-active"}]}"#)
+        }
+        let threads = ThreadsModel(app: model)
+        await threads.reload()
+        #expect(threads.thread("older-archived") == nil)
+        let linked = try #require(await threads.resolveThread("older-archived"))
+        #expect(linked.archived == true)
+        #expect(threads.thread(linked.id) == linked)
+        #expect(threads.threads.map(\.id) == ["recent-active"])
+        #expect(!threads.archived)
+    }
+
     @Test func demoDraftsDoNotCarryOverBetweenLaunches() {
         let thread = ThreadSummary(session: "harbor-0")
         let first = AppModel.demo()

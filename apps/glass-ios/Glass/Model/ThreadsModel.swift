@@ -75,6 +75,15 @@ final class ThreadsModel {
     init(app: AppModel) { self.app = app }
 
     func thread(_ id: String) -> ThreadSummary? { knownThreads[id] }
+
+    func resolveThread(_ id: String) async -> ThreadSummary? {
+        if let cached = knownThreads[id] { return cached }
+        guard !deleting.contains(id), let api = app.api,
+              let thread = try? await api.thread(id), !Task.isCancelled, !deleting.contains(id)
+        else { return nil }
+        knownThreads[id] = thread
+        return thread
+    }
     func openConversation(_ id: String) -> ConversationModel? { conversations[id] }
 
     func suspendConversations() {

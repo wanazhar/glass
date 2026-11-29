@@ -56,6 +56,8 @@ Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max compari
 
 ## Unsigned Release IPA
 
+The [release verification manifest](MANIFEST-38c8ab0.md) records the build environment and local checks.
+
 [GlassMarble 0.2.0 (6)](GlassMarble-38c8ab0.ipa) was built for arm64 iOS with Xcode 26.6 from `38c8ab01ef261407f95347ae1a222afbdfa5dc1f`.
 
 | Size | SHA-256 |

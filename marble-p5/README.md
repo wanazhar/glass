@@ -72,12 +72,16 @@ The `06dcdf7` iPhone 14 Pro Max dark AX1 retest covers Model, Permissions, Memor
 - The `06dcdf7` private-memory consent rerun on iPhone 17 Pro at light AX1 shows both requests, the picker, and the resulting replies. [Screenshots](screenshots/retest-06dcdf7/iphone17pro-light-ax1-consent) · [Recording](recordings/consent-iphone17pro-light-ax1-06dcdf7.mp4)
 - The `06dcdf7` inline approval rerun on iPhone 14 Pro Max in light mode shows all three actions above the keyboard. [Screenshot](screenshots/retest-06dcdf7/iphone14promax-light-approval/p4-inline-approval.png) · [Recording](recordings/inline-approval-iphone14promax-light-06dcdf7.mp4)
 
+## Everyone reconnect retest
+
+On iPhone 17 Pro in light mode at the default text size, an empty thread created on the same host while the app’s event stream was disconnected appeared after reconnecting, with no refresh alert. The test ran on `9a28bbb`, which has the same Swift sources as the packaged revision. [Screenshots](screenshots/retest-9a28bbb/iphone17pro-light-reconnect) · [Recording](recordings/everyone-reconnect-iphone17pro-light-9a28bbb.mp4)
+
 ## Unsigned Release IPA
 
-The [release verification manifest](MANIFEST-06dcdf7.md) records the build environment and local checks.
+The [release verification manifest](MANIFEST-95d57d6.md) records the build environment and local checks.
 
-[GlassMarble 0.2.0 (6)](GlassMarble-06dcdf7.ipa) was built for arm64 iOS with Xcode 26.6 from `06dcdf794f969fa5216e1a0452e02e07ac473d6a`.
+[GlassMarble 0.2.0 (6)](GlassMarble-95d57d6.ipa) was built for arm64 iOS with Xcode 26.6 from `95d57d6b15f795e52f73966a50ca909ad6cb738b`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,364,427 bytes | `437384c4034c3e4206a9267279a42f31481741182ea3995fcbe115c4886fcf36` |
+| 2,366,789 bytes | `6c47afd83bd2eeb1488b955d45b8cb8f1df7bb58d87673ba0fb35314749eb9d1` |

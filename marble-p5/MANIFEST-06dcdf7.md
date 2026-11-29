@@ -6,7 +6,7 @@ Release revision `06dcdf794f969fa5216e1a0452e02e07ac473d6a` is based on `198e346
 
 - Xcode 26.6, iOS 26.5 SDK and Simulator runtime, iOS 26.0 deployment target.
 - Simulator `build-for-testing` and device Release build passed at the release revision.
-- [GlassMarble 0.2.0 (6)](GlassMarble-06dcdf7.ipa) is 2,364,427 bytes. SHA-256 is `437384c4034c3e4206a9267279a42f31481741182ea3995fcbe115c4886fcf36`.
+- The [historical GlassMarble 0.2.0 (6) package](https://github.com/wanazhar/glass/blob/821644f756c176e670edad0418adb894c0663c41/marble-p5/GlassMarble-06dcdf7.ipa) is 2,364,427 bytes. SHA-256 is `437384c4034c3e4206a9267279a42f31481741182ea3995fcbe115c4886fcf36`. The [evidence index](README.md#unsigned-release-ipa) links to the current package.
 - The published IPA passed ZIP integrity and binary checks. The app and embedded WidgetKit extension are unsigned executable arm64 binaries for iPhoneOS with matching bundle version fields. The app bundle reports the release revision and enables Live Activities.
 
 ## Local checks

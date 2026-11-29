@@ -32,6 +32,13 @@ import Testing
     #expect(timeline.isReplyActive)
 }
 
+@Test func waitingSnapshotAlreadyCountsAsAReply() throws {
+    let waiting = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[{"t":"waiting"}]}"#.utf8))
+    var timeline = Timeline()
+    timeline.applySnapshot(waiting)
+    #expect(timeline.isReplyActive && timeline.activity == "Waiting for the model")
+}
+
 @Test func toolDurationUsesMatchingLiveEvents() {
     var timeline = Timeline()
     let started = ContinuousClock.now

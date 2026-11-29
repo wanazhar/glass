@@ -1119,13 +1119,13 @@ impl Bridge {
         let kind = value["t"].as_str().unwrap_or("");
         if matches!(
             kind,
-            "turn_start" | "waiting" | "tool" | "tool_end" | "done"
+            "turn_start" | "waiting" | "tool" | "tool_end" | "done" | "command_start" | "command_done"
         ) {
             f.live.clear();
             f.live_bytes = 0;
             f.live_clipped = false;
         }
-        if matches!(kind, "text" | "reasoning" | "tool") {
+        if matches!(kind, "waiting" | "text" | "reasoning" | "tool") {
             let delta = value["delta"].as_str().unwrap_or("");
             let merged = if matches!(kind, "text" | "reasoning") {
                 if let Some(last) = f.live.back_mut() {
@@ -5443,6 +5443,20 @@ mod regression {
             changed: Condvar::new(),
             closing: AtomicBool::new(false),
         };
+        b.push(json!({"t":"waiting"}));
+        {
+            let f = b.feed.lock().unwrap();
+            assert!(f.active);
+            assert_eq!(f.live.front().unwrap()["t"], "waiting");
+        }
+        b.push(json!({"t":"command_start","name":"review"}));
+        {
+            let f = b.feed.lock().unwrap();
+            assert!(f.active);
+            assert!(f.live.is_empty());
+        }
+        b.push(json!({"t":"command_done","name":"review"}));
+        assert!(!b.feed.lock().unwrap().active);
         b.push(json!({"t":"interaction","id":"one","request":{"kind":"question"}}));
         for _ in 0..2000 {
             b.push(json!({"t":"text","delta":"x".repeat(1000)}));

@@ -79,7 +79,7 @@ private struct ToolRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !detail.isEmpty {
-                MarbleInlineMarkdown(detail)
+            Text(MarbleMarkdownView.inline(detail))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

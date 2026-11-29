@@ -29,7 +29,9 @@ struct MemoryView: View {
                     Button { skill = item } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.name).foregroundStyle(MarbleTheme.ink)
-                            MarbleInlineMarkdown(item.whenToUse).font(.subheadline).foregroundStyle(MarbleTheme.muted)
+                            Text(MarbleMarkdownView.inline(item.whenToUse))
+                                .font(.subheadline)
+                                .foregroundStyle(MarbleTheme.muted)
                             if let teacher = item.learnedFrom {
                                 Text("Learned from \(store.knowledgeAgentName(teacher)), \(knowledgeDate(item.createdAt))")
                                     .font(.caption).foregroundStyle(MarbleTheme.muted)

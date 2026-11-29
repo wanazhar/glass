@@ -83,8 +83,8 @@ struct ActivityView: View {
                     }
                 }
             }
+            .listSectionSpacing(24)
         }
-        .listSectionSpacing(12)
         .marbleFormBackground()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)

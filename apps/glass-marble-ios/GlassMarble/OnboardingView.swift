@@ -39,7 +39,7 @@ struct MarbleOnboardingView: View {
                     .frame(maxWidth: 500)
                     .frame(maxWidth: .infinity)
                 }
-                .background(MarbleTheme.paper)
+                .marbleFormBackground()
                 .navigationTitle("Marble")
                 .navigationBarTitleDisplayMode(.inline)
             } else {

@@ -249,7 +249,7 @@ struct MarbleNewChatButton: View {
                     .frame(maxWidth: 420)
                     .frame(maxWidth: .infinity)
                 }
-                .marbleNewChatBackground()
+                .marbleFormBackground()
                 .navigationTitle("New chat")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

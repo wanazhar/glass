@@ -4,7 +4,7 @@
 //! mirrored into the timeline, and each chosen marble answers in an engine
 //! session scoped to the thread. Replies carry the speaker's name.
 
-use crate::prism::PrismMarble;
+use crate::prism::{PrismMarble, WhenToSpeak};
 use crate::state::{HandoffEntry, ProductState, TranscriptEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -262,7 +262,13 @@ fn terms(text: &str) -> HashSet<&str> {
 fn automatic_targets(roster: &[&PrismMarble], message: &str) -> Vec<String> {
     let message = terms(message);
     let mut ranked = Vec::new();
-    for agent in roster.iter().filter(|agent| agent.id != DEFAULT_SPEAKER) {
+    for agent in roster.iter().filter(|agent| {
+        agent.id != DEFAULT_SPEAKER
+            && agent
+                .card
+                .as_ref()
+                .is_none_or(|card| card.when_to_speak != WhenToSpeak::Mentioned)
+    }) {
         let role = agent.role.to_lowercase();
         let role = terms(&role);
         let built_in = EXPERTISE
@@ -652,13 +658,10 @@ mod tests {
             route("Debug this Rust compiler error in my code").ids,
             ["engineer"]
         );
-        assert_eq!(
-            route("Compare our tax expenses and budget").ids,
-            ["finance"]
-        );
+        assert_eq!(route("Compare our tax expenses and budget").ids, ["marble"]);
         assert_eq!(
             route("Where should I buy this product with a warranty?").ids,
-            ["shopper"]
+            ["marble"]
         );
         assert_eq!(
             route("Can you review this code for regressions?").ids,
@@ -671,8 +674,12 @@ mod tests {
         assert_eq!(route("I need horticulture advice").ids, [horticulturist]);
         assert_eq!(route("Can you help?").ids, ["marble"]);
         assert_eq!(route("@Finance debug the Rust code").ids, ["finance"]);
+        assert_eq!(route("@Shopper find a warranty").ids, ["shopper"]);
         assert_eq!(route("Everyone, what should we do?").mode, RoutingMode::All);
-        assert_eq!(route("@everyone debug the Rust code").ids.len(), 9);
+        let all = route("@everyone debug the Rust code");
+        assert_eq!(all.ids.len(), 9);
+        assert!(all.ids.iter().any(|id| id == "finance"));
+        assert!(all.ids.iter().any(|id| id == "shopper"));
     }
 
     #[test]

@@ -1119,7 +1119,13 @@ impl Bridge {
         let kind = value["t"].as_str().unwrap_or("");
         if matches!(
             kind,
-            "turn_start" | "waiting" | "tool" | "tool_end" | "done" | "command_start" | "command_done"
+            "turn_start"
+                | "waiting"
+                | "tool"
+                | "tool_end"
+                | "done"
+                | "command_start"
+                | "command_done"
         ) {
             f.live.clear();
             f.live_bytes = 0;

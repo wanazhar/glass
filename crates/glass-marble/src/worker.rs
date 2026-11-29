@@ -1156,6 +1156,7 @@ fn run_command(
         TurnOptions {
             group: false,
             cancel: Some(request.cancel.as_ref()),
+            round_cancel: None,
             timeout: if request.routine_id.is_none() && agent.card.is_some() {
                 turn_timeout
             } else {

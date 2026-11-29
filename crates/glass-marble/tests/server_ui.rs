@@ -2808,6 +2808,58 @@ fn everyone_threads_run_sequential_handoffs_in_the_group_round_engine() {
 }
 
 #[test]
+fn stopping_one_everyone_responder_keeps_the_remaining_responders() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args("everyone-stop-one", vec!["--group-rounds".into()]);
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Stop one"}),
+    );
+    assert_eq!(status, 201);
+    let prompt = "@Lead @Engineer Pause Lead";
+    let (status, body) = fixture.post(
+        "/api/everyone",
+        json!({"threadId":thread["thread"]["id"],"text":prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["answering"], json!(["Lead", "Engineer"]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let lead = loop {
+        if let Some(lead) = fixture.state.lock().unwrap().tasks.iter().find(|task| {
+            task.prompt == prompt && task.marble_id == "lead" && task.status == "running"
+        }) {
+            break lead.id.clone();
+        }
+        assert!(Instant::now() < deadline, "Lead never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (status, body) = fixture.post(&format!("/api/tasks/{lead}/cancel"), json!({}));
+    assert_eq!(status, 202, "{body}");
+    let tasks = loop {
+        let tasks = fixture.state.lock().unwrap().tasks.clone();
+        if tasks
+            .iter()
+            .any(|task| task.prompt == prompt && task.status == "completed")
+        {
+            break tasks;
+        }
+        assert!(Instant::now() < deadline, "Engineer never completed");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        tasks
+            .iter()
+            .any(|task| task.id == lead && task.status == "cancelled")
+    );
+    assert!(tasks.iter().any(|task| {
+        task.prompt == prompt && task.marble_id == "engineer" && task.status == "completed"
+    }));
+}
+
+#[test]
 fn everyone_pass_retracts_the_announced_pending_reply() {
     if !python3_available() {
         return;
@@ -4073,7 +4125,15 @@ fn fixture_prism_pool(
     events: &EventBus,
     extra_args: Vec<String>,
 ) -> Arc<glass_marble::PrismPool> {
-    fixture_prism_pool_with_store(script, root, state, events, extra_args, None)
+    fixture_prism_pool_with_store(
+        script,
+        root,
+        state,
+        events,
+        extra_args,
+        None,
+        CancelRegistry::default(),
+    )
 }
 
 fn fixture_prism_pool_with_store(
@@ -4083,6 +4143,7 @@ fn fixture_prism_pool_with_store(
     events: &EventBus,
     extra_args: Vec<String>,
     store: Option<Arc<StateStore>>,
+    cancels: CancelRegistry,
 ) -> Arc<glass_marble::PrismPool> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -4110,7 +4171,7 @@ fn fixture_prism_pool_with_store(
         store,
         live: LiveStore::in_data_dir(root),
         events: events.clone(),
-        cancels: CancelRegistry::default(),
+        cancels,
         approvals: ApprovalInbox::default(),
         timeout: Duration::from_secs(60),
     }))
@@ -4231,8 +4292,16 @@ impl NamedTurnFixture {
             .clone();
         let state = Arc::new(Mutex::new(initial));
         let store = persistent.then(|| Arc::new(StateStore::in_data_dir(&root)));
-        let pool =
-            fixture_prism_pool_with_store(&script, &root, &state, &events, args, store.clone());
+        let cancels = CancelRegistry::default();
+        let pool = fixture_prism_pool_with_store(
+            &script,
+            &root,
+            &state,
+            &events,
+            args,
+            store.clone(),
+            cancels.clone(),
+        );
         let server = MarbleServer::new(MarbleServerParts {
             listener: TcpListener::bind("127.0.0.1:0").unwrap(),
             state: Arc::clone(&state),
@@ -4242,7 +4311,7 @@ impl NamedTurnFixture {
             turn_tx: TurnSender::detached(),
             steer_tx: mpsc::channel().0,
             policy: AccessPolicy::new(None),
-            cancels: CancelRegistry::default(),
+            cancels,
         })
         .with_prism(Arc::clone(&pool));
         Self {

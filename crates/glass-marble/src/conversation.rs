@@ -241,13 +241,21 @@ impl ToolRows {
 #[derive(Debug, Clone, Copy)]
 pub struct CancelToken<'a> {
     pub requested: &'a AtomicBool,
+    pub round_cancel: Option<&'a AtomicBool>,
     pub task_id: &'a str,
     pub deadline: Option<Instant>,
 }
 
 impl CancelToken<'_> {
-    pub(crate) fn interrupted(self) -> bool {
+    fn is_requested(self) -> bool {
         self.requested.load(Ordering::Relaxed)
+            || self
+                .round_cancel
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn interrupted(self) -> bool {
+        self.is_requested()
             || self
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
@@ -1715,7 +1723,7 @@ impl Conversation {
                         return Ok(Value::Null);
                     }
                 } else if !cancelled
-                    && !token.requested.load(Ordering::Relaxed)
+                    && !token.is_requested()
                     && (now >= deadline || budget.tools.len() >= budget.limit)
                 {
                     let reason = if now >= deadline {
@@ -1731,7 +1739,7 @@ impl Conversation {
             }
             self.drain_steering(&mut auxiliary);
             if let Some(token) = cancel
-                && token.requested.load(Ordering::Relaxed)
+                && token.is_requested()
                 && !cancelled
             {
                 cancelled = true;
@@ -2691,6 +2699,7 @@ mod tests {
         let requested = AtomicBool::new(false);
         let cancel = CancelToken {
             requested: &requested,
+            round_cancel: None,
             task_id: "task-1",
             deadline: None,
         };

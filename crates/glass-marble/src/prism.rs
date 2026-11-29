@@ -1611,7 +1611,13 @@ impl PrismPool {
             ) else {
                 continue;
             };
-            if reply.cancelled || cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if reply.cancelled {
+                if everyone {
+                    continue;
+                }
                 return;
             }
             handoff.clone_from(&reply.text);
@@ -2442,10 +2448,20 @@ impl PrismPool {
             request_id,
             input,
         };
-        let cancel = group.as_ref().map_or_else(
-            || Arc::new(AtomicBool::new(false)),
-            |group| Arc::clone(group.cancel),
-        );
+        // Everyone task IDs stop one responder. The round flag still stops
+        // all responders when a message supersedes the round or the host stops.
+        let (cancel, round_cancel) = match &group {
+            Some(group) if group.everyone_entry.is_some() => (
+                Arc::new(AtomicBool::new(false)),
+                Some(group.cancel.as_ref()),
+            ),
+            Some(group) => (Arc::clone(group.cancel), None),
+            None => (Arc::new(AtomicBool::new(false)), None),
+        };
+        let cancel_requested = || {
+            cancel.load(Ordering::Relaxed)
+                || round_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+        };
         let mut on_accepted = |conversation_id: &str, task_id: &str| {
             if let Some((_, previous)) =
                 accepted.replace((conversation_id.to_string(), task_id.to_string()))
@@ -2556,6 +2572,7 @@ impl PrismPool {
             TurnOptions {
                 group: group.is_some(),
                 cancel: Some(cancel.as_ref()),
+                round_cancel,
                 timeout: self.timeout.min(turn_timeout),
                 on_accepted: Some(&mut on_accepted),
                 live: live_turn.as_mut(),
@@ -2581,7 +2598,7 @@ impl PrismPool {
                 }
                 let (snapshot, removed) = {
                     let mut state = self.lock_state();
-                    if group.is_some() && cancel.load(Ordering::Relaxed) {
+                    if group.is_some() && cancel_requested() {
                         reply.cancelled = true;
                     }
                     let now = now_millis();
@@ -2689,7 +2706,7 @@ impl PrismPool {
                             .runtime
                             .note_engine_failure(conversation.engine_id(), error.to_string());
                     }
-                    if !cancel.load(Ordering::Relaxed) {
+                    if !cancel_requested() {
                         self.fail_before_acceptance(
                             marble,
                             text,
@@ -2718,7 +2735,7 @@ impl PrismPool {
                             .unwrap_or_else(|error| error.into_inner())
                             .remove(task_id);
                         self.cancels.forget(task_id);
-                        if group.is_some() && cancel.load(Ordering::Relaxed) {
+                        if group.is_some() && cancel_requested() {
                             state.set_task_status(task_id, "cancelled");
                         } else {
                             state.set_task_status(task_id, "failed");

@@ -167,7 +167,7 @@ def run_turn(identifier, task, text, conversation, request):
         return
     if context.startswith("You're ") and ("--group-rounds" in sys.argv or os.environ.get("MARBLE_FIXTURE_GROUP_ROUNDS") == "1"):
         agent = context.split(" in the group chat ", 1)[0].removeprefix("You're ")
-        if "pause this round" in text.lower():
+        if "pause this round" in text.lower() or (agent == "Lead" and "pause lead" in text.lower()):
             PARKED_RUN["id"] = identifier
             return
         if "--report-round-history" in sys.argv:

@@ -58,6 +58,7 @@ pub type AcceptedHook<'a> = &'a mut dyn FnMut(&str, &str);
 pub struct TurnOptions<'a> {
     pub group: bool,
     pub cancel: Option<&'a AtomicBool>,
+    pub round_cancel: Option<&'a AtomicBool>,
     pub timeout: Duration,
     /// Called once the durable task id exists, before the model runs.
     pub on_accepted: Option<AcceptedHook<'a>>,
@@ -71,6 +72,7 @@ impl<'a> Default for TurnOptions<'a> {
         Self {
             group: false,
             cancel: None,
+            round_cancel: None,
             timeout: DEFAULT_TURN_TIMEOUT,
             on_accepted: None,
             live: None,
@@ -236,6 +238,7 @@ fn run_with_retry(
             TurnOptions {
                 group: options.group,
                 cancel: options.cancel,
+                round_cancel: options.round_cancel,
                 timeout: options.timeout,
                 on_accepted: Some(&mut on_accepted),
                 live: options.live.as_deref_mut(),
@@ -249,7 +252,9 @@ fn run_with_retry(
             || error.to_string().contains("waiting for runtime response")
             || options
                 .cancel
-                .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                .into_iter()
+                .chain(options.round_cancel)
+                .any(|cancel| cancel.load(Ordering::Relaxed))
         {
             return result;
         }
@@ -350,6 +355,7 @@ fn run_attempt(
     let uncancelled = AtomicBool::new(false);
     let cancel = CancelToken {
         requested: options.cancel.unwrap_or(&uncancelled),
+        round_cancel: options.round_cancel,
         task_id: &engine_task_id,
         deadline: Some(deadline),
     };

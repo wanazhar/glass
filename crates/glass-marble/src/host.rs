@@ -254,6 +254,7 @@ mod tests {
     fn token(requested: &AtomicBool) -> CancelToken<'_> {
         CancelToken {
             requested,
+            round_cancel: None,
             task_id: "task-1",
             deadline: None,
         }

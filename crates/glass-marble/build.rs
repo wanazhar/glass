@@ -33,6 +33,19 @@ fn main() {
     let short: String = commit.chars().take(12).collect();
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT_SHORT={short}");
+    // A merge can retain the PR head's exact tree. Report that full parent
+    // commit so a client packaged before the merge can recognize the tree.
+    let equivalent = git(&directory, &["rev-parse", "--verify", "HEAD^2"]).filter(|_| {
+        commit != "unknown"
+            && git(&directory, &["rev-parse", "--verify", "HEAD^3"]).is_none()
+            && git(&directory, &["rev-parse", "--verify", "HEAD^{tree}"])
+                .zip(git(&directory, &["rev-parse", "--verify", "HEAD^2^{tree}"]))
+                .is_some_and(|(head, parent)| head == parent)
+    });
+    println!(
+        "cargo:rustc-env=MARBLE_EQUIVALENT_GIT_COMMIT={}",
+        equivalent.unwrap_or_default()
+    );
     let reference = git(&directory, &["symbolic-ref", "-q", "HEAD"]);
     for reference in [Some("HEAD"), Some("packed-refs"), reference.as_deref()]
         .into_iter()

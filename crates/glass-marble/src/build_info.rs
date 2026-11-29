@@ -15,5 +15,11 @@ pub const CLI_VERSION: &str = concat!(
 );
 
 pub fn document() -> Value {
-    json!({"version": VERSION, "gitCommit": GIT_COMMIT, "gitCommitShort": GIT_COMMIT_SHORT})
+    let mut build =
+        json!({"version": VERSION, "gitCommit": GIT_COMMIT, "gitCommitShort": GIT_COMMIT_SHORT});
+    let equivalent = env!("MARBLE_EQUIVALENT_GIT_COMMIT");
+    if !equivalent.is_empty() {
+        build["equivalentGitCommit"] = json!(equivalent);
+    }
+    build
 }

@@ -58,14 +58,14 @@ struct SettingsView: View {
                 NavigationLink(value: SettingsRoute.host) {
                     HStack(spacing: 12) {
                         Image(systemName: SettingsRoute.host.systemImage)
-                            .font(.title2)
+                            .font(Design.title)
                             .frame(width: Design.control, height: Design.control)
                             .background(Design.inset, in: .capsule)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: Design.small) {
-                            Text(machine).font(.headline)
-                            Text(hostState).font(.subheadline)
-                                .foregroundStyle(model.status != nil ? Design.success : Design.warning)
+                            Text(machine).font(Design.headline)
+                            Text(hostState).font(Design.secondary)
+                                .foregroundStyle(hostState == "Connected" ? Design.success : Design.warning)
                         }
                         Spacer(minLength: Design.small)
                         chevron
@@ -96,20 +96,26 @@ struct SettingsView: View {
 
     private var hostState: String {
         switch model.phase {
-        case .connected: "Connected"
+        case .connected:
+            switch model.hostLink {
+            case .connecting?: "Connecting"
+            case .reconnecting?: "Reconnecting"
+            case .disconnected?: "Disconnected"
+            case .live?, .idle?, nil: "Connected"
+            }
         case .unreachable: "Unreachable"
         case .connecting, .unpaired: "Connecting"
         }
     }
 
     private var chevron: some View {
-        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+        Image(systemName: "chevron.right").font(Design.caption.weight(.semibold))
             .foregroundStyle(Design.muted).accessibilityHidden(true)
     }
 
     private func group(_ label: String, routes: [SettingsRoute]) -> some View {
         VStack(alignment: .leading, spacing: Design.gap) {
-            Text(label).font(.subheadline.weight(.semibold))
+            Text(label).font(Design.header)
                 .foregroundStyle(Design.muted).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 ForEach(routes, id: \.self) { route in
@@ -117,11 +123,11 @@ struct SettingsView: View {
                         HStack(spacing: 11) {
                             Image(systemName: route.systemImage).frame(width: 22)
                                 .foregroundStyle(Design.muted).accessibilityHidden(true)
-                            Text(route.title).font(.subheadline)
+                            Text(route.title).font(Design.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 5)
                             if route == .appearance {
-                                Text(theme.title).font(.caption).foregroundStyle(Design.muted)
+                                Text(theme.title).font(Design.caption).foregroundStyle(Design.muted)
                             }
                             chevron
                         }
@@ -157,10 +163,11 @@ struct HostDefaultsView: View {
                         .accessibilityIdentifier("settings.section.\(section.rawValue)")
                     }
                 } footer: {
-                    Text("Saved on the host and shared by every client. New conversations use them.")
+                    Text("Saved on the host and shared by every client. New conversations use them.").settingsNote()
                 }
             }
         }
+        .settingsStyle()
         .navigationTitle("Defaults")
         .onAppear { if hostSettings == nil, model.api != nil { hostSettings = HostSettingsModel(app: model) } }
     }
@@ -187,9 +194,10 @@ struct AppearanceSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.tools")
             } footer: {
-                Text("Saved on this iPhone. Reduce Motion always keeps the activity indicator still.")
+                Text("Saved on this iPhone. Reduce Motion always keeps the activity indicator still.").settingsNote()
             }
         }
+        .settingsStyle()
         .navigationTitle("Appearance")
     }
 }
@@ -209,7 +217,7 @@ struct NotificationSettingsView: View {
                 }))
                 .accessibilityIdentifier("settings.notifications")
             } footer: {
-                Text("Alerts you when a reply is ready or Glass needs an answer in a conversation you aren't looking at. Alerts come only while Glass is running. iPhone pauses Glass soon after you leave it, and older replies never alert.")
+                Text("Alerts you when a reply is ready or Glass needs an answer in a conversation you aren't looking at. Alerts come only while Glass is running. iPhone pauses Glass soon after you leave it, and older replies never alert.").settingsNote()
             }
             if denied {
                 Section {
@@ -217,10 +225,11 @@ struct NotificationSettingsView: View {
                         if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
                     }
                 } footer: {
-                    Text("Notifications are turned off for Glass in iPhone Settings.")
+                    Text("Notifications are turned off for Glass in iPhone Settings.").settingsNote()
                 }
             }
         }
+        .settingsStyle()
         .navigationTitle("Notifications")
         .task { await refresh() }
     }
@@ -248,13 +257,13 @@ struct ConnectionSettingsView: View {
                 iPhone's least precise location, so the status bar shows a location indicator, and the Lock Screen \
                 shows the connection with a Disconnect button. Glass never stores or sends your location. It uses \
                 more battery, and stops as soon as nothing is connected.
-                """)
+                """).settingsNote()
             }
             Section {
                 LabeledContent("Status", value: status.title)
                     .accessibilityIdentifier("settings.keepAlive.status")
                 if let reason = status.reason {
-                    Text(reason).font(.footnote).foregroundStyle(Design.muted)
+                    Text(reason).font(Design.caption).foregroundStyle(Design.muted)
                         .accessibilityIdentifier("settings.keepAlive.reason")
                 }
                 if status.opensSettings {
@@ -264,6 +273,7 @@ struct ConnectionSettingsView: View {
                 }
             }
         }
+        .settingsStyle()
         .navigationTitle("Background connection")
     }
 
@@ -306,9 +316,10 @@ struct VoiceSettingsView: View {
                 Toggle("Keep audio on this iPhone", isOn: $onDevice)
                     .accessibilityIdentifier("settings.voice.onDevice")
             } footer: {
-                Text("Dictation in the message box. With audio kept on this iPhone, languages without on-device support fall back to Apple’s speech service.")
+                Text("Dictation in the message box. With audio kept on this iPhone, languages without on-device support fall back to Apple’s speech service.").settingsNote()
             }
         }
+        .settingsStyle()
         .navigationTitle("Voice")
     }
 }
@@ -341,12 +352,13 @@ struct AboutView: View {
             }
             Section {
                 Text("Math is typeset with SwiftMath and diagrams are drawn with Mermaid. Both work offline and use the MIT license.")
-                    .font(.footnote)
+                    .font(Design.caption)
                     .foregroundStyle(.secondary)
             } header: {
                 Text("Open source")
             }
         }
+        .settingsStyle()
         .navigationTitle("About")
     }
 }

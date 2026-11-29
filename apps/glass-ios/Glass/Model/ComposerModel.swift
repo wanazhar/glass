@@ -31,6 +31,11 @@ final class ComposerModel {
     struct Choice: Identifiable, Hashable {
         var id: String
         var label: String
+        /// A readable name: the host's label, or for a bare id like `deepseek/deepseek-v4.1-flash` a friendly one.
+        var displayName: String {
+            guard label == id || label.contains("/") else { return label }
+            return ModelName.friendly(label) ?? label
+        }
         var provider: String {
             let names = [id, label].map { $0.lowercased() }
             for name in names {

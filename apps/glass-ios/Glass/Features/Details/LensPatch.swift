@@ -68,7 +68,7 @@ struct PatchCounts: View {
             Text("+\(added)").foregroundStyle(Design.success)
             Text("−\(removed)").foregroundStyle(Design.failure)
         }
-        .font(.subheadline.monospacedDigit().weight(.semibold))
+        .font(Design.header.monospacedDigit())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(added) lines added, \(removed) lines removed")
     }
@@ -116,6 +116,6 @@ struct PatchRows: View {
                 }
             }
         }
-        .font(.caption.monospaced())
+        .font(Design.mono)
     }
 }

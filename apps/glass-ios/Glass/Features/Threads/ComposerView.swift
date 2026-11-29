@@ -30,7 +30,7 @@ struct ComposerView: View {
                         if !composer.context.isEmpty { contextChips }
                         if dictation.isListening { RecordingBar(dictation: dictation) }
                         if case .unavailable(let message) = dictation.state {
-                            Text(message).font(.footnote).foregroundStyle(Design.muted)
+                            Text(message).font(Design.caption).foregroundStyle(Design.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier("composer.dictation.message")
                         }
@@ -45,9 +45,13 @@ struct ComposerView: View {
                     .lensComposerCard()
                 }
             } else if conversation.connectionMessage != nil {
-                ComposerBanner(title: "Disconnected", icon: "wifi.slash",
-                               detail: "Showing the last synced history. Reconnect to send.",
-                               actionTitle: "Reconnect", action: { Task { await conversation.reconnect() } })
+                ComposerBanner(title: conversation.isRetrying ? "Reconnecting" : "Disconnected",
+                               icon: conversation.isRetrying ? "arrow.trianglehead.2.clockwise" : "wifi.slash",
+                               detail: conversation.isRetrying
+                                   ? "Showing the last synced history. Glass keeps trying on its own."
+                                   : "Showing the last synced history. Reconnect to send.",
+                               actionTitle: conversation.isRetrying ? "Try now" : "Reconnect",
+                               action: { Task { await conversation.reconnect() } })
                 .accessibilityIdentifier("composer.disconnected")
             } else if showsControlPrompt, conversation.needsControl {
                 ComposerBanner(title: "Read-only on this device", icon: "lock",
@@ -56,12 +60,18 @@ struct ComposerView: View {
                                action: { Task { await composer.claimControl() } })
                 .accessibilityIdentifier("composer.readOnly")
             } else {
-                HStack {
+                // Takes the composer's place and size, on its own surface, so it never sits over the
+                // empty state's suggestions.
+                HStack(spacing: Design.gap) {
                     ProgressView()
-                    Text("Connecting to your host…").font(.footnote).foregroundStyle(Design.muted)
-                    Spacer()
+                    Text("Connecting to your host…").font(Design.secondary).foregroundStyle(Design.muted)
+                    Spacer(minLength: 0)
                 }
-                .padding(Design.padding)
+                .padding(.horizontal, Design.padding)
+                .frame(minHeight: Design.control + Design.gap * 2)
+                .lensComposerCard()
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("composer.connecting")
             }
         }
         .onChange(of: active, initial: true) { _, active in
@@ -133,8 +143,8 @@ struct ComposerView: View {
             Button(action: chooseModel) {
                 HStack(spacing: 5) {
                     Text((composer.model ?? conversation.thread.model).map { ModelName.friendly($0) ?? $0 } ?? "Model")
-                        .font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        .font(Design.header).lineLimit(1)
+                    Image(systemName: "chevron.down").font(Design.caption.weight(.semibold))
                 }
                 .frame(minHeight: Design.control)
                 .contentShape(.capsule)
@@ -147,7 +157,7 @@ struct ComposerView: View {
                 TimelineView(.periodic(from: writingSince, by: 1)) { frame in
                     let elapsed = Duration.seconds(max(0, frame.date.timeIntervalSince(writingSince).rounded(.down)))
                     Text("Writing · \(workElapsed(elapsed))")
-                        .font(.caption.weight(.medium))
+                        .font(Design.caption.weight(.medium))
                         .monospacedDigit()
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -165,7 +175,7 @@ struct ComposerView: View {
             composer.mode = composer.mode == .steer ? .queue : .steer
         } label: {
             Image(systemName: "arrow.left.arrow.right")
-                .font(.footnote.weight(.medium))
+                .font(Design.caption.weight(.medium))
                 .frame(width: Design.control, height: Design.control)
                 .contentShape(.capsule)
         }
@@ -262,7 +272,7 @@ struct ComposerView: View {
             ForEach(composer.uploads) { upload in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(upload.name).font(.footnote).lineLimit(1)
+                        Text(upload.name).font(Design.caption).lineLimit(1)
                         if upload.failure != nil {
                             Spacer()
                             Button { composer.dismissUpload(upload) } label: {
@@ -278,7 +288,7 @@ struct ComposerView: View {
                     }
                     if let failure = upload.failure {
                         Text(verbatim: failure)
-                            .font(.footnote)
+                            .font(Design.caption)
                             .foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -287,7 +297,7 @@ struct ComposerView: View {
                 .accessibilityIdentifier("composer.upload")
             }
             if composer.uploads.contains(where: { $0.failure == nil && $0.fraction < 1 }) {
-                Button("Cancel uploads", role: .cancel) { composer.cancelUploads() }.font(.footnote)
+                Button("Cancel uploads", role: .cancel) { composer.cancelUploads() }.font(Design.caption)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
@@ -311,7 +321,7 @@ struct ComposerView: View {
                         .accessibilityLabel("Remove \(attachment.label)")
                         .disabled(!canWrite)
                     }
-                    .font(.caption)
+                    .font(Design.caption)
                     .padding(.horizontal, 10)
                     .padding(.vertical, Design.small)
                     .background(Design.inset, in: .capsule)
@@ -368,9 +378,9 @@ struct ComposerBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.gap) {
             Label(title, systemImage: icon)
-                .font(.subheadline.weight(.semibold))
+                .font(Design.header)
                 .foregroundStyle(Design.warning)
-            Text(detail).font(.footnote).foregroundStyle(Design.muted)
+            Text(detail).font(Design.caption).foregroundStyle(Design.muted)
                 .fixedSize(horizontal: false, vertical: true)
             AccentAction(title: actionTitle, action: action)
                 .accessibilityIdentifier(actionID)
@@ -445,6 +455,7 @@ struct ChoicePicker: View {
     private var filtered: [ComposerModel.Choice] {
         Array((choices ?? []).filter {
             filter.isEmpty || $0.label.localizedCaseInsensitiveContains(filter)
+                || $0.displayName.localizedCaseInsensitiveContains(filter)
                 || $0.id.localizedCaseInsensitiveContains(filter)
                 || $0.provider.localizedCaseInsensitiveContains(filter)
         }.prefix(100))
@@ -461,7 +472,7 @@ struct ChoicePicker: View {
                             Section {
                                 ForEach(groups[provider] ?? []) { choiceRow($0) }
                             } header: {
-                                Text(provider).font(.subheadline.weight(.semibold)).textCase(nil)
+                                Text(provider).font(Design.header).foregroundStyle(Design.muted).textCase(nil)
                             }
                         }
                     } else {
@@ -476,7 +487,7 @@ struct ChoicePicker: View {
                     Section {
                         DisclosureGroup("Custom model ID") {
                             TextField("provider/model", text: $custom)
-                                .font(.subheadline.monospaced())
+                                .font(Design.secondary.monospaced())
                                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                             Button("Use model") { choose(custom.trimmingCharacters(in: .whitespacesAndNewlines)) }
                                 .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -510,7 +521,20 @@ struct ChoicePicker: View {
         let selected = picker == .model && composer.model == choice.id
         return Button { choose(choice.id) } label: {
             HStack {
-                Text(choice.label).font(.subheadline.weight(selected ? .semibold : .regular))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(choice.displayName)
+                        .font(Design.body.weight(selected ? .semibold : .regular))
+                        .lineLimit(2)
+                    if choice.displayName != choice.id {
+                        // Long ids keep both ends readable instead of running off the edge.
+                        Text(choice.id)
+                            .font(Design.caption)
+                            .foregroundStyle(Design.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                .padding(.vertical, Design.small)
                 Spacer(minLength: 8)
                 if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Design.accent) }
             }
@@ -555,6 +579,7 @@ struct ChecklistSheet: View {
                 }
                 .accessibilityValue(task.status.replacingOccurrences(of: "_", with: " "))
             }
+            .settingsStyle()
             .navigationTitle("Checklist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -572,12 +597,12 @@ struct RecordingBar: View {
             Circle().fill(.red).frame(width: 10, height: 10)
                 .opacity(reduceMotion ? 1 : Double(0.5 + dictation.level / 2))
                 .accessibilityHidden(true)
-            Text("Recording").font(.subheadline.weight(.semibold))
+            Text("Recording").font(Design.header)
             if let start = dictation.startedAt {
                 TimelineView(.periodic(from: start, by: 1)) { context in
                     Text(Duration.seconds(max(0, context.date.timeIntervalSince(start).rounded(.down))),
                          format: .time(pattern: .minuteSecond))
-                        .font(.subheadline.monospacedDigit())
+                        .font(Design.secondary.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("composer.recording.elapsed")

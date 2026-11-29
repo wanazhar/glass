@@ -39,13 +39,13 @@ struct StartConversationView: View {
         GlassGroup(spacing: 12) {
             VStack(alignment: .leading, spacing: Design.small) {
                 if let error = threads.error {
-                    Text(error).font(.footnote).foregroundStyle(Design.failure)
+                    Text(error).font(Design.caption).foregroundStyle(Design.failure)
                         .padding(.horizontal, 12)
                 }
                 Button { start(.model) } label: {
                     HStack(spacing: 5) {
-                        Text("Model").font(.subheadline.weight(.semibold))
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        Text("Model").font(Design.header)
+                        Image(systemName: "chevron.down").font(Design.caption.weight(.semibold))
                     }
                     .foregroundStyle(Design.muted)
                     .frame(minHeight: Design.control)

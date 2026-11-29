@@ -17,6 +17,12 @@ struct GlassApp: App {
     init() {
         Attention.install()
         KeepAlive.install()
+        // One title treatment on every screen: the semibold Dynamic Type titles of the main Settings page.
+        let bar = UINavigationBar.appearance()
+        bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle)
+            .scaledFont(for: .systemFont(ofSize: 34, weight: .semibold))]
+        bar.titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline)
+            .scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))]
     }
 
     var body: some Scene {
@@ -54,11 +60,10 @@ struct RootView: View {
                 ThreadsView()
             }
         }
-        .accessibilityHidden(showsSplash && !reduceMotion)
+        .accessibilityHidden(showsSplash)
         .overlay {
-            if showsSplash && !reduceMotion {
-                LaunchView(sample: launchSample, skip: finishLaunch)
-                    .transition(.opacity)
+            if showsSplash {
+                LaunchView(sample: launchSample, reduced: reduceMotion) { showsSplash = false }
             }
         }
         .preferredColorScheme(theme.colorScheme)
@@ -73,27 +78,14 @@ struct RootView: View {
             }
         }
         #endif
-        .task(id: reduceMotion) {
-            if reduceMotion {
-                showsSplash = false
-                return
-            }
-            guard showsSplash, demoLaunchFrame == nil else { return }
-            try? await Task.sleep(for: .seconds(LaunchView.duration))
-            if !Task.isCancelled { finishLaunch() }
-        }
     }
 
     private var launchSample: Double? {
         switch demoLaunchFrame {
         case "start": 0
-        case "ripple": 0.23
+        case "ripple": 0.45
         case "handoff": LaunchView.duration
         default: nil
         }
-    }
-
-    private func finishLaunch() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showsSplash = false }
     }
 }

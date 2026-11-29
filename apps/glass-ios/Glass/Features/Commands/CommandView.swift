@@ -112,7 +112,7 @@ struct CommandResultView: View {
                 if output.isMarkdown {
                     MarkdownView(text: text).textSelection(.enabled)
                 } else {
-                    Text(text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                    Text(text).font(Design.mono).textSelection(.enabled)
                 }
             }
             .accessibilityIdentifier("command.result")
@@ -145,8 +145,8 @@ private struct ResultRow: View {
     var body: some View {
         if case .string(let text) = value, text.contains("\n") || CommandLabel.literalKeys.contains(key) || CommandLabel.proseKeys.contains(key) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(CommandLabel.title(key)).font(.footnote).foregroundStyle(.secondary)
-                Text(String(text.prefix(65_536))).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                Text(CommandLabel.title(key)).font(Design.caption).foregroundStyle(.secondary)
+                Text(String(text.prefix(65_536))).font(Design.mono).textSelection(.enabled)
             }
         } else {
             LabeledContent(CommandLabel.title(key), value: String(CommandLabel.display(value, key: key).prefix(65_536)))

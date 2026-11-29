@@ -93,6 +93,13 @@ actor DemoTransport: GlassHTTPTransport {
             }
             return try response(url, ["before": 0, "records": records.enumerated().map { ["index": $0.offset + 1, "record": $0.element] }])
         case "/api/thread-preferences":
+            if body["action"]?.stringValue == "delete" {
+                // A slow host, so the list has to remove the row without waiting for it.
+                try await Task.sleep(for: .seconds(1.2))
+                if UserDefaults.standard.bool(forKey: "GlassDemoDeleteFails") {
+                    return try response(url, ["error": "The host is busy. Try again."], status: 503)
+                }
+            }
             if let index = threads.firstIndex(where: { $0.id == id }) {
                 switch body["action"]?.stringValue {
                 case "pin": threads[index].pinned = body["value"]?.boolValue
@@ -166,7 +173,8 @@ actor DemoTransport: GlassHTTPTransport {
             guard let request = message["request_id"]?.stringValue else { return }
             let result: [String: Any] = switch message["name"]?.stringValue {
             case "model": ["models": preview == nil
-                ? ["Claude Sonnet 4.6", "Claude Opus 4.7", "GPT-5.4", "Gemini 3.1 Pro"]
+                ? ["Claude Sonnet 4.6", "Claude Opus 4.7", "GPT-5.4", "Gemini 3.1 Pro",
+                   "deepseek/deepseek-v4.1-flash-1017-free", "qwen/qwen3-coder-480b-a35b-instruct-turbo"]
                 : ["Opus 4.7", "Sonnet 4.6", "GPT-5.4", "Gemini 3.1 Pro"]]
             case "usage": ["reported_prompt_total": 18240, "reported_output": 2681, "known_cost_subtotal_usd": 0.08]
             case "context": ["workspace": workspace, "used": preview == nil ? "18,240 tokens" : "38K / 200K"]

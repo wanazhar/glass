@@ -19,6 +19,11 @@ final class AppModel {
 
     private(set) var endpoint: GlassEndpoint?
     private(set) var phase: Phase = .unpaired
+    /// The open conversation's live event stream. Settings and the chat both read this one value, so they never
+    /// disagree about whether the host is reachable.
+    private(set) var hostLink: ConversationModel.Connection?
+
+    func report(_ link: ConversationModel.Connection?) { hostLink = link }
     private(set) var isPairing = false
     private(set) var lastRoundTrip: Duration?
     private(set) var lastRefreshed: Date?

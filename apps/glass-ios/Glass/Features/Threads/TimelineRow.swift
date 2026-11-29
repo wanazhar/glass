@@ -160,12 +160,12 @@ private struct SharedImageView: View {
                 } else {
                     Color(.secondarySystemBackground)
                         .aspectRatio(CGFloat(image.width) / CGFloat(image.height), contentMode: .fit)
-                        .overlay { if failed { Text("Image unavailable").font(.footnote).foregroundStyle(.secondary) } else { ProgressView() } }
+                        .overlay { if failed { Text("Image unavailable").font(Design.caption).foregroundStyle(.secondary) } else { ProgressView() } }
                 }
             }
             .frame(maxHeight: 360)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text(image.filename).font(.caption).foregroundStyle(.secondary)
+            Text(image.filename).font(Design.caption).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Shared image: \(image.filename)")

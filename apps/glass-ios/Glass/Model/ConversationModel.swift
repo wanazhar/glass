@@ -24,7 +24,9 @@ final class ConversationModel {
     private var agentHistory: [String: HistoryPage] = [:]
     private var fetchingAgents: [String: Task<HistoryPage?, Never>] = [:]
     private(set) var timeline = Timeline()
-    private(set) var connection: Connection = .idle
+    private(set) var connection: Connection = .idle {
+        didSet { if parent == nil, connection != oldValue { app.report(connection) } }
+    }
     private(set) var originLabel: String?
     private(set) var loadedHistory = false
     private(set) var loadingOlder = false
@@ -36,6 +38,12 @@ final class ConversationModel {
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     /// The stream stayed open through the last background stretch because keep-alive kept Glass running.
     private var keptAlive = false
+    /// The scene reached the background since it was last active. Inactive alone (Control Center, the
+    /// screen-recording countdown, a Live Activity or notification on top) leaves the stream running.
+    private var suspended = false
+    /// A failed connect waits here before trying again, backing off between attempts.
+    private var retry: Task<Void, Never>?
+    private var retries = 0
     /// The next frame is the host's catch-up after (re)connecting: events that already happened.
     private var catchingUp = true
     /// When Glass last came back from the background. A socket iOS froze delivers what it missed right
@@ -181,6 +189,12 @@ final class ConversationModel {
     /// Ask to take control only once the host has said another client holds it, never while that is still unknown.
     var needsControl: Bool { connection == .live && timeline.controlKnown && !timeline.canWrite }
 
+    /// Glass is trying again on its own: after a dropped stream, or a connect that failed.
+    var isRetrying: Bool {
+        if case .reconnecting = connection { return true }
+        return retry != nil
+    }
+
     var connectionMessage: String? {
         switch connection {
         case .disconnected(let reason): reason
@@ -213,7 +227,7 @@ final class ConversationModel {
                 timeline = initial
                 loadedHistory = true
             } catch {
-                return fail(error)
+                return connectFailed(error)
             }
         }
         do {
@@ -221,7 +235,7 @@ final class ConversationModel {
             guard !Task.isCancelled else { return }
             originLabel = opened.originLabel ?? originLabel
         } catch {
-            return fail(error)
+            return connectFailed(error)
         }
         Task {
             await composer.refreshContext()
@@ -250,6 +264,7 @@ final class ConversationModel {
     /// can still arrive; otherwise the stream closes now instead of dying silently while suspended.
     func suspend() {
         composer.flushDraft()
+        suspended = true
         guard liveTask != nil else { return }
         if KeepAlive.shared.running {
             keptAlive = true
@@ -267,6 +282,15 @@ final class ConversationModel {
     /// Back in the app: the cached chat is already on screen; open a fresh stream right away from the
     /// last event id, rather than waiting for a socket iOS suspended to time out.
     func resumeNow() async {
+        let wasAway = suspended
+        suspended = false
+        if !wasAway {
+            // Only inactive: the open stream (or a pending retry) is still the right one. A connection that
+            // gave up gets an immediate fresh try.
+            guard liveTask == nil, starting == nil, retry == nil, loadedHistory else { return }
+            await app.api?.resetConnections()
+            return await start()
+        }
         endBackgroundTask()
         defer { keptAlive = false }
         // Glass stayed running and the stream stayed open: nothing to reconnect.
@@ -277,13 +301,47 @@ final class ConversationModel {
         }
         guard loadedHistory else { return await start() }
         resumeStarted = .now
-        stop()
+        restartStream()
+        // Sockets pooled before the background may be dead without knowing it.
+        await app.api?.resetConnections()
         await start()
     }
 
     func reconnect() async {
-        stop()
+        restartStream()
+        await app.api?.resetConnections()
         await start()
+    }
+
+    /// Drops the stream but keeps the keep-alive hold, so reconnecting never ends and restarts the Live Activity.
+    private func restartStream() {
+        attempt = UUID()
+        starting?.cancel()
+        starting = nil
+        retry?.cancel()
+        retry = nil
+        liveTask?.cancel()
+        liveTask = nil
+        drawPendingFrames()
+        connection = .connecting
+    }
+
+    private func connectFailed(_ error: GlassError) {
+        guard !Task.isCancelled else { return }
+        if error.isUnauthorized { return app.handle(error) }
+        // A cancelled URLSession task this model did not cancel (iOS tore the socket down) is an
+        // interruption to retry, not a reason to sit on "Connecting".
+        connection = .disconnected(error == .cancelled ? "The connection to your host was interrupted." : error.localizedDescription)
+        retries += 1
+        let wait = LiveEvents.defaultDelay(retries)
+        let id = attempt
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self, self.attempt == id else { return }
+            self.retry = nil
+            await self.app.api?.resetConnections()
+            await self.start()
+        }
     }
 
     private func endBackgroundTask() {
@@ -296,6 +354,8 @@ final class ConversationModel {
         attempt = UUID()
         starting?.cancel()
         starting = nil
+        retry?.cancel()
+        retry = nil
         KeepAlive.shared.release(keepAliveKey)
         liveTask?.cancel()
         liveTask = nil
@@ -342,6 +402,7 @@ final class ConversationModel {
         switch update {
         case .connected:
             catchingUp = true
+            retries = 0
             connection = .live
             error = nil
             if let started = resumeStarted {

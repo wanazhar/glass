@@ -1031,6 +1031,7 @@ private struct StreamFadeRenderer: TextRenderer {
 struct RevealingReply: View {
     var text: String
     var streaming: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var anchor = 0
     @State private var anchorDate = Date.distantPast
     @State private var rate = 400.0
@@ -1041,8 +1042,9 @@ struct RevealingReply: View {
     @State private var started = false
 
     var body: some View {
-        TimelineView(.animation(paused: caughtUp)) { timeline in
-            MarkdownView(text: visible(at: timeline.date), streaming: streaming || !caughtUp)
+        // Reduce Motion: text appears as it arrives, without the per-frame reveal.
+        TimelineView(.animation(paused: caughtUp || reduceMotion)) { timeline in
+            MarkdownView(text: reduceMotion ? text : visible(at: timeline.date), streaming: streaming || (!caughtUp && !reduceMotion))
                 .equatable()
         }
         .onAppear {
@@ -1074,6 +1076,11 @@ struct RevealingReply: View {
     }
 
     private static let freshStart = 600
+    /// Characters per second: a calm reading pace, the backlog (in characters) that doubles the catch-up wait,
+    /// and the fastest a burst is ever shown.
+    private static let pace = 70.0
+    private static let catchUp = 900.0
+    private static let cap = 420.0
     @MainActor private static var progress: [String: Int] = [:]
     private static let keyLength = 80
     private static func key(_ text: String) -> String { String(text.prefix(keyLength)) }
@@ -1094,9 +1101,12 @@ struct RevealingReply: View {
         }
         lastArrival = now
         let backlog = Double(total - shown)
-        // Aim to finish the backlog just as the next chunk is due; drain faster once the stream has ended.
-        let horizon = streaming ? min(max(gap * 1.2, 0.3), 1.5) : 0.35
-        rate = max(60, backlog / horizon)
+        // A readable pace that spreads the backlog over the expected wait for the next chunk, catching up over a
+        // few seconds when the host sends a burst, and never faster than the cap, so nothing lands in one go.
+        let horizon = streaming ? min(max(gap * 1.2, 0.6), 2.5) + backlog / Self.catchUp : 1.2
+        let target = min(max(Self.pace, backlog / horizon), streaming ? Self.cap : Self.cap * 2.5)
+        // Ease toward the new speed so a burst or a stall never changes it abruptly.
+        rate = caughtUp ? target : rate + (target - rate) * 0.4
         anchor = shown
         anchorDate = now
         caughtUp = shown >= total

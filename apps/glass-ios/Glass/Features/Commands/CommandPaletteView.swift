@@ -68,6 +68,7 @@ struct CommandPaletteView: View {
             .onKeyPress(keys: [.upArrow, .downArrow, .home, .end, .return, .space]) { press in
                 move(press.key)
             }
+            .settingsStyle()
             .navigationTitle("Commands")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: CommandDescriptor.self) { command in
@@ -90,16 +91,16 @@ struct CommandPaletteView: View {
         Button { choose(command) } label: {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("/" + command.name).font(.body.monospaced()).foregroundStyle(.primary)
+                    Text("/" + command.name).font(Design.body.monospaced()).foregroundStyle(.primary)
                     if !command.description.isEmpty {
-                        Text(command.description).font(.footnote).foregroundStyle(.secondary)
+                        Text(command.description).font(Design.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
                 if !isAvailable(command) {
-                    Text("Terminal only").font(.caption).foregroundStyle(.secondary)
+                    Text("Terminal only").font(Design.caption).foregroundStyle(.secondary)
                 } else if command.readonly {
-                    Text("Read-only").font(.caption).foregroundStyle(.secondary)
+                    Text("Read-only").font(Design.caption).foregroundStyle(.secondary)
                 }
             }
             .contentShape(.rect)

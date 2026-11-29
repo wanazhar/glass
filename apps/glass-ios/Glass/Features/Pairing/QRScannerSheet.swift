@@ -14,7 +14,7 @@ struct QRScannerSheet: View {
                         .ignoresSafeArea()
                         .overlay(alignment: .bottom) {
                             Text("Point at the QR code from gc connect qr")
-                                .font(.subheadline)
+                                .font(Design.secondary)
                                 .padding(.horizontal, Design.padding)
                                 .padding(.vertical, 10)
                                 .floatingGlass()

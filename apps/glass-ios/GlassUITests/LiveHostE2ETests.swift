@@ -866,12 +866,12 @@ final class LiveHostE2ETests: XCTestCase {
         let app = try pairedApp()
         open(app, thread: thread)
         XCTAssertTrue(waitForConnection(app, "Live"))
-        _ = try call("thread/send?id=\(thread)&text=burst%20900", method: "POST")
+        _ = try call("thread/send?id=\(thread)&text=burst%20900%20stalls", method: "POST")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'word1 '")).firstMatch
             .waitForExistence(timeout: 30), "the reply starts")
         // The greeting's own actions scroll out of the lazy list, so look for the end of this reply instead.
         let streaming = app.descendants(matching: .any)["timeline.streaming"]
-        XCTAssertTrue(waitUntil(120) {
+        XCTAssertTrue(waitUntil(180) {
             !streaming.exists && app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'word900'")).firstMatch.exists
                 && app.buttons["reply.copy"].exists
         }, "the reply finishes, all of it shows, and copy appears")
@@ -1174,6 +1174,89 @@ final class LiveHostE2ETests: XCTestCase {
 
     /// The shipping keep-alive path (no preview hooks): on, location allowed, a chat open, then Home and the Lock
     /// Screen, capturing each Live Activity presentation.
+    @MainActor
+    private func turnOnKeepAlive(_ app: XCUIApplication, _ springboard: XCUIApplication) {
+        app.openSettings("connection")
+        let keep = app.switches["settings.keepAlive"].firstMatch
+        XCTAssertTrue(keep.waitForExistence(timeout: 10))
+        if (keep.value as? String) != "1" {
+            keep.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            let permission = springboard.alerts.firstMatch
+            if permission.waitForExistence(timeout: 5) {
+                let allow = permission.buttons["Allow While Using App"]
+                (allow.exists ? allow : permission.buttons.element(boundBy: 0)).tap()
+            }
+        }
+        XCTAssertTrue(waitUntil(10) { (keep.value as? String) == "1" }, "keep-alive turns on")
+        app.closeSettings()
+        _ = app.waitForThreadList(timeout: 10)
+    }
+
+    /// Pulls Control Center down over Glass and puts it away again: the scene goes inactive, then active,
+    /// without ever reaching the background, as it does when starting a screen recording.
+    @MainActor
+    private func flapInactive(_ springboard: XCUIApplication, sample: () -> Void) {
+        let corner = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.002))
+        corner.press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.6)))
+        for _ in 0..<6 { sample(); usleep(250_000) }
+        let bottom = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
+        bottom.press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+        for _ in 0..<8 { sample(); usleep(250_000) }
+    }
+
+    @MainActor
+    func testInactiveSceneAndLiveActivityKeepTheConnection() throws {
+        let thread = try call("thread/new?title=Screen%20recording", method: "POST")
+        let app = try pairedApp()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        turnOnKeepAlive(app, springboard)
+        open(app, thread: thread)
+        XCTAssertTrue(waitForConnection(app, "Live"), "event stream connects")
+        func streams() throws -> Int {
+            (try JSONSerialization.jsonObject(with: Data(call("net/events").utf8)) as? [Any])?.count ?? 0
+        }
+        let connecting = app.staticTexts["Connecting to your host…"].firstMatch
+        var report: [String] = []
+        var states: [String] = []
+        let sample = { states.append(self.connectionValue(app) + (connecting.exists ? "+spinner" : "")) }
+
+        // The recording banner and Control Center only make the scene inactive.
+        let before = try streams()
+        for _ in 0..<3 { flapInactive(springboard, sample: sample) }
+        attach(app, "e2e-inactive-after-flaps")
+        let reopened = try streams() - before
+        report.append("flaps: new event streams \(reopened), states \(Array(Set(states)).sorted())")
+        let started = Date()
+        _ = try call("thread/send?id=\(thread)&text=after%20the%20banner&wait=1", method: "POST")
+        let replied = text(app, containing: "after the banner").waitForExistence(timeout: 20)
+        report.append("reply after flaps: \(replied) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+
+        // A path that quietly died while the scene flapped (frozen sockets, as after a network change).
+        _ = try call("net/stall", method: "POST")
+        states.removeAll()
+        flapInactive(springboard, sample: sample)
+        _ = try call("net/restore", method: "POST")
+        let recovered = waitUntil(20) { connectionValue(app).hasPrefix("Live") && !connecting.exists }
+        report.append("stalled flap: states \(Array(Set(states)).sorted()), recovered \(recovered)")
+        let sent = Date()
+        _ = try call("thread/send?id=\(thread)&text=after%20the%20stall&wait=1", method: "POST")
+        let after = text(app, containing: "after the stall").waitForExistence(timeout: 30)
+        report.append("reply after stall: \(after) in \(Int(Date().timeIntervalSince(sent) * 1000)) ms")
+
+        XCUIDevice.shared.press(.home)
+        let activity = liveActivity(springboard).waitForExistence(timeout: 10)
+        report.append("live activity after: \(activity)")
+        app.activate()
+        let note = XCTAttachment(string: report.joined(separator: "\n"))
+        note.name = "inactive-report"
+        note.lifetime = .keepAlways
+        add(note)
+        print("INACTIVE-REPORT\n" + report.joined(separator: "\n"))
+        XCTAssertEqual(reopened, 0, "inactive/active never reopens the event stream")
+        XCTAssertFalse(states.contains { $0.contains("spinner") }, "no Connecting row while the scene flaps")
+        XCTAssertTrue(replied && after && recovered && activity)
+    }
+
     @MainActor
     func testKeepAliveLiveActivityStates() throws {
         let thread = try call("thread/new?title=Release%20Live%20Activity", method: "POST")

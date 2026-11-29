@@ -202,6 +202,7 @@ struct MarblesTabView: View {
                         onSelect: { navigation.setChatPath([$0]) }
                     )
                     .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 380)
+                    .containerBackground(MarbleTheme.paper, for: .navigationSplitView)
                 } detail: {
                     stack(root: {
                         VStack(spacing: 12) {

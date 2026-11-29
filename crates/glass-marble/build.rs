@@ -34,7 +34,7 @@ fn main() {
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT_SHORT={short}");
     // A merge can retain the PR's Marble sources even when the separate
-    // Glass iOS app or review assets moved on the base branch.
+    // Glass iOS app, its client package, or review assets moved on main.
     let equivalent = git(&directory, &["rev-parse", "--verify", "HEAD^2"]).filter(|parent| {
         commit != "unknown"
             && git(&directory, &["rev-parse", "--verify", "HEAD^3"]).is_none()
@@ -50,6 +50,7 @@ fn main() {
                     "--",
                     ":/",
                     ":(top,exclude)apps/glass-ios",
+                    ":(top,exclude)apps/shared/GlassClientKit",
                     ":(top,exclude)pr-assets",
                 ])
                 .status()

@@ -12,6 +12,28 @@ final class ReplyStreamingUITests: XCTestCase {
     func testLightSidebarAndComposerShareClock() throws { try sharedClock("light") }
     func testDarkSidebarAndComposerShareClock() throws { try sharedClock("dark") }
 
+    func testLongPressOnLastCodeChunkCopiesWholeBlock() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-GlassDemo", "-GlassSkipSplash", "-GlassDemoLongCode", "YES"]
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["conversation.back"].tap() }
+        thread("harbor-0", in: app).tap()
+
+        let lastChunk = assistant(containing: "let line40 = 40", in: app)
+        XCTAssertTrue(lastChunk.waitForExistence(timeout: 8))
+        lastChunk.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).press(forDuration: 1)
+        let copy = app.buttons["code.copyBlock"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+
+        let field = app.textViews["composer.field"]
+        field.tap()
+        field.typeKey(XCUIKeyboardKey.shift, modifierFlags: [])
+        field.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(field.value as? String, (1...40).map { "let line\($0) = \($0)" }.joined(separator: "\n"))
+    }
+
     private func launch(_ appearance: String, pages: Int) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

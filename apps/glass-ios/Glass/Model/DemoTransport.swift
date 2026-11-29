@@ -80,6 +80,8 @@ actor DemoTransport: GlassHTTPTransport {
             return try response(url, ["session": id, "originLabel": "Created in Glass"])
         case "/api/history":
             let records: [[String: any Sendable]] = switch id {
+            case "harbor-0" where UserDefaults.standard.bool(forKey: "GlassDemoLongCode"):
+                Self.longCodeHistory
             case "harbor-0": preview == nil ? Self.history : Self.titleHistory(ipad: preview == .ipad, log: preview == .workLog)
             case "harbor-1": preview == nil
                 ? [["k": "user", "t": "Check why staging stops responding after deployment."]]
@@ -263,6 +265,10 @@ actor DemoTransport: GlassHTTPTransport {
         {"type":"chart","data":{"title":"Retries per run","kind":"pie","series":[{"points":[{"x":"Network","y":12.75},{"x":"Local cache","y":7.25}]}]}}
         ```
         """]
+    ]
+
+    private static let longCodeHistory: [[String: any Sendable]] = [
+        ["k": "assistant", "t": "```swift\n" + (1...40).map { "let line\($0) = \($0)" }.joined(separator: "\n") + "\n```"],
     ]
 
     private static let history: [[String: any Sendable]] = [

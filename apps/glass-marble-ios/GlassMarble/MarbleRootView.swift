@@ -107,19 +107,13 @@ private struct MarbleHostNoticePlacement: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        Group {
-            if sizeClass == .regular {
-                content.safeAreaInset(edge: .bottom, spacing: 0) { notices }
-            } else {
-                VStack(spacing: 0) {
-                    notices
-                    content
-                }
+        content
+            .safeAreaInset(edge: sizeClass == .regular ? .bottom : .top, spacing: 0) {
+                notices
             }
-        }
-        .onChange(of: hostBuildKey, initial: true) { _, current in
-            if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
-        }
+            .onChange(of: hostBuildKey, initial: true) { _, current in
+                if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
+            }
     }
 }
 

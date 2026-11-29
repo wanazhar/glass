@@ -30,9 +30,9 @@ Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max compari
 
 | Simulator | Light retest | Dark retest |
 | --- | --- | --- |
-| iPhone 14 Pro Max | [Connection and Profile, default](screenshots/retest-32f5f3a/iphone14promax-light-default-settings) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/iphone14promax-dark-ax1-settings) |
-| iPhone SE (3rd generation) | [New agent and Share skill, AX1](screenshots/retest-32f5f3a/iphonese3-light-ax1-sheets) | [Chat and Profile, AX1](screenshots/retest-32f5f3a/iphonese3-dark-ax1-chat-profile) |
-| 13-inch iPad Pro | [Connection and Profile, default](screenshots/retest-32f5f3a/ipad-light-default-settings) and [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-light-ax1-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1) |
+| iPhone 14 Pro Max | [Connection and Profile, default](screenshots/retest-32f5f3a/iphone14promax-light-default-settings), [New agent and Share skill, default](screenshots/retest-32f5f3a/iphone14promax-light-default-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/iphone14promax-dark-ax1-settings) |
+| iPhone SE (3rd generation) | [New agent and Share skill, AX1](screenshots/retest-32f5f3a/iphonese3-light-ax1-sheets) | [Profile and pre-fix chat keyboard, AX1](screenshots/retest-32f5f3a/iphonese3-dark-ax1-chat-profile) |
+| 13-inch iPad Pro | [Connection and Profile, default](screenshots/retest-32f5f3a/ipad-light-default-settings), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-light-ax1-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1), [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1-sheets) |
 
 ## Typography comparisons
 

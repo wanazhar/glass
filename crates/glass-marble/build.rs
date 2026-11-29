@@ -33,14 +33,27 @@ fn main() {
     let short: String = commit.chars().take(12).collect();
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT_SHORT={short}");
-    // A merge can retain the PR head's exact tree. Report that full parent
-    // commit so a client packaged before the merge can recognize the tree.
-    let equivalent = git(&directory, &["rev-parse", "--verify", "HEAD^2"]).filter(|_| {
+    // A merge can retain the PR's Marble sources even when the separate
+    // Glass iOS app or review assets moved on the base branch.
+    let equivalent = git(&directory, &["rev-parse", "--verify", "HEAD^2"]).filter(|parent| {
         commit != "unknown"
             && git(&directory, &["rev-parse", "--verify", "HEAD^3"]).is_none()
-            && git(&directory, &["rev-parse", "--verify", "HEAD^{tree}"])
-                .zip(git(&directory, &["rev-parse", "--verify", "HEAD^2^{tree}"]))
-                .is_some_and(|(head, parent)| head == parent)
+            && Command::new("git")
+                .current_dir(&directory)
+                .args([
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    parent,
+                    "HEAD",
+                    "--",
+                    ":/",
+                    ":(top,exclude)apps/glass-ios",
+                    ":(top,exclude)pr-assets",
+                ])
+                .status()
+                .is_ok_and(|status| status.success())
     });
     println!(
         "cargo:rustc-env=MARBLE_EQUIVALENT_GIT_COMMIT={}",

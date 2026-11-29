@@ -58,6 +58,8 @@ struct WhatMarbleCanUseView: View {
             .marbleFormBackground()
             .navigationTitle("What Marble can use")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .task { await store.loadTools() }
     }
 }

@@ -71,6 +71,8 @@ struct MemoryView: View {
         .background(MarbleTheme.paper)
         .navigationTitle("Memory & Skills")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .task { await store.refresh() }
         .sheet(item: $editing) { fact in
             SavedKnowledgeView(item: .memory(fact), titleOverride: "Edit memory")

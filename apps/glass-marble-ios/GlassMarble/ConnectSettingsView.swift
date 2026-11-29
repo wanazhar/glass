@@ -438,6 +438,8 @@ struct PermissionsView: View {
         .marbleFormBackground()
         .navigationTitle("Permissions")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
     }
 
     private var footer: String {

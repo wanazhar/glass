@@ -216,7 +216,7 @@ final class ComposerModel {
             stateToolRunning = name == "state"
         case .toolEnd:
             if stateToolRunning { stateToolRunning = false; Task { await refreshChecklist() } }
-        case .done:
+        case .done, .replyStopped:
             Task { await refreshContext() }
         default:
             break

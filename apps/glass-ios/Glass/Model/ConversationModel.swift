@@ -36,7 +36,7 @@ final class ConversationModel {
                 updateReplyActivity()
             } else {
                 if replyStartedAt != nil {
-                    let failed = timeline.notice?.isError == true
+                    let failed = timeline.replyWasStopped || timeline.notice?.isError == true
                     endReplyActivity(failed ? .failed : .finished)
                 }
                 replyStartedAt = nil
@@ -497,7 +497,7 @@ final class ConversationModel {
                 if let id { alert(for: events, event: id.description, replayed: replayed) }
                 if backgroundTask != .invalid, events.contains(where: {
                     switch $0 {
-                    case .done, .error(_, true, _, _): true
+                    case .done, .replyStopped, .error(_, true, _, _): true
                     default: false
                     }
                 }) {
@@ -543,6 +543,7 @@ final class ConversationModel {
         let title = events.reversed().lazy.compactMap { event -> String? in
             switch event {
             case .done: "Reply ready"
+            case .replyStopped: "Reply stopped"
             case .interaction: "Glass needs your answer"
             case .error(_, let settled, _, _) where settled: "Glass stopped with a problem"
             default: nil

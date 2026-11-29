@@ -17,6 +17,7 @@ public struct Timeline: Sendable, Hashable {
     /// A snapshot or control event has said whether this client may write. Until then `canWrite` is a guess.
     public private(set) var controlKnown = false
     public private(set) var isActive = false
+    public private(set) var replyWasStopped = false
     public private(set) var disconnected = false
     public private(set) var largeRecordOmitted = false
     public private(set) var savedOutputs: [String: Int] = [:]
@@ -116,6 +117,7 @@ public struct Timeline: Sendable, Hashable {
         canWrite = frame.canWrite
         controlKnown = frame.control?["can_write"]?.boolValue != nil
         isActive = frame.active
+        replyWasStopped = false
         disconnected = false
         notice = nil
         interaction = frame.interaction.flatMap(Interaction.init)
@@ -155,6 +157,7 @@ public struct Timeline: Sendable, Hashable {
         case .turnStart(_, let text, let alreadyRecorded):
             finishStream()
             isActive = true
+            replyWasStopped = false
             if let text, !text.isEmpty, !alreadyRecorded { entries.append(.user(id: nextID("user"), text: text)) }
             activity = "Working"
         case .text(let delta):
@@ -202,7 +205,8 @@ public struct Timeline: Sendable, Hashable {
                 finishStream()
                 entries.append(.tool(id: callID ?? nextID("tool"), name: "tool", summary: "", output: body, failed: failed))
             }
-        case .done:
+        case .done, .replyStopped:
+            if case .replyStopped = event { replyWasStopped = true } else { replyWasStopped = false }
             toolStarted.removeAll(keepingCapacity: true)
             finishStream()
             isActive = false

@@ -1,6 +1,19 @@
 import Foundation
 import GlassModels
 import Testing
+
+@Test func cancelledReplyIsNotASuccessfulCompletion() throws {
+    var timeline = Timeline()
+    timeline.apply(.turnStart(requestID: nil, text: "Write code", alreadyRecorded: false))
+    timeline.apply(.text(delta: "partial reply"))
+    let stopped = try JSONDecoder().decode(GlassEvent.self, from: Data(#"{"t":"done","stop":"cancelled"}"#.utf8))
+    #expect(stopped == .replyStopped(reason: "cancelled"))
+    timeline.apply(stopped)
+    #expect(!timeline.isActive && timeline.replyWasStopped)
+    timeline.apply(.turnStart(requestID: nil, text: "Try again", alreadyRecorded: false))
+    timeline.apply(.done)
+    #expect(!timeline.isActive && !timeline.replyWasStopped)
+}
 @Test func toolDurationUsesMatchingLiveEvents() {
     var timeline = Timeline()
     let started = ContinuousClock.now

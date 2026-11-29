@@ -33,7 +33,7 @@ final class ConversationModel {
                     replyStartedAt = .now
                     #endif
                 }
-                if timeline.isReplyActive { updateReplyActivity() }
+                updateReplyActivity()
             } else {
                 if replyStartedAt != nil {
                     let failed = timeline.replyWasStopped || timeline.notice?.isError == true
@@ -54,7 +54,7 @@ final class ConversationModel {
     private var finalActivityUpdate: Task<Void, Never>?
 
     private func updateReplyActivity() {
-        guard parent == nil, let replyStartedAt else { return }
+        guard parent == nil, timeline.isReplyActive, let replyStartedAt else { return }
         let model = (composer.model ?? thread.model).map { ModelName.friendly($0) ?? $0 }
         replyActivity.show(
             .init(title: thread.lensTitle(firstRequest: firstRequest), model: model,

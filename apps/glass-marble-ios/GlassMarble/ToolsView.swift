@@ -21,6 +21,7 @@ struct WhatMarbleCanUseView: View {
                             .foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .marbleRowBackground()
                 }
 
                 Section(header: Text("Tools this host has used")) {
@@ -38,6 +39,7 @@ struct WhatMarbleCanUseView: View {
                         )
                     }
                 }
+                .marbleRowBackground()
 
                 Section(header: Text("Workspace actions Marble manages")) {
                     if store.toolInventory.governed.isEmpty {
@@ -53,6 +55,7 @@ struct WhatMarbleCanUseView: View {
                         )
                     }
                 }
+                .marbleRowBackground()
             }
             .refreshable { await store.loadTools() }
             .marbleFormBackground()

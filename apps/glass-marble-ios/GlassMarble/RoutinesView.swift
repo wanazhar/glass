@@ -56,6 +56,7 @@ struct ScheduledView: View {
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section {
                 Toggle("Don't run between", isOn: quietEnabled)
@@ -70,6 +71,7 @@ struct ScheduledView: View {
             } footer: {
                 Text("Times follow this iPhone's time zone.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .marbleHostNotices()
@@ -85,9 +87,11 @@ struct ScheduledView: View {
         }
         .sheet(isPresented: $adding) {
             NavigationStack { ScheduleEditor(routine: nil) }
+                .marbleSheetSurface()
         }
         .sheet(item: $editing) { routine in
             NavigationStack { ScheduleEditor(routine: routine) }
+                .marbleSheetSurface()
         }
         // Time zone is set silently — never a control for it.
         .task { await store.useLocalRoutineTime() }
@@ -191,6 +195,7 @@ struct ScheduleEditor: View {
                 TextField("What should Marble do each time?", text: $prompt, axis: .vertical)
                     .lineLimit(2...6)
             }
+            .marbleRowBackground()
             Section {
                 Picker("Repeat", selection: $kind) {
                     Text("Every N minutes").tag(Kind.everyMinutes)
@@ -207,6 +212,7 @@ struct ScheduleEditor: View {
             } footer: {
                 Text(schedule.summary)
             }
+            .marbleRowBackground()
             Section {
                 Picker("For", selection: $marbleId) {
                     Text("Marble").tag("")
@@ -217,6 +223,7 @@ struct ScheduleEditor: View {
             } footer: {
                 Text("The schedule runs in that Marble's chat once it has one.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle(routine == nil ? "Add schedule" : "Edit schedule")

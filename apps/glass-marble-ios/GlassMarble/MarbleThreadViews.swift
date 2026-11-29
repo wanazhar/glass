@@ -44,7 +44,7 @@ struct EveryoneView: View {
                     Button("Archive", systemImage: "archivebox") { update(thread, action: "archive") }
                         .tint(MarbleTheme.tint)
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
             Section {
                 NavigationLink {
@@ -61,7 +61,7 @@ struct EveryoneView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .marbleHostNotices()
@@ -101,7 +101,7 @@ struct EveryoneView: View {
                     MarbleInlineButton(title: "Restore") { update(thread, action: "restore") }
                         .accessibilityLabel("Restore \(thread.displayTitle)")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
             .marbleFormBackground()
             .navigationTitle("Archived")
@@ -238,13 +238,12 @@ private struct MarbleFindView: View {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Search messages and threads in this chat.")
                     .foregroundStyle(MarbleTheme.muted)
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
             } else {
                 MarbleSearchSection(query: query, conversationId: conversationId) { hit in
                     NavigationLink(value: ChatRoute.searchHit(
                         conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                     )) { MarbleSearchRow(hit: hit) }
-                    .listRowBackground(MarbleTheme.card)
                 }
             }
         }
@@ -281,20 +280,23 @@ private struct MarbleThreadInbox: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 2)
                     }
+                    .marbleRowBackground()
                 }
                 if threads.isEmpty && !failed {
                     MarbleEmptyState("No threads yet",
                                      description: Text("Touch and hold a message to reply in a thread."),
                                      systemImage: "text.bubble")
+                        .marbleRowBackground(.clear)
                 }
             } else if !failed {
-                ProgressView()
+                ProgressView().marbleRowBackground(.clear)
             }
             if failed {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Couldn’t load threads.")
                     MarbleInlineButton(title: "Retry") { Task { await load() } }
                 }
+                .marbleRowBackground()
             }
         }
         .marbleFormBackground()
@@ -369,7 +371,6 @@ private struct MarbleThreadView: View {
         }
         .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
-        .background(MarbleTheme.paper)
         .toolbarVisibility(.hidden, for: .tabBar)
         .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
         .marbleComposerInset {
@@ -411,6 +412,7 @@ private struct MarbleThreadView: View {
                 pendingMemoryGrant = (request.id, factId)
                 memoryConsent = nil
             }
+            .marbleSheetSurface()
         }
         .confirmationDialog("Delete this thread?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete thread", role: .destructive) { update("delete") }
@@ -546,6 +548,7 @@ private struct MarbleGroupInfo: View {
         NavigationStack {
             Form {
                 Section("Members") { MarbleGroupMemberPicker(members: $members) }
+                    .marbleRowBackground()
             }
             .marbleFormBackground()
             .navigationTitle("Thread info")
@@ -560,6 +563,7 @@ private struct MarbleGroupInfo: View {
             .alert("Couldn’t update members", isPresented: $failed) { Button("OK", role: .cancel) {} }
             .onAppear { members = Set(originalMembers) }
         }
+        .marbleSheetSurface()
     }
 
     private func save() {
@@ -603,6 +607,7 @@ struct MarbleSearchSection<Row: View>: View {
                 ForEach(visibleHits) { row($0) }
             }
         }
+        .marbleRowBackground()
         .task(id: query) {
             do {
                 try await Task.sleep(for: .milliseconds(300))
@@ -736,7 +741,6 @@ private struct MarbleJumpTimeline: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(MarbleTheme.paper)
             .marbleFollowsLatest(
                 hasMessages: !entries.isEmpty, searchJump: jump?.requestId, outgoing: outgoing, loadOlder: loadOlder
             )
@@ -778,6 +782,7 @@ private struct MarbleHistoryView: View {
                     ProgressView()
                 }
             }
+            .marbleSurface()
             .navigationTitle(conversationId == everyoneConversationId ? "Everyone" : store.state.conversation(conversationId)?.title ?? "Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarVisibility(.hidden, for: .tabBar)

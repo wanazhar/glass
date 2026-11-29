@@ -1,7 +1,9 @@
 import SwiftUI
 
 enum MarbleTheme {
-    static let paper = Color("MarblePaper")
+    private static let paperAsset = "MarblePaper"
+    static let paper = Color(paperAsset)
+    static let windowPaper = UIColor(named: paperAsset)
     static let tint = adaptive(0x653E52, 0xE3B7CA)
     static let onTint = adaptive(0xFFFFFF, 0x282022)
     static let card = adaptive(0xFFFBF6, 0x2D2523)
@@ -182,18 +184,25 @@ extension View {
     func marbleFormBackground() -> some View {
         scrollContentBackground(.hidden)
             .marbleScrollEdges()
-            .background { MarbleTheme.paper.ignoresSafeArea() }
+            .marbleSurface()
     }
 
-    func marbleNewChatBackground() -> some View {
+    func marbleSurface() -> some View {
         background { MarbleTheme.paper.ignoresSafeArea() }
+    }
+
+    func marbleRowBackground(_ color: Color = MarbleTheme.card) -> some View {
+        listRowBackground(color)
+    }
+
+    func marbleSheetSurface() -> some View {
+        presentationBackground(MarbleTheme.paper)
     }
 
     func marbleChatHeader() -> some View {
         padding(.horizontal, 16)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(MarbleTheme.paper)
     }
 }
 
@@ -311,6 +320,7 @@ struct MarbleConnectionNotice: View {
             .background(MarbleTheme.card, in: MarbleTheme.panel)
             .sheet(isPresented: $replacesToken) {
                 MarbleOnboardingView(expiredToken: true) { replacesToken = false }
+                    .marbleSheetSurface()
             }
         }
     }

@@ -41,11 +41,11 @@ struct MemoryView: View {
                     }
                 }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section {
                 NavigationLink("Recently Deleted") { RecentlyDeletedView(owner: marbleId) }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section("Suggestions · Not saved") {
                 let suggestions = store.memory.suggestions.filter {
                     marbleId == nil || store.owner(of: $0) == marbleId
@@ -57,7 +57,7 @@ struct MemoryView: View {
                     SuggestionCard(suggestion: suggestion)
                 }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
                 TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
                           text: $draft, prompt: Text("Memory"), axis: .vertical)
@@ -68,7 +68,7 @@ struct MemoryView: View {
                 }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Memory & Skills")
@@ -116,7 +116,7 @@ struct MemoryView: View {
                 }
             }
         }
-        .listRowBackground(MarbleTheme.card)
+        .marbleRowBackground()
     }
 }
 
@@ -153,7 +153,7 @@ struct RecentlyDeletedView: View {
             } footer: {
                 Text("Items can be restored for seven days.")
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Recently Deleted")
@@ -202,6 +202,7 @@ struct SavedKnowledgeView: View {
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
                     }
+                    .marbleRowBackground()
                     Section("Who can use this") {
                         if fact.owner.isEmpty {
                             Text("Shared with all agents")
@@ -211,6 +212,7 @@ struct SavedKnowledgeView: View {
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
                     }
+                    .marbleRowBackground()
                 case let .skill(skill):
                     Section("Skill") {
                         TextField("Name", text: $name)
@@ -227,6 +229,7 @@ struct SavedKnowledgeView: View {
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
                     }
+                    .marbleRowBackground()
                     if !readOnly {
                         Section("Sharing") {
                             Button(recipients.isEmpty ? "Share with agents" : "Share with \(recipients.count) \(recipients.count == 1 ? "agent" : "agents")") {
@@ -234,6 +237,7 @@ struct SavedKnowledgeView: View {
                             }
                             .frame(minHeight: 44)
                         }
+                        .marbleRowBackground()
                     }
                 }
                 if !readOnly {
@@ -246,8 +250,12 @@ struct SavedKnowledgeView: View {
                         }
                         .frame(minHeight: 44)
                     }
+                    .marbleRowBackground()
                 }
-                if let error = store.errorMessage { Text(error).foregroundStyle(MarbleTheme.problem) }
+                if let error = store.errorMessage {
+                    Text(error).foregroundStyle(MarbleTheme.problem)
+                        .marbleRowBackground()
+                }
             }
             .disabled(readOnly)
             .marbleFormBackground()
@@ -276,13 +284,14 @@ struct SavedKnowledgeView: View {
                         }
                     ))
                     .frame(minHeight: 44)
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 }
                 .marbleFormBackground()
                 .navigationTitle("Share skill")
                 .navigationBarTitleDisplayMode(.inline)
             }
         }
+        .marbleSheetSurface()
     }
 
     private var title: String {
@@ -403,7 +412,7 @@ struct MarbleMemoryConsentPicker: View {
                     }
                     .frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
             .marbleFormBackground()
             .navigationTitle("Allow in this chat")
@@ -488,7 +497,7 @@ private struct MemoryDecisionView: View {
         NavigationStack {
             Form {
                 Section("Who can use this") { Text(scope) }
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 Section("Memory") {
                     if editable {
                         TextField("Memory", text: $text, axis: .vertical).lineLimit(3...9)
@@ -496,9 +505,10 @@ private struct MemoryDecisionView: View {
                         Text(text)
                     }
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
                 if let error = store.errorMessage {
                     Text(error).foregroundStyle(MarbleTheme.problem)
+                        .marbleRowBackground()
                 }
             }
             .marbleFormBackground()
@@ -519,6 +529,7 @@ private struct MemoryDecisionView: View {
                 }
             }
         }
+        .marbleSheetSurface()
     }
 }
 

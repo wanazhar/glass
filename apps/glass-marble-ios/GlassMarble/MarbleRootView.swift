@@ -36,8 +36,7 @@ struct MarbleRootView: View {
     @EnvironmentObject private var navigation: MarbleNavigationModel
 
     var body: some View {
-        ZStack {
-            MarbleTheme.paper.ignoresSafeArea()
+        Group {
             if store.onboarded {
                 TabView(selection: Binding(
                     get: { navigation.state.tab }, set: { navigation.selectTab($0) }
@@ -64,6 +63,7 @@ struct MarbleRootView: View {
                 MarbleOnboardingView(expiredToken: store.needsToken)
             }
         }
+        .marbleSurface()
         .tint(MarbleTheme.tint)
         .alert("Couldn’t change host pause", isPresented: Binding(
             get: { store.hostPauseError != nil },
@@ -161,7 +161,6 @@ struct MarbleHostNotices: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity)
-            .background(MarbleTheme.paper)
         }
     }
 }
@@ -215,7 +214,7 @@ struct MarblesTabView: View {
                         .multilineTextAlignment(.center)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(MarbleTheme.paper)
+                        .marbleSurface()
                     })
                 }
                 .navigationSplitViewStyle(.balanced)
@@ -302,7 +301,6 @@ struct MarbleChatView: View {
                             avatarWorking: store.isWorking)
                 .marbleChatHeader()
         }
-        .marbleNewChatBackground()
         .toolbarVisibility(.hidden, for: .tabBar)
         .onAppear { store.selectedConversationId = conversationId }
         .onDisappear {
@@ -370,6 +368,7 @@ struct MarbleChatView: View {
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
                 .padding()
+                .marbleSheetSurface()
         }
     }
 

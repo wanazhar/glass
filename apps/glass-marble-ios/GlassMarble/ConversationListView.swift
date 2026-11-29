@@ -26,23 +26,22 @@ struct ConversationListView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44)
                         }
-                        .listRowBackground(MarbleTheme.card)
                     }
                 }
+                .marbleRowBackground()
             }
             conversationSection
             Section {
                 NavigationLink(value: ChatRoute.archivedChats) {
                     Label("Archived", systemImage: "archivebox").frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
                 NavigationLink {
                     RecentlyDeletedView(owner: nil)
                 } label: {
                     Label("Recently Deleted", systemImage: "trash").frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .marbleHostNotices()
@@ -116,7 +115,6 @@ struct ConversationListView: View {
                 NavigationLink(value: ChatRoute.searchHit(
                     conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                 )) { MarbleSearchRow(hit: hit) }
-                    .listRowBackground(MarbleTheme.card)
             }
         }
     }
@@ -132,7 +130,7 @@ struct ConversationListView: View {
                 MarbleEmptyState("No chats yet", description: Text("Start one with the compose button."))
             }
         }
-        .listRowBackground(MarbleTheme.card)
+        .marbleRowBackground()
     }
 
     private func conversationRow(_ conversation: MarbleConversation) -> some View {
@@ -197,7 +195,10 @@ struct ArchivedChatsView: View {
         List {
             let archived = store.state.conversations.filter { $0.archived == true }
                 .sorted { $0.updatedAt > $1.updatedAt }
-            if archived.isEmpty { MarbleEmptyState("No archived chats", systemImage: "archivebox") }
+            if archived.isEmpty {
+                MarbleEmptyState("No archived chats", systemImage: "archivebox")
+                    .marbleRowBackground(.clear)
+            }
             ForEach(archived) { conversation in
                 MarbleAdaptiveRow {
                     NavigationLink(value: ChatRoute.conversation(conversation.id)) {
@@ -211,7 +212,7 @@ struct ArchivedChatsView: View {
                     }
                     .accessibilityLabel("Restore \(conversation.displayTitle)")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
         }
         .marbleFormBackground()
@@ -260,12 +261,14 @@ struct MarbleNewChatButton: View {
                 }
             }
             .presentationDetents([.medium, .large])
+            .marbleSheetSurface()
         }
         .sheet(isPresented: $makingGroup) {
             MarbleGroupComposer { thread in
                 makingGroup = false
                 navigation.openThread(thread.id)
             }
+            .marbleSheetSurface()
         }
         .alert("Couldn’t create chat", isPresented: Binding(
             get: { failure != nil },
@@ -333,22 +336,22 @@ private struct MarbleGroupComposer: View {
         NavigationStack {
             Form {
                 Section("Chat") { TextField("Title", text: $title) }
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 Section("Crew presets") {
                     preset("Refactor", ["engineer", "reviewer"])
                     preset("Research", ["researcher", "reviewer"])
                     preset("Launch", ["designer", "engineer", "reviewer"])
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
                 Section("Members") { MarbleGroupMemberPicker(members: $members) }
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 Section("Task (optional)") {
                     TextField("Goal", text: $goal, axis: .vertical)
                         .accessibilityIdentifier("group.goal")
                     TextField("Done when", text: $doneWhen, axis: .vertical)
                         .accessibilityIdentifier("group.doneWhen")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
             .marbleFormBackground()
             .navigationTitle("New group chat")
@@ -398,7 +401,7 @@ struct MarbleGroupMemberPicker: View {
     var body: some View {
         Label("Lead · Required", systemImage: "lock")
             .frame(minHeight: 44)
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         ForEach(store.prism.marbles.filter { $0.id != "lead" }) { agent in
             Toggle(agent.name, isOn: Binding(
                 get: { members.contains(agent.id) },
@@ -407,7 +410,7 @@ struct MarbleGroupMemberPicker: View {
                 }
             ))
             .frame(minHeight: 44)
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
     }
 }

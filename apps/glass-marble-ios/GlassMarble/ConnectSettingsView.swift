@@ -57,6 +57,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.connection")
                 link(.marbles)
             }
+            .marbleRowBackground()
             Section {
                 NavigationLink(value: MarbleSettingsRoute.activity) {
                     rowLabel(.activity, detail: waiting > 0 ? Text("\(waiting) waiting") : nil)
@@ -68,11 +69,13 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.scheduled")
             }
+            .marbleRowBackground()
             Section {
                 link(.notifications)
                 link(.data)
                 link(.about)
             }
+            .marbleRowBackground()
             Section {
                 Button(role: .destructive) {
                     confirmStop = true
@@ -85,6 +88,7 @@ struct SettingsView: View {
             } footer: {
                 Text("Cancels every running turn and pauses the host.")
             }
+            .marbleRowBackground()
         }
         .listSectionSpacing(18)
         .marbleFormBackground()
@@ -161,6 +165,7 @@ struct ConnectionSettingsView: View {
                 MarbleValueRow("Status", value: store.statusLabel)
                 Button(store.connectionPaused ? "Connect" : "Reconnect now") { store.reconnect(force: true) }
             }
+            .marbleRowBackground()
             Section {
                 Toggle("Keep connection alive in background", isOn: $store.backgroundConnectionEnabled)
                     .accessibilityIdentifier("settings.backgroundConnection")
@@ -171,25 +176,29 @@ struct ConnectionSettingsView: View {
             } footer: {
                 Text("While connected, Marble uses low-accuracy location updates to stay online. This can use more battery, and iOS shows the location indicator. Marble does not save or send your location.")
             }
+            .marbleRowBackground()
             Section {
                 MarbleAppVersionRows()
                 MarbleHostVersionRow()
             }
+            .marbleRowBackground()
             Section {
                 Button("Change host…") { showsChangeHost = true }
                 Button("Sign out", role: .destructive) { store.signOut() }
             } footer: {
                 Text("Signing out forgets this host and token on this iPhone.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .frame(maxWidth: 660)
         .frame(maxWidth: .infinity)
-        .background { MarbleTheme.paper.ignoresSafeArea() }
+        .marbleSurface()
         .navigationTitle("Connection")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsChangeHost) {
             NavigationStack { ChangeHostView() }
+                .marbleSheetSurface()
         }
     }
 }
@@ -208,6 +217,7 @@ struct MarblesModelsSettingsView: View {
             } footer: {
                 Text("Edit each agent’s personality and appearance in Agents.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Agents and models")
@@ -233,6 +243,7 @@ struct NotificationSettingsView: View {
             } footer: {
                 Text("Marble alerts you to new replies in other chats. With background connection enabled, alerts can also arrive while Marble is in the background.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Notifications")
@@ -258,6 +269,7 @@ struct DataSettingsView: View {
                     }
                 }
             }
+            .marbleRowBackground()
             Section {
                 Button("Clear the Everyone chat", role: .destructive) {
                     confirmClearEveryone = true
@@ -265,6 +277,7 @@ struct DataSettingsView: View {
             } footer: {
                 Text("Clearing Everyone erases what was said there, including agent replies. Private chats are untouched.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Chats and data")
@@ -292,6 +305,7 @@ struct AboutSettingsView: View {
                 MarbleHostVersionRow()
                 NavigationLink("About this host") { AboutHostView() }
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("About")
@@ -350,6 +364,7 @@ struct ChangeHostView: View {
                     .autocorrectionDisabled()
                     .frame(minHeight: 44)
             }
+            .marbleRowBackground()
             Section {
                 Button(checking ? "Checking…" : "Save") { changeHost() }
                     .disabled(checking)
@@ -361,6 +376,7 @@ struct ChangeHostView: View {
             } footer: {
                 Text("The address is checked against the host before it is saved. The token is kept in the iOS keychain.")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Change host")
@@ -404,6 +420,7 @@ struct PermissionsView: View {
             } footer: {
                 Text(footer)
             }
+            .marbleRowBackground()
 
             Section(header: Text("Always allowed")) {
                 if store.control.grants.isEmpty {
@@ -427,6 +444,7 @@ struct PermissionsView: View {
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section(header: Text("Off-limits folders")) {
                 if store.control.deniedPaths.isEmpty {
@@ -438,6 +456,7 @@ struct PermissionsView: View {
                     Text(path).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Permissions")
@@ -490,9 +509,11 @@ struct AboutHostView: View {
                 MarbleHostVersionRow()
                 MarbleValueRow("Engine", value: store.engineHealth?.health ?? "unknown")
             }
+            .marbleRowBackground()
             Section {
                 NavigationLink("What Marble can use") { WhatMarbleCanUseView() }
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("About this host")
@@ -507,11 +528,19 @@ private struct ModelPickerRow: View {
 
     var body: some View {
         Section {
-            option("Engine default", model: "")
-            if !store.model.isEmpty {
-                option(store.model, model: store.model)
+            Picker("Model", selection: Binding(get: { store.model }, set: choose)) {
+                Text("Engine default").tag("")
+                if !store.model.isEmpty {
+                    Text(store.model)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tag(store.model)
+                }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(saving)
         }
+        .marbleRowBackground()
         Section("Custom model") {
             TextField("Model identifier", text: $draft)
                 .textInputAutocapitalization(.never)
@@ -522,23 +551,7 @@ private struct ModelPickerRow: View {
             }
             .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-    }
-
-    private func option(_ title: String, model: String) -> some View {
-        Button { choose(model) } label: {
-            HStack {
-                Text(title).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if store.model == model {
-                    Image(systemName: "checkmark").foregroundStyle(MarbleTheme.tint)
-                }
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .foregroundStyle(MarbleTheme.ink)
-        .accessibilityAddTraits(store.model == model ? .isSelected : [])
-        .disabled(saving)
+        .marbleRowBackground()
     }
 
     private func choose(_ model: String) {

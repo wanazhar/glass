@@ -46,7 +46,7 @@ struct MarbleOnboardingView: View {
                 pairingForm
             }
         }
-        .background { MarbleTheme.paper.ignoresSafeArea() }
+        .marbleSurface()
         .onDisappear { checkTask?.cancel() }
         .onAppear {
             // The host is prefilled; the token never is. A saved token that
@@ -99,7 +99,7 @@ struct MarbleOnboardingView: View {
                 Text("Use your host’s Tailscale URL and the access token from that host.")
                     .foregroundStyle(MarbleTheme.muted)
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             .disabled(checkTask != nil)
 
             Section {
@@ -122,7 +122,7 @@ struct MarbleOnboardingView: View {
                     .disabled(!canConnect)
                 }
             }
-            .listRowBackground(Color.clear)
+            .marbleRowBackground(.clear)
             .listRowInsets(EdgeInsets())
         }
         .formStyle(.grouped)

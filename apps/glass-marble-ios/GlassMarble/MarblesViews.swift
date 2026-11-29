@@ -147,7 +147,6 @@ struct EveryoneHistoryView: View {
         }
         .marbleComposerInset { composer }
         .task { await store.openEveryoneHistory() }
-        .background(MarbleTheme.paper)
         .navigationTitle("Everyone")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -246,8 +245,8 @@ struct MarblesView: View {
                     Label("Everyone", systemImage: "bubble.left.and.bubble.right")
                         .frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
             ForEach(store.prism.marbles) { marble in
                 let route = marble.isDefault ? ChatRoute.marbleChats : .marbleChat(marble.id)
                 Group {
@@ -259,7 +258,7 @@ struct MarblesView: View {
                         NavigationLink(value: route) { person(marble) }
                     }
                 }
-                .listRowBackground(selection == route ? MarbleTheme.wash : MarbleTheme.card)
+                .marbleRowBackground(selection == route ? MarbleTheme.wash : MarbleTheme.card)
                 .contextMenu {
                     NavigationLink(value: ChatRoute.marbleInfo(marble.id)) {
                         Label("Agent card", systemImage: "person.crop.rectangle")
@@ -275,13 +274,12 @@ struct MarblesView: View {
                         .font(.body)
                         .frame(minHeight: 44, alignment: .leading)
                 }
-                .listRowBackground(MarbleTheme.card)
                 Button { showsImport = true } label: {
                     Label("Import agent", systemImage: "square.and.arrow.down")
                         .frame(minHeight: 44, alignment: .leading)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
         }
         .navigationTitle("Agents")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { MarbleNavConnection() } }
@@ -291,9 +289,11 @@ struct MarblesView: View {
         .marbleHostNotices(visible: selection == nil)
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
+                .marbleSheetSurface()
         }
         .sheet(isPresented: $showsImport) {
             NavigationStack { NewMarbleView(importing: true) }
+                .marbleSheetSurface()
         }
     }
 
@@ -375,6 +375,7 @@ struct NewMarbleView: View {
             if importing && !imported {
                 Section("Agent card JSON") {
                     TextEditor(text: $importText)
+                        .scrollContentBackground(.hidden)
                         .font(.body.monospaced())
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -383,6 +384,7 @@ struct NewMarbleView: View {
                     Button("Load card") { loadCard() }
                         .frame(minHeight: 44)
                 }
+                .marbleRowBackground()
             } else {
                 Section("Name") {
                     TextField("Name your agent", text: $name)
@@ -392,8 +394,10 @@ struct NewMarbleView: View {
                         TextField("Role", text: $role).frame(minHeight: 44)
                     }
                 }
+                .marbleRowBackground()
                 if duplicate == nil {
                     Section("Avatar") { MarbleLookPicker(glyph: $glyph, hue: $hue, choices: store.avatarChoices()) }
+                        .marbleRowBackground()
                     MarbleAgentCardFields(card: $card, persona: $persona)
                 }
             }
@@ -485,6 +489,7 @@ private struct MarbleAgentCardFields: View {
                 .lineLimit(3...8)
                 .frame(minHeight: 44)
         }
+        .marbleRowBackground()
         Section("Turn settings") {
             TextField("Voice", text: $card.voice).frame(minHeight: 44)
             TextField("Model (host default if empty)", text: $card.model)
@@ -523,6 +528,7 @@ private struct MarbleAgentCardFields: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
+        .marbleRowBackground()
         Section {
             Toggle("Native tools (all as a group)", isOn: $card.tools.native)
                 .frame(minHeight: 44)
@@ -544,6 +550,7 @@ private struct MarbleAgentCardFields: View {
         } footer: {
             Text("Marble tools are enforced individually. Native tools can only be enabled or disabled together.")
         }
+        .marbleRowBackground()
     }
 }
 
@@ -705,7 +712,6 @@ struct MarbleChatScreen: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }
-        .background(MarbleTheme.paper)
         .scrollDismissesKeyboard(.interactively)
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             await store.loadOlderHistory(marble.conversationId, beforePrepend: beforePrepend)
@@ -771,8 +777,8 @@ struct MarbleInfoView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
                 }
+                .marbleRowBackground(.clear)
 
                 Section {
                     NavigationLink {
@@ -781,7 +787,7 @@ struct MarbleInfoView: View {
                         Label("Memory", systemImage: "bookmark")
                     }
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
 
                 if !marble.isDefault {
                     Section("Identity") {
@@ -789,14 +795,17 @@ struct MarbleInfoView: View {
                         TextField("Role", text: $role, axis: .vertical)
                             .frame(minHeight: 44)
                     }
+                    .marbleRowBackground()
                     if MarbleAvatarChoices.builtIns[marble.id] == nil {
                         Section("Avatar") {
                             MarbleLookPicker(glyph: $glyph, hue: $hue, choices: store.avatarChoices(excluding: marble.id))
                         }
+                        .marbleRowBackground()
                     }
                     Section("Everyone") {
                         Toggle("Member of Everyone", isOn: $card.inEveryone).frame(minHeight: 44)
                     }
+                    .marbleRowBackground()
                 }
                 MarbleAgentCardFields(card: $card, persona: $persona)
                 Section {
@@ -806,6 +815,7 @@ struct MarbleInfoView: View {
                         Text(error).foregroundStyle(MarbleTheme.problem)
                     }
                 }
+                .marbleRowBackground()
                 Section {
                     DisclosureGroup("Workspace and abilities") {
                         MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
@@ -814,12 +824,14 @@ struct MarbleInfoView: View {
                         NavigationLink("Tools") { WhatMarbleCanUseView() }
                     }
                 }
+                .marbleRowBackground()
                 if !marble.isDefault {
                     Section {
                         Button("Remove \(marble.name)", role: .destructive) {
                             confirmRemove = true
                         }
                     }
+                    .marbleRowBackground()
                 }
             }
         }
@@ -839,6 +851,7 @@ struct MarbleInfoView: View {
         }
         .sheet(item: $duplicate) { agent in
             NavigationStack { NewMarbleView(duplicate: agent) }
+                .marbleSheetSurface()
         }
         .confirmationDialog(
             "Remove \(marble?.name ?? "this agent") and their chats?",

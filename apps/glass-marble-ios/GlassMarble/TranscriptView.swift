@@ -74,7 +74,6 @@ struct TranscriptView: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }
-        .background(MarbleTheme.paper.opacity(entries.isEmpty ? 0 : 1))
         .scrollDismissesKeyboard(.interactively)
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             if let conversationId { await store.loadOlderHistory(conversationId, beforePrepend: beforePrepend) }
@@ -437,6 +436,7 @@ struct MarbleToolRow: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { showsDetails = false } }
             }
+            .marbleSheetSurface()
         }
     }
 
@@ -642,6 +642,7 @@ struct ComposerBar: View {
                 axis: .vertical
             )
             .font(.body)
+            .tint(MarbleTheme.tint)
             .lineLimit(1...(typeSize >= .xxxLarge ? 2 : 6))
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -679,7 +680,7 @@ struct ComposerBar: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 28))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(MarbleTheme.card, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
+                    .foregroundStyle(MarbleTheme.onTint, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -722,10 +723,14 @@ struct ComposerBar: View {
 struct MarbleTranscriptEnd: View {
     static let rowID = "marble-timeline-end"
     var bottomPadding: CGFloat
+    @Environment(\.marbleEndVisibilityChanged) private var endVisibilityChanged
 
     var body: some View {
         Color.clear
-            .frame(height: bottomPadding)
+            .frame(height: 1)
+            .onScrollVisibilityChange(threshold: 0.5) { endVisibilityChanged($0) }
+            .onDisappear { endVisibilityChanged(false) }
+            .padding(.bottom, bottomPadding - 1)
             .accessibilityHidden(true)
             .id(Self.rowID)
     }
@@ -744,6 +749,7 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
 
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
+    @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
 }
 
 extension View {
@@ -752,12 +758,16 @@ extension View {
     }
 
     func marbleComposerInset(@ViewBuilder content: () -> some View) -> some View {
+        // Let the transcript extend beneath the floating controls. The safe
+        // area bar drives the system's soft scroll edge at the keyboard.
         marbleChatBar(edge: .bottom) {
             VStack(spacing: 0) {
                 MarbleHostNotices()
                 content()
             }
         }
+        .scrollContentBackground(.hidden)
+        .marbleSurface()
     }
 
     func marbleFollowsLatest(hasMessages: Bool, searchJump: UUID? = nil, outgoing: UUID? = nil,
@@ -782,6 +792,7 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var phase: ScrollPhase = .idle
     @State private var canScrollToBottom = false
     @State private var endIsVisible = false
+    @State private var endMarkerIsVisible = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
 
@@ -833,6 +844,7 @@ private struct MarbleFollowLatest: ViewModifier {
         content
             .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
+            .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
@@ -920,9 +932,10 @@ private struct MarbleFollowLatest: ViewModifier {
                 measurement.followCorrection = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                // The lazy stack's estimated height can lag behind a reply
-                // settling. The end row confirms there's still more to see.
-                if hasMessages && follow.showJumpButton && canScrollToBottom && !endIsVisible {
+                // During keyboard changes, the lazy target list can lag the
+                // rendered content. Check visibility before the end padding too.
+                if hasMessages && follow.showJumpButton && canScrollToBottom
+                    && !endIsVisible && !endMarkerIsVisible {
                     Button {
                         jumpToLatest()
                     } label: {

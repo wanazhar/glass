@@ -25,6 +25,7 @@ struct ActivityView: View {
                     SuggestionCard(suggestion: suggestion)
                 }
             }
+            .marbleRowBackground()
 
             Section(header: Text("Running now")) {
                 if !runningTasks.isEmpty {
@@ -59,6 +60,7 @@ struct ActivityView: View {
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section {
                 Toggle(isOn: pausedBinding) {
@@ -68,6 +70,7 @@ struct ActivityView: View {
             } footer: {
                 Text("New messages wait until you resume. What is already running keeps going.")
             }
+            .marbleRowBackground()
 
             Section("Recent decisions") {
                 if store.control.ledger.isEmpty {
@@ -83,6 +86,7 @@ struct ActivityView: View {
                     }
                 }
             }
+            .marbleRowBackground()
             .listSectionSpacing(24)
         }
         .marbleFormBackground()
@@ -154,6 +158,7 @@ private struct DecisionDetailView: View {
                 if let chat { MarbleValueRow("Chat", value: chat) }
                 if !entry.path.isEmpty { MarbleValueRow("Path", value: entry.path) }
             }
+            .marbleRowBackground()
             Section {
                 if !entry.reason.isEmpty { detail("Host's reason", entry.reason) }
                 detail("Tool", entry.tool)
@@ -162,6 +167,7 @@ private struct DecisionDetailView: View {
             } header: {
                 Text("Details")
             }
+            .marbleRowBackground()
         }
         .marbleFormBackground()
         .navigationTitle("Decision")

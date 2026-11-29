@@ -14,6 +14,24 @@ import Testing
     timeline.apply(.done)
     #expect(!timeline.isActive && !timeline.replyWasStopped)
 }
+
+@Test func commandSnapshotDoesNotCountAsAReplyAndSettles() throws {
+    let snapshot = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[]}"#.utf8))
+    var timeline = Timeline()
+    timeline.applySnapshot(snapshot)
+    #expect(timeline.isActive && !timeline.isReplyActive)
+    timeline.apply(.commandDone)
+    #expect(!timeline.isActive && timeline.activity == nil)
+    timeline.apply(.commandStart(name: "review"))
+    #expect(timeline.isActive && !timeline.isReplyActive)
+    timeline.apply(.commandDone)
+    timeline.apply(.turnStart(requestID: nil, text: "Write code", alreadyRecorded: false))
+    #expect(timeline.isReplyActive)
+    let writing = try JSONDecoder().decode(EventFrame.self, from: Data(#"{"reset":true,"active":true,"live":[{"t":"text","delta":"hi"}]}"#.utf8))
+    timeline.applySnapshot(writing)
+    #expect(timeline.isReplyActive)
+}
+
 @Test func toolDurationUsesMatchingLiveEvents() {
     var timeline = Timeline()
     let started = ContinuousClock.now

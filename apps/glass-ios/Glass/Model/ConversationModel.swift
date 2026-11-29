@@ -33,7 +33,7 @@ final class ConversationModel {
                     replyStartedAt = .now
                     #endif
                 }
-                updateReplyActivity()
+                if timeline.isReplyActive { updateReplyActivity() }
             } else {
                 if replyStartedAt != nil {
                     let failed = timeline.replyWasStopped || timeline.notice?.isError == true
@@ -456,8 +456,11 @@ final class ConversationModel {
         var next = timeline
         for (frame, receivedAt) in pendingFrames {
             for event in frame.events {
-                if case .turnStart = event, !next.isActive, timeline.isActive {
-                    timeline = next
+                if !next.isActive, timeline.isActive {
+                    switch event {
+                    case .turnStart, .commandStart: timeline = next
+                    default: break
+                    }
                 }
                 next.apply(event, now: receivedAt)
             }
@@ -497,7 +500,7 @@ final class ConversationModel {
                 if let id { alert(for: events, event: id.description, replayed: replayed) }
                 if backgroundTask != .invalid, events.contains(where: {
                     switch $0 {
-                    case .done, .replyStopped, .error(_, true, _, _): true
+                    case .done, .replyStopped, .commandDone, .error(_, true, _, _): true
                     default: false
                     }
                 }) {

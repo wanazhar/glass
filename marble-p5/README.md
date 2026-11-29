@@ -4,9 +4,9 @@ The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Defa
 
 ## Design review and build 9
 
-The IPA below uses `8cf83df`. Its Simulator retest is in progress. The [prior build 9 manifest](MANIFEST-8b907b0.md) records the `8b907b0` captures. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
+The IPA below uses `8cf83df`. The [current build 9 manifest](MANIFEST-8cf83df.md) includes iPhone and iPad Paused Settings, first-message approval, working avatars, and concurrent Stop and Live Activity captures. The SE jump-arrow discrepancy and the remaining design retest are still open.
 
-The [build 7 captures](MANIFEST-6e98026.md) and the [earlier build 9 retest](MANIFEST-0afacf3.md) document intermediate revisions.
+The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline. The [build 7 captures](MANIFEST-6e98026.md) and earlier build 9 retests at [`0afacf3`](MANIFEST-0afacf3.md) and [`8b907b0`](MANIFEST-8b907b0.md) document intermediate revisions.
 
 ### Unsigned Release IPA
 

@@ -92,6 +92,7 @@ private extension View {
 
 private struct MarbleHostNoticePlacement: ViewModifier {
     @EnvironmentObject private var store: MarbleStore
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
 
     private var hostBuildKey: String? {
@@ -99,12 +100,22 @@ private struct MarbleHostNoticePlacement: ViewModifier {
         return "\(endpoint.displayHost)@\(commit)"
     }
 
+    private var notices: some View {
+        MarbleHostNotices(showBuildNotice: store.hostVersionMismatch && hostBuildKey != dismissedHostBuild) {
+            dismissedHostBuild = hostBuildKey ?? ""
+        }
+    }
+
     func body(content: Content) -> some View {
-        VStack(spacing: 0) {
-            MarbleHostNotices(showBuildNotice: store.hostVersionMismatch && hostBuildKey != dismissedHostBuild) {
-                dismissedHostBuild = hostBuildKey ?? ""
+        Group {
+            if sizeClass == .regular {
+                content.safeAreaInset(edge: .bottom, spacing: 0) { notices }
+            } else {
+                VStack(spacing: 0) {
+                    notices
+                    content
+                }
             }
-            content
         }
         .onChange(of: hostBuildKey, initial: true) { _, current in
             if let current, current != dismissedHostBuild { dismissedHostBuild = "" }

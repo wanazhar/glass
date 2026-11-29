@@ -4,7 +4,7 @@
 
 ## Unsigned Release IPA
 
-[Download the IPA](GlassMarble-0afacf3.ipa)
+[Historical build 9 IPA](https://github.com/wanazhar/glass/blob/ef72d9c72d84f618caca501343fd4c991c3a7d6e/marble-p5/GlassMarble-0afacf3.ipa)
 
 GlassMarble 0.2.0 (9), from `0afacf336ff11a94a069af7380be9a1fa70e8bea`.
 

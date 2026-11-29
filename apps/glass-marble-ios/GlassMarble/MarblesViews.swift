@@ -131,7 +131,7 @@ struct EveryoneHistoryView: View {
                     let agent = store.prism.marbles.first { $0.id == id }
                     MarbleThinkingBubble(name: agent?.name ?? "Marble", speaker: agent.map(store.rosterStyle(for:)))
                 }
-                MarbleTranscriptEnd(bottomPadding: 12)
+                MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
             }
             .marbleHistoryScrollTargets()
             .padding(.horizontal, 16)
@@ -339,7 +339,7 @@ struct MarbleListSkeleton: View {
     var body: some View {
         ForEach(0..<3) { _ in
             HStack(spacing: 14) {
-                Circle().fill(.quaternary).frame(width: 44, height: 44)
+                Circle().fill(MarbleTheme.wash).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Conversation").font(.subheadline.weight(.semibold))
                     Text("Your latest messages").font(.footnote)
@@ -704,7 +704,7 @@ struct MarbleChatScreen: View {
                         MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] },
                                              speaker: style)
                     }
-                    MarbleTranscriptEnd(bottomPadding: 12)
+                    MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)

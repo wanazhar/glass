@@ -733,7 +733,7 @@ private struct MarbleJumpTimeline: View {
                         .accessibilityIdentifier("thread.stopResponder.\(responder.id)")
                     }
                     if let footer { footer() }
-                    MarbleTranscriptEnd(bottomPadding: 16)
+                    MarbleTranscriptEnd(rowSpacing: 14, bottomPadding: 16)
                 }
                 .marbleHistoryScrollTargets()
                 .padding([.horizontal, .top], 16)

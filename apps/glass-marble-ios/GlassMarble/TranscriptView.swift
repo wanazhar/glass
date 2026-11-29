@@ -64,7 +64,7 @@ struct TranscriptView: View {
                             Task { await store.decide(approval, allow: allow, remember: remember) }
                         }
                     }
-                    MarbleTranscriptEnd(bottomPadding: 14)
+                    MarbleTranscriptEnd(rowSpacing: 12, bottomPadding: 14)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
@@ -722,6 +722,7 @@ struct ComposerBar: View {
 
 struct MarbleTranscriptEnd: View {
     static let rowID = "marble-timeline-end"
+    var rowSpacing: CGFloat
     var bottomPadding: CGFloat
     @Environment(\.marbleComposerTop) private var composerTop
     @Environment(\.marbleEndVisibilityChanged) private var endVisibilityChanged
@@ -731,8 +732,7 @@ struct MarbleTranscriptEnd: View {
             .frame(height: 1)
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let composerTop else { return false }
-                // The stack has one row spacing between the last row and this marker.
-                return geometry.frame(in: .global).minY - 12 <= composerTop
+                return geometry.frame(in: .global).minY - rowSpacing <= composerTop
             } action: { endVisibilityChanged($0) }
             .onDisappear { endVisibilityChanged(false) }
             .padding(.bottom, bottomPadding - 1)
@@ -806,6 +806,7 @@ private struct MarbleFollowLatest: ViewModifier {
     let startsAtLatest: Bool
     let loadOlder: MarbleOlderHistoryLoader?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.marbleComposerTop) private var composerTop
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
@@ -814,6 +815,10 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var endMarkerIsVisible = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
+
+    private var transcriptEndIsVisible: Bool {
+        composerTop == nil ? endIsVisible : endMarkerIsVisible
+    }
 
     init(hasMessages: Bool, searchJump: UUID?, outgoing: UUID?, startsAtLatest: Bool,
          loadOlder: MarbleOlderHistoryLoader?) {
@@ -829,38 +834,35 @@ private struct MarbleFollowLatest: ViewModifier {
     // ScrollPosition retains the top row during a prepend but aligns it flush
     // to the top. Preserve its offset as well, including a partially read row.
     private final class PrependMeasurement {
-        var offset: CGFloat = 0
+        var layout: Layout?
         var rowPositions: [String: CGFloat] = [:]
         var anchor: (id: String, rowY: CGFloat, offset: CGFloat)?
         var gestureStart: Layout?
         var followCorrection: Task<Void, Never>?
-        var viewportCorrection: Task<Void, Never>?
+        var settledCorrection: Task<Void, Never>?
     }
 
     private struct Layout: Equatable {
-        let bottom: CGFloat
+        let contentHeight: CGFloat
         let viewport: CGFloat
         let offset: CGFloat
         let topInset: CGFloat
         let bottomInset: CGFloat
 
         init(_ geometry: ScrollGeometry) {
+            contentHeight = geometry.contentSize.height
             bottomInset = geometry.contentInsets.bottom
-            bottom = geometry.contentSize.height + bottomInset
             viewport = geometry.containerSize.height
             offset = geometry.contentOffset.y
             topInset = geometry.contentInsets.top
         }
 
-        var distanceFromBottom: Double {
-            Double(max(-topInset, bottom - viewport) - offset)
-        }
-
-        var distanceFromTop: Double {
-            Double(offset + topInset)
-        }
-
-        var canScroll: Bool { bottom + topInset > viewport + 1 }
+        // The container already excludes the safe-area insets. ScrollPosition
+        // uses coordinates starting at the top of the content, unlike contentOffset.
+        var contentY: CGFloat { offset + topInset }
+        var bottomY: CGFloat { max(0, contentHeight - viewport) }
+        var distanceFromBottom: Double { Double(bottomY - contentY) }
+        var canScroll: Bool { bottomY > 1 }
 
         func sharesViewport(with other: Self) -> Bool {
             abs(viewport - other.viewport) <= 1
@@ -883,11 +885,14 @@ private struct MarbleFollowLatest: ViewModifier {
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
                 let layout = Layout(context.geometry)
+                measurement.layout = layout
                 if !oldPhase.isUserScrolling && newPhase.isUserScrolling {
                     measurement.gestureStart = layout
                     measurement.anchor = nil
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
+                    measurement.settledCorrection?.cancel()
+                    measurement.settledCorrection = nil
                 }
                 guard oldPhase.isUserScrolling, newPhase == .idle else { return }
                 let start = measurement.gestureStart
@@ -897,17 +902,16 @@ private struct MarbleFollowLatest: ViewModifier {
                 let moved = oldPhase != .tracking && !viewportChanged
                     && abs(layout.offset - (start?.offset ?? layout.offset)) > 1
                 updateFollow(distance: distance, userMoved: moved)
-                if viewportChanged && hasMessages && follow.following {
-                    correctBottomAfterViewportChange()
-                } else if hasMessages && follow.following && abs(distance) > 1 {
-                    correctBottomAfterLayout()
+                if hasMessages && follow.following && (viewportChanged || abs(distance) > 1) {
+                    correctBottomAfterSettling()
                 }
-                if hasMessages, moved, let loadOlder, layout.distanceFromTop < 180 {
+                if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
                         await loadOlder {
                             guard !follow.following, let id = position.viewID(type: String.self),
+                                  let layout = measurement.layout,
                                   let rowY = measurement.rowPositions[id] else { return }
-                            measurement.anchor = (id, rowY, measurement.offset)
+                            measurement.anchor = (id, rowY, layout.contentY)
                         }
                     }
                 }
@@ -915,25 +919,20 @@ private struct MarbleFollowLatest: ViewModifier {
             .onScrollGeometryChange(for: Layout.self) { geometry in
                 Layout(geometry)
             } action: { old, new in
-                // ScrollPosition's y coordinate starts after the top inset.
-                measurement.offset = new.offset + new.topInset
+                measurement.layout = new
                 let viewportChanged = !old.sharesViewport(with: new)
-                let resized = viewportChanged || old.bottom != new.bottom
+                let contentResized = old.contentHeight != new.contentHeight
                 let distance = new.distanceFromBottom
                 canScrollToBottom = new.canScroll && distance > 12
                 updateFollow(distance: distance, userMoved: false)
-                guard hasMessages, new.viewport > 0, new.bottom > 0 else { return }
+                guard hasMessages, new.viewport > 0, new.contentHeight > 0 else { return }
                 let initialLayout = !positionedHistory
                 positionedHistory = true
-                if viewportChanged && follow.following {
-                    correctBottomAfterViewportChange()
-                } else if follow.following && !phase.isUserScrolling && abs(distance) > 1
-                    && (resized || (initialLayout && searchJump == nil)) {
-                    // SwiftUI can scroll to an estimated edge while a lazy stack
-                    // grows. Only use that edge once the transcript genuinely overflows.
-                    correctBottomAfterLayout(followGrowth: old.canScroll && new.canScroll
-                        && new.bottom > old.bottom + 1 && new.viewport == old.viewport
-                        && new.topInset == old.topInset && distance > 12)
+                guard follow.following && !phase.isUserScrolling else { return }
+                if viewportChanged || (contentResized && old.canScroll) {
+                    correctBottomAfterSettling()
+                } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
+                    correctBottomAfterLayout()
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -966,11 +965,11 @@ private struct MarbleFollowLatest: ViewModifier {
             .onDisappear {
                 measurement.followCorrection?.cancel()
                 measurement.followCorrection = nil
-                measurement.viewportCorrection?.cancel()
-                measurement.viewportCorrection = nil
+                measurement.settledCorrection?.cancel()
+                measurement.settledCorrection = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                if hasMessages && follow.showJumpButton && canScrollToBottom && !endMarkerIsVisible {
+                if hasMessages && follow.showJumpButton && canScrollToBottom && !transcriptEndIsVisible {
                     Button {
                         jumpToLatest()
                     } label: {
@@ -989,7 +988,11 @@ private struct MarbleFollowLatest: ViewModifier {
     private func jumpToLatest() {
         follow.jumpToLatest()
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            position.scrollTo(edge: .bottom)
+            if let layout = measurement.layout {
+                position.scrollTo(y: layout.bottomY)
+            } else {
+                position.scrollTo(edge: .bottom)
+            }
         }
     }
 
@@ -1007,21 +1010,22 @@ private struct MarbleFollowLatest: ViewModifier {
         position.scrollTo(id: MarbleTranscriptEnd.rowID, anchor: .bottom)
     }
 
-    private func correctBottomAfterViewportChange() {
-        // The keyboard changes the visible viewport throughout its animation.
-        // Resolve the final bottom edge once the layout and the drag have settled.
-        measurement.viewportCorrection?.cancel()
-        measurement.viewportCorrection = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
+    private func correctBottomAfterSettling() {
+        // A growing lazy row can report its new height before SwiftUI's bottom
+        // anchor is updated. Resolve the destination after the layout settles.
+        measurement.settledCorrection?.cancel()
+        measurement.settledCorrection = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
-            measurement.viewportCorrection = nil
-            guard follow.following && !phase.isUserScrolling && !endMarkerIsVisible else { return }
-            position.scrollTo(edge: .bottom)
+            measurement.settledCorrection = nil
+            guard follow.following, !phase.isUserScrolling, let layout = measurement.layout,
+                  layout.viewport > 0, abs(layout.distanceFromBottom) > 1 else { return }
+            position.scrollTo(y: layout.bottomY)
         }
     }
 
-    private func correctBottomAfterLayout(followGrowth: Bool = false) {
-        guard measurement.followCorrection == nil && measurement.viewportCorrection == nil else { return }
+    private func correctBottomAfterLayout() {
+        guard measurement.followCorrection == nil && measurement.settledCorrection == nil else { return }
         // Writing to ScrollPosition inside the lazy stack's geometry update
         // can trigger another layout before the first transaction completes.
         measurement.followCorrection = Task { @MainActor in
@@ -1029,11 +1033,7 @@ private struct MarbleFollowLatest: ViewModifier {
             guard !Task.isCancelled else { return }
             measurement.followCorrection = nil
             guard follow.following && !phase.isUserScrolling else { return }
-            if followGrowth && canScrollToBottom && !endIsVisible {
-                position.scrollTo(edge: .bottom)
-            } else {
-                scrollToEnd()
-            }
+            scrollToEnd()
         }
     }
 }

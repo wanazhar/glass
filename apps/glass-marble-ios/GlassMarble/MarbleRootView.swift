@@ -92,7 +92,6 @@ private extension View {
 
 private struct MarbleHostNoticePlacement: ViewModifier {
     @EnvironmentObject private var store: MarbleStore
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
 
     private var hostBuildKey: String? {
@@ -108,7 +107,7 @@ private struct MarbleHostNoticePlacement: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .safeAreaInset(edge: sizeClass == .regular ? .bottom : .top, spacing: 0) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 notices
             }
             .onChange(of: hostBuildKey, initial: true) { _, current in

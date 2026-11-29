@@ -355,6 +355,7 @@ private struct MarbleThreadView: View {
                         }
                     }
                 }
+                .marbleFormBackground()
             } else if let page {
                 timeline(page)
             } else if loadFailed {

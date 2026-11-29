@@ -72,6 +72,7 @@ struct ScheduledView: View {
             }
         }
         .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Scheduled")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

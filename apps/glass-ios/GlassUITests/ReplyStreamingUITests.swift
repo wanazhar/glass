@@ -150,8 +150,16 @@ final class ReplyStreamingUITests: XCTestCase {
         sleep(2)
         XCUIDevice.shared.perform(lock)
         XCTAssertTrue(activityTitle.waitForExistence(timeout: 8))
-        let allow = springboard.buttons["Allow"].firstMatch
-        if allow.exists { allow.tap() }
+        for choice in ["Allow", "Always Allow"] {
+            let allow = springboard.buttons[choice].firstMatch
+            if allow.exists {
+                allow.tap()
+                XCTAssertTrue(allow.waitForNonExistence(timeout: 6))
+            }
+        }
+        XCTAssertFalse(springboard.buttons["Allow"].firstMatch.exists)
+        XCTAssertFalse(springboard.buttons["Always Allow"].firstMatch.exists)
+        XCTAssertTrue(activityTitle.exists)
         capture(appearance, "activity-lock-screen")
         XCTAssertTrue(springboard.staticTexts["Reply ready"].firstMatch.waitForExistence(timeout: 40))
         capture(appearance, "activity-final")

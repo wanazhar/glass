@@ -896,17 +896,38 @@ struct CodeBlock: View {
             }
             .padding(.horizontal, Design.padding)
             Divider().overlay(Design.line)
-            Text(highlighted)
-                .font(.system(.footnote, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
-                .selectableUnlessStreaming()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Design.padding)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(Self.textChunks(highlighted).enumerated()), id: \.offset) { _, chunk in
+                    Text(chunk.characters.isEmpty ? AttributedString(" ") : chunk)
+                        .font(.system(.footnote, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .selectableUnlessStreaming()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(Design.padding)
         }
         .background(Design.terminal, in: .rect(cornerRadius: Design.corner))
         .overlay { RoundedRectangle(cornerRadius: Design.corner).strokeBorder(Design.line) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.code")
+    }
+
+    static func textChunks(_ text: AttributedString) -> [AttributedString] {
+        let characters = text.characters
+        var chunks: [AttributedString] = []
+        var start = characters.startIndex
+        var lines = 0
+        for index in characters.indices where characters[index].isNewline {
+            lines += 1
+            if lines == 32 {
+                chunks.append(AttributedString(text[start..<index]))
+                start = characters.index(after: index)
+                lines = 0
+            }
+        }
+        chunks.append(AttributedString(text[start...]))
+        return chunks
     }
 
     private var highlighted: AttributedString {

@@ -23,7 +23,64 @@ final class ConversationModel {
     private(set) var agents: [Teammate] = []
     private var agentHistory: [String: HistoryPage] = [:]
     private var fetchingAgents: [String: Task<HistoryPage?, Never>] = [:]
-    private(set) var timeline = Timeline()
+    private(set) var timeline = Timeline() {
+        didSet {
+            if timeline.isActive {
+                if replyStartedAt == nil {
+                    #if DEBUG
+                    replyStartedAt = LensPreview.current == .working ? .now.addingTimeInterval(-72) : .now
+                    #else
+                    replyStartedAt = .now
+                    #endif
+                }
+                updateReplyActivity()
+            } else {
+                if replyStartedAt != nil {
+                    let failed = timeline.notice?.isError == true
+                    endReplyActivity(failed ? .failed : .finished)
+                }
+                replyStartedAt = nil
+            }
+        }
+    }
+    private(set) var replyStartedAt: Date?
+    private(set) var replyStatusKnown = false
+    @ObservationIgnored var transcriptOffset: CGFloat?
+    var workExpansion: [String: Bool] = [:]
+    var expandedReasoning: Set<String> = []
+
+    var replyPhase: ReplyLiveActivity.State.Phase { timeline.activity == "Writing" ? .writing : .thinking }
+    private let replyActivity = ReplyLiveActivity()
+    private var finalActivityUpdate: Task<Void, Never>?
+
+    private func updateReplyActivity() {
+        guard parent == nil, let replyStartedAt else { return }
+        let model = (composer.model ?? thread.model).map { ModelName.friendly($0) ?? $0 }
+        replyActivity.show(
+            .init(title: thread.lensTitle(firstRequest: firstRequest), model: model,
+                  phase: replyPhase, tail: replyTail(streamingOnly: true)),
+            threadID: thread.id, startedAt: replyStartedAt
+        )
+    }
+
+    private func endReplyActivity(_ phase: ReplyLiveActivity.State.Phase) {
+        if let update = replyActivity.finish(phase: phase, tail: phase == .finished ? replyTail() : nil) {
+            finalActivityUpdate = update
+        }
+    }
+
+    private func replyTail(streamingOnly: Bool = false) -> String {
+        for entry in timeline.entries.reversed() {
+            if case .user = entry { break }
+            if case .assistant(_, let text, let streaming) = entry, !streamingOnly || streaming {
+                let clipped = text.suffix(120)
+                let words = clipped.split(whereSeparator: \.isWhitespace)
+                let excerpt = (clipped.startIndex == text.startIndex ? words[...] : words.dropFirst()).joined(separator: " ")
+                return excerpt.isEmpty ? "" : (clipped.startIndex == text.startIndex ? "" : "…") + excerpt
+            }
+        }
+        return ""
+    }
     private(set) var connection: Connection = .idle {
         didSet { if parent == nil, connection != oldValue { app.report(connection) } }
     }
@@ -270,7 +327,9 @@ final class ConversationModel {
             keptAlive = true
             return
         }
+        drawPendingFrames()
         guard timeline.isActive else { return stop() }
+        guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Glass reply") { [weak self] in
             MainActor.assumeIsolated {
                 self?.stop()
@@ -282,6 +341,7 @@ final class ConversationModel {
     /// Back in the app: the cached chat is already on screen; open a fresh stream right away from the
     /// last event id, rather than waiting for a socket iOS suspended to time out.
     func resumeNow() async {
+        updateReplyActivity()
         let wasAway = suspended
         suspended = false
         if !wasAway {
@@ -360,6 +420,7 @@ final class ConversationModel {
         liveTask?.cancel()
         liveTask = nil
         drawPendingFrames()
+        endReplyActivity(.paused)
         connection = .idle
     }
 
@@ -393,7 +454,14 @@ final class ConversationModel {
         drawTask = nil
         guard !pendingFrames.isEmpty else { return }
         var next = timeline
-        for (frame, receivedAt) in pendingFrames { next.apply(frame, now: receivedAt) }
+        for (frame, receivedAt) in pendingFrames {
+            for event in frame.events {
+                if case .turnStart = event, !next.isActive, timeline.isActive {
+                    timeline = next
+                }
+                next.apply(event, now: receivedAt)
+            }
+        }
         pendingFrames.removeAll()
         timeline = next
     }
@@ -427,9 +495,18 @@ final class ConversationModel {
                 let events = frame.live + frame.events
                 for event in events { composer.observe(event) }
                 if let id { alert(for: events, event: id.description, replayed: replayed) }
-                if events.contains(.done), backgroundTask != .invalid {
-                    stop()
-                    endBackgroundTask()
+                if backgroundTask != .invalid, events.contains(where: {
+                    switch $0 {
+                    case .done, .error(_, true, _, _): true
+                    default: false
+                    }
+                }) {
+                    drawPendingFrames()
+                    await finalActivityUpdate?.value
+                    if suspended, !timeline.isActive {
+                        stop()
+                        endBackgroundTask()
+                    }
                 }
                 return
             }
@@ -449,10 +526,13 @@ final class ConversationModel {
                 }
             }
             for event in frame.live + frame.events { composer.observe(event) }
+            replyStatusKnown = true
         case .reconnecting(_, let reason):
             connection = .reconnecting(reason)
         case .unauthorized(let message):
             liveTask = nil
+            endReplyActivity(.failed)
+            endBackgroundTask()
             KeepAlive.shared.release(keepAliveKey)
             app.handle(.unauthorized(message))
         }

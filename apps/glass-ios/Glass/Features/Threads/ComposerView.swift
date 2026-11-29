@@ -15,7 +15,6 @@ struct ComposerView: View {
     @State private var takingPhoto = false
     @State private var showsControlPrompt = false
     @State private var fieldHeight: CGFloat = 0
-    @State private var writingSince = Date.now
 
     private var composer: ComposerModel { conversation.composer }
     private var canWrite: Bool { conversation.canWrite }
@@ -73,14 +72,6 @@ struct ComposerView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composer.connecting")
             }
-        }
-        .onChange(of: active, initial: true) { _, active in
-            guard active else { return }
-            #if DEBUG
-            writingSince = LensPreview.current == .working ? Date.now.addingTimeInterval(-72) : .now
-            #else
-            writingSince = .now
-            #endif
         }
         .onChange(of: canWrite, initial: true) { _, writable in
             guard writable, let action = composer.initialAction else { return }
@@ -152,15 +143,12 @@ struct ComposerView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("composer.model")
             Spacer(minLength: 4)
-            if active {
+            if let start = conversation.replyStartedAt {
                 ActivityIndicator().tint(Design.accent).accessibilityHidden(true)
-                TimelineView(.periodic(from: writingSince, by: 1)) { frame in
-                    let elapsed = Duration.seconds(max(0, frame.date.timeIntervalSince(writingSince).rounded(.down)))
-                    Text("Writing · \(workElapsed(elapsed))")
-                        .font(Design.caption.weight(.medium))
-                        .monospacedDigit()
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                ReplyElapsed(start: start, phase: conversation.replyPhase.rawValue)
+                    .font(Design.caption.weight(.medium))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("composer.elapsed")
                 if !composer.trimmed.isEmpty { sendModeMenu }
             }
         }
@@ -353,6 +341,18 @@ struct ComposerView: View {
             return AttachmentInput(name: url.lastPathComponent, data: try? Data(contentsOf: url, options: .mappedIfSafe))
         }
         composer.attach(files, canWrite: canWrite)
+    }
+}
+
+struct ReplyElapsed: View {
+    let start: Date
+    let phase: String
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: 1)) { frame in
+            let elapsed = Duration.seconds(max(0, frame.date.timeIntervalSince(start).rounded(.down)))
+            Text("\(phase) · \(workElapsed(elapsed))").monospacedDigit()
+        }
     }
 }
 

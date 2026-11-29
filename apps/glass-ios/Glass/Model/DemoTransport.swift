@@ -185,6 +185,30 @@ actor DemoTransport: GlassHTTPTransport {
             let prompt = message["text"]?.stringValue ?? "Keep going"
             try emit([["t": "turn_start", "text": prompt], ["t": "waiting"]], to: id)
             turn?.cancel()
+            if ProcessInfo.processInfo.arguments.contains("-GlassLongStreamingDemo") {
+                turn = Task { [weak self] in
+                    let reasoning = [
+                        "Check the cursor boundary before changing the retry path.",
+                        " Compare the saved cursor with the first event returned after reconnect.",
+                        " Keep completed records intact and replay only the unfinished work."
+                    ]
+                    for (index, chunk) in reasoning.enumerated() {
+                        try? await Task.sleep(for: index == 0 ? .seconds(1) : .seconds(3))
+                        guard !Task.isCancelled else { return }
+                        try? await self?.emit([["t": "reasoning", "delta": chunk]], to: id)
+                    }
+                    try? await self?.emit([["t": "text", "delta": "The sync loop follows the last committed cursor.\n\n"]], to: id)
+                    let pages = UserDefaults.standard.integer(forKey: "GlassDemoReplyPages")
+                    for page in 1...(pages > 0 ? pages : 20) {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        let chunk = "Page \(page): the saved cursor advances after the incoming records are committed.\n\n"
+                        try? await self?.emit([["t": "text", "delta": chunk]], to: id)
+                    }
+                    try? await self?.emit([["t": "done"]], to: id)
+                }
+                return
+            }
             turn = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }

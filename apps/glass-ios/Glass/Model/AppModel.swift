@@ -38,6 +38,7 @@ final class AppModel {
     }
     /// The selected root tab, so commands can move between them.
     var selectedTab: Tab = .threads
+    var pendingThreadLink: String?
     /// Submenus open under Settings, so commands can land on Diagnostics or Appearance.
     var settingsPath: [SettingsRoute] = []
 

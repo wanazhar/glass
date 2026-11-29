@@ -376,6 +376,14 @@ private actor AttachmentBatchTransport: GlassHTTPTransport {
     #expect(ModelName.friendly("  ") == nil)
 }
 
+@Test func liveReplyLinkRoundTripsTheThreadID() throws {
+    let attributes = ReplyActivityAttributes(threadID: "studio/backup?primary+secondary", startedAt: .now)
+    let url = try #require(attributes.url)
+    #expect(ReplyActivityAttributes.threadID(from: url) == attributes.threadID)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "glass-ios://thread?id=")!) == nil)
+    #expect(ReplyActivityAttributes.threadID(from: URL(string: "https://thread?id=example")!) == nil)
+}
+
 @Test @MainActor func sidebarMetadataNeverRepeatsTheSectionOrTrailsASeparator() throws {
     var thread = ThreadSummary(session: "a", title: "Plan")
     #expect(ThreadListView.metadata(for: thread, section: "Today").isEmpty)

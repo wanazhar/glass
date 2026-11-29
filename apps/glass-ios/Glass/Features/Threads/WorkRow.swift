@@ -116,12 +116,12 @@ struct WorkGroup {
 
 struct WorkRow: View {
     let group: WorkGroup
-    let durations: [String: Duration]
+    let conversation: ConversationModel
     var open: (ActivityDetail) -> Void
     @AppStorage(ToolDensity.key) private var density: ToolDensity = .compact
-    @State private var expansion: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var expanded: Bool {
+        let expansion = conversation.workExpansion[group.id]
         #if DEBUG
         if expansion == nil, LensPreview.current == .workLog || LensPreview.current == .ipad { return true }
         #endif
@@ -134,7 +134,7 @@ struct WorkRow: View {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.04)) {
-                    expansion = !expanded
+                    conversation.workExpansion[group.id] = !expanded
                 }
             } label: {
                 HStack(spacing: Design.gap) {
@@ -163,7 +163,12 @@ struct WorkRow: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(group.steps) { entry in
-                        WorkStep(entry: entry, duration: durations[entry.id], open: open)
+                        WorkStep(entry: entry, duration: conversation.timeline.toolDurations[entry.id], open: open,
+                                 showsReasoning: Binding(get: { conversation.expandedReasoning.contains(entry.id) },
+                                                         set: { expanded in
+                            if expanded { conversation.expandedReasoning.insert(entry.id) }
+                            else { conversation.expandedReasoning.remove(entry.id) }
+                        }))
                     }
                     if let activity = group.activity, !group.steps.contains(where: {
                         if case .tool(_, _, _, _, nil) = $0 { return true }
@@ -180,6 +185,13 @@ struct WorkRow: View {
                 .background(alignment: .leading) {
                     Rectangle().fill(Design.accent.opacity(0.44)).frame(width: 1).padding(.vertical, Design.gap)
                 }
+            } else if group.activity == "Reasoning",
+                      case .reasoning(_, let text) = group.steps.last {
+                Text("…" + String(text.suffix(140)).trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(Design.caption)
+                    .foregroundStyle(Design.muted)
+                    .lineLimit(2)
+                    .accessibilityIdentifier("timeline.reasoning.preview")
             }
         }
         .padding(.horizontal, 13)
@@ -241,7 +253,7 @@ private struct WorkStep: View {
     var duration: Duration?
     var open: (ActivityDetail) -> Void
     @Environment(\.openSavedActivity) private var openSavedActivity
-    @State private var showsReasoning = false
+    @Binding var showsReasoning: Bool
 
     nonisolated static func kind(_ entry: TimelineEntry) -> Kind {
         guard case .tool(_, let name, _, _, _) = entry else { return .other }

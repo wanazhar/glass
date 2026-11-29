@@ -498,7 +498,7 @@ struct ThreadListView: View {
             }
             .accessibilityAddTraits(threads.selection == thread.id ? .isSelected : [])
             .accessibilityIdentifier("thread.\(thread.id)")
-            if working > 0 {
+            if openAgent != nil, working > 0 {
                 Button {
                     if !expandedParents.insert(thread.id).inserted { expandedParents.remove(thread.id) }
                 } label: {

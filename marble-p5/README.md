@@ -26,6 +26,8 @@ The before-and-after comparisons show the pairing background, Private chat contr
 
 [iPhone SE chat title](comparisons/audit-se-chat-header.png), [AX1 composer](comparisons/audit-ax1-chat-composer.png), [agent detail](comparisons/audit-se-agent-detail.png), [Everyone thread](comparisons/audit-everyone-thread.png), [Settings labels](comparisons/audit-settings-label-wrap.png), [Connection toggle](comparisons/audit-connection-toggle.png), and [Activity spacing](comparisons/audit-activity-spacing.png) show the first audit fixes.
 
+The Connection and Profile retest on the 13-inch iPad Pro used the release revision `32f5f3a` in dark mode at AX1. [Original screenshots](screenshots/retest-32f5f3a/ipad-dark-ax1)
+
 ## Typography comparisons
 
 | Screen | Light | Dark |
@@ -41,14 +43,15 @@ The before-and-after comparisons show the pairing background, Private chat contr
 - [Everyone and pause](comparisons/p5-feature-review-2.png) shows explicit Ask everyone and the persistent Paused notice in both appearances. The comparison records the confirmation before it moved to a centered alert.
 - [New chat and tools](comparisons/p5-feature-review-3.png) shows the warm New chat background and failure text in light and dark.
 - [iPhone and iPad in light and dark](screenshots/p5-c12b589) and [iPhone 17 Pro in light and dark](screenshots/p5-78828f9) contain the individual P5 captures.
+- Private-memory consent at `231fbba` shows the request, memory picker, and reply after consent on the iPhone 17 Pro in light mode at AX1. [Original screenshots](screenshots/consent-231fbba/iphone17pro-light-ax1) · [Recording](recordings/consent-iphone17pro-light-ax1-231fbba.mp4)
 - [Lock Screen and Dynamic Island](screenshots/live-activity) includes phase, elapsed time, a compact presentation, expanded Stop and Stopping, and the stale Lock Screen. The recordings show [phase changes and completion](recordings/live-activity-run2-finish.mp4) and [Stop and dismissal](recordings/live-activity-run3-exp-stop.mp4).
 - The iPhone 17 Pro avatar recordings at `63afc126` show the roster and chat header in [light](recordings/a63-17pro-light-avatar.mp4), Everyone and direct chat in [dark](recordings/a63-17pro-dark-avatar.mp4), and [Reduce Motion enabled](recordings/a63-17pro-light-reduce.mp4). The frame sequences show [idle breathing](comparisons/a63-light-idle-crops.png), [a larger rotation and pulse while working](comparisons/a63-light-working-crops.png), and a static avatar with Reduce Motion [at rest](comparisons/a63-reduce-idle-crops.png) and [while working](comparisons/a63-reduce-working-crops.png).
 - The P5 app flow was recorded in [light](recordings/final-iphone17pro-light-main.mp4) and [dark](recordings/final-iphone17pro-dark-main.mp4). The [host version mismatch recording](recordings/final-iphone17pro-light-mm.mp4) uses the disposable fixture.
 
 ## Unsigned Release IPA
 
-[GlassMarble 0.2.0 (6)](GlassMarble-231fbba.ipa) was built for arm64 iOS with Xcode 26.6 from `231fbba68c62647b313fd5b76ca23efa51fc590a`.
+[GlassMarble 0.2.0 (6)](GlassMarble-32f5f3a.ipa) was built for arm64 iOS with Xcode 26.6 from `32f5f3a712b328d53e22572cf2e05a21abd66e84`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,361,149 bytes | `30ca489ad105ae388555d7e53a6d73e06e260557f73f3b220b5fb2f9918b2779` |
+| 2,363,706 bytes | `04da870d9f5647203be2c8b094c7bcefb416a4f879f7302515800858c45f3c95` |

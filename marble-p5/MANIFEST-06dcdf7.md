@@ -13,7 +13,7 @@ Release revision `06dcdf794f969fa5216e1a0452e02e07ac473d6a` is based on `198e346
 
 - Swift source parse passed for the app, widget, and tests.
 - Swift host build and suite passed with 241 tests, 12 skipped, and zero failures. The suite paired with a disposable local fixture also passed with 241 tests, one skip for a dedicated TLS fixture, and zero failures.
-- The locked Rust workspace suite finished with 5,740 passed and six ignored at `38c8ab0`, using bubblewrap 0.11.0, an 8 MiB Rust test-thread stack, and three test threads. The later workspace run at `ceaad1c` hit an intermittent `glass-dev` cockpit listener assertion. The Rust sources are identical across these revisions and `06dcdf7`.
+- The locked Rust workspace suite finished with 5,740 passed and six ignored at `38c8ab0`, using bubblewrap 0.11.0, an 8 MiB Rust test-thread stack, and three test threads. The later workspace run at `ceaad1c` hit an intermittent `glass-dev` cockpit listener assertion. All 771 `glass-dev` library tests passed in a serial rerun at `06dcdf7`. The Rust sources are identical across these revisions.
 - Rust formatting, Core and Marble package checks, and documentation inventory checks passed. Package Clippy passed with an exception for an existing Core test lint.
 - The macOS Marble suite, scoped shell test, and credential rotation regression passed during the audit. [macOS results](MANIFEST-78828f9.md)
 

@@ -323,6 +323,16 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         ])
     }
 
+    @Test func waitingMarkerDoesNotDuplicateSavedReasoning() throws {
+        var timeline = Timeline()
+        let history = try Self.page([(200, #"{"k":"reasoning","t":"Check the"}"#)], before: 0)
+        let frame = try decode(EventFrame.self, #"{"reset":true,"active":true,"live":[{"t":"waiting"},{"t":"reasoning","delta":"Check "},{"t":"reasoning","delta":"the file"}]}"#)
+        timeline.reset(history: history, frame: frame)
+        timeline.apply(.reasoning(delta: "."))
+        #expect(timeline.isReplyActive && timeline.activity == "Reasoning")
+        #expect(timeline.entries == [.reasoning(id: "rec-200", text: "Check the file.")])
+    }
+
     @Test func olderWindowsWithNothingVisibleAreNotEarlierMessages() throws {
         var timeline = Timeline()
         timeline.replaceHistory(try Self.page([(100, #"{"k":"user","t":"hi"}"#), (200, #"{"k":"assistant","t":"hello"}"#)], before: 100))

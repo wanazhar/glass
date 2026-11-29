@@ -125,6 +125,9 @@ public struct Timeline: Sendable, Hashable {
         notice = nil
         interaction = frame.interaction.flatMap(Interaction.init)
         var live = frame.live[...]
+        if case .waiting? = live.first {
+            apply(live.removeFirst())
+        }
         if frame.active,
            case .reasoning(let id, let saved) = entries.last,
            id.hasPrefix("rec-") {

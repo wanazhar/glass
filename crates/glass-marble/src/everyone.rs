@@ -348,19 +348,16 @@ fn mentioned(text: &str, word: &str) -> bool {
 
 pub(crate) fn mention_position(text: &str, word: &str) -> Option<usize> {
     let needle = format!("@{word}");
-    let mut rest = text;
-    while let Some(at) = rest.find(&needle) {
-        let after = &rest[at + needle.len()..];
-        let bounded = after
+    text.match_indices(&needle).find_map(|(at, _)| {
+        let starts_mention = text[..at].chars().next_back().is_none_or(|before| {
+            !before.is_alphanumeric() && !"!#$%&'*+-./=?^_`{|}~@".contains(before)
+        });
+        let ends_mention = text[at + needle.len()..]
             .chars()
             .next()
             .is_none_or(|next| !next.is_alphanumeric() && next != '-' && next != '_');
-        if bounded {
-            return Some(text.len() - rest.len() + at);
-        }
-        rest = after;
-    }
-    None
+        (starts_mention && ends_mention).then_some(at)
+    })
 }
 
 pub(crate) fn addressing(state: &ProductState, text: &str, owner: &str) -> String {
@@ -615,6 +612,20 @@ mod tests {
         // A mistyped or partial name is plain text, not a mention.
         assert_eq!(plan(&state, "@adaptive thing").ids, ["marble"]);
         assert_eq!(plan(&state, "asked by radar").ids, ["marble"]);
+    }
+
+    #[test]
+    fn mentions_ignore_email_addresses_and_find_later_standalone_mentions() {
+        assert_eq!(mention_position("billing@finance.example", "finance"), None);
+        assert_eq!(
+            mention_position("billing+@finance.example", "finance"),
+            None
+        );
+        let handoff = "billing@finance.example (@finance, please check)";
+        assert_eq!(
+            mention_position(handoff, "finance"),
+            handoff.find("(@").map(|at| at + 1)
+        );
     }
 
     #[test]

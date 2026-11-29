@@ -5,7 +5,7 @@ Release revision `95d57d6b15f795e52f73966a50ca909ad6cb738b` includes the follow-
 ## Apple build and package
 
 - Xcode 26.6 built the unsigned device Release on `95d57d6` and the iOS 26.5 Simulator test build on `9a28bbb`. Both revisions have identical Swift application and widget sources.
-- [GlassMarble 0.2.0 (6)](GlassMarble-95d57d6.ipa) is 2,366,789 bytes. SHA-256 is `6c47afd83bd2eeb1488b955d45b8cb8f1df7bb58d87673ba0fb35314749eb9d1`.
+- [GlassMarble 0.2.0 (6)](https://raw.githubusercontent.com/wanazhar/glass/be3feefde74f17aafe406c132d97d4c1db7a9c06/marble-p5/GlassMarble-95d57d6.ipa) is 2,366,789 bytes. SHA-256 is `6c47afd83bd2eeb1488b955d45b8cb8f1df7bb58d87673ba0fb35314749eb9d1`.
 - ZIP integrity, embedded revision, and executable permissions passed independent verification. The app and embedded WidgetKit extension are unsigned arm64 iPhoneOS binaries with matching version fields, and the app enables Live Activities.
 
 ## Local checks

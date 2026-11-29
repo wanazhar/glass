@@ -1,6 +1,20 @@
 # Marble iOS P5 Simulator evidence
 
-The audit used iOS 26.5 Simulator, Xcode 26.6 and an offline fixture host. Default, XXXL and AX1 are the Simulator’s `large`, `extra-extra-extra-large` and `accessibility-medium` text sizes.
+The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Default, XXXL and AX1 are the Simulator’s `large`, `extra-extra-extra-large`, and `accessibility-medium` text sizes.
+
+## Design review and build 7
+
+The [release and Simulator manifest](MANIFEST-6e98026.md) records the captures and verification for `6e98026`. The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline.
+
+[Download GlassMarble 0.2.0 (7)](GlassMarble-6e98026.ipa)
+
+GlassMarble 0.2.0 (7), from `6e980263eb200aac5288c9a80ddffe4efa19d71a`.
+
+| Size | SHA-256 |
+| ---: | --- |
+| 2,399,887 bytes | `5d2e9ed562ebbcb230a3e56faeda2a5e3f8577934c9dbd03bcd96d991b3bffc3` |
+
+The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries. The app is `com.wanazhar.glassmarble` with `NSSupportsLiveActivities=true`. The extension is `com.wanazhar.glassmarble.LiveActivity`. The app embeds the full release revision.
 
 ## Full layout and typography audit
 
@@ -75,13 +89,3 @@ The `06dcdf7` iPhone 14 Pro Max dark AX1 retest covers Model, Permissions, Memor
 ## Everyone reconnect retest
 
 On iPhone 17 Pro in light mode at the default text size, an empty thread created on the same host while the app’s event stream was disconnected appeared after reconnecting, with no refresh alert. The test ran on `9a28bbb`, which has the same Swift sources as the packaged revision. [Screenshots](screenshots/retest-9a28bbb/iphone17pro-light-reconnect) · [Recording](recordings/everyone-reconnect-iphone17pro-light-9a28bbb.mp4)
-
-## Unsigned Release IPA
-
-The [release verification manifest](MANIFEST-95d57d6.md) records the build environment and local checks.
-
-[GlassMarble 0.2.0 (6)](GlassMarble-95d57d6.ipa) was built for arm64 iOS with Xcode 26.6 from `95d57d6b15f795e52f73966a50ca909ad6cb738b`.
-
-| Size | SHA-256 |
-| ---: | --- |
-| 2,366,789 bytes | `6c47afd83bd2eeb1488b955d45b8cb8f1df7bb58d87673ba0fb35314749eb9d1` |

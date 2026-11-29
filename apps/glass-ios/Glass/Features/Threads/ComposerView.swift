@@ -455,6 +455,7 @@ struct ChoicePicker: View {
     private var filtered: [ComposerModel.Choice] {
         Array((choices ?? []).filter {
             filter.isEmpty || $0.label.localizedCaseInsensitiveContains(filter)
+                || $0.displayName.localizedCaseInsensitiveContains(filter)
                 || $0.id.localizedCaseInsensitiveContains(filter)
                 || $0.provider.localizedCaseInsensitiveContains(filter)
         }.prefix(100))

@@ -193,6 +193,46 @@ final class RoundThreeUITests: XCTestCase {
         capture("dark", "delete-rollback")
     }
 
+    @MainActor
+    func testFullSwipeKeepsTheThreadAndModelSearchMatchesDisplayNames() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Run on an iPhone simulator")
+        let app = launch("light")
+        app.buttons["conversation.back"].tap()
+        let row = app.descendants(matching: .any)["thread.harbor-3"].firstMatch
+        XCTAssertTrue(settled(row))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).press(
+            forDuration: 0.05,
+            thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: -0.1, dy: 0.5)),
+            withVelocity: .fast,
+            thenHoldForDuration: 0
+        )
+        sleep(2)
+        XCTAssertTrue(row.exists, "a full swipe only reveals Delete")
+        XCTAssertTrue(app.buttons["Delete"].exists)
+        capture("light", "full-swipe-reveals-delete")
+        app.terminate()
+
+        for appearance in ["light", "dark"] {
+            let chat = launch(appearance)
+            chat.buttons["conversation.back"].tap()
+            let thread = chat.descendants(matching: .any)["thread.harbor-0"].firstMatch
+            XCTAssertTrue(settled(thread))
+            thread.tap()
+            let model = chat.buttons["composer.model"]
+            XCTAssertTrue(model.waitForExistence(timeout: 8))
+            model.tap()
+            let search = chat.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 8))
+            search.tap()
+            search.typeText("DeepSeek V4.1 Flash")
+            let match = chat.buttons.matching(NSPredicate(format: "label CONTAINS 'DeepSeek V4.1 Flash'")).firstMatch
+            XCTAssertTrue(match.waitForExistence(timeout: 4), "the shown name finds its model")
+            sleep(1)
+            capture(appearance, "model-search-display-name")
+            chat.terminate()
+        }
+    }
+
     /// Waits until the element stops moving, so a tap lands on it rather than where it was mid-slide.
     private func settled(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool {
         guard element.waitForExistence(timeout: timeout) else { return false }

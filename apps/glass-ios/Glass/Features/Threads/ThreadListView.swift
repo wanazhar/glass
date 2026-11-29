@@ -511,7 +511,7 @@ struct ThreadListView: View {
             await conversation?.watchAgents()
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) { pin(thread) }
-        .swipeActions(allowsFullSwipe: true) { remove(thread); archive(thread) }
+        .swipeActions(allowsFullSwipe: false) { remove(thread); archive(thread) }
         .contextMenu {
             Button("Rename", systemImage: "pencil") {
                 name = title

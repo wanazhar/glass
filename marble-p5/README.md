@@ -56,8 +56,8 @@ Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max compari
 
 ## Unsigned Release IPA
 
-[GlassMarble 0.2.0 (6)](GlassMarble-32f5f3a.ipa) was built for arm64 iOS with Xcode 26.6 from `32f5f3a712b328d53e22572cf2e05a21abd66e84`.
+[GlassMarble 0.2.0 (6)](GlassMarble-38c8ab0.ipa) was built for arm64 iOS with Xcode 26.6 from `38c8ab01ef261407f95347ae1a222afbdfa5dc1f`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,363,706 bytes | `04da870d9f5647203be2c8b094c7bcefb416a4f879f7302515800858c45f3c95` |
+| 2,362,236 bytes | `14424c1ac1ddd9f84a56ceebab14eaef984da37d8d79e036d17fa228608f6789` |

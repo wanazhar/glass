@@ -57,7 +57,8 @@ struct MemoryView: View {
             }
             .listRowBackground(MarbleTheme.card)
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
-                TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?", text: $draft, axis: .vertical)
+                TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
+                          text: $draft, prompt: Text("Memory"), axis: .vertical)
                 Button("Save memory") {
                     let text = draft
                     draft = ""

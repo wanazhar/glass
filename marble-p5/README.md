@@ -26,7 +26,13 @@ The before-and-after comparisons show the pairing background, Private chat contr
 
 [iPhone SE chat title](comparisons/audit-se-chat-header.png), [AX1 composer](comparisons/audit-ax1-chat-composer.png), [agent detail](comparisons/audit-se-agent-detail.png), [Everyone thread](comparisons/audit-everyone-thread.png), [Settings labels](comparisons/audit-settings-label-wrap.png), [Connection toggle](comparisons/audit-connection-toggle.png), and [Activity spacing](comparisons/audit-activity-spacing.png) show the first audit fixes.
 
-The Connection and Profile retest on the 13-inch iPad Pro used the release revision `32f5f3a` in dark mode at AX1. [Original screenshots](screenshots/retest-32f5f3a/ipad-dark-ax1)
+Connection and Profile were retested at `32f5f3a`. The iPhone 14 Pro Max comparisons show the [Connection title](comparisons/connection-dark-ax1.png), [Profile title](comparisons/profile-title-dark-ax1.png), and [wrapped Profile role](comparisons/profile-role-dark-ax1.png) at AX1 in dark mode.
+
+| Simulator | Light retest | Dark retest |
+| --- | --- | --- |
+| iPhone 14 Pro Max | [Connection and Profile, default](screenshots/retest-32f5f3a/iphone14promax-light-default-settings) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/iphone14promax-dark-ax1-settings) |
+| iPhone SE (3rd generation) | [New agent and Share skill, AX1](screenshots/retest-32f5f3a/iphonese3-light-ax1-sheets) | [Chat and Profile, AX1](screenshots/retest-32f5f3a/iphonese3-dark-ax1-chat-profile) |
+| 13-inch iPad Pro | [Connection and Profile, default](screenshots/retest-32f5f3a/ipad-light-default-settings) and [New agent and Share skill, AX1](screenshots/retest-32f5f3a/ipad-light-ax1-sheets) | [Connection and Profile, AX1](screenshots/retest-32f5f3a/ipad-dark-ax1) |
 
 ## Typography comparisons
 

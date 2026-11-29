@@ -935,13 +935,6 @@ enum MarbleSavedItem: Decodable, Identifiable, Equatable {
     var title: String {
         switch self { case let .memory(fact): fact.text; case let .skill(skill): skill.name }
     }
-
-    var summary: String {
-        switch self {
-        case let .memory(fact): fact.text
-        case let .skill(skill): "\(skill.name) — \(skill.whenToUse)"
-        }
-    }
 }
 
 struct MarbleRecentlyDeleted: Decodable, Identifiable, Equatable {

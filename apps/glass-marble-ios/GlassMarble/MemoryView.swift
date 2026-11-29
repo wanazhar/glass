@@ -214,7 +214,12 @@ struct SavedKnowledgeView: View {
                 case let .skill(skill):
                     Section("Skill") {
                         TextField("Name", text: $name)
-                        TextField("When to use it", text: $use, axis: .vertical)
+                        if readOnly {
+                            Text(MarbleMarkdownView.inline(use))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            TextField("When to use it", text: $use, axis: .vertical)
+                        }
                         TextField("Steps, one per line", text: $steps, axis: .vertical)
                             .lineLimit(3...10)
                         if let teacher = skill.learnedFrom {
@@ -427,9 +432,16 @@ private struct MarblePruningCard: View {
                     if selected { unchecked.insert(item.id) } else { unchecked.remove(item.id) }
                 } label: {
                     HStack {
-                        Text(item.summary)
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Group {
+                            switch item {
+                            case let .memory(fact):
+                                Text(fact.text)
+                            case let .skill(skill):
+                                Text("\(skill.name) — \(Text(MarbleMarkdownView.inline(skill.whenToUse)))")
+                            }
+                        }
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if selected {
                             Image(systemName: "checkmark").font(.body.weight(.semibold))

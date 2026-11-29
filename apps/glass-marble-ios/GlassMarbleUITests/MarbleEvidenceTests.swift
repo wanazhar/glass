@@ -859,7 +859,7 @@ final class MarbleEvidenceTests: XCTestCase {
         let stop = button("Stop")
         check(stop)
         check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "short list of trails")).firstMatch)
-        check(app.textFields.containing(NSPredicate(format: "placeholderValue == %@", "Correct Ada’s reply")).firstMatch)
+        check(app.textFields.containing(NSPredicate(format: "placeholderValue == %@", "Add a follow-up")).firstMatch)
         if button("Hide keyboard").exists { button("Hide keyboard").tap() }
         shot("named-streaming-stop")
         stop.tap()

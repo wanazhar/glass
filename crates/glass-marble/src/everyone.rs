@@ -349,10 +349,23 @@ fn mentioned(text: &str, word: &str) -> bool {
 pub(crate) fn mention_position(text: &str, word: &str) -> Option<usize> {
     let needle = format!("@{word}");
     text.match_indices(&needle).find_map(|(at, _)| {
-        let starts_mention = text[..at].chars().next_back().is_none_or(|before| {
+        let before = &text[..at];
+        let after = &text[at + needle.len()..];
+        // Strip paired formatting around the name before checking word
+        // boundaries. Unpaired punctuation can be part of an email address.
+        let formatted = before.trim_end_matches(['*', '\'', '`', '_']);
+        let marker = &before[formatted.len()..];
+        let (before, after) = if marker.is_empty() {
+            (before, after)
+        } else if let Some(after) = after.strip_prefix(marker) {
+            (formatted, after)
+        } else {
+            (before, after)
+        };
+        let starts_mention = before.chars().next_back().is_none_or(|before| {
             !before.is_alphanumeric() && !"!#$%&'*+-./=?^_`{|}~@".contains(before)
         });
-        let ends_mention = text[at + needle.len()..]
+        let ends_mention = after
             .chars()
             .next()
             .is_none_or(|next| !next.is_alphanumeric() && next != '-' && next != '_');
@@ -621,11 +634,31 @@ mod tests {
             mention_position("billing+@finance.example", "finance"),
             None
         );
+        assert_eq!(
+            mention_position("billing'@finance.example", "finance"),
+            None
+        );
         let handoff = "billing@finance.example (@finance, please check)";
         assert_eq!(
             mention_position(handoff, "finance"),
             handoff.find("(@").map(|at| at + 1)
         );
+    }
+
+    #[test]
+    fn formatted_mentions_still_route_explicitly() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        for prompt in [
+            "Ask **@Finance** about this bug",
+            "Ask '@Finance' about this bug",
+            "Ask _@Finance_ about this bug",
+            "Ask `@Finance` about this bug",
+        ] {
+            let route = plan(&state, prompt);
+            assert_eq!(route.mode, RoutingMode::Mentioned, "{prompt}");
+            assert_eq!(route.ids, ["finance"], "{prompt}");
+        }
     }
 
     #[test]

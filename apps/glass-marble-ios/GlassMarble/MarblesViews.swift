@@ -603,7 +603,7 @@ private struct MarbleLookPicker: View {
                 ForEach(MarbleAgent.allCases, id: \.self) { character in
                     let isSelected = selectedAgent == character
                     Button {
-                        glyph = character.hostGlyph
+                        glyph = character.rawValue
                     } label: {
                         VStack(spacing: 4) {
                             MarbleAvatar(agent: character, mood: .idle, size: .list, surface: .card, isActive: false)

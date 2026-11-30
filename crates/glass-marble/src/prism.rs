@@ -87,7 +87,9 @@ fn reserved_avatars() -> (Vec<String>, Vec<u16>) {
 }
 
 fn available_avatar(glyph: String, hue: u16, glyphs: &[String], hues: &[u16]) -> (String, u16) {
-    let glyph = if glyphs.contains(&glyph) {
+    let glyph = if CHARACTER_GLYPHS.contains(&glyph.as_str()) {
+        glyph
+    } else if glyphs.contains(&glyph) {
         avatar_choices()
             .find(|candidate| !glyphs.contains(candidate))
             .expect("more glyphs than roster slots")

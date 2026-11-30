@@ -15,6 +15,7 @@ final class MarbleAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotific
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        MarbleFont.applyGlobalAppearance()
         UNUserNotificationCenter.current().delegate = self
         MarbleBackgroundConnection.endActivitiesFromPreviousLaunch()
         return true
@@ -73,8 +74,23 @@ final class MarbleAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotific
     }
 }
 
+final class MarbleScenePhaseBridge: ObservableObject {
+    @Published var phase: ScenePhase = .active
+}
+
+private struct MarbleSceneHost<Content: View>: View {
+    @ObservedObject var scenePhaseBridge: MarbleScenePhaseBridge
+    let content: Content
+
+    var body: some View {
+        content
+            .environment(\.scenePhase, scenePhaseBridge.phase)
+    }
+}
+
 final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private let scenePhaseBridge = MarbleScenePhaseBridge()
     #if DEBUG
     private let store: MarbleStore = {
         ProcessInfo.processInfo.arguments.contains("-MarbleUITestFixture")
@@ -118,9 +134,18 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
            let id = marbleConversationId(from: response.notification.request.content.userInfo) {
             navigation.queuePendingOpen(id)
         }
-        let root = MarbleRootView()
-            .environmentObject(store)
-            .environmentObject(navigation)
+        let root = MarbleSceneHost(scenePhaseBridge: scenePhaseBridge, content: Group {
+            if ProcessInfo.processInfo.arguments.contains("-MarbleSkipLaunchIntro") {
+                MarbleRootView()
+            } else {
+                MarbleLaunchIntro {
+                    MarbleRootView()
+                }
+            }
+        })
+        .font(MarbleFont.body)
+        .environmentObject(store)
+        .environmentObject(navigation)
         let controller = UIHostingController(rootView: root)
         controller.view.backgroundColor = MarbleTheme.windowPaper
 
@@ -133,14 +158,17 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
+        scenePhaseBridge.phase = .inactive
         store.appWillResignActive()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
+        scenePhaseBridge.phase = .background
         store.appDidEnterBackground()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        scenePhaseBridge.phase = .active
         store.appBecameActive()
     }
 

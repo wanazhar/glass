@@ -18,6 +18,10 @@ public enum MarbleTab: String, Sendable, CaseIterable {
 /// holds marble screens and the default assistant's chats; the Everyone
 /// stack only needs a marble's info card when an avatar is tapped.
 public enum ChatRoute: Hashable, Sendable {
+    /// The shared Everyone live timeline.
+    case everyoneLive
+    /// All DMs for a specific agent.
+    case agentChats(String)
     case threadInbox(String)
     case thread(String)
     case find(String)
@@ -35,14 +39,15 @@ public enum ChatRoute: Hashable, Sendable {
 }
 
 public struct MarbleNavigation: Sendable, Equatable {
-    public private(set) var tab: MarbleTab = .marbles
-    /// The Marbles stack's path; empty means the roster is on top.
+    public private(set) var tab: MarbleTab = .everyone
+    /// The Agents stack's path; empty means the agent configuration list is on top.
     public internal(set) var chatPath: [ChatRoute] = []
-    /// The Everyone stack's path; only avatar taps push onto it.
+    /// The Chats stack's path; empty means the Chats hub is on top.
     public internal(set) var everyonePath: [ChatRoute] = []
     /// What the chat on screen should load; nil for a draft or marble screen.
     public var viewingConversationId: String? {
-        chatPath.last.flatMap { route in
+        let active = tab == .everyone ? everyonePath : chatPath
+        return active.last.flatMap { route in
             if case let .conversation(id) = route { return id }
             return nil
         }
@@ -52,7 +57,7 @@ public struct MarbleNavigation: Sendable, Equatable {
     /// their paths even while another screen is on top.
     func visibleChat(namedConversation: (String) -> String?) -> String? {
         switch activeChatRoute {
-        case nil where tab == .everyone && everyonePath.isEmpty: return everyoneConversationId
+        case .everyoneLive: return everyoneConversationId
         case .marbleChat(let id): return namedConversation(id)
         case .conversation(let id), .searchHit(let id, nil, _): return id
         default: return nil
@@ -77,9 +82,9 @@ public struct MarbleNavigation: Sendable, Equatable {
     /// exists; the Chats tab drains it on first appearance.
     public private(set) var pendingOpen: String?
 
-    /// Cold start lands on the picker.
+    /// Cold start lands on Chats.
     public mutating func launch() {
-        tab = .marbles
+        tab = .everyone
         chatPath = []
         everyonePath = []
     }
@@ -98,17 +103,17 @@ public struct MarbleNavigation: Sendable, Equatable {
 
     /// A list row or transcript-search hit; replaces any draft on top.
     public mutating func openConversation(_ id: String) {
-        tab = .marbles
-        if case .draft = chatPath.last {
-            chatPath[chatPath.count - 1] = .conversation(id)
+        tab = .everyone
+        if case .draft = everyonePath.last {
+            everyonePath[everyonePath.count - 1] = .conversation(id)
         } else {
-            chatPath.append(.conversation(id))
+            everyonePath.append(.conversation(id))
         }
     }
 
     /// The toolbar's compose button pushes a draft chat.
     public mutating func newChat() {
-        tab = .marbles
+        tab = .everyone
         openNewChat(nil)
     }
 
@@ -121,7 +126,8 @@ public struct MarbleNavigation: Sendable, Equatable {
         case .marbles:
             if chatPath.last != route { chatPath.append(route) }
         case .activity, .settings:
-            break
+            tab = .everyone
+            if everyonePath.last != route { everyonePath.append(route) }
         }
     }
 
@@ -130,14 +136,13 @@ public struct MarbleNavigation: Sendable, Equatable {
         openNewChat(chat.id)
     }
 
-    /// A roster row: the default assistant opens its chats list, a named
-    /// marble opens its own chat.
+    /// Open a marble's DM inside Chats.
     public mutating func openMarble(_ id: String) {
-        tab = .marbles
-        chatPath.append(id == "marble" ? .marbleChats : .marbleChat(id))
+        tab = .everyone
+        everyonePath.append(id == "marble" ? .marbleChats : .marbleChat(id))
     }
 
-    /// A marble's info screen, from the roster or an Everyone avatar.
+    /// A marble's configuration screen, from Agents or a chat avatar.
     public mutating func openMarbleInfo(_ id: String, fromEveryone: Bool = false) {
         if fromEveryone {
             tab = .everyone
@@ -159,7 +164,11 @@ public struct MarbleNavigation: Sendable, Equatable {
     }
 
     public mutating func back() {
-        if !chatPath.isEmpty { chatPath.removeLast() }
+        if tab == .everyone, !everyonePath.isEmpty {
+            everyonePath.removeLast()
+        } else if !chatPath.isEmpty {
+            chatPath.removeLast()
+        }
     }
 
     /// Remove every path to the deleted conversation, including destinations
@@ -182,15 +191,14 @@ public struct MarbleNavigation: Sendable, Equatable {
         if pendingOpen == id { pendingOpen = nil }
     }
 
-    /// A notification tap takes the person straight to that chat.
+    /// A notification tap takes the person straight to that chat in Chats.
     public mutating func notificationTapped(_ id: String) {
+        tab = .everyone
         if id == everyoneConversationId {
-            tab = .everyone
-            everyonePath = []
+            everyonePath = [.everyoneLive]
             return
         }
-        tab = .marbles
-        chatPath = [.marbleChats, .conversation(id)]
+        everyonePath = [.conversation(id)]
     }
 
     /// A launch-time notification target, queued until the view exists.
@@ -208,7 +216,7 @@ public struct MarbleNavigation: Sendable, Equatable {
     public mutating func refreshed() {}
 
     public mutating func signOut() {
-        tab = .marbles
+        tab = .everyone
         chatPath = []
         everyonePath = []
         pendingOpen = nil
@@ -248,5 +256,36 @@ public struct MarbleScrollFollow: Sendable, Equatable {
     /// Tapping the button re-arms following and scrolls.
     public mutating func jumpToLatest() {
         following = true
+    }
+}
+
+/// Anchors a transcript row before prepending older history so the reader's
+/// viewport stays on the same line, including when one tall reply spans the
+/// entire viewport.
+public struct MarblePrependAnchor: Sendable, Equatable {
+    public let id: String
+    public let rowY: Double
+    public let offset: Double
+
+    public init(id: String, rowY: Double, offset: Double) {
+        self.id = id
+        self.rowY = rowY
+        self.offset = offset
+    }
+
+    public static func capture(rowPositions: [String: Double], contentY: Double) -> Self? {
+        let spanning = rowPositions
+            .filter { $0.value <= contentY }
+            .max { $0.value < $1.value }
+        let chosen = spanning ?? rowPositions.min { $0.value < $1.value }
+        guard let row = chosen else { return nil }
+        return Self(id: row.key, rowY: row.value, offset: contentY)
+    }
+
+    public func restoredOffset(for updatedRowY: Double) -> (targetY: Double, next: Self)? {
+        let delta = updatedRowY - rowY
+        guard delta > 0.5 else { return nil }
+        let targetY = max(0, offset + delta)
+        return (targetY, Self(id: id, rowY: updatedRowY, offset: targetY))
     }
 }

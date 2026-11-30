@@ -332,21 +332,36 @@ struct MarbleEntryView: View {
         let settledAt = store.replyRevealStart(for: entry)
         return VStack(alignment: .leading, spacing: 6) {
             if let speaker {
-                HStack(spacing: 7) {
-                    MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30,
-                                 isWorking: settledAt == nil && task.map(store.isTaskWorking) == true,
-                                 settledAt: settledAt)
+                let working = settledAt == nil && task.map(store.isTaskWorking) == true
+                let mood = MarbleMood.from(
+                    isWorking: working,
+                    isTalking: working && !text.isEmpty,
+                    isOffline: store.connection == .offline,
+                    isPaused: store.state.control?.paused == true,
+                    settledAt: settledAt
+                )
+                HStack(spacing: 6) {
+                    MarbleAvatar(
+                        agent: MarbleAgent.resolve(name: speaker.name, glyph: speaker.glyph),
+                        mood: mood,
+                        size: .list,
+                        surface: .card,
+                        isActive: working
+                    )
+                    .scaleEffect(28.0 / 40.0)
+                    .frame(width: 28, height: 28)
                     Text(speaker.name)
-                        .font(.footnote.weight(.semibold))
+                        .font(MarbleFont.footnoteSemibold)
                         .foregroundStyle(MarbleTheme.marble(hue: hue, brightness: colorScheme == .dark ? 1 : 0.38))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(speaker.name) said")
             }
-            if !reduceMotion, let start = settledAt,
-               Date().timeIntervalSince(start) < MarbleReplyReveal.duration {
-                MarbleRevealedReply(text: text, startsAt: start)
+            let isStreaming = entry.serverID == nil || (settledAt == nil && task.map(store.isTaskWorking) == true)
+            let freshReveal = settledAt.map { Date().timeIntervalSince($0) < 2.0 } ?? false
+            if isStreaming || freshReveal {
+                MarbleRevealingReply(text: text, streaming: isStreaming, freshReveal: freshReveal)
             } else {
                 MarbleMarkdownView(text: text).equatable().textSelection(.enabled)
             }
@@ -361,28 +376,69 @@ struct MarbleEntryView: View {
     }
 }
 
-private struct MarbleRevealedReply: View {
+private struct MarbleRevealingReply: View {
     let text: String
-    let startsAt: Date
-    @State private var frame = 0
+    let streaming: Bool
+    let freshReveal: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pacer = MarbleStreamPacer()
+    @State private var started = false
+    @MainActor private static var progress: [String: Int] = [:]
+
+    private struct TaskKey: Hashable {
+        var anchor: Int
+        var anchorTime: TimeInterval
+        var total: Int
+    }
 
     var body: some View {
-        let frames = MarbleReplyReveal.frames(for: text)
-        let elapsed = max(0, Date().timeIntervalSince(startsAt))
-        let visible = min(max(frame, Int(elapsed / MarbleReplyReveal.interval)), frames.count - 1)
-        ZStack(alignment: .topLeading) {
-            MarbleMarkdownView(text: frames[visible]).equatable()
+        TimelineView(.animation(paused: pacer.caughtUp || reduceMotion)) { timeline in
+            let shown = reduceMotion ? text : pacer.visibleText(in: text, at: timeline.date.timeIntervalSinceReferenceDate)
+            MarbleMarkdownView(text: shown).equatable()
                 .textSelection(.enabled)
-                .id(visible)
-                .transition(.opacity)
         }
-        .task(id: startsAt) {
-            for index in (visible + 1)..<frames.count {
-                let delay = startsAt.addingTimeInterval(Double(index) * MarbleReplyReveal.interval).timeIntervalSinceNow
-                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.11)) { frame = index }
+        .onAppear {
+            guard !started else { return }
+            started = true
+            let now = Date.now.timeIntervalSinceReferenceDate
+            let key = MarbleStreamPacer.progressKey(for: text)
+            let resumed = Self.progress[key]
+            pacer.start(
+                total: text.utf8.count,
+                streaming: streaming,
+                resumedFrom: resumed,
+                now: now,
+                forceFresh: freshReveal && resumed == nil
+            )
+            updateProgressCache()
+        }
+        .onChange(of: text.utf8.count) { _, total in
+            pacer.arrive(total: total, streaming: streaming, now: Date.now.timeIntervalSinceReferenceDate)
+            updateProgressCache()
+        }
+        .onChange(of: streaming) { _, isStreaming in
+            pacer.arrive(total: text.utf8.count, streaming: isStreaming, now: Date.now.timeIntervalSinceReferenceDate)
+            updateProgressCache()
+        }
+        .task(id: TaskKey(anchor: pacer.anchor, anchorTime: pacer.anchorTime, total: text.utf8.count)) {
+            let remaining = pacer.remainingDuration(total: text.utf8.count)
+            guard remaining > 0 else {
+                pacer.markCaughtUp(total: text.utf8.count)
+                return
             }
+            try? await Task.sleep(for: .seconds(remaining + 0.35))
+            if !Task.isCancelled {
+                pacer.markCaughtUp(total: text.utf8.count)
+            }
+        }
+    }
+
+    private func updateProgressCache() {
+        let key = MarbleStreamPacer.progressKey(for: text)
+        if !streaming {
+            Self.progress[key] = nil
+        } else if key.count == MarbleStreamPacer.keyLength {
+            Self.progress[key] = pacer.anchor
         }
     }
 }
@@ -833,11 +889,13 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     // ScrollPosition retains the top row during a prepend but aligns it flush
-    // to the top. Preserve its offset as well, including a partially read row.
+    // to the top. Preserve its offset as well, including a partially read or
+    // viewport-filling row.
     private final class PrependMeasurement {
         var layout: Layout?
         var rowPositions: [String: CGFloat] = [:]
-        var anchor: (id: String, rowY: CGFloat, offset: CGFloat)?
+        var anchor: MarblePrependAnchor?
+        var anchorCleanup: Task<Void, Never>?
         var gestureStart: Layout?
         var followCorrection: Task<Void, Never>?
         var settledCorrection: Task<Void, Never>?
@@ -887,6 +945,8 @@ private struct MarbleFollowLatest: ViewModifier {
                 if !oldPhase.isUserScrolling && newPhase.isUserScrolling {
                     measurement.gestureStart = layout
                     measurement.anchor = nil
+                    measurement.anchorCleanup?.cancel()
+                    measurement.anchorCleanup = nil
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
                     measurement.settledCorrection?.cancel()
@@ -911,11 +971,12 @@ private struct MarbleFollowLatest: ViewModifier {
                 if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
                         await loadOlder {
-                            guard !follow.following, let layout = measurement.layout,
-                                  let row = measurement.rowPositions
-                                      .filter({ $0.value >= layout.contentY })
-                                      .min(by: { $0.value < $1.value }) else { return }
-                            measurement.anchor = (row.key, row.value, layout.contentY)
+                            guard !follow.following, let layout = measurement.layout else { return }
+                            let positions = measurement.rowPositions.mapValues(Double.init)
+                            measurement.anchor = MarblePrependAnchor.capture(
+                                rowPositions: positions,
+                                contentY: Double(layout.contentY)
+                            )
                         }
                     }
                 }
@@ -946,9 +1007,16 @@ private struct MarbleFollowLatest: ViewModifier {
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
                 measurement.rowPositions = rows
                 guard let anchor = measurement.anchor, let rowY = rows[anchor.id],
-                      rowY > anchor.rowY else { return }
-                measurement.anchor = nil
-                position.scrollTo(y: anchor.offset + rowY - anchor.rowY)
+                      let restored = anchor.restoredOffset(for: Double(rowY)) else { return }
+                measurement.anchor = restored.next
+                position.scrollTo(y: CGFloat(restored.targetY))
+                measurement.anchorCleanup?.cancel()
+                measurement.anchorCleanup = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard !Task.isCancelled else { return }
+                    measurement.anchor = nil
+                    measurement.anchorCleanup = nil
+                }
             }
             .task(id: hasMessages) {
                 let loaded = hasMessages
@@ -971,6 +1039,8 @@ private struct MarbleFollowLatest: ViewModifier {
                 }
             }
             .onDisappear {
+                measurement.anchorCleanup?.cancel()
+                measurement.anchorCleanup = nil
                 measurement.followCorrection?.cancel()
                 measurement.followCorrection = nil
                 measurement.settledCorrection?.cancel()

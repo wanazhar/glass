@@ -825,6 +825,7 @@ private struct MarbleLatestChat: View {
     }
 }
 
-private func marbleMessageDate(_ milliseconds: UInt64) -> Date {
-    Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
+private func marbleMessageDate(_ raw: UInt64) -> Date {
+    let seconds = raw >= 100_000_000_000 ? Double(raw) / 1_000 : Double(raw)
+    return Date(timeIntervalSince1970: seconds)
 }

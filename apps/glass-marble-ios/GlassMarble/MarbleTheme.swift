@@ -1,4 +1,59 @@
 import SwiftUI
+import UIKit
+
+enum MarbleFont {
+    enum Weight {
+        case regular, medium, semibold, bold, italic
+
+        var postScriptName: String {
+            switch self {
+            case .regular: "Inter-Regular"
+            case .medium: "Inter-Medium"
+            case .semibold: "Inter-SemiBold"
+            case .bold: "Inter-Bold"
+            case .italic: "Inter-Italic"
+            }
+        }
+    }
+
+    static func custom(_ weight: Weight = .regular, size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
+        .custom(weight.postScriptName, size: size, relativeTo: style)
+    }
+
+    static let largeTitle = custom(.bold, size: 26, relativeTo: .largeTitle)
+    static let title = custom(.semibold, size: 20, relativeTo: .title)
+    static let title2 = custom(.semibold, size: 17, relativeTo: .title2)
+    static let title3 = custom(.semibold, size: 15.5, relativeTo: .title3)
+    static let headline = custom(.semibold, size: 14.5, relativeTo: .headline)
+    static let body = custom(.regular, size: 14.5, relativeTo: .body)
+    static let bodyMedium = custom(.medium, size: 14.5, relativeTo: .body)
+    static let callout = custom(.regular, size: 13.5, relativeTo: .callout)
+    static let subheadline = custom(.regular, size: 13, relativeTo: .subheadline)
+    static let subheadlineMedium = custom(.medium, size: 13, relativeTo: .subheadline)
+    static let subheadlineSemibold = custom(.semibold, size: 13, relativeTo: .subheadline)
+    static let footnote = custom(.regular, size: 12, relativeTo: .footnote)
+    static let footnoteMedium = custom(.medium, size: 12, relativeTo: .footnote)
+    static let footnoteSemibold = custom(.semibold, size: 12, relativeTo: .footnote)
+    static let caption = custom(.regular, size: 11, relativeTo: .caption)
+    static let captionMedium = custom(.medium, size: 11, relativeTo: .caption)
+    static let captionSemibold = custom(.semibold, size: 11, relativeTo: .caption)
+    static let caption2 = custom(.medium, size: 10.5, relativeTo: .caption2)
+
+    static func uiFont(_ weight: Weight = .regular, size: CGFloat, style: UIFont.TextStyle? = nil) -> UIFont {
+        let base = UIFont(name: weight.postScriptName, size: size) ?? .systemFont(ofSize: size)
+        guard let style else { return base }
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: base)
+    }
+
+    static func applyGlobalAppearance() {
+        let nav = UINavigationBar.appearance()
+        nav.titleTextAttributes = [.font: uiFont(.semibold, size: 15.5)]
+        nav.largeTitleTextAttributes = [.font: uiFont(.bold, size: 26)]
+        let tab = UITabBarItem.appearance()
+        tab.setTitleTextAttributes([.font: uiFont(.medium, size: 10.5)], for: .normal)
+        tab.setTitleTextAttributes([.font: uiFont(.semibold, size: 10.5)], for: .selected)
+    }
+}
 
 enum MarbleTheme {
     private static let paperAsset = "MarblePaper"
@@ -16,7 +71,7 @@ enum MarbleTheme {
     static let problem = adaptive(0x913B42, 0xF5ABAF)
     static let clay = adaptive(0xEAB5A5, 0xDEA28F)
     static let moss = adaptive(0xC4D0A3, 0xB3C48C)
-    static let panel = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    static let panel = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
     static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
@@ -67,13 +122,13 @@ struct MarbleInlineButton: View {
     var body: some View {
         Button(role: role, action: action) {
             Text(title)
-                .font(.footnote)
+                .font(MarbleFont.footnoteMedium)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(role == .destructive ? Color.red : prominent ? MarbleTheme.onTint : MarbleTheme.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 3)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: 44, maxWidth: expands ? .infinity : nil, minHeight: 44)
+                .frame(minWidth: 40, maxWidth: expands ? .infinity : nil, minHeight: 36)
                 .contentShape(Capsule())
                 .marbleFloating(tint: prominent ? (role == .destructive ? .red : MarbleTheme.tint) : nil,
                                 interactive: true)
@@ -117,14 +172,14 @@ struct MarbleValueRow: View {
                 valueLabel
             }
         }
-        .font(.subheadline)
+        .font(MarbleFont.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
     private var valueLabel: some View {
         Text(value)
-            .font(.subheadline)
+            .font(MarbleFont.subheadline)
             .foregroundStyle(MarbleTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -245,22 +300,30 @@ struct MarbleTitleView: View {
         let connectionText = connectionText
         VStack(spacing: 0) {
             HStack(spacing: 5) {
-                if let avatar, let hue = avatar.hue {
-                    MarbleAvatar(glyph: avatar.glyph, hue: hue, size: 20, isWorking: avatarWorking)
+                if let avatar {
+                    MarbleAvatar(
+                        agent: MarbleAgent.resolve(name: avatar.name, glyph: avatar.glyph),
+                        mood: avatarWorking ? .thinking : .idle,
+                        size: .list,
+                        surface: .page,
+                        isActive: avatarWorking
+                    )
+                    .scaleEffect(24.0 / 40.0)
+                    .frame(width: 24, height: 24)
                 }
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(MarbleFont.subheadlineSemibold)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 if connectionText == nil {
                     Circle()
                         .fill(MarbleTheme.ready)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 5, height: 5)
                 }
             }
             if let connectionText {
                 Text(connectionText)
-                    .font(.footnote)
+                    .font(MarbleFont.caption)
                     .foregroundStyle(MarbleTheme.muted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -359,20 +422,28 @@ struct MarbleThinkingBubble: View {
     private var title: String { retrying ? "\(name) is retrying…" : status ?? "\(name) is working…" }
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let speaker, let hue = speaker.hue {
-                MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30, isWorking: true)
+        HStack(spacing: 8) {
+            if let speaker {
+                MarbleAvatar(
+                    agent: MarbleAgent.resolve(name: speaker.name, glyph: speaker.glyph),
+                    mood: .thinking,
+                    size: .list,
+                    surface: .page,
+                    isActive: true
+                )
+                .scaleEffect(32.0 / 40.0)
+                .frame(width: 32, height: 32)
             }
             MarbleWorkingDots()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
                 .background(
                     MarbleTheme.card,
                     in: MarbleTheme.panel
                 )
             Text(title)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(MarbleFont.footnote)
+                .foregroundStyle(MarbleTheme.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)

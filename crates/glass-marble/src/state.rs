@@ -961,12 +961,44 @@ impl ProductState {
         {
             send.scopes.push(entry.conversation_id.clone());
         }
-        if let Some(existing) = self
+        if let Some(index) = self
             .transcript
-            .iter_mut()
-            .find(|existing| existing.id == entry.id)
+            .iter()
+            .position(|existing| existing.id == entry.id)
         {
-            *existing = entry;
+            self.transcript[index] = entry;
+            if replacing_pending {
+                let conv = self.transcript[index].conversation_id.clone();
+                let task = self.transcript[index].task_id.clone();
+                let th = self.transcript[index].thread_id.clone();
+                let has_later_assistant = self.transcript[index + 1..].iter().any(|e| {
+                    e.conversation_id == conv
+                        && e.task_id == task
+                        && e.thread_id == th
+                        && e.kind == "assistant"
+                });
+                if !has_later_assistant
+                    && let Some(rel) = self.transcript[index + 1..].iter().rposition(|e| {
+                        e.conversation_id == conv
+                            && e.task_id == task
+                            && e.thread_id == th
+                            && matches!(e.kind.as_str(), "tool" | "reasoning")
+                    })
+                {
+                    let moved = self.transcript.remove(index);
+                    self.transcript.insert(index + rel + 1, moved);
+                }
+            }
+        } else if entry.kind == "tool"
+            && !entry.task_id.is_empty()
+            && let Some(pending_index) = self.transcript.iter().position(|existing| {
+                existing.kind == "pending"
+                    && existing.conversation_id == entry.conversation_id
+                    && existing.task_id == entry.task_id
+                    && existing.thread_id == entry.thread_id
+            })
+        {
+            self.transcript.insert(pending_index, entry);
         } else {
             self.transcript.push(entry);
         }

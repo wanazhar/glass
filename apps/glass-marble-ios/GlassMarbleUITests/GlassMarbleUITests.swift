@@ -83,6 +83,8 @@ final class GlassMarbleUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end)
         assertHittable("Please summarize the workspace results.")
         XCTAssertFalse(app.staticTexts["Please summarize"].exists)
+        let echo = app.staticTexts.matching(identifier: "Please summarize the workspace results.")
+        XCTAssertEqual(echo.count, 1)
     }
 
     func testEveryoneSendKeepsHistoryAndThreeWorkingAgentsVisible() {
@@ -197,6 +199,7 @@ final class GlassMarbleUITests: XCTestCase {
         workspace.tap()
         XCTAssertTrue(app.buttons["Tools"].isHittable)
         app.buttons["Tools"].tap()
+        XCTAssertTrue(app.navigationBars["Ada’s tools"].exists)
         XCTAssertTrue(app.staticTexts["Read files"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Search files"].exists)
         XCTAssertFalse(app.staticTexts["Write files"].exists)

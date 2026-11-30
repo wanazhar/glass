@@ -2648,7 +2648,10 @@ extension MarbleStore {
     static func uiTestFixture() -> MarbleStore {
         let store = MarbleStore()
         store.client = nil
-        store.endpoint = nil
+        let proof = ProcessInfo.processInfo.arguments.contains("-MarbleDesignProof")
+        store.endpoint = proof
+            ? URL(string: "https://wanazhar-oci.tailc2d6bf.ts.net").map { MarbleEndpoint(baseURL: $0, token: nil) }
+            : nil
         store.needsToken = false
         store.resetChats()
         store.started = true
@@ -2659,10 +2662,34 @@ extension MarbleStore {
         store.status.streamOpened()
         var state = MarbleState.empty
         let now = UInt64(Date().timeIntervalSince1970)
+        let updates = [
+            """
+            I checked the release candidate on a clean install. The first launch lands in Chats, and opening the workspace restores the last conversation without fetching the entire history.
+
+            Two things are still worth checking:
+            - Return from Settings without saving a changed model.
+            - Open a long reply and drag the keyboard down midway through reading.
+            """,
+            """
+            The workspace report is ready. The import now validates the manifest before writing to disk, so a missing key leaves the previous configuration intact.
+
+            To confirm that path locally:
+            ```sh
+            swift test --filter WorkspaceImportTests
+            ```
+
+            The migration is safe to retry. I’d leave the old snapshot in place until the next successful sync.
+            """,
+            """
+            The three checks passed after I updated the fixture. I also reviewed the error path and made sure the retry button stays available after a timeout.
+
+            Next I’ll test the handoff with a slower connection. That should tell us whether we need to keep the previous results on screen while the new request is running.
+            """,
+        ]
         state.conversations = (0..<200).map { index in
             MarbleConversation(
                 id: "fixture-\(index)",
-                title: "Fixture conversation \(index)",
+                title: proof && index == 0 ? "Release checklist" : "Fixture conversation \(index)",
                 taskIds: ["task-\(index)"],
                 updatedAt: now - UInt64(index * 60)
             )
@@ -2671,7 +2698,9 @@ extension MarbleStore {
             MarbleEntry(
                 conversationId: "fixture-0",
                 kind: index.isMultiple(of: 2) ? "user" : "assistant",
-                text: "Fixture message \(index)",
+                text: proof ? (index.isMultiple(of: 2)
+                    ? "Can you check the release candidate?\n\nPlease note what you tested and flag anything we should verify on a physical device."
+                    : updates[index % updates.count]) : "Fixture message \(index)",
                 taskId: "task-0",
                 at: now - UInt64((300 - index) * 5)
             )
@@ -2807,7 +2836,7 @@ extension MarbleStore {
                     lastError: "", persona: "", isDefault: true
                 ),
                 MarblePrismMarble(
-                    id: "m-ada", name: "Ada", role: "",
+                    id: "m-ada", name: "Ada", role: proof ? "Engineer" : "",
                     glyph: "star", hue: 45, workspace: "", state: "idle",
                     conversationId: "fixture-ada", taskId: "", lastAt: 0, runs: 2,
                     lastError: "",
@@ -2815,7 +2844,7 @@ extension MarbleStore {
                     isDefault: false
                 ),
                 MarblePrismMarble(
-                    id: "m-ben", name: "Ben", role: "",
+                    id: "m-ben", name: "Ben", role: proof ? "Reviewer" : "",
                     glyph: "hex", hue: 145, workspace: "", state: "working",
                     conversationId: "fixture-ben", taskId: "task-ben-1", lastAt: 0,
                     runs: 5, lastError: "",
@@ -2888,7 +2917,8 @@ extension MarbleStore {
         ])
         state.transcript += (0..<60).map { index in
             var entry = MarbleEntry(conversationId: everyoneConversationId, kind: "assistant",
-                                    text: "Everyone history row \(index)", taskId: "everyone-fixture-\(index)",
+                                    text: proof ? updates[index % updates.count] : "Everyone history row \(index)",
+                                    taskId: "everyone-fixture-\(index)",
                                     at: now + UInt64(index), speaker: "m-ada", speakerName: "Ada")
             entry.serverID = "everyone-fixture-entry-\(index)"
             return entry
@@ -2903,14 +2933,16 @@ extension MarbleStore {
             let parentId = "\(id)-parent"
             let fields: [String: Any] = [
                 "id": id, "conversation_id": everyoneConversationId, "parent_entry_id": parentId,
-                "parent_preview": "Thread with \(count) fixture replies", "reply_count": count,
+                "parent_preview": proof ? (count == 60 ? "Workspace release review" : "Check the failing tests and report back") : "Thread with \(count) fixture replies",
+                "reply_count": count,
                 "last_activity_at": now + UInt64(count), "created_at": now
             ]
             if let data = try? JSONSerialization.data(withJSONObject: fields),
                let thread = try? JSONDecoder().decode(MarbleThread.self, from: data) {
                 let rows = (0...count).map { index in
                     var entry = MarbleEntry(conversationId: everyoneConversationId, kind: "assistant",
-                                            text: "Thread \(count) history row \(index)", taskId: "\(id)-\(index)",
+                                            text: proof ? updates[index % updates.count] : "Thread \(count) history row \(index)",
+                                            taskId: "\(id)-\(index)",
                                             at: now + UInt64(index))
                     entry.serverID = index == 0 ? parentId : "\(id)-entry-\(index)"
                     return entry

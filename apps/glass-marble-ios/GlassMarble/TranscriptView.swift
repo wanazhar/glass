@@ -675,6 +675,7 @@ struct ComposerBar: View {
     @StateObject private var dictation = MarbleDictation()
     @State private var fieldWidth: CGFloat = 0
     @State private var discardingVoice = false
+    @State private var pendingVoiceSend: UUID?
     @State private var submitting = false
     @Binding var draft: String
     var isWorking: Bool
@@ -696,11 +697,21 @@ struct ComposerBar: View {
         VStack(alignment: .leading, spacing: 6) {
             MarbleConnectionNotice()
                 .padding(.horizontal, 16)
-            if let notice = notice ?? dictation.errorMessage {
+            if let notice {
                 Text(notice)
                     .font(.footnote)
                     .foregroundStyle(MarbleTheme.problem)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
+            if let error = dictation.errorMessage {
+                Label(error, systemImage: "mic.slash")
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
             }
             if action == .stopOnly {
@@ -710,13 +721,27 @@ struct ComposerBar: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
             }
-            Group {
+            VStack(alignment: .trailing, spacing: 5) {
                 if dictation.isRecording {
-                    recordingBar
-                } else {
-                    field
+                    Label("Swipe up to send", systemImage: "chevron.up")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 12)
+                        .transition(.identity)
+                }
+                ZStack {
+                    if dictation.isRecording { recordingBar.transition(.identity) }
+                    else { field.transition(.identity) }
+                }
+                .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: expanded && !dictation.isRecording ? 24 : 28))
+                .overlay {
+                    RoundedRectangle(cornerRadius: expanded && !dictation.isRecording ? 24 : 28)
+                        .strokeBorder(MarbleTheme.line, lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: dictation.isRecording)
         }
         .onChange(of: dictation.isRecording) { _, recording in
@@ -740,15 +765,17 @@ struct ComposerBar: View {
 
     private var composerFont: UIFont { .systemFont(ofSize: bodySize) }
 
-    private var visibleLines: Int {
+    private var lineCount: Int {
         guard expanded, fieldWidth > 24 else { return 1 }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
         let measured = ((draft + "|") as NSString).boundingRect(
             with: CGSize(width: fieldWidth - 24, height: .greatestFiniteMagnitude),
-            options: .usesLineFragmentOrigin,
-            attributes: [.font: composerFont],
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: composerFont, .paragraphStyle: paragraph],
             context: nil
         ).height
-        return min(6, max(1, Int((measured / composerFont.lineHeight).rounded())))
+        return max(1, Int(((measured + 3) / (composerFont.lineHeight + 3)).rounded()))
     }
 
     private var field: some View {
@@ -769,8 +796,21 @@ struct ComposerBar: View {
                 .lineSpacing(expanded ? 3 : 0)
                 .padding(.horizontal, expanded ? 12 : 4)
                 .padding(.leading, expanded ? 0 : 44)
-                .padding(.top, expanded ? 10 : 0)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .mask {
+                    if expanded && lineCount > 6 {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 5)
+                            Rectangle()
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 5)
+                        }
+                    } else { Rectangle() }
+                }
+                .padding(.top, expanded ? 12 : 0)
+                .padding(.bottom, expanded ? 8 : 0)
+                .frame(maxWidth: .infinity, minHeight: expanded ? 0 : 44, alignment: .leading)
                 .focused($focused)
                 .accessibilityIdentifier("composer.field")
                 HStack(spacing: 0) {
@@ -786,11 +826,8 @@ struct ComposerBar: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
         .padding(.horizontal, 6)
-        .marbleFloating(in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.bottom, expanded ? 4 : 0)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: visibleLines)
     }
 
     private var addMenu: some View {
@@ -815,26 +852,24 @@ struct ComposerBar: View {
         .accessibilityLabel("Dictate")
     }
 
-    private func composerIcon(_ symbol: String) -> some View {
+    private func composerIcon(_ symbol: String, size: CGFloat = 34, filled: Bool = false) -> some View {
         Image(systemName: symbol)
-            .foregroundStyle(.secondary)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(filled ? MarbleTheme.onTint : MarbleTheme.ink)
+            .frame(width: size, height: size)
+            .background(filled ? MarbleTheme.tint : Color.primary.opacity(0.09), in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
     }
 
     private var recordingBar: some View {
-        VStack(alignment: .trailing, spacing: 5) {
-            Label("Swipe up to send", systemImage: "chevron.up")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.trailing, 12)
             HStack(spacing: 6) {
-                Button { finishVoice(send: false) } label: { composerIcon("stop.circle.fill") }
+                Button { finishVoice(send: false) } label: { composerIcon("stop.fill", size: 40) }
                     .accessibilityLabel("Stop dictation")
                 Button {
                     finishVoice(send: false, discard: true)
                 } label: {
-                    Text("Swipe left to cancel")
+                    Label("Swipe left to cancel", systemImage: "chevron.left")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -843,21 +878,20 @@ struct ComposerBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel dictation")
-                Spacer(minLength: 0)
                 HStack(spacing: 2) {
                     let levels = Array(dictation.levels.suffix(14))
                     let padded = Array(repeating: CGFloat.zero, count: 14 - levels.count) + levels
                     ForEach(padded.indices, id: \.self) { index in
                         Capsule().fill(MarbleTheme.tint)
-                            .frame(width: 2, height: 3 + (reduceMotion ? (padded.last ?? 0) : padded[index]) * 23)
+                            .frame(height: 3 + (reduceMotion ? (padded.last ?? 0) : padded[index]) * 23)
+                            .frame(maxWidth: .infinity)
                     }
                 }
                 .frame(height: 30)
                 .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                Button { finishVoice(send: true) } label: { composerIcon("arrow.up.circle.fill") }
+                Button { finishVoice(send: true) } label: { composerIcon("arrow.up", size: 40, filled: true) }
                     .accessibilityLabel("Send dictation")
-                    .disabled(dictation.transcript.isEmpty || dictation.isFinishing || store.connectionPaused || store.needsToken)
+                    .disabled(dictation.isFinishing || store.connectionPaused || store.needsToken)
             }
             .padding(.horizontal, 4)
             .contentShape(Capsule())
@@ -869,17 +903,17 @@ struct ComposerBar: View {
                     finishVoice(send: true)
                 }
             })
-            .marbleFloating()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
     }
 
     private func finishVoice(send: Bool, discard: Bool = false) {
         guard dictation.isRecording, !dictation.isFinishing else { return }
         if send && !store.connectionPaused && !store.needsToken {
+            let submission = UUID()
+            pendingVoiceSend = submission
             discardingVoice = true
             dictation.finish { transcript in
+                guard pendingVoiceSend == submission else { return }
+                pendingVoiceSend = nil
                 guard !transcript.isEmpty else { return }
                 insert(transcript)
                 if !store.connectionPaused && !store.needsToken {
@@ -926,13 +960,14 @@ struct ComposerBar: View {
     }
 
     private func submit() {
-        guard !trimmed.isEmpty, !submitting, !store.connectionPaused else { return }
+        guard !trimmed.isEmpty, !submitting, !store.connectionPaused, !store.needsToken else { return }
         let sent = draft
+        submitting = true
         guard action == .steer else {
+            defer { submitting = false }
             if onSend(sent) { draft = "" }
             return
         }
-        submitting = true
         Task {
             defer { submitting = false }
             let accepted = await onSteer(sent)
@@ -1018,7 +1053,31 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
                     composerTop = $0
                 }
+                .background {
+                    Rectangle()
+                        .fill(.regularMaterial)
+                        .overlay(MarbleTheme.paper.opacity(0.9))
+                        .ignoresSafeArea(.container, edges: .bottom)
+                }
             }
+            .overlay(alignment: .top) {
+                VStack(spacing: 0) {
+                    MarbleTheme.paper
+                        .frame(height: 1)
+                        .ignoresSafeArea(.container, edges: .top)
+                    Rectangle()
+                        .fill(.regularMaterial)
+                        .overlay(MarbleTheme.paper.opacity(0.85))
+                        .mask {
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        }
+                        .frame(height: 34)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .scrollContentBackground(.hidden)
             .marbleSurface()
     }
@@ -1098,12 +1157,13 @@ private struct MarbleFollowLatest: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .marbleScrollEdges()
+            .scrollEdgeEffectStyle(.hard, for: .top)
+            .scrollEdgeEffectHidden(true, for: .bottom)
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
             .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
-            .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
+            .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase

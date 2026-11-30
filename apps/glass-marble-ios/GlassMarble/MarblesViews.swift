@@ -548,11 +548,12 @@ private struct MarbleAgentTextField: View {
     var body: some View {
         MarbleAdaptiveRow(spacing: 12) {
             Text(title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(MarbleTheme.ink)
                 .frame(width: typeSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
             TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.placeholder))
-                .foregroundStyle(MarbleTheme.ink)
+                .foregroundStyle(MarbleTheme.muted)
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .accessibilityLabel(Text(title))
         }
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
@@ -880,7 +881,7 @@ struct MarbleInfoView: View {
                         MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
-                        NavigationLink("Tools") { ConfiguredAgentToolsView(tools: marble.card?.tools) }
+                        NavigationLink("Tools") { ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools) }
                     }
                     NavigationLink("Memory") {
                         MemoryView(marbleId: marble.id)

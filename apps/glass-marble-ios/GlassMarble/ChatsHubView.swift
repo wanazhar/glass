@@ -59,6 +59,7 @@ struct ChatsHubView: View {
                                     .background(MarbleTheme.tint, in: Capsule())
                             }
                             .buttonStyle(.plain)
+                            .navigationLinkIndicatorVisibility(.hidden)
                             .padding(.top, 2)
                         }
                         .frame(maxWidth: .infinity)
@@ -114,36 +115,50 @@ struct ChatsHubView: View {
                                     .foregroundStyle(MarbleTheme.tint)
                                     .textCase(nil)
                             }
+                            .navigationLinkIndicatorVisibility(.hidden)
                         }
                     }
                 }
                 .marbleRowBackground()
 
-                ForEach(store.prism.marbles) { marble in
+                let agentsWithoutChats = store.prism.marbles.filter { conversations(for: $0).isEmpty }
+                if !agentsWithoutChats.isEmpty {
+                    Section {
+                        ForEach(agentsWithoutChats) { marble in
+                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
+                                HStack(spacing: 10) {
+                                    MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
+                                                 size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(marble.name).font(MarbleFont.headline)
+                                        Text(marble.displayRole).font(MarbleFont.footnote)
+                                            .foregroundStyle(MarbleTheme.muted)
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        MarbleSectionHeader("Start a chat")
+                    }
+                    .marbleRowBackground()
+                }
+
+                ForEach(store.prism.marbles.filter { !conversations(for: $0).isEmpty }) { marble in
                     let chats = conversations(for: marble)
                     let recent = Array(chats.prefix(5))
                     Section {
-                        if recent.isEmpty {
-                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
-                                Text("Message \(marble.name)")
-                                    .font(MarbleFont.body)
-                                    .foregroundStyle(MarbleTheme.muted)
-                                    .padding(.vertical, 2)
+                        ForEach(recent) { chat in
+                            NavigationLink(value: ChatRoute.conversation(chat.id)) {
+                                ChatsConversationRow(chat: chat)
                             }
-                        } else {
-                            ForEach(recent) { chat in
-                                NavigationLink(value: ChatRoute.conversation(chat.id)) {
-                                    ChatsConversationRow(chat: chat)
-                                }
+                        }
+                        if chats.count > 5 {
+                            NavigationLink(value: ChatRoute.agentChats(marble.id)) {
+                                Text("View all (\(chats.count))")
+                                    .font(MarbleFont.footnoteMedium)
+                                    .foregroundStyle(MarbleTheme.tint)
                             }
-                            if chats.count > 5 {
-                                NavigationLink(value: ChatRoute.agentChats(marble.id)) {
-                                    Text("View all (\(chats.count))")
-                                        .font(MarbleFont.footnoteMedium)
-                                        .foregroundStyle(MarbleTheme.tint)
-                                }
-                                .accessibilityIdentifier("chats.agent.\(marble.id).viewAll")
-                            }
+                            .accessibilityIdentifier("chats.agent.\(marble.id).viewAll")
                         }
                     } header: {
                         agentSectionHeader(marble, count: chats.count)
@@ -216,6 +231,7 @@ struct ChatsHubView: View {
                         .foregroundStyle(MarbleTheme.tint)
                         .textCase(nil)
                 }
+                .navigationLinkIndicatorVisibility(.hidden)
             }
 
             Button {

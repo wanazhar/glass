@@ -16,6 +16,7 @@ enum MarbleAgentTools {
 }
 
 struct ConfiguredAgentToolsView: View {
+    var agentName: String
     var tools: MarbleAgentCard.Tools?
 
     var body: some View {
@@ -50,7 +51,7 @@ struct ConfiguredAgentToolsView: View {
             }
         }
         .marbleFormBackground()
-        .navigationTitle("What Marble can use")
+        .navigationTitle("\(agentName)’s tools")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -201,15 +201,17 @@ struct MarbleValueRow: View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(title)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(MarbleTheme.ink)
                 Spacer(minLength: 0)
                 valueLabel
                     .multilineTextAlignment(.trailing)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(MarbleTheme.ink)
                 valueLabel
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .multilineTextAlignment(.trailing)
             }
         }
         .font(MarbleFont.body)
@@ -220,7 +222,7 @@ struct MarbleValueRow: View {
     private var valueLabel: some View {
         Text(value)
             .font(MarbleFont.body)
-            .foregroundStyle(MarbleTheme.ink)
+            .foregroundStyle(MarbleTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

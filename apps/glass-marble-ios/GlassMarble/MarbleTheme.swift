@@ -38,6 +38,7 @@ enum MarbleTheme {
     static let wash = adaptive(0xEEE3E0, 0x3C2C32)
     static let ink = adaptive(0x282022, 0xFFF4E9)
     static let muted = adaptive(0x695B59, 0xCBB9AD)
+    static let placeholder = adaptive(0x897B75, 0xA28E85)
     static let line = adaptive(0xE2D6CB, 0x51443F)
     static let ready = adaptive(0x425A38, 0xBBD6A7)
     static let waiting = adaptive(0x76511F, 0xE9C284)
@@ -120,6 +121,35 @@ struct MarbleAdaptiveRow<Content: View>: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
             : AnyLayout(HStackLayout(spacing: spacing))
         layout { content() }
+    }
+}
+
+struct MarbleDisclosureStyle: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        Group {
+            Button {
+                withAnimation(reduceMotion ? nil : .default) { configuration.isExpanded.toggle() }
+            } label: {
+                HStack {
+                    configuration.label
+                        .foregroundStyle(MarbleTheme.ink)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                configuration.content
+            }
+        }
     }
 }
 
@@ -277,11 +307,6 @@ extension View {
         presentationBackground(MarbleTheme.paper)
     }
 
-    func marbleChatHeader() -> some View {
-        padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity)
-    }
 }
 
 private struct MarbleFloatingMaterial<S: Shape>: ViewModifier {
@@ -321,36 +346,24 @@ struct MarbleTitleView: View {
 
     var body: some View {
         let connectionText = connectionText
-        VStack(spacing: 0) {
-            HStack(spacing: 5) {
-                if let avatar {
-                    MarbleAvatar(
-                        agent: MarbleAgent.resolve(name: avatar.name, glyph: avatar.glyph),
-                        mood: avatarWorking ? .thinking : .idle,
-                        size: .list,
-                        surface: .page,
-                        isActive: avatarWorking
-                    )
-                    .scaleEffect(24.0 / 40.0)
-                    .frame(width: 24, height: 24)
-                }
-                Text(title)
-                    .font(MarbleFont.subheadlineSemibold)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if connectionText == nil {
-                    Circle()
-                        .fill(MarbleTheme.ready)
-                        .frame(width: 5, height: 5)
-                }
+        HStack(spacing: 5) {
+            if let avatar {
+                MarbleAvatar(
+                    agent: MarbleAgent.resolve(name: avatar.name, glyph: avatar.glyph),
+                    mood: avatarWorking ? .thinking : .idle,
+                    size: .list,
+                    surface: .page,
+                    isActive: avatarWorking
+                )
+                .scaleEffect(24.0 / 40.0)
+                .frame(width: 24, height: 24)
             }
-            if let connectionText {
-                Text(connectionText)
-                    .font(MarbleFont.caption)
-                    .foregroundStyle(MarbleTheme.muted)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Circle()
+                .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
+                .frame(width: 5, height: 5)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(connectionText ?? "Connected")")

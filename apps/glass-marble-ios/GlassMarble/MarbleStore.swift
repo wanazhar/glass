@@ -65,7 +65,12 @@ final class MarbleStore: ObservableObject {
                 }
             }
             syncLive()
-            Task { await self.loadTranscript() }
+            if selectedConversationId != nil {
+                Task {
+                    await loadTranscript()
+                    await refresh()
+                }
+            }
         }
     }
     @Published private var transcriptHistoryLoadedFor: String?
@@ -88,6 +93,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var threadEventSequences: [String: UInt64] = [:]
     @Published private(set) var threadHostRevision: UInt64 = 0
     @Published private(set) var threadStreamRevision: UInt64 = 0
+    @Published private(set) var foregroundRevision: UInt64 = 0
     private var everyoneThreadRequest: UInt64 = 0
     private var threadTaskIds: Set<String> = []
     private var chatsRevision: Int = -1
@@ -385,9 +391,13 @@ final class MarbleStore: ObservableObject {
         }
         activityStartedForTransition = false
         updateBackgroundConnection()
-        guard wasBackgrounded, streamTask == nil, !connectionPaused else { return }
-        status.resume()
-        reconnect(force: true)
+        guard wasBackgrounded, !connectionPaused else { return }
+        foregroundRevision &+= 1
+        if streamTask == nil {
+            status.resume()
+            reconnect(force: true)
+        }
+        Task { await refresh() }
     }
 
     func appDidEnterBackground() {
@@ -668,6 +678,17 @@ final class MarbleStore: ObservableObject {
     }
 
     private func refreshPass() async {
+        #if DEBUG
+        if client == nil, ProcessInfo.processInfo.arguments.contains("-MarbleCancellationFixture") {
+            if selectedConversationId != nil {
+                presentError(URLError(.cancelled))
+            } else {
+                do { try await Task.sleep(for: .seconds(20)) }
+                catch { presentError(error) }
+            }
+            return
+        }
+        #endif
         guard let client else { return }
         let generation = hostGeneration.current
         let knownDeletions = deletionSequence
@@ -687,6 +708,9 @@ final class MarbleStore: ObservableObject {
             }
             if state != snapshot { state = snapshot }
             let finished = Set(snapshot.tasks.filter { !$0.isRunning && $0.status != "queued" }.map(\.id))
+            for id in finished where !settledToolTasks.contains(id) && live.values.contains(where: { $0.taskId == id }) {
+                finishTools(for: id)
+            }
             if !everyoneTaskIds.isDisjoint(with: finished) { everyoneTaskIds.subtract(finished) }
             needsToken = false
             syncWorkActivity()
@@ -730,9 +754,9 @@ final class MarbleStore: ObservableObject {
             status.refreshFailed("The token was rejected")
             loaded = true
         } catch {
-            guard hostGeneration.isCurrent(generation) else { return }
+            guard hostGeneration.isCurrent(generation), let message = MarbleErrorPresenter.message(for: error) else { return }
             loaded = true
-            guard status.refreshFailed(error.localizedDescription) else {
+            guard status.refreshFailed(message) else {
                 // Just back in the app: the network is often still waking up.
                 Task {
                     try? await Task.sleep(for: .seconds(1))
@@ -740,7 +764,7 @@ final class MarbleStore: ObservableObject {
                 }
                 return
             }
-            errorMessage = error.localizedDescription
+            errorMessage = message
         }
     }
 
@@ -858,9 +882,10 @@ final class MarbleStore: ObservableObject {
             everyoneHistoryRevision = revision
         } catch {
             guard hostGeneration.isCurrent(generation), everyoneHistoryGeneration == historyGeneration,
-                  everyoneHistoryRevision <= revision else { return }
+                  everyoneHistoryRevision <= revision,
+                  let message = MarbleErrorPresenter.message(for: error) else { return }
             if !historyErrors.contains(everyoneConversationId) { historyErrors.insert(everyoneConversationId) }
-            errorMessage = error.localizedDescription
+            errorMessage = message
         }
     }
 
@@ -875,14 +900,18 @@ final class MarbleStore: ObservableObject {
             return
         }
         #endif
-        guard !everyoneHistoryLoaded, everyoneHistoryRequest == nil else { return }
-        await loadEveryoneHistory(revision: state.revision)
+        if !everyoneHistoryLoaded, everyoneHistoryRequest == nil {
+            await loadEveryoneHistory(revision: state.revision)
+        }
+        await refresh()
     }
 
     func openMarbleHistory(_ marble: MarblePrismMarble) async {
         guard !marble.conversationId.isEmpty else { return }
         displayedMarbleConversation = marble.conversationId
+        async let snapshot: Void = refresh()
         await loadMarbleHistory(marble.conversationId, revision: state.revision)
+        await snapshot
     }
 
     private var displayedMarbleConversation: String?
@@ -916,9 +945,10 @@ final class MarbleStore: ObservableObject {
             if marbleTranscripts[id] == nil { marbleTranscripts[id] = [] }
         } catch {
             guard hostGeneration.isCurrent(generation), !Task.isCancelled,
-                  !deletedConversationIDs.contains(id) else { return }
+                  !deletedConversationIDs.contains(id),
+                  let message = MarbleErrorPresenter.message(for: error) else { return }
             if !historyErrors.contains(id) { historyErrors.insert(id) }
-            errorMessage = error.localizedDescription
+            errorMessage = message
         }
     }
 
@@ -955,9 +985,10 @@ final class MarbleStore: ObservableObject {
             purgeConversation(conversationId)
             errorMessage = "This chat no longer exists"
         } catch {
-            guard hostGeneration.isCurrent(generation), selectedConversationId == conversationId else { return }
+            guard hostGeneration.isCurrent(generation), selectedConversationId == conversationId,
+                  let message = MarbleErrorPresenter.message(for: error) else { return }
             if !historyErrors.contains(conversationId) { historyErrors.insert(conversationId) }
-            errorMessage = error.localizedDescription
+            errorMessage = message
         }
     }
 
@@ -1042,7 +1073,8 @@ final class MarbleStore: ObservableObject {
         let messages = outgoing.filter { $0.target == target }.map { message in
             var message = message
             if case let .accepted(taskId?, _) = message.delivery,
-               state.tasks.contains(where: { $0.id == taskId && ["cancelled", "interrupted"].contains($0.status) }) {
+               settledToolTasks.contains(taskId) || state.tasks.contains(where: { $0.id == taskId
+                   && ["cancelled", "interrupted", "failed", "error"].contains($0.status) }) {
                 message.responders = []
             }
             return message
@@ -1222,7 +1254,7 @@ final class MarbleStore: ObservableObject {
             errorMessage = nil
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
             return false
         }
     }
@@ -1266,7 +1298,7 @@ final class MarbleStore: ObservableObject {
 
     func withLiveToolRows(_ entries: [MarbleEntry], conversationId: String?, threadId: String? = nil) -> [MarbleEntry] {
         guard let conversationId, !toolsByTurn.isEmpty else { return entries }
-        var activeTasks = Set(state.tasks.lazy.filter(\.isRunning).map(\.id))
+        var activeTasks = Set(state.tasks.filter { isRunActive($0, entries: entries) }.map(\.id))
         if let task = live[conversationId]?.taskId, !settledToolTasks.contains(task) { activeTasks.insert(task) }
         return MarbleToolActivity.insertingLiveRows(
             toolsByTurn, into: entries, activeTasks: activeTasks,
@@ -1297,26 +1329,40 @@ final class MarbleStore: ObservableObject {
     }
 
     func isTaskWorking(_ task: MarbleTask) -> Bool {
-        task.isRunning && prism.marbles.contains { marble in
+        isRunActive(task) && prism.marbles.contains { marble in
             isAgentWorking(marble) && activeTaskIds(for: marble).contains(task.id)
         }
     }
 
+    func isRunActive(_ task: MarbleTask, entries: [MarbleEntry] = []) -> Bool {
+        MarbleRunReconciliation.isActive(task, settled: settledToolTasks, entries: entries)
+    }
+
+    func isRunSettled(_ id: String) -> Bool {
+        settledToolTasks.contains(id) || state.tasks.contains {
+            $0.id == id && !$0.isRunning && $0.status != "queued"
+        }
+    }
+
     func isAwaitingReply(in conversationId: String?, entries: [MarbleEntry]) -> Bool {
-        guard let conversationId, let taskId = awaitingTranscript[conversationId] else { return false }
+        guard let conversationId, let taskId = awaitingTranscript[conversationId],
+              !settledToolTasks.contains(taskId) else { return false }
         return !entries.contains { $0.taskId == taskId && ["assistant", "failure", "error"].contains($0.kind) }
     }
 
     func isAgentWorking(_ marble: MarblePrismMarble) -> Bool {
-        marble.isWorking(presence: presence.agents?[marble.id])
+        let reported = marble.activeTaskIds(presence: presence.agents?[marble.id])
+        return marble.isWorking(presence: presence.agents?[marble.id])
+            && (reported.isEmpty || reported.contains { !isRunSettled($0) })
     }
 
     func agentState(for marble: MarblePrismMarble) -> String {
-        marble.displayState(presence: presence.agents?[marble.id])
+        let reported = marble.displayState(presence: presence.agents?[marble.id])
+        return reported == "Working…" && !isAgentWorking(marble) ? "Idle" : reported
     }
 
     private func activeTaskIds(for marble: MarblePrismMarble) -> [String] {
-        marble.activeTaskIds(presence: presence.agents?[marble.id])
+        marble.activeTaskIds(presence: presence.agents?[marble.id]).filter { !isRunSettled($0) }
     }
 
     func agentName(for taskId: String) -> String? {
@@ -1331,7 +1377,10 @@ final class MarbleStore: ObservableObject {
 
     private func mainChatTask(in id: String?, state: MarbleState) -> MarbleTask? {
         guard let id else { return nil }
-        return state.tasks.first { $0.conversationId == id && $0.isRunning && !threadTaskIds.contains($0.id) }
+        let known = transcript(for: id)
+        return state.tasks.first {
+            $0.conversationId == id && !threadTaskIds.contains($0.id) && isRunActive($0, entries: known)
+        }
     }
 
     var everyoneTurns: [MarbleTask] {
@@ -1384,6 +1433,19 @@ final class MarbleStore: ObservableObject {
 
     func loadThreadHistory(_ id: String, resetWindow: Bool = false) async throws {
         #if DEBUG
+        if let page = fixtureThreads?[id], id == "fixture-missed-event",
+           !MarbleRunReconciliation.hasFinalEntry(for: id, in: page.entries) {
+            try await Task.sleep(for: .seconds(4))
+            var final = MarbleEntry(conversationId: page.thread.conversationId, kind: "assistant",
+                                    text: "I checked the tests. All three now pass.", taskId: id,
+                                    at: UInt64(Date().timeIntervalSince1970 * 1000),
+                                    speaker: "m-ben", speakerName: "Ben")
+            final.serverID = "\(id)-reply"
+            final.threadId = id
+            confirmEntries([final], conversationId: page.thread.conversationId)
+            objectWillChange.send()
+            fixtureThreads?[id]?.entries.append(final)
+        }
         if fixtureThreads?[id] != nil { return }
         #endif
         var page = try await withChatClient { try await $0.thread(id: id) }
@@ -1525,7 +1587,7 @@ final class MarbleStore: ObservableObject {
             return updated.marbles.first { !existing.contains($0.id) && $0.name == draft.name }?.id
         } catch {
             prismNotice = nil
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         return nil
     }
@@ -1537,7 +1599,7 @@ final class MarbleStore: ObservableObject {
             _ = try await client.updateMarble(id: id, update)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1577,7 +1639,7 @@ final class MarbleStore: ObservableObject {
             clearEveryoneThreads()
             await refresh()
         } catch {
-            prismNotice = "Couldn't clear Everyone: \(error.localizedDescription)"
+            prismNotice = MarbleErrorPresenter.message(for: error, fallback: "Couldn’t clear Everyone. Try again.")
         }
     }
 
@@ -1612,7 +1674,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.cancel(taskId: marble.taskId)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1625,7 +1687,7 @@ final class MarbleStore: ObservableObject {
             prismNotice = "\(marble.name) was removed. Its chat stays readable."
         } catch {
             prismNotice = nil
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1635,7 +1697,7 @@ final class MarbleStore: ObservableObject {
         do {
             toolInventory = try await client.tools()
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
@@ -1648,8 +1710,10 @@ final class MarbleStore: ObservableObject {
             crates = try await client.crates()
             cratesError = nil
         } catch {
-            crates = nil
-            cratesError = error.localizedDescription
+            if let message = MarbleErrorPresenter.message(for: error) {
+                crates = nil
+                cratesError = message
+            }
         }
         cratesLoading = false
     }
@@ -1659,7 +1723,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.cancel(taskId: taskId)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
@@ -1672,7 +1736,7 @@ final class MarbleStore: ObservableObject {
                 remember: remember
             )
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1684,7 +1748,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.setProfile(profile)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1709,7 +1773,7 @@ final class MarbleStore: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            hostPauseError = error.localizedDescription
+            hostPauseError = MarbleErrorPresenter.message(for: error)
             return
         }
         await refresh()
@@ -1720,7 +1784,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.revokeGrant(grantId)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1731,7 +1795,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.setModel(model ?? "")
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1748,7 +1812,7 @@ final class MarbleStore: ObservableObject {
             try data.write(to: url, options: .atomic)
             return url
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
             return nil
         }
     }
@@ -1758,7 +1822,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.setRoutineQuiet(quiet)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -1770,7 +1834,7 @@ final class MarbleStore: ObservableObject {
             try await client.login(token: trimmed)
             apply(MarbleEndpoint(baseURL: baseURL, token: trimmed))
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
@@ -1854,7 +1918,7 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
         } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
@@ -1865,7 +1929,7 @@ final class MarbleStore: ObservableObject {
             await refresh()
         } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
@@ -1890,7 +1954,7 @@ final class MarbleStore: ObservableObject {
             return false
         } catch {
             guard hostGeneration.isCurrent(generation) else { return false }
-            errorMessage = error.localizedDescription
+            presentError(error)
             await refresh()
             return false
         }
@@ -2014,7 +2078,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.cancel(taskId: task.id)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -2024,7 +2088,7 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.setRoutineCatchUp(id: routine.id, enabled: enabled)
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -2131,7 +2195,7 @@ final class MarbleStore: ObservableObject {
             try await operation()
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
         await refresh()
     }
@@ -2199,7 +2263,7 @@ final class MarbleStore: ObservableObject {
                     return
                 } catch {
                     guard !Task.isCancelled, self.hostGeneration.isCurrent(generation) else { return }
-                    endedReason = error.localizedDescription
+                    endedReason = MarbleErrorPresenter.message(for: error)
                     self.markOffline(error)
                 }
                 if Task.isCancelled { return }
@@ -2254,7 +2318,8 @@ final class MarbleStore: ObservableObject {
         let buffers = live[selectedConversationId ?? ""] ?? LiveBuffers()
         if liveText != buffers.text { liveText = buffers.text }
         if liveReasoning != buffers.reasoning { liveReasoning = buffers.reasoning }
-        if activeTaskId != buffers.taskId { activeTaskId = buffers.taskId }
+        let running = buffers.taskId.flatMap { settledToolTasks.contains($0) ? nil : $0 }
+        if activeTaskId != running { activeTaskId = running }
     }
 
     @Published private var liveEntries: [String: [MarbleEntry]] = [:]
@@ -2341,6 +2406,12 @@ final class MarbleStore: ObservableObject {
     }
 
     private func confirmEntries(_ entries: [MarbleEntry], conversationId: String) {
+        let candidates = Set(state.tasks.filter(\.isRunning).map(\.id))
+        for id in Set(entries.map(\.taskId)).intersection(candidates)
+        where MarbleRunReconciliation.hasFinalEntry(for: id, in: entries) {
+            finishTools(for: id)
+            workingLines.removeValue(forKey: id)
+        }
         if isNarrationVisible(in: conversationId), voice.enabled {
             for entry in entries { narrateFinalReply(entry) }
         }
@@ -2353,16 +2424,17 @@ final class MarbleStore: ObservableObject {
             if remaining != rows { liveEntries[conversationId] = remaining.isEmpty ? nil : remaining }
         }
         if let buffers = live[conversationId], let taskId = buffers.taskId,
-           entries.contains(where: { $0.taskId == taskId && ["assistant", "failure"].contains($0.kind) }) {
+           MarbleRunReconciliation.hasFinalEntry(for: taskId, in: entries) {
             live.removeValue(forKey: conversationId)
             if selectedConversationId == conversationId { syncLive() }
         }
     }
 
-    private var settledToolTasks: Set<String> = []
+    @Published private var settledToolTasks: Set<String> = []
 
     private func finishTools(for taskId: String) {
-        guard !taskId.isEmpty, settledToolTasks.insert(taskId).inserted else { return }
+        guard !taskId.isEmpty, !settledToolTasks.contains(taskId) else { return }
+        settledToolTasks.insert(taskId)
         var calls = tools(for: taskId)
         MarbleToolActivity.finishRunning(&calls)
         if !calls.isEmpty && toolsByTurn[taskId] != calls { toolsByTurn[taskId] = calls }
@@ -2416,11 +2488,13 @@ final class MarbleStore: ObservableObject {
         }
         let taskId = event.data.taskId ?? event.taskId
         if event.kind == "task_retry" {
+            settledToolTasks.remove(taskId)
             workingLines.removeValue(forKey: taskId)
             if !taskId.isEmpty { automaticRetries.insert(taskId) }
             return
         }
         if event.kind == "working", let text = event.data.text, !taskId.isEmpty {
+            guard !settledToolTasks.contains(taskId) else { return }
             workingLines[taskId] = text
         } else if ["settled", "reply", "error"].contains(event.kind) {
             workingLines.removeValue(forKey: taskId)
@@ -2453,6 +2527,7 @@ final class MarbleStore: ObservableObject {
         }
         if event.kind == "reply" {
             if let liveAfter, event.sequence > liveAfter { presentReply(event) }
+            if selectedConversationId == event.conversationId { syncLive() }
             handleReply(event, liveAfter: liveAfter)
             saveCursor()
             if let threadId = event.data.threadId {
@@ -2554,7 +2629,13 @@ final class MarbleStore: ObservableObject {
         }
         // iOS drops connections in the background; that is not news.
         guard !appInBackground, !status.suspended else { return }
-        errorMessage = error.localizedDescription
+        presentError(error)
+    }
+
+    func presentError(_ error: Error) {
+        if let message = MarbleErrorPresenter.message(for: error) {
+            errorMessage = message
+        }
     }
 }
 
@@ -2619,8 +2700,9 @@ extension MarbleStore {
         // Activity: one approval waiting, one running turn, recent decisions.
         state.approvals = [
             MarbleApproval(
-                requestId: "req-fixture-1", callId: "call-1", tool: "glass.write",
-                arguments: .object(["path": .string("Sources/App.swift"), "content": .string("…")]),
+                requestId: "req-fixture-1", callId: "call-1", tool: "glass.workspace.write",
+                arguments: .object(["path": .string("Sources/App.swift"),
+                                    "content": .string("import SwiftUI\n\n@main struct App: SwiftUI.App { … }")]),
                 conflict: nil
             )
         ]
@@ -2823,6 +2905,36 @@ extension MarbleStore {
                     return entry
                 }
                 store.fixtureThreads?[id] = MarbleThreadPage(thread: thread, entries: rows)
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleMissedCompletionFixture") {
+            let id = "fixture-missed-event"
+            let parentId = "\(id)-parent"
+            let fields: [String: Any] = [
+                "id": id, "conversation_id": everyoneConversationId, "parent_entry_id": parentId,
+                "parent_preview": "Check the failing tests", "title": "Check the failing tests and report what changed",
+                "reply_count": 1, "last_activity_at": now, "created_at": now,
+                "group": ["members": ["m-ben"], "goal": "", "doneWhen": "", "closed": false, "suggestions": []]
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: fields),
+               let thread = try? JSONDecoder().decode(MarbleThread.self, from: data) {
+                var entry = MarbleEntry(conversationId: everyoneConversationId, kind: "user",
+                                        text: "Check the failing tests and report back.", taskId: "", at: now * 1000)
+                entry.serverID = parentId
+                entry.routing = .init(mode: "named", names: ["Ben"])
+                let status = MarbleEntry(conversationId: everyoneConversationId, kind: "system",
+                                         text: "Checking the workspace", taskId: id, at: now * 1000 + 1)
+                let reasoning = MarbleEntry(conversationId: everyoneConversationId, kind: "reasoning",
+                                            text: "Re-run the three flaky tests first.", taskId: id, at: now * 1000 + 2,
+                                            speaker: "m-ben", speakerName: "Ben")
+                let tool = MarbleEntry(conversationId: everyoneConversationId, kind: "tool",
+                                       text: "glass.workspace.read · Tests/AppTests.swift · running",
+                                       taskId: id, at: now * 1000 + 3)
+                store.fixtureThreads?[id] = MarbleThreadPage(thread: thread, entries: [entry, status, reasoning, tool])
+                store.everyoneThreadList = [thread]
+                state.tasks.append(MarbleTask(id: id, conversationId: "everyone-session-\(id)__m-ben",
+                                              status: "running", owner: "prism", prompt: entry.text, at: now,
+                                              marbleId: "m-ben"))
             }
         }
         store.state = state

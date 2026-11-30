@@ -185,6 +185,56 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Write files"].exists)
     }
 
+    func testProfileSaveOnlyEnablesForEdits() {
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        let save = app.navigationBars.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        shot("phase2-profile")
+        let role = app.textFields["Role"]
+        role.tap()
+        role.typeText("Reviewer")
+        XCTAssertTrue(save.isEnabled)
+    }
+
+    func testCancellationIsSilentOnProfileAndInChat() {
+        app.terminate()
+        app.launchArguments.append("-MarbleCancellationFixture")
+        app.launch()
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        app.buttons["Memory"].tap()
+        XCTAssertTrue(app.navigationBars["Memory & Skills"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "couldn’t complete")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "CancellationError")).firstMatch.exists)
+        shot("phase3-profile-return")
+
+        selectTab("Chats")
+        app.staticTexts["Fixture conversation 2"].tap()
+        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "couldn’t complete")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "cancelled")).firstMatch.exists)
+        shot("phase3-chat-no-error")
+    }
+
+    func testApprovalSummaryInActivityAndChat() {
+        selectTab("Activity")
+        let file = app.staticTexts["Sources/App.swift"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        for action in ["Deny", "Always allow", "Allow"] {
+            XCTAssertTrue(app.buttons[action].isHittable)
+        }
+        shot("phase3-approval-activity")
+        selectTab("Chats")
+        app.staticTexts["Fixture conversation 2"].tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Allow"].isHittable)
+        shot("phase3-approval-chat")
+    }
+
     func testActivityAndScheduledScreens() {
         selectTab("Settings")
         app.buttons["settings.activity"].tap()

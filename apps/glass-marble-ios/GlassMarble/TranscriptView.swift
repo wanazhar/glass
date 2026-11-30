@@ -10,7 +10,7 @@ struct TranscriptView: View {
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
         ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                     if entries.isEmpty && (!store.loaded || store.transcriptHistoryLoading(conversationId)) {
                         placeholderRows
                     } else if (store.connection == .offline || store.historyErrors.contains(conversationId ?? ""))
@@ -39,6 +39,7 @@ struct TranscriptView: View {
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                            .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     if !store.liveReasoning.isEmpty && !entries.contains(where: {
@@ -64,7 +65,7 @@ struct TranscriptView: View {
                             Task { await store.decide(approval, allow: allow, remember: remember) }
                         }
                     }
-                    MarbleTranscriptEnd(rowSpacing: 12, bottomPadding: 14)
+                    MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 14)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
@@ -94,6 +95,18 @@ struct TranscriptView: View {
         .accessibilityHidden(true)
     }
 
+}
+
+enum MarbleTranscriptSpacing {
+    static let progress: CGFloat = 4
+
+    static func after(_ entry: MarbleEntry) -> CGFloat {
+        switch entry.kind {
+        case "system", "reasoning", "tool", "pending": 0
+        case "user": entry.routing?.names.isEmpty == false ? 0 : 8
+        default: 8
+        }
+    }
 }
 
 struct MarbleHistoryUnavailable: View {
@@ -144,7 +157,7 @@ struct MarbleEntryView: View {
 
     var body: some View {
         let failure = MarbleTurnFailure.representsFailure(entry, status: task?.status)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
             if let timestamp {
                 Text(timestamp)
                     .font(.footnote)
@@ -306,9 +319,11 @@ struct MarbleEntryView: View {
                 .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else if entry.kind == "pending" {
-            MarbleThinkingBubble(name: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble",
-                                 retrying: store.automaticRetries.contains(entry.taskId),
-                                 status: store.workingLines[entry.taskId], speaker: speaker)
+            if !store.isRunSettled(entry.taskId) {
+                MarbleThinkingBubble(name: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble",
+                                     retrying: store.automaticRetries.contains(entry.taskId),
+                                     status: store.workingLines[entry.taskId], speaker: speaker)
+            }
         } else if entry.kind == "handoff", let handoff = entry.handoff {
             HandoffLine(handoff: handoff)
         } else if entry.kind == "reasoning" {
@@ -469,7 +484,7 @@ struct MarbleToolRow: View {
                     Text(tool.status.rawValue)
                 }
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -527,7 +542,7 @@ struct MarbleToolTimeline: View {
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: 32)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -558,7 +573,7 @@ struct MarbleReasoningRow: View {
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: 32)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1143,17 +1158,27 @@ struct ApprovalCard: View {
     var onDecision: (_ allow: Bool, _ remember: Bool) -> Void
 
     var body: some View {
+        let summary = MarbleDecisionWords.approvalSummary(approval)
         VStack(alignment: .leading, spacing: 8) {
-            Text(MarbleDecisionWords.action(tool: approval.tool))
-                .font(.subheadline.weight(.semibold))
-            if case .object(let parameters) = approval.arguments {
-                ForEach(parameters.keys.sorted(), id: \.self) { key in
-                    if let value = parameters[key] {
-                        parameter(key, value: value.summary)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                Label(summary.action, systemImage: "checkmark.shield")
+                    .font(MarbleFont.headline)
+                    .foregroundStyle(MarbleTheme.ink)
+                if let path = summary.path {
+                    Text(path)
+                        .font(MarbleFont.body)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .textSelection(.enabled)
                 }
-            } else if approval.arguments != .null {
-                parameter("Details", value: approval.arguments.summary)
+                if let preview = summary.preview {
+                    Text(preview)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 8))
+                }
             }
             if let conflict = approval.conflict, !conflict.isEmpty {
                 Label(conflict, systemImage: "exclamationmark.triangle")
@@ -1163,23 +1188,9 @@ struct ApprovalCard: View {
             }
             MarbleAdaptiveRow { actions }
         }
-        .padding(12)
+        .padding(MarbleSurfaceMetrics.rowInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .marbleFloating(in: MarbleTheme.panel)
-    }
-
-    private func parameter(_ key: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(key.replacingOccurrences(of: "_", with: " ").capitalized)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(MarbleTheme.muted)
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(MarbleTheme.ink)
-                .textSelection(.enabled)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
+        .marbleCard()
     }
 
     @ViewBuilder private var actions: some View {

@@ -1,5 +1,17 @@
 import Foundation
 
+enum MarbleRunReconciliation {
+    static func hasFinalEntry(for taskID: String, in entries: [MarbleEntry]) -> Bool {
+        !taskID.isEmpty && entries.contains {
+            $0.taskId == taskID && $0.serverID != nil && ["assistant", "failure", "error"].contains($0.kind)
+        }
+    }
+
+    static func isActive(_ task: MarbleTask, settled: Set<String>, entries: [MarbleEntry] = []) -> Bool {
+        task.isRunning && !settled.contains(task.id) && !hasFinalEntry(for: task.id, in: entries)
+    }
+}
+
 enum MarbleReplyReveal {
     static let interval: TimeInterval = 0.13
     static let maximumFrames = 10

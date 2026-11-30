@@ -3,6 +3,17 @@ import XCTest
 @testable import MarbleCore
 
 final class MarbleTurnPresentationTests: XCTestCase {
+    func testDurableReplyReconcilesItsStaleRunWithoutStoppingAnother() {
+        let ben = MarbleTask(id: "ben", conversationId: "one", status: "running", owner: "prism", prompt: "", at: 1)
+        let ada = MarbleTask(id: "ada", conversationId: "two", status: "running", owner: "prism", prompt: "", at: 2)
+        var reply = MarbleEntry(conversationId: "one", kind: "assistant", text: "Done", taskId: "ben", at: 3)
+
+        XCTAssertTrue(MarbleRunReconciliation.isActive(ben, settled: [], entries: [reply]))
+        reply.serverID = "final"
+        XCTAssertFalse(MarbleRunReconciliation.isActive(ben, settled: [], entries: [reply]))
+        XCTAssertTrue(MarbleRunReconciliation.isActive(ada, settled: ["ben"], entries: [reply]))
+        XCTAssertFalse(MarbleRunReconciliation.isActive(ada, settled: ["ada"], entries: []))
+    }
     func testRevealPreservesOriginalValidatedTextAndBoundsFrameCount() {
         let text = "  A 👩🏽‍💻 reply.\n\n- Next item"
         XCTAssertEqual(MarbleReplyReveal.frames(for: text), [

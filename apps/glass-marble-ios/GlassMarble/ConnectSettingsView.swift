@@ -398,6 +398,7 @@ struct ChangeHostView: View {
         Task {
             defer { checking = false }
             let (verdict, endpoint) = await MarbleProbe.check(host: rawAddress, token: rawToken)
+            guard verdict != .cancelled, !Task.isCancelled else { return }
             if verdict.isReady, let endpoint {
                 store.apply(endpoint)
                 dismiss()

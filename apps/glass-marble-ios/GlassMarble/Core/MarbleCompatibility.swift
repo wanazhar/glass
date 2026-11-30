@@ -29,6 +29,7 @@ enum MarbleCompatibility {
 
 /// What onboarding concluded about a host, shown as one clear sentence each.
 enum MarbleOnboarding: Equatable {
+    case cancelled
     case ready(String)
     case unreachable(String)
     case badToken
@@ -44,6 +45,8 @@ enum MarbleOnboarding: Equatable {
 
     var message: String {
         switch self {
+        case .cancelled:
+            return ""
         case .ready(let version):
             return "Connected to Marble \(version)."
         case .unreachable(let detail):
@@ -95,7 +98,7 @@ enum MarbleOnboardingEvaluator {
     /// code, transport failures keep their description.
     static func stateOutcome(from error: Error) -> StateOutcome {
         guard let error = error as? MarbleClientError else {
-            return .transport(error.localizedDescription)
+            return .transport(MarbleErrorPresenter.message(for: error) ?? "")
         }
         switch error {
         case .unauthorized:
@@ -111,11 +114,9 @@ enum MarbleOnboardingEvaluator {
         case .server(let status, let body), .http(let status, let body):
             return .http(status, MarbleClientError.errorCode(from: body))
         case .unreachable, .timeout, .offline, .appTransportSecurity, .tls:
-            return .transport(error.localizedDescription)
-        case .decoding(let detail):
-            return .failed(detail)
-        case .invalidURL:
-            return .failed(error.localizedDescription)
+            return .transport(MarbleErrorPresenter.message(for: error) ?? "")
+        case .decoding, .invalidURL:
+            return .failed(MarbleErrorPresenter.message(for: error) ?? "")
         }
     }
 
@@ -168,16 +169,22 @@ enum MarbleOnboardingEvaluator {
                 _ = try await state(endpoint)
                 stateOutcome = .ok
             } catch {
+                if MarbleErrorPresenter.isCancellation(error) { return (.cancelled, endpoint) }
                 stateOutcome = Self.stateOutcome(from: error)
             }
         } catch {
+            if MarbleErrorPresenter.isCancellation(error) { return (.cancelled, endpoint) }
             let mapped = MarbleClientError.from(error)
             // An https:// probe that dies in the TLS handshake may simply be
             // a plain-HTTP host — ask once over http:// before judging.
             if endpoint.baseURL.scheme == "https", case .tls = mapped,
-               let insecure = endpoint.with(scheme: "http"),
-               (try? await health(insecure)) != nil {
-                return (.speaksHTTP(insecure.baseURL.absoluteString), endpoint)
+               let insecure = endpoint.with(scheme: "http") {
+                do {
+                    _ = try await health(insecure)
+                    return (.speaksHTTP(insecure.baseURL.absoluteString), endpoint)
+                } catch {
+                    if MarbleErrorPresenter.isCancellation(error) { return (.cancelled, endpoint) }
+                }
             }
             healthResult = .failure(mapped)
         }

@@ -384,7 +384,6 @@ private struct MarbleThreadView: View {
                 ProgressView()
             }
         }
-        .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
         .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
@@ -395,6 +394,9 @@ private struct MarbleThreadView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                MarbleTitleView(title: page?.thread.displayTitle ?? "Thread")
+            }
             if page?.thread.group != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Thread info", systemImage: "info.circle") { showingGroupInfo = true }
@@ -435,9 +437,12 @@ private struct MarbleThreadView: View {
         .alert("Couldn’t update this thread", isPresented: $changeFailed) {
             Button("OK", role: .cancel) {}
         }
-        .task(id: [store.threadEventSequences[id], store.threadHostRevision]) {
+        .task(id: [store.threadEventSequences[id], store.threadHostRevision, store.foregroundRevision]) {
             if !appliedInitialJump, let initialEntryId { jump = MarbleMessageJump(entryId: initialEntryId) }
-            appliedInitialJump = true
+            if !appliedInitialJump {
+                appliedInitialJump = true
+                Task { await store.refresh() }
+            }
             await load()
         }
     }
@@ -494,16 +499,17 @@ private struct MarbleThreadView: View {
         let presentation = store.outgoingPresentation(page.entries, to: target, conversationId: conversationId)
         let reserved = Set(presentation.entries.filter { $0.kind == "pending" }.map(\.speaker))
         let runningResponders = store.state.tasks.filter {
-            $0.isRunning && $0.conversationId.hasPrefix("everyone-session-\(id)__")
+            $0.conversationId.hasPrefix("everyone-session-\(id)__")
+                && store.isRunActive($0, entries: presentation.entries)
         }
         let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
         return MarbleJumpTimeline(
             entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
             jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
-            workingNames: presentation.responders.filter { !reserved.contains($0) }.map { id in
+            workingNames: Array(Set(presentation.responders.filter { !reserved.contains($0) }.map { id in
                 store.prism.marbles.first { $0.id == id }?.name ?? page.thread.participants.first ?? "Marble"
-            } + workingGroupNames,
+            } + workingGroupNames)).sorted(),
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
             chooseMemory: { memoryConsent = $0 },
@@ -703,28 +709,20 @@ private struct MarbleJumpTimeline: View {
         let transcript = MarbleReasoningAssociation(entries, keepVisible: jump?.entryId)
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if let thread {
-                        Text(thread.displayTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(MarbleTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        if let group = thread.group,
-                           group.closed || !group.goal.isEmpty || !group.doneWhen.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if !group.goal.isEmpty { MarbleValueRow("Goal", value: group.goal) }
-                                if !group.doneWhen.isEmpty { MarbleValueRow("Done when", value: group.doneWhen) }
-                                if group.closed {
-                                    Label("Task completed", systemImage: "checkmark.circle")
-                                        .foregroundStyle(MarbleTheme.ready)
-                                }
+                LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
+                    if let group = thread?.group, group.closed || !group.goal.isEmpty || !group.doneWhen.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !group.goal.isEmpty { MarbleValueRow("Goal", value: group.goal) }
+                            if !group.doneWhen.isEmpty { MarbleValueRow("Done when", value: group.doneWhen) }
+                            if group.closed {
+                                Label("Task completed", systemImage: "checkmark.circle")
+                                    .foregroundStyle(MarbleTheme.ready)
                             }
-                            .font(.subheadline)
-                            .foregroundStyle(MarbleTheme.ink)
-                            .padding(16)
-                            .marbleCard()
                         }
+                        .font(.subheadline)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .padding(16)
+                        .marbleCard()
                     }
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         VStack(alignment: .leading, spacing: 10) {
@@ -734,7 +732,7 @@ private struct MarbleJumpTimeline: View {
                                             allowsThreads: parentId == nil, chooseMemory: chooseMemory)
                             if entry.id == parentId && entries.count > 1 { Divider() }
                         }
-                        .padding(.vertical, 3)
+                        .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                         .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,
                                     in: MarbleTheme.panel)
                     }
@@ -750,7 +748,7 @@ private struct MarbleJumpTimeline: View {
                         .accessibilityIdentifier("thread.stopResponder.\(responder.id)")
                     }
                     if let footer { footer() }
-                    MarbleTranscriptEnd(rowSpacing: 14, bottomPadding: 16)
+                    MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 16)
                 }
                 .marbleHistoryScrollTargets()
                 .padding([.horizontal, .top], 16)

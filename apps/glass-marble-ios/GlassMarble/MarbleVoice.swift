@@ -112,7 +112,7 @@ final class MarbleDictation: ObservableObject {
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = MarbleErrorPresenter.message(for: error, fallback: "Couldn’t start dictation. Try again.")
             stop()
         }
     }

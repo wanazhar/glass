@@ -245,7 +245,7 @@ struct ChatsHubView: View {
                 let chat = try await store.createConversation(marbleId: marble.id)
                 navigation.openNewAgentChat(chat, agentId: marble.id)
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.presentError(error)
             }
         }
     }
@@ -390,7 +390,7 @@ struct AgentChatsListView: View {
                             let chat = try await store.createConversation(marbleId: marble.id)
                             navigation.openNewAgentChat(chat, agentId: marble.id)
                         } catch {
-                            store.errorMessage = error.localizedDescription
+                            store.presentError(error)
                         }
                     }
                 } label: {

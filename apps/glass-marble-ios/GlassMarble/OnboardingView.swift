@@ -135,7 +135,7 @@ struct MarbleOnboardingView: View {
 
     private var errorField: Field? {
         switch verdict {
-        case nil, .ready: nil
+        case nil, .ready, .cancelled: nil
         case .badToken, .tokenRequired: .token
         default: .host
         }
@@ -199,6 +199,7 @@ enum MarbleProbe {
                         ), nil
                     )
                 } catch {
+                    if MarbleErrorPresenter.isCancellation(error) { return (.cancelled, nil) }
                     // A failed proof is not fatal — the certificate may still
                     // be system-trusted (e.g. a real ts.net cert), so fall
                     // through to the ordinary probe.

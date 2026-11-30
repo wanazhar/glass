@@ -295,7 +295,7 @@ enum MarbleClientError: LocalizedError, Equatable {
     }
 
     static func requestError(_ error: Error) -> Error {
-        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+        if MarbleErrorPresenter.isCancellation(error) {
             return CancellationError()
         }
         return from(error)
@@ -350,6 +350,36 @@ enum MarbleClientError: LocalizedError, Equatable {
             let code = object["error"] as? String
         else { return "conflict" }
         return code
+    }
+}
+
+enum MarbleErrorPresenter {
+    static func isCancellation(_ error: Error) -> Bool {
+        let cocoaError = error as NSError
+        return error is CancellationError
+            || (cocoaError.domain == NSURLErrorDomain && cocoaError.code == NSURLErrorCancelled)
+    }
+
+    static func message(for error: Error, fallback: String = "Couldn’t complete the request. Try again.") -> String? {
+        guard !isCancellation(error) else { return nil }
+        if let url = error as? URLError {
+            return message(for: MarbleClientError.from(url), fallback: fallback)
+        }
+        guard let host = error as? MarbleClientError else { return fallback }
+        switch host {
+        case .invalidURL: return "Enter a valid host address."
+        case .unreachable, .offline: return "Couldn’t reach the host. Check your connection and try again."
+        case .timeout: return "The host took too long to answer. Try again."
+        case .unauthorized: return "The host needs a valid access token."
+        case .forbidden: return "The host doesn’t allow that action."
+        case .notFound: return "The host couldn’t find what you requested."
+        case .conflict: return "The host couldn’t make that change right now. Try again."
+        case .unknownHistoryCursor: return "That page of messages is no longer available."
+        case .decoding: return "The host sent a response Marble couldn’t read."
+        case .appTransportSecurity: return "iOS blocked this connection. Use an HTTPS host address."
+        case .tls: return "Couldn’t establish a secure connection. Check the host address."
+        case .server, .http: return fallback
+        }
     }
 }
 

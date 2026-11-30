@@ -96,7 +96,7 @@ struct EveryoneHistoryView: View {
         ScrollView {
             // Lay out the loaded page together so the newest edge has
             // its final height before the first frame of the push.
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                 if entries.isEmpty && store.everyoneHistoryLoading {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                         .accessibilityLabel("Loading messages")
@@ -126,6 +126,7 @@ struct EveryoneHistoryView: View {
                         timestamp: transcript.timestamps[entry.id],
                         usesThreadActionsDialog: true
                     )
+                    .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                 }
                 ForEach(turns.filter { $0.isRunning || $0.id == turns.last?.id }) { task in
                     let reasoning = store.reasoning(for: task.id)
@@ -141,7 +142,7 @@ struct EveryoneHistoryView: View {
                     let agent = store.prism.marbles.first { $0.id == id }
                     MarbleThinkingBubble(name: agent?.name ?? "Marble", speaker: agent.map(store.rosterStyle(for:)))
                 }
-                MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
+                MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
             }
             .marbleHistoryScrollTargets()
             .padding(.horizontal, 16)
@@ -438,6 +439,7 @@ struct NewMarbleView: View {
             }
         }
         .marbleFormBackground()
+        .disclosureGroupStyle(MarbleDisclosureStyle())
         .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -526,10 +528,13 @@ private struct MarbleAgentPreview: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("agent.preview")
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 }
 
 private struct MarbleAgentTextField: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var labelWidth = 60
     var title: LocalizedStringKey
     @Binding var text: String
     var placeholder: LocalizedStringKey
@@ -543,12 +548,14 @@ private struct MarbleAgentTextField: View {
     var body: some View {
         MarbleAdaptiveRow(spacing: 12) {
             Text(title)
-                .foregroundStyle(MarbleTheme.ink)
+                .foregroundStyle(.secondary)
+                .frame(width: typeSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
-            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.muted))
+            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.placeholder))
                 .foregroundStyle(MarbleTheme.ink)
                 .accessibilityLabel(Text(title))
         }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 }
 
@@ -558,9 +565,10 @@ private struct MarbleAgentCardFields: View {
 
     var body: some View {
         Section {
-            TextField("System prompt", text: $persona, prompt: Text("Instructions for this agent"), axis: .vertical)
+            TextField("System prompt", text: $persona,
+                      prompt: Text("Instructions for this agent").foregroundStyle(MarbleTheme.placeholder), axis: .vertical)
                 .font(.footnote)
-                .lineLimit(2...6)
+                .lineLimit(3...6)
         } header: {
             MarbleSectionHeader("System prompt")
         }
@@ -701,13 +709,12 @@ struct MarbleChatScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .marbleChatBar(edge: .top) {
-            MarbleTitleView(title: marble?.name ?? "Marble",
-                            avatar: marble.map(store.rosterStyle(for:)),
-                            avatarWorking: marble.map(store.isAgentWorking) ?? false)
-                .marbleChatHeader()
-        }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                MarbleTitleView(title: marble?.name ?? "Marble",
+                                avatar: marble.map(store.rosterStyle(for:)),
+                                avatarWorking: marble.map(store.isAgentWorking) ?? false)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("New chat", systemImage: "square.and.pencil") {
@@ -718,7 +725,7 @@ struct MarbleChatScreen: View {
                                 let chat = try await store.createConversation(marbleId: marbleId)
                                 navigation.openNewAgentChat(chat, agentId: marbleId)
                             } catch {
-                                store.errorMessage = error.localizedDescription
+                                store.presentError(error)
                             }
                         }
                     }
@@ -761,7 +768,7 @@ struct MarbleChatScreen: View {
         let thinking = !presentation.responders.isEmpty || working
             || store.isAwaitingReply(in: marble.conversationId, entries: entries)
         ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                     if entries.isEmpty && store.marbleHistoryLoading(marble) {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                             .accessibilityLabel("Loading messages")
@@ -776,6 +783,7 @@ struct MarbleChatScreen: View {
                         MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending"
                                         ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                            .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let reasoning = active.map { store.reasoning(for: $0.id) } ?? ""
                     if working && !reasoning.isEmpty
@@ -791,7 +799,7 @@ struct MarbleChatScreen: View {
                         MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] },
                                              speaker: style)
                     }
-                    MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
+                    MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
@@ -838,6 +846,7 @@ struct MarbleInfoView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var persona = ""
     @State private var personaLoaded = false
+    @State private var saving = false
     @State private var name = ""
     @State private var role = ""
     @State private var card = MarbleAgentCard()
@@ -862,7 +871,6 @@ struct MarbleInfoView: View {
                         mood: store.avatarMood(for: marble),
                         active: store.isPrimaryActiveAgent(marble)
                     )
-                    Button("Save card") { saveCard(marble) }
                     if let error = store.errorMessage {
                         Text(error).foregroundStyle(MarbleTheme.problem)
                     }
@@ -876,10 +884,8 @@ struct MarbleInfoView: View {
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
                         NavigationLink("Tools") { ConfiguredAgentToolsView(tools: marble.card?.tools) }
                     }
-                    NavigationLink {
+                    NavigationLink("Memory") {
                         MemoryView(marbleId: marble.id)
-                    } label: {
-                        Label("Memory", systemImage: "bookmark")
                     }
                 }
                 .marbleRowBackground()
@@ -921,8 +927,17 @@ struct MarbleInfoView: View {
             }
         }
         .marbleFormBackground()
+        .disclosureGroupStyle(MarbleDisclosureStyle())
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let marble {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") { saveCard(marble) }
+                        .disabled(!personaLoaded || saving || !hasChanges(from: marble))
+                }
+            }
+        }
         .onAppear {
             guard !personaLoaded, let marble else { return }
             personaLoaded = true
@@ -956,8 +971,18 @@ struct MarbleInfoView: View {
         }
     }
 
+    private func hasChanges(from marble: MarblePrismMarble) -> Bool {
+        let style = store.rosterStyle(for: marble)
+        return persona != marble.persona || card != (marble.card ?? .init())
+            || (!marble.isDefault && (name != marble.name || role != marble.role))
+            || (MarbleAvatarChoices.builtIns[marble.id] == nil
+                && (glyph != style.glyph || hue != (style.hue ?? marble.hue)))
+    }
+
     private func saveCard(_ marble: MarblePrismMarble) {
+        saving = true
         Task {
+            defer { saving = false }
             await store.updateMarble(marble.id, update: .init(
                 name: marble.isDefault ? nil : name,
                 role: marble.isDefault ? nil : role,

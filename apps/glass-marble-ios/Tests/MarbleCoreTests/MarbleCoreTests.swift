@@ -73,6 +73,23 @@ final class EndpointTests: XCTestCase {
     }
 }
 
+final class ErrorPresenterTests: XCTestCase {
+    func testNavigationCancellationIsNotPresented() {
+        for error: Error in [CancellationError(), URLError(.cancelled),
+                             NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)] {
+            XCTAssertNil(MarbleErrorPresenter.message(for: error))
+            XCTAssertTrue(MarbleClientError.requestError(error) is CancellationError)
+        }
+    }
+
+    func testHostErrorsAreActionableWithoutExposingTransportDetails() {
+        XCTAssertEqual(MarbleErrorPresenter.message(for: URLError(.timedOut)),
+                       "The host took too long to answer. Try again.")
+        XCTAssertEqual(MarbleErrorPresenter.message(for: MarbleClientError.decoding("internal schema error")),
+                       "The host sent a response Marble couldn’t read.")
+    }
+}
+
 final class RequestTests: XCTestCase {
     func testBearerHeaderSet() throws {
         var e = try MarbleEndpoint.parse("http://h").get()
@@ -712,6 +729,17 @@ final class OnboardingTLSVerdictTests: XCTestCase {
             return XCTFail("expected .unreachable, got \(verdict)")
         }
         XCTAssertTrue(message.contains("TLS"), message)
+    }
+
+    func testProbeDoesNotReportCancelledStateLoadAsHostFailure() async {
+        let endpoint = MarbleEndpoint(baseURL: URL(string: "http://localhost:4783")!, token: nil)
+        let (verdict, _) = await MarbleOnboardingEvaluator.probe(
+            endpoint: endpoint,
+            health: { _ in self.health },
+            state: { _ in throw URLError(.cancelled) }
+        )
+        XCTAssertEqual(verdict, .cancelled)
+        XCTAssertTrue(verdict.message.isEmpty)
     }
 }
 

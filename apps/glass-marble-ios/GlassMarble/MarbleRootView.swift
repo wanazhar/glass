@@ -313,13 +313,6 @@ struct MarbleChatView: View {
                 onDictate: { dictation.toggle() }
             )
         }
-        .marbleChatBar(edge: .top) {
-            MarbleTitleView(title: conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat",
-                            avatar: agent.map(store.rosterStyle(for:))
-                                ?? .init(name: "Marble", hue: MarbleSpeakerStyle.defaultHue),
-                            avatarWorking: store.isWorking)
-                .marbleChatHeader()
-        }
         .toolbarVisibility(.hidden, for: .tabBar)
         .onAppear { store.selectedConversationId = conversationId }
         .onDisappear {
@@ -333,6 +326,12 @@ struct MarbleChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                MarbleTitleView(title: conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat",
+                                avatar: agent.map(store.rosterStyle(for:))
+                                    ?? .init(name: "Marble", hue: MarbleSpeakerStyle.defaultHue),
+                                avatarWorking: store.isWorking)
+            }
             if conversationId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

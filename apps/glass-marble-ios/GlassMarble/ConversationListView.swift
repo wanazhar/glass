@@ -308,7 +308,7 @@ struct MarbleNewChatButton: View {
                 open(nil, from: origin)
             } catch is CancellationError {
             } catch {
-                failure = error.localizedDescription
+                failure = MarbleErrorPresenter.message(for: error, fallback: "Couldn’t create the group chat. Try again.")
             }
         }
     }

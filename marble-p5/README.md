@@ -2,6 +2,16 @@
 
 The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Default, XXXL and AX1 are the Simulator’s `large`, `extra-extra-extra-large`, and `accessibility-medium` text sizes.
 
+## Build 12
+
+The [build 12 manifest](MANIFEST-d555a85.md) links five light-mode iPad runs with the keyboard open and the final reply line fully visible above the composer, plus the iPhone SE history-drag retest.
+
+[Download the unsigned GlassMarble 0.2.0 (12) Release IPA](GlassMarble-d555a85.ipa). It embeds the source commit `d555a854d61d4c4a10e4935c288dbe99ec71f4df`.
+
+| Size | SHA-256 |
+| ---: | --- |
+| 2,448,349 bytes | `4e1bf00166d1a381e0246d54b32789ff74706f7946bfc76b861dd6e39093d4c0` |
+
 ## Build 11
 
 The [build 11 manifest](MANIFEST-3a8c6fb.md) links the Simulator captures, before-and-after comparisons, and validation. The captures and unsigned IPA use the same source commit.

@@ -1,0 +1,14 @@
+Marble iOS 0.2.0 (12)
+
+Source commit: d555a854d61d4c4a10e4935c288dbe99ec71f4df
+Source tree: 658053fa6e029d4eff43210f779445988ba8df95
+Parent: 18a356fd677c1c8ad5c2eecfbbdc6f963bd371f0
+
+Device package: GlassMarble-d555a85.ipa
+SHA-256: 4e1bf00166d1a381e0246d54b32789ff74706f7946bfc76b861dd6e39093d4c0
+Size: 2448349 bytes
+Xcode 26.6, iPhoneOS 26.5 SDK, generic iOS device, Release, code signing disabled.
+The app and Live Activity WidgetKit extension are unsigned arm64 Mach-O executables. The app embeds the source commit.
+
+Simulator: iOS 26.5, Debug, from the same checkout. The offline fixture host also used the same revision.
+Devices: 13-inch iPad Pro and iPhone SE (3rd generation), light mode.

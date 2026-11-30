@@ -42,6 +42,7 @@ final class MarbleSpeaker {
 @MainActor
 final class MarbleDictation: ObservableObject {
     @Published private(set) var isRecording = false
+    @Published private(set) var isFinishing = false
     @Published private(set) var transcript = ""
     @Published private(set) var levels: [CGFloat] = []
     @Published var errorMessage: String?
@@ -52,6 +53,8 @@ final class MarbleDictation: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var recordingID: UUID?
     private var tapInstalled = false
+    private var finishTimeout: Task<Void, Never>?
+    private var onFinished: ((String) -> Void)?
     #if DEBUG && targetEnvironment(simulator)
     private var fixtureTask: Task<Void, Never>?
     #endif
@@ -75,7 +78,7 @@ final class MarbleDictation: ObservableObject {
                     let level = [amplitude, -amplitude].withUnsafeBufferPointer(MarbleVoiceLevel.normalized)
                     self?.appendLevel(level)
                     if index == amplitudes.count {
-                        self?.transcript = "Please summarize the workspace results."
+                        self?.transcript = "Please summarize"
                     }
                     index += 1
                     try? await Task.sleep(for: .milliseconds(80))
@@ -154,7 +157,7 @@ final class MarbleDictation: ObservableObject {
                         self.transcript = result.bestTranscription.formattedString
                     }
                     if error != nil || (result?.isFinal ?? false) {
-                        self.stop()
+                        self.completeRecognition()
                     }
                 }
             }
@@ -168,9 +171,54 @@ final class MarbleDictation: ObservableObject {
         levels = Array(levels.suffix(22)) + [level]
     }
 
+    func finish(_ completion: @escaping (String) -> Void) {
+        guard isRecording, !isFinishing, let id = recordingID else { return }
+        isFinishing = true
+        onFinished = completion
+        finishTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, self?.recordingID == id else { return }
+            self?.completeRecognition()
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtureTask {
+            fixtureTask.cancel()
+            self.fixtureTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.recordingID == id else { return }
+                self.transcript = "Please summarize the workspace results."
+                self.completeRecognition()
+            }
+            return
+        }
+        #endif
+        endAudio()
+    }
+
+    private func completeRecognition() {
+        let completion = onFinished
+        let text = transcript
+        stop()
+        completion?(text)
+    }
+
+    private func endAudio() {
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        request?.endAudio()
+        request = nil
+    }
+
     func stop() {
         guard recordingID != nil else { return }
         recordingID = nil
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        onFinished = nil
+        isFinishing = false
         #if DEBUG && targetEnvironment(simulator)
         if let fixtureTask {
             fixtureTask.cancel()
@@ -179,14 +227,8 @@ final class MarbleDictation: ObservableObject {
             return
         }
         #endif
-        engine.stop()
-        if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
-        }
-        request?.endAudio()
+        endAudio()
         task?.cancel()
-        request = nil
         task = nil
         isRecording = false
         try? AVAudioSession.sharedInstance().setActive(

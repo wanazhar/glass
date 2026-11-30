@@ -68,6 +68,23 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, text)
     }
 
+    func testSwipeToSendWaitsForFinalDictation() {
+        app.terminate()
+        app.launchArguments += ["-MarbleUITestVoiceLevels", "-MarbleUITestEveryoneSend"]
+        app.launch()
+        app.buttons["chats.everyone.live"].tap()
+        app.buttons["Dictate"].tap()
+        let send = app.buttons["Send dictation"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true"), object: send
+        )], timeout: 5), .completed)
+        let start = send.coordinate(withNormalizedOffset: CGVector(dx: -0.7, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: -110))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        assertHittable("Please summarize the workspace results.")
+        XCTAssertFalse(app.staticTexts["Please summarize"].exists)
+    }
+
     func testEveryoneSendKeepsHistoryAndThreeWorkingAgentsVisible() {
         app.terminate()
         app.launchArguments.append("-MarbleUITestEveryoneSend")

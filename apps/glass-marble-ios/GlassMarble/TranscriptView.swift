@@ -857,7 +857,7 @@ struct ComposerBar: View {
                 Spacer(minLength: 0)
                 Button { finishVoice(send: true) } label: { composerIcon("arrow.up.circle.fill") }
                     .accessibilityLabel("Send dictation")
-                    .disabled(dictation.transcript.isEmpty || store.connectionPaused || store.needsToken)
+                    .disabled(dictation.transcript.isEmpty || dictation.isFinishing || store.connectionPaused || store.needsToken)
             }
             .padding(.horizontal, 4)
             .contentShape(Capsule())
@@ -876,13 +876,22 @@ struct ComposerBar: View {
     }
 
     private func finishVoice(send: Bool, discard: Bool = false) {
-        guard dictation.isRecording else { return }
-        let canSend = send && !dictation.transcript.isEmpty && !store.connectionPaused && !store.needsToken
-        discardingVoice = discard || canSend
-        if canSend { insert(dictation.transcript) }
+        guard dictation.isRecording, !dictation.isFinishing else { return }
+        if send && !store.connectionPaused && !store.needsToken {
+            discardingVoice = true
+            dictation.finish { transcript in
+                guard !transcript.isEmpty else { return }
+                insert(transcript)
+                if !store.connectionPaused && !store.needsToken {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    submit()
+                }
+            }
+            return
+        }
+        discardingVoice = discard
         dictation.stop()
         UINotificationFeedbackGenerator().notificationOccurred(discard ? .warning : .success)
-        if canSend { submit() }
     }
 
     private func insert(_ text: String) {

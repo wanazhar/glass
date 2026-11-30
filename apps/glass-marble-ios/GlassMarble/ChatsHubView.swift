@@ -163,7 +163,7 @@ struct ChatsHubView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
-                    NavigationLink(value: ChatRoute.find(everyoneConversationId)) {
+                    NavigationLink(value: ChatRoute.find("")) {
                         Image(systemName: "magnifyingglass")
                             .font(MarbleFont.subheadline)
                     }

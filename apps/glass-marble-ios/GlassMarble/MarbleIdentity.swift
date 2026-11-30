@@ -144,7 +144,8 @@ struct MarbleAvatarChoices {
 
     func available(glyph: String, hue: Int) -> (glyph: String, hue: Int) {
         let hue = (hue % 360 + 360) % 360
-        return (glyphs.contains(glyph) ? glyph : glyphs.first ?? "petal",
+        let keep = MarbleAgent(agentName: glyph) != nil || glyphs.contains(glyph)
+        return (keep ? glyph : glyphs.first ?? "petal",
                 distance(hue) >= 8 ? hue : furthestHue)
     }
 

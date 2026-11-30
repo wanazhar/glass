@@ -216,7 +216,11 @@ struct MarbleThreadDestination: View {
         case .find(let conversationId):
             MarbleFindView(conversationId: conversationId)
         case .threadInbox(let conversationId):
-            MarbleThreadInbox(conversationId: conversationId)
+            if conversationId == everyoneConversationId {
+                EveryoneView()
+            } else {
+                MarbleThreadInbox(conversationId: conversationId)
+            }
         case .thread(let id):
             MarbleThreadView(id: id)
         case .searchHit(_, let threadId?, let entryId):

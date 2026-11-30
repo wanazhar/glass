@@ -11,6 +11,14 @@ struct MarbleEndpoint: Equatable {
 
     var displayHost: String { baseURL.absoluteString }
 
+    var shortHost: String {
+        guard let host = baseURL.host else { return "Host" }
+        if host.contains(":") || host.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) {
+            return host
+        }
+        return host.split(separator: ".").first.map(String.init) ?? host
+    }
+
     enum ParseError: Error, Equatable {
         case empty
         case badScheme

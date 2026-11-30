@@ -21,7 +21,7 @@ final class GlassMarbleUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-MarbleUITestFixture"]
+        app.launchArguments = ["-MarbleUITestFixture", "-MarbleSkipLaunchIntro"]
         app.launch()
     }
 
@@ -132,14 +132,14 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testEveryTabIsReachable() {
-        for tab in ["Agents", "Everyone", "Activity", "Settings"] {
-            app.tabBars.buttons[tab].tap()
+        for tab in ["Agents", "Chats", "Activity", "Settings"] {
+            selectTab(tab)
             XCTAssertTrue(app.tabBars.buttons[tab].isSelected, "\(tab) tab did not select")
             shot("02-tab-" + tab.lowercased())
         }
-        app.tabBars.buttons["Everyone"].tap()
+        selectTab("Chats")
         // And the detail screens under Settings.
-        app.tabBars.buttons["Settings"].tap()
+        selectTab("Settings")
         app.buttons["settings.marbles"].tap()
         app.buttons["Permissions"].tap()
         shot("03-settings-permissions")
@@ -155,8 +155,38 @@ final class GlassMarbleUITests: XCTestCase {
         shot("06-settings-tools")
     }
 
+    func testNewAgentPreviewAndCollapsedAdvancedSettings() {
+        selectTab("Agents")
+        app.buttons["New agent"].tap()
+        let create = app.buttons["Create"]
+        XCTAssertFalse(create.isEnabled)
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Sage")
+        XCTAssertTrue(create.isEnabled)
+        let preview = app.descendants(matching: .any)["agent.preview"].firstMatch
+        XCTAssertTrue(preview.exists)
+        XCTAssertTrue(preview.label.contains("Sage"))
+        XCTAssertFalse(app.textFields["Voice"].exists)
+        XCTAssertFalse(app.switches["Native tools"].exists)
+    }
+
+    func testProfileShowsConfiguredToolsFromTheAgentCard() {
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        let workspace = app.buttons["Workspace and abilities"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        workspace.tap()
+        XCTAssertTrue(app.buttons["Tools"].isHittable)
+        app.buttons["Tools"].tap()
+        XCTAssertTrue(app.staticTexts["Read files"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Search files"].exists)
+        XCTAssertFalse(app.staticTexts["Write files"].exists)
+    }
+
     func testActivityAndScheduledScreens() {
-        app.tabBars.buttons["Settings"].tap()
+        selectTab("Settings")
         app.buttons["settings.activity"].tap()
         XCTAssertTrue(app.staticTexts["Needs you"].waitForExistence(timeout: 5))
         shot("12-activity-items")
@@ -167,6 +197,16 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["Add schedule"].tap()
         shot("14-scheduled-add-sheet")
         app.buttons["Cancel"].tap()
+    }
+
+    private func selectTab(_ title: String) {
+        let button = app.tabBars.buttons[title]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.tap()
+        if !button.isSelected {
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30)).tap()
+        }
+        XCTAssertTrue(button.isSelected, "\(title) tab did not select")
     }
 
     func testConversationRowOpensItsChat() {
@@ -191,15 +231,15 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testPickerOpensNewMarbleAndEveryoneIsOneTapAway() {
+        selectTab("Agents")
         XCTAssertTrue(app.tabBars.buttons["Agents"].isSelected)
         let newMarble = app.buttons["New agent"]
         XCTAssertTrue(newMarble.isHittable)
         newMarble.tap()
-        XCTAssertTrue(app.textFields["Name your agent"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
-        app.tabBars.buttons["Everyone"].tap()
-        XCTAssertTrue(app.buttons["New Everyone thread"].isHittable)
-        app.staticTexts["Earlier messages"].tap()
+        selectTab("Chats")
+        app.buttons["chats.everyone.live"].tap()
         assertHittable("Everyone history row 59")
     }
 

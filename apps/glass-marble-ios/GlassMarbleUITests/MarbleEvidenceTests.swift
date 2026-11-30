@@ -77,7 +77,7 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("empty")
         back()
         button("New agent").tap()
-        check(app.textFields["Name your agent"])
+        check(app.textFields["Name"])
         shot("new-marble")
         button("Cancel").tap()
         app.staticTexts["Ada"].firstMatch.tap()
@@ -260,17 +260,20 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("p2-agent-roster")
         engineer.tap()
         button("About this agent").tap()
-        check(app.textFields["First name"])
+        check(app.textFields["Name"])
         shot("p2-agent-card")
-        let native = app.switches["Native tools (all as a group)"]
+        let allowed = button("Allowed tools")
+        for _ in 0..<4 where !allowed.isHittable { app.swipeUp() }
+        allowed.tap()
+        let native = app.switches["Native tools"]
         for _ in 0..<4 where !native.isHittable { app.swipeUp() }
         XCTAssertTrue(native.isHittable)
         shot("p2-agent-allowed-tools")
         let duplicate = button("Duplicate agent")
         for _ in 0..<4 where !duplicate.isHittable { app.swipeUp() }
         duplicate.tap()
-        check(app.textFields["Name your agent"])
-        XCTAssertEqual(app.textFields["Name your agent"].value as? String, "Engineer copy")
+        check(app.textFields["Name"])
+        XCTAssertEqual(app.textFields["Name"].value as? String, "Engineer copy")
         shot("p2-duplicate-agent")
         button("Cancel").tap()
         back()
@@ -278,7 +281,7 @@ final class MarbleEvidenceTests: XCTestCase {
         let create = button("New agent")
         for _ in 0..<4 where !create.isHittable { app.swipeUp() }
         create.tap()
-        check(app.textFields["Name your agent"])
+        check(app.textFields["Name"])
         shot("p2-new-agent")
         button("Cancel").tap()
     }
@@ -295,7 +298,7 @@ final class MarbleEvidenceTests: XCTestCase {
         let load = button("Load card")
         if !load.isHittable { app.swipeUp() }
         load.tap()
-        let name = app.textFields["Name your agent"]
+        let name = app.textFields["Name"]
         check(name)
         XCTAssertEqual(name.value as? String, "Sage")
         XCTAssertEqual(app.textFields["Role"].value as? String, "Release librarian")
@@ -559,7 +562,7 @@ final class MarbleEvidenceTests: XCTestCase {
         check(newAgent)
         shot("p4-new-agent-button")
         newAgent.tap()
-        check(app.textFields["Name your agent"])
+        check(app.textFields["Name"])
         shot("p4-new-agent")
     }
 
@@ -570,10 +573,10 @@ final class MarbleEvidenceTests: XCTestCase {
         check(create)
         XCTAssertTrue(create.isHittable)
         create.tap()
-        check(app.textFields["Name your agent"])
+        check(app.textFields["Name"])
         shot("new-marble-xl")
         app.swipeUp()
-        check(app.staticTexts["Look"])
+        check(app.staticTexts["Avatar"])
         shot("new-marble-xl-scrolled")
     }
 

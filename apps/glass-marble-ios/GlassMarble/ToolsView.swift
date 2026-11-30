@@ -1,5 +1,60 @@
 import SwiftUI
 
+enum MarbleAgentTools {
+    static let choices = [
+        ("List workspace", "glass.workspace.list"),
+        ("Read files", "glass.workspace.read"),
+        ("Search files", "glass.workspace.search"),
+        ("Write files", "glass.workspace.write"),
+        ("Ask another agent", "glass.marble.ask"),
+        ("List repository crates", "glass.crates.list"),
+    ]
+
+    static func label(for tool: String) -> String {
+        choices.first { $0.1 == tool }?.0 ?? tool
+    }
+}
+
+struct ConfiguredAgentToolsView: View {
+    var tools: MarbleAgentCard.Tools?
+
+    var body: some View {
+        List {
+            if let tools {
+                Section {
+                    MarbleValueRow("Native tools", value: tools.native ? "Enabled" : "Off")
+                } footer: {
+                    Text("Core’s native tools are enabled or disabled as a group.")
+                }
+                .marbleRowBackground()
+                Section {
+                    if tools.allowed.isEmpty {
+                        Text("No workspace actions enabled")
+                            .foregroundStyle(MarbleTheme.muted)
+                    } else {
+                        ForEach(tools.allowed, id: \.self) { tool in
+                            Text(MarbleAgentTools.label(for: tool))
+                        }
+                    }
+                } header: {
+                    MarbleSectionHeader("Allowed actions")
+                }
+                .marbleRowBackground()
+            } else {
+                Section {
+                    MarbleValueRow("Tool access", value: "Host defaults")
+                } footer: {
+                    Text("This agent doesn’t have a separate tool configuration.")
+                }
+                .marbleRowBackground()
+            }
+        }
+        .marbleFormBackground()
+        .navigationTitle("What Marble can use")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// Everything this marble can reach for, split by who owns the call.
 ///
 /// Core executes its own coding tools inside the session; Marble shows what it
@@ -24,7 +79,7 @@ struct WhatMarbleCanUseView: View {
                     .marbleRowBackground()
                 }
 
-                Section(header: Text("Tools this host has used")) {
+                Section(header: MarbleSectionHeader("Tools this host has used")) {
                     if store.toolInventory.observed.isEmpty {
                         Text("No Core tool has run on this host yet.")
                             .foregroundStyle(.secondary)
@@ -41,7 +96,7 @@ struct WhatMarbleCanUseView: View {
                 }
                 .marbleRowBackground()
 
-                Section(header: Text("Workspace actions Marble manages")) {
+                Section(header: MarbleSectionHeader("Workspace actions Marble manages")) {
                     if store.toolInventory.governed.isEmpty {
                         Text("No workspace actions are registered.")
                             .foregroundStyle(.secondary)

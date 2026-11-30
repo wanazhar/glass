@@ -17,12 +17,13 @@ public enum MarbleMood: String, CaseIterable, Sendable {
 
 public enum MarbleAvatarSize: Int, CaseIterable, Sendable {
     case list = 40
+    case roster = 46
     case row = 56
     case profile = 120
     case hero = 160
 
     public var points: CGFloat { CGFloat(rawValue) }
-    fileprivate var pixels: Int { rawValue * 3 }
+    fileprivate var pixels: Int { (self == .roster ? Self.row.rawValue : rawValue) * 3 }
 }
 
 public enum MarbleAvatarSurface: String, Sendable {
@@ -132,7 +133,7 @@ public struct MarbleAvatar: View {
     }
 
     private var canBlink: Bool {
-        size == .list && mood == .idle && !isActive && !reduceMotion && scenePhase == .active
+        (size == .list || size == .roster) && mood == .idle && !isActive && !reduceMotion && scenePhase == .active
     }
 
     private var clipURL: URL? {

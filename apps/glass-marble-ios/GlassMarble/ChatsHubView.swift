@@ -73,7 +73,7 @@ struct ChatsHubView: View {
                             MarbleEveryoneBadge()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Everyone")
-                                    .font(MarbleFont.subheadlineSemibold)
+                                    .font(MarbleFont.headline)
                                     .foregroundStyle(MarbleTheme.ink)
                                 Text(everyoneSubtitle)
                                     .font(MarbleFont.footnote)
@@ -105,10 +105,7 @@ struct ChatsHubView: View {
                     }
                 } header: {
                     HStack {
-                        Text("Everyone")
-                            .font(MarbleFont.captionSemibold)
-                            .foregroundStyle(MarbleTheme.muted)
-                            .textCase(.uppercase)
+                        MarbleSectionHeader("Everyone")
                         Spacer()
                         if !everyoneThreads.isEmpty && everyoneThreads.count <= 5 {
                             NavigationLink(value: ChatRoute.threadInbox(everyoneConversationId)) {
@@ -129,7 +126,7 @@ struct ChatsHubView: View {
                         if recent.isEmpty {
                             NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
                                 Text("Message \(marble.name)")
-                                    .font(MarbleFont.subheadline)
+                                    .font(MarbleFont.body)
                                     .foregroundStyle(MarbleTheme.muted)
                                     .padding(.vertical, 2)
                             }
@@ -155,21 +152,20 @@ struct ChatsHubView: View {
                 }
             }
         }
-        .listSectionSpacing(14)
         .marbleFormBackground()
         .marbleHostNotices()
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 12) {
-                    NavigationLink(value: ChatRoute.find("")) {
-                        Image(systemName: "magnifyingglass")
-                            .font(MarbleFont.subheadline)
-                    }
-                    .accessibilityLabel("Search chats")
-                    MarbleNavConnection()
+                NavigationLink(value: ChatRoute.find("")) {
+                    Image(systemName: "magnifyingglass")
                 }
+                .accessibilityLabel("Search chats")
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarTrailing) {
+                MarbleNavConnection()
             }
         }
         .task {
@@ -202,10 +198,7 @@ struct ChatsHubView: View {
             .scaleEffect(24.0 / 40.0)
             .frame(width: 24, height: 24)
 
-            Text(marble.name)
-                .font(MarbleFont.footnoteSemibold)
-                .foregroundStyle(MarbleTheme.ink)
-                .textCase(nil)
+            MarbleSectionHeader(LocalizedStringKey(marble.name))
 
             if working {
                 Text("Working")
@@ -284,7 +277,7 @@ private struct ChatsThreadRow: View {
                 let rawTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = thread.parentPreview.trimmingCharacters(in: .whitespacesAndNewlines)
                 Text(rawTitle.isEmpty ? (fallback.isEmpty ? "Thread" : fallback) : rawTitle)
-                    .font(MarbleFont.subheadlineMedium)
+                    .font(MarbleFont.bodyMedium)
                     .foregroundStyle(MarbleTheme.ink)
                     .lineLimit(1)
                 Text(thread.summary.replyCount == 1 ? "1 reply" : "\(thread.summary.replyCount) replies")
@@ -311,7 +304,7 @@ private struct ChatsConversationRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(chat.displayTitle)
-                    .font(MarbleFont.subheadlineMedium)
+                    .font(MarbleFont.bodyMedium)
                     .foregroundStyle(MarbleTheme.ink)
                     .lineLimit(1)
             }

@@ -479,11 +479,12 @@ struct MarbleToolRow: View {
         .sheet(isPresented: $showsDetails) {
             NavigationStack {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
                         detail("Command", tool.details?.command ?? tool.query ?? "")
                         detail("Output", tool.details?.output ?? "")
                     }
-                    .padding(16)
+                    .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
+                    .padding(.vertical, MarbleSurfaceMetrics.spacing)
                     .frame(maxWidth: 660, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -496,16 +497,15 @@ struct MarbleToolRow: View {
         }
     }
 
-    private func detail(_ title: String, _ text: String) -> some View {
+    private func detail(_ title: LocalizedStringKey, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline.weight(.semibold))
+            MarbleSectionHeader(title)
             Text(text.isEmpty ? "Not recorded" : text)
-                .font(.body)
+                .font(MarbleFont.body)
                 .textSelection(.enabled)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .marbleCardRow()
+        .marbleCard()
     }
 }
 

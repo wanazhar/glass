@@ -70,7 +70,6 @@ struct MarbleOnboardingView: View {
                         .keyboardType(.URL)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .token }
-                        .frame(minHeight: 44)
                     pairingError(for: .host)
                 }
                 .padding(.vertical, 6)
@@ -83,7 +82,6 @@ struct MarbleOnboardingView: View {
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .onSubmit { focusedField = nil }
-                        .frame(minHeight: 44)
                     pairingError(for: .token)
                     if expiredToken, verdict == nil, MarbleToken.normalize(token).isEmpty {
                         Label("Access token expired", systemImage: "key.slash")
@@ -110,7 +108,6 @@ struct MarbleOnboardingView: View {
                             checkTask?.cancel()
                             checkTask = nil
                         }
-                        .frame(minHeight: 44)
                     }
                     .frame(maxWidth: .infinity)
                 } else {

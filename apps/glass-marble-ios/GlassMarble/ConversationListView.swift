@@ -14,7 +14,7 @@ struct ConversationListView: View {
         List {
             searchSection
             if !visibleGroups.isEmpty {
-                Section("Group chats") {
+                Section {
                     ForEach(visibleGroups) { thread in
                         NavigationLink(value: ChatRoute.thread(thread.id)) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -24,21 +24,22 @@ struct ConversationListView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(minHeight: 44)
                         }
                     }
+                } header: {
+                    MarbleSectionHeader("Group chats")
                 }
                 .marbleRowBackground()
             }
             conversationSection
             Section {
                 NavigationLink(value: ChatRoute.archivedChats) {
-                    Label("Archived", systemImage: "archivebox").frame(minHeight: 44)
+                    Label("Archived", systemImage: "archivebox")
                 }
                 NavigationLink {
                     RecentlyDeletedView(owner: nil)
                 } label: {
-                    Label("Recently Deleted", systemImage: "trash").frame(minHeight: 44)
+                    Label("Recently Deleted", systemImage: "trash")
                 }
             }
             .marbleRowBackground()
@@ -335,21 +336,25 @@ private struct MarbleGroupComposer: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Chat") { TextField("Title", text: $title) }
+                Section { TextField("Title", text: $title) } header: { MarbleSectionHeader("Chat") }
                     .marbleRowBackground()
-                Section("Crew presets") {
+                Section {
                     preset("Refactor", ["engineer", "reviewer"])
                     preset("Research", ["researcher", "reviewer"])
                     preset("Launch", ["designer", "engineer", "reviewer"])
+                } header: {
+                    MarbleSectionHeader("Crew presets")
                 }
                 .marbleRowBackground()
-                Section("Members") { MarbleGroupMemberPicker(members: $members) }
+                Section { MarbleGroupMemberPicker(members: $members) } header: { MarbleSectionHeader("Members") }
                     .marbleRowBackground()
-                Section("Task (optional)") {
+                Section {
                     TextField("Goal", text: $goal, axis: .vertical)
                         .accessibilityIdentifier("group.goal")
                     TextField("Done when", text: $doneWhen, axis: .vertical)
                         .accessibilityIdentifier("group.doneWhen")
+                } header: {
+                    MarbleSectionHeader("Task (optional)")
                 }
                 .marbleRowBackground()
             }
@@ -376,7 +381,6 @@ private struct MarbleGroupComposer: View {
                 Spacer()
                 if members == agents.union(["lead"]) { Image(systemName: "checkmark") }
             }
-            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
     }
@@ -400,7 +404,6 @@ struct MarbleGroupMemberPicker: View {
 
     var body: some View {
         Label("Lead · Required", systemImage: "lock")
-            .frame(minHeight: 44)
             .marbleRowBackground()
         ForEach(store.prism.marbles.filter { $0.id != "lead" }) { agent in
             Toggle(agent.name, isOn: Binding(
@@ -409,7 +412,6 @@ struct MarbleGroupMemberPicker: View {
                     if selected { members.insert(agent.id) } else { members.remove(agent.id) }
                 }
             ))
-            .frame(minHeight: 44)
             .marbleRowBackground()
         }
     }

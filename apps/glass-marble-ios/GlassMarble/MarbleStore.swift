@@ -2732,6 +2732,10 @@ extension MarbleStore {
             ],
             limit: 8, swarms: 0, dispatched: 4, working: 1, engine: true
         )
+        state.prism?.marbles[1].card = .init(
+            voice: "Warm", model: "Fixture model",
+            tools: .init(native: true, allowed: ["glass.workspace.read", "glass.workspace.search"])
+        )
         state.tasks.append(MarbleTask(
             id: "task-ben-1", conversationId: "fixture-ben", status: "running",
             owner: "prism", prompt: "checking the fixture tests", at: now - 20

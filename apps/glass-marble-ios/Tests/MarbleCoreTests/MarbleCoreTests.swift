@@ -453,6 +453,15 @@ final class OnboardingEvaluatorTests: XCTestCase {
 final class EmbeddedQueryTests: XCTestCase {
     private let endpoint = try! MarbleEndpoint.parse("http://100.64.0.5:4783").get()
 
+    func testShortHostKeepsAddressesAndAbbreviatesDNSWithoutChangingTheURL() throws {
+        let named = try MarbleEndpoint.parse("https://wanazhar-oci.example.org:4783/proxy").get()
+        XCTAssertEqual(named.shortHost, "wanazhar-oci")
+        XCTAssertEqual(named.displayHost, "https://wanazhar-oci.example.org:4783/proxy")
+        XCTAssertEqual(endpoint.shortHost, "100.64.0.5")
+        let ipv6 = try MarbleEndpoint.parse("http://[::1]:4783").get()
+        XCTAssertTrue(["::1", "[::1]"].contains(ipv6.shortHost))
+    }
+
     func testQuestionMarkInPathBecomesQuery() {
         let url = endpoint.url(path: "/api/state?lean=1")
         XCTAssertNotNil(url)

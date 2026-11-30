@@ -68,6 +68,7 @@ struct EveryoneView: View {
         .marbleFormBackground()
         .marbleHostNotices()
         .navigationTitle("Everyone")
+        .navigationBarTitleDisplayMode(.inline)
         .animation(reduceMotion ? nil : .default, value: threads)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -561,7 +562,7 @@ private struct MarbleGroupInfo: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Members") { MarbleGroupMemberPicker(members: $members) }
+                Section { MarbleGroupMemberPicker(members: $members) } header: { MarbleSectionHeader("Members") }
                     .marbleRowBackground()
             }
             .marbleFormBackground()
@@ -609,7 +610,7 @@ struct MarbleSearchSection<Row: View>: View {
         let visibleHits = hits.filter {
             !store.isDeletedConversation($0.conversationId) && (conversationId == nil || conversationId == $0.conversationId)
         }
-        Section("Message matches") {
+        Section {
             if loadedQuery != query {
                 ProgressView()
             } else if failed {
@@ -620,6 +621,8 @@ struct MarbleSearchSection<Row: View>: View {
             } else {
                 ForEach(visibleHits) { row($0) }
             }
+        } header: {
+            MarbleSectionHeader("Message matches")
         }
         .marbleRowBackground()
         .task(id: query) {
@@ -720,7 +723,7 @@ private struct MarbleJumpTimeline: View {
                             .font(.subheadline)
                             .foregroundStyle(MarbleTheme.ink)
                             .padding(16)
-                            .background(MarbleTheme.card, in: MarbleTheme.panel)
+                            .marbleCard()
                         }
                     }
                     ForEach(transcript.standalone, id: \.rowID) { entry in

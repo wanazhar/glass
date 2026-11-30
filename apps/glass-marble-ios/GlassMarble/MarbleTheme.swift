@@ -2,56 +2,29 @@ import SwiftUI
 import UIKit
 
 enum MarbleFont {
-    enum Weight {
-        case regular, medium, semibold, bold, italic
-
-        var postScriptName: String {
-            switch self {
-            case .regular: "Inter-Regular"
-            case .medium: "Inter-Medium"
-            case .semibold: "Inter-SemiBold"
-            case .bold: "Inter-Bold"
-            case .italic: "Inter-Italic"
-            }
-        }
-    }
-
-    static func custom(_ weight: Weight = .regular, size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
-        .custom(weight.postScriptName, size: size, relativeTo: style)
-    }
-
-    static let largeTitle = custom(.bold, size: 26, relativeTo: .largeTitle)
-    static let title = custom(.semibold, size: 20, relativeTo: .title)
-    static let title2 = custom(.semibold, size: 17, relativeTo: .title2)
-    static let title3 = custom(.semibold, size: 15.5, relativeTo: .title3)
-    static let headline = custom(.semibold, size: 14.5, relativeTo: .headline)
-    static let body = custom(.regular, size: 14.5, relativeTo: .body)
-    static let bodyMedium = custom(.medium, size: 14.5, relativeTo: .body)
-    static let callout = custom(.regular, size: 13.5, relativeTo: .callout)
-    static let subheadline = custom(.regular, size: 13, relativeTo: .subheadline)
-    static let subheadlineMedium = custom(.medium, size: 13, relativeTo: .subheadline)
-    static let subheadlineSemibold = custom(.semibold, size: 13, relativeTo: .subheadline)
-    static let footnote = custom(.regular, size: 12, relativeTo: .footnote)
-    static let footnoteMedium = custom(.medium, size: 12, relativeTo: .footnote)
-    static let footnoteSemibold = custom(.semibold, size: 12, relativeTo: .footnote)
-    static let caption = custom(.regular, size: 11, relativeTo: .caption)
-    static let captionMedium = custom(.medium, size: 11, relativeTo: .caption)
-    static let captionSemibold = custom(.semibold, size: 11, relativeTo: .caption)
-    static let caption2 = custom(.medium, size: 10.5, relativeTo: .caption2)
-
-    static func uiFont(_ weight: Weight = .regular, size: CGFloat, style: UIFont.TextStyle? = nil) -> UIFont {
-        let base = UIFont(name: weight.postScriptName, size: size) ?? .systemFont(ofSize: size)
-        guard let style else { return base }
-        return UIFontMetrics(forTextStyle: style).scaledFont(for: base)
-    }
+    static let largeTitle: Font = .title.bold()
+    static let title: Font = .title3.weight(.semibold)
+    static let title2: Font = .headline
+    static let title3: Font = .subheadline.weight(.semibold)
+    static let headline: Font = .subheadline.weight(.semibold)
+    static let body: Font = .subheadline
+    static let bodyMedium: Font = .subheadline.weight(.medium)
+    static let callout: Font = .footnote
+    static let subheadline: Font = .footnote
+    static let subheadlineMedium: Font = .footnote.weight(.medium)
+    static let subheadlineSemibold: Font = .footnote.weight(.semibold)
+    static let footnote: Font = .caption
+    static let footnoteMedium: Font = .caption.weight(.medium)
+    static let footnoteSemibold: Font = .caption.weight(.semibold)
+    static let caption: Font = .caption2
+    static let captionMedium: Font = .caption2.weight(.medium)
+    static let captionSemibold: Font = .caption2.weight(.semibold)
+    static let caption2: Font = .caption2.weight(.medium)
 
     static func applyGlobalAppearance() {
         let nav = UINavigationBar.appearance()
-        nav.titleTextAttributes = [.font: uiFont(.semibold, size: 15.5)]
-        nav.largeTitleTextAttributes = [.font: uiFont(.bold, size: 26)]
-        let tab = UITabBarItem.appearance()
-        tab.setTitleTextAttributes([.font: uiFont(.medium, size: 10.5)], for: .normal)
-        tab.setTitleTextAttributes([.font: uiFont(.semibold, size: 10.5)], for: .selected)
+        nav.titleTextAttributes = [.foregroundColor: UIColor(MarbleTheme.ink)]
+        nav.largeTitleTextAttributes = [.foregroundColor: UIColor(MarbleTheme.ink)]
     }
 }
 
@@ -150,6 +123,41 @@ struct MarbleAdaptiveRow<Content: View>: View {
     }
 }
 
+enum MarbleSurfaceMetrics {
+    static let cardRadius: CGFloat = 24
+    static let rowHeight: CGFloat = 56
+    static let rowInset: CGFloat = 16
+    static let rowPadding: CGFloat = 8
+    static let pageMargin: CGFloat = 16
+    static let spacing: CGFloat = 14
+}
+
+struct MarbleSectionHeader: View {
+    var title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(MarbleTheme.muted)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct MarbleCardDivider: View {
+    var leading: CGFloat = MarbleSurfaceMetrics.rowInset
+
+    var body: some View {
+        Divider()
+            .overlay(MarbleTheme.line)
+            .padding(.leading, leading)
+    }
+}
+
 struct MarbleValueRow: View {
     var title: LocalizedStringKey
     var value: String
@@ -172,14 +180,14 @@ struct MarbleValueRow: View {
                 valueLabel
             }
         }
-        .font(MarbleFont.subheadline)
+        .font(MarbleFont.body)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 
     private var valueLabel: some View {
         Text(value)
-            .font(MarbleFont.subheadline)
+            .font(MarbleFont.body)
             .foregroundStyle(MarbleTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -237,7 +245,11 @@ extension View {
     }
 
     func marbleFormBackground() -> some View {
-        scrollContentBackground(.hidden)
+        listStyle(.insetGrouped)
+            .listSectionSpacing(MarbleSurfaceMetrics.spacing)
+            .environment(\.defaultMinListRowHeight, MarbleSurfaceMetrics.rowHeight)
+            .font(MarbleFont.body)
+            .scrollContentBackground(.hidden)
             .marbleScrollEdges()
             .marbleSurface()
     }
@@ -248,6 +260,17 @@ extension View {
 
     func marbleRowBackground(_ color: Color = MarbleTheme.card) -> some View {
         listRowBackground(color)
+            .listRowSeparatorTint(MarbleTheme.line)
+    }
+
+    func marbleCard() -> some View {
+        background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: MarbleSurfaceMetrics.cardRadius))
+    }
+
+    func marbleCardRow() -> some View {
+        padding(.horizontal, MarbleSurfaceMetrics.rowInset)
+            .padding(.vertical, MarbleSurfaceMetrics.rowPadding)
+            .frame(maxWidth: .infinity, minHeight: MarbleSurfaceMetrics.rowHeight, alignment: .leading)
     }
 
     func marbleSheetSurface() -> some View {

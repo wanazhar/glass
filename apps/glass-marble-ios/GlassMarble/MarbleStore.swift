@@ -1882,9 +1882,13 @@ final class MarbleStore: ObservableObject {
         let conversation: MarbleConversation
         #if DEBUG
         if fixtureThreads != nil {
+            if ProcessInfo.processInfo.arguments.contains("-MarbleUITestChatCreationUnavailable") {
+                throw MarbleClientError.http(405, "")
+            }
+            let legacy = ProcessInfo.processInfo.arguments.contains("-MarbleUITestLegacyChatCreation")
             conversation = MarbleConversation(
                 id: UUID().uuidString, title: "", taskIds: [],
-                updatedAt: UInt64(Date().timeIntervalSince1970 * 1000), marbleId: marbleId
+                updatedAt: UInt64(Date().timeIntervalSince1970 * 1000), marbleId: legacy ? nil : marbleId
             )
             state.conversations.append(conversation)
             return conversation

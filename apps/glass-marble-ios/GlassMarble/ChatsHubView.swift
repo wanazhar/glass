@@ -126,7 +126,7 @@ struct ChatsHubView: View {
                     Section {
                         ForEach(agentsWithoutChats) { marble in
                             Button {
-                                startNewChat(with: marble)
+                                openFirstChat(with: marble)
                             } label: {
                                 HStack(spacing: 10) {
                                     MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
@@ -260,7 +260,15 @@ struct ChatsHubView: View {
         }
     }
 
-    private func startNewChat(with marble: MarblePrismMarble) {
+    private func openFirstChat(with marble: MarblePrismMarble) {
+        if !marble.isDefault, store.state.conversation(marble.conversationId)?.archived != true {
+            navigation.openMarble(marble.id)
+        } else {
+            startNewChat(with: marble, fallBackToExistingChat: true)
+        }
+    }
+
+    private func startNewChat(with marble: MarblePrismMarble, fallBackToExistingChat: Bool = false) {
         guard creatingForAgent == nil else { return }
         if marble.isDefault {
             navigation.openNewChat(nil)
@@ -271,7 +279,15 @@ struct ChatsHubView: View {
             defer { creatingForAgent = nil }
             do {
                 let chat = try await store.createConversation(marbleId: marble.id)
-                navigation.openNewAgentChat(chat, agentId: marble.id)
+                if fallBackToExistingChat && chat.marbleId == nil {
+                    navigation.openMarble(marble.id)
+                } else {
+                    navigation.openNewAgentChat(chat, agentId: marble.id)
+                }
+            } catch MarbleClientError.notFound where fallBackToExistingChat {
+                navigation.openMarble(marble.id)
+            } catch MarbleClientError.http(405, _) where fallBackToExistingChat {
+                navigation.openMarble(marble.id)
             } catch {
                 store.presentError(error)
             }

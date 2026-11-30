@@ -34,30 +34,37 @@ final class MarbleNavigationModel: ObservableObject {
 struct MarbleRootView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Group {
             if store.onboarded {
-                TabView(selection: Binding(
-                    get: { navigation.state.tab }, set: { navigation.selectTab($0) }
-                )) {
-                    Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: MarbleTab.everyone) {
-                        EveryoneTabView()
+                if sizeClass == .regular || navigation.state.tab == .activity || navigation.state.tab == .settings {
+                    tabs
+                } else {
+                    NavigationStack(path: compactPath) {
+                        tabs
+                            .navigationTitle(navigation.state.tab == .everyone ? "Chats" : "Agents")
+                            .navigationBarTitleDisplayMode(.large)
+                            .toolbar {
+                                if navigation.state.tab == .everyone {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        NavigationLink(value: ChatRoute.find("")) {
+                                            Image(systemName: "magnifyingglass")
+                                        }
+                                        .accessibilityLabel("Search chats")
+                                    }
+                                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                                }
+                                if navigation.state.tab == .everyone || navigation.state.tab == .marbles {
+                                    ToolbarItem(placement: .topBarTrailing) { MarbleNavConnection() }
+                                }
+                            }
+                            .navigationDestination(for: ChatRoute.self) { route in
+                                MarbleChatDestination(route: route)
+                                    .toolbarVisibility(.visible, for: .navigationBar)
+                            }
                     }
-                    .accessibilityIdentifier("tab.chats")
-                    Tab("Agents", systemImage: "person.2", value: MarbleTab.marbles) {
-                        MarblesTabView()
-                    }
-                    .accessibilityIdentifier("tab.marbles")
-                    Tab("Activity", systemImage: "waveform.path", value: MarbleTab.activity) {
-                        NavigationStack { ActivityView(isRootTab: true) }
-                    }
-                    .accessibilityIdentifier("tab.activity")
-                    .badge(store.state.approvals.count + store.memory.suggestions.count)
-                    Tab("Settings", systemImage: "gearshape", value: MarbleTab.settings) {
-                        NavigationStack { SettingsView() }
-                    }
-                    .accessibilityIdentifier("tab.settings")
                 }
             } else {
                 MarbleOnboardingView(expiredToken: store.needsToken)
@@ -74,12 +81,65 @@ struct MarbleRootView: View {
             Text(store.hostPauseError ?? "")
         }
         .task { store.start() }
+        .onAppear {
+            if let id = navigation.drainPendingOpen(), !store.isDeletedConversation(id) {
+                navigation.notificationTapped(id)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .marbleOpenConversation)) { note in
             guard let id = note.object as? String, !store.isDeletedConversation(id) else { return }
             navigation.notificationTapped(id)
         }
         .onChange(of: store.onboarded) { _, onboarded in
             if !onboarded { navigation.signOut() }
+        }
+    }
+
+    private var compactPath: Binding<[ChatRoute]> {
+        Binding {
+            switch navigation.state.tab {
+            case .everyone: navigation.state.everyonePath
+            case .marbles: navigation.state.chatPath
+            case .activity, .settings: []
+            }
+        } set: { path in
+            switch navigation.state.tab {
+            case .everyone: navigation.setEveryonePath(path)
+            case .marbles: navigation.setChatPath(path)
+            case .activity, .settings: break
+            }
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: Binding(
+            get: { navigation.state.tab }, set: { navigation.selectTab($0) }
+        )) {
+            Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: MarbleTab.everyone) {
+                if sizeClass == .regular {
+                    EveryoneTabView()
+                } else {
+                    ChatsHubView()
+                }
+            }
+            .accessibilityIdentifier("tab.chats")
+            Tab("Agents", systemImage: "person.2", value: MarbleTab.marbles) {
+                if sizeClass == .regular {
+                    MarblesTabView()
+                } else {
+                    MarblesView()
+                }
+            }
+            .accessibilityIdentifier("tab.marbles")
+            Tab("Activity", systemImage: "waveform.path", value: MarbleTab.activity) {
+                NavigationStack { ActivityView(isRootTab: true) }
+            }
+            .accessibilityIdentifier("tab.activity")
+            .badge(store.state.approvals.count + store.memory.suggestions.count)
+            Tab("Settings", systemImage: "gearshape", value: MarbleTab.settings) {
+                NavigationStack { SettingsView() }
+            }
+            .accessibilityIdentifier("tab.settings")
         }
     }
 }
@@ -176,26 +236,7 @@ struct EveryoneTabView: View {
         )) {
             ChatsHubView()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    switch route {
-                    case .everyoneLive:
-                        EveryoneHistoryView()
-                            .toolbarVisibility(.hidden, for: .tabBar)
-                    case .agentChats(let id):
-                        AgentChatsListView(marbleId: id)
-                    case .marbleChats:
-                        ConversationListView()
-                    case .archivedChats:
-                        ArchivedChatsView()
-                    case .marbleChat(let id):
-                        MarbleChatScreen(marbleId: id)
-                    case .marbleInfo(let id):
-                        MarbleInfoView(marbleId: id)
-                            .toolbarVisibility(.hidden, for: .tabBar)
-                    case .conversation, .draft:
-                        MarbleChatView(route: route)
-                    default:
-                        MarbleThreadDestination(route: route)
-                    }
+                    MarbleChatDestination(route: route)
                 }
         }
         .onAppear {
@@ -254,24 +295,29 @@ struct MarblesTabView: View {
         )) {
             root()
                 .navigationDestination(for: ChatRoute.self) { route in
-                    switch route {
-                    case .marbleChats:
-                        ConversationListView()
-                    case .archivedChats:
-                        ArchivedChatsView()
-                    case .marbleChat(let id):
-                        MarbleChatScreen(marbleId: id)
-                    case .marbleInfo(let id):
-                        MarbleInfoView(marbleId: id)
-                    case .conversation, .draft:
-                        MarbleChatView(route: route)
-                    default:
-                        MarbleThreadDestination(route: route)
-                    }
+                    MarbleChatDestination(route: route)
                 }
         }
     }
 }
+
+private struct MarbleChatDestination: View {
+    let route: ChatRoute
+
+    var body: some View {
+        switch route {
+        case .everyoneLive: EveryoneHistoryView()
+        case .agentChats(let id): AgentChatsListView(marbleId: id)
+        case .marbleChats: ConversationListView()
+        case .archivedChats: ArchivedChatsView()
+        case .marbleChat(let id): MarbleChatScreen(marbleId: id)
+        case .marbleInfo(let id): MarbleInfoView(marbleId: id)
+        case .conversation, .draft: MarbleChatView(route: route)
+        default: MarbleThreadDestination(route: route)
+        }
+    }
+}
+
 struct MarbleChatView: View {
     /// `.draft` for a not-yet-created chat, `.conversation(id)` otherwise.
     var route: ChatRoute
@@ -279,7 +325,6 @@ struct MarbleChatView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @State private var draft = ""
-    @StateObject private var dictation = MarbleDictation()
 
     private var conversationId: String? {
         if case let .conversation(id) = route { return id }
@@ -305,24 +350,17 @@ struct MarbleChatView: View {
             ComposerBar(
                 draft: $draft,
                 isWorking: store.isWorking,
-                isDictating: dictation.isRecording,
-                notice: store.errorMessage ?? dictation.errorMessage,
+                notice: store.errorMessage,
                 onSend: send,
                 onSteer: steer,
-                onStop: { Task { await store.cancelActiveTask() } },
-                onDictate: { dictation.toggle() }
+                onStop: { Task { await store.cancelActiveTask() } }
             )
         }
-        .toolbarVisibility(.hidden, for: .tabBar)
         .onAppear { store.selectedConversationId = conversationId }
         .onDisappear {
             if store.selectedConversationId == conversationId {
                 store.selectedConversationId = nil
             }
-        }
-        .onChange(of: dictation.transcript) { _, transcript in
-            guard !transcript.isEmpty else { return }
-            draft = transcript
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -391,7 +429,6 @@ struct MarbleChatView: View {
     }
 
     private func send(_ text: String) -> Bool {
-        if dictation.isRecording { dictation.stop() }
         return store.send(text, to: .conversation(conversationId), entries: store.transcript(for: conversationId)) { [weak navigation] id in
             if case .draft = route { navigation?.draftResolved(id) }
         }
@@ -399,7 +436,6 @@ struct MarbleChatView: View {
 
     /// Send the draft into the running turn, keeping its context.
     private func steer(_ text: String) async -> Bool {
-        if dictation.isRecording { dictation.stop() }
         return await store.steer(text, conversationId: store.selectedConversationId, taskId: store.activeTaskId)
     }
 }

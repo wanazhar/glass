@@ -212,6 +212,7 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "CancellationError")).firstMatch.exists)
         shot("phase3-profile-return")
 
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         selectTab("Chats")
         app.staticTexts["Fixture conversation 2"].tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
@@ -260,11 +261,29 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testConversationRowOpensItsChat() {
-        openDefaultChats()
         app.staticTexts["Fixture conversation 2"].tap()
         assertHittable("Fixture message 2")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Fixture conversation 3"].waitForExistence(timeout: 5))
+    }
+
+    func testComposerExpandsAndTabBarReturnsAfterBackSwipe() {
+        app.staticTexts["Fixture conversation 0"].tap()
+        let field = app.textFields["composer.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.tabBars.buttons["Chats"].isHittable)
+        let collapsedHeight = field.frame.height
+        field.tap()
+        field.typeText("First\nSecond\nThird\nFourth\nFifth\nSixth")
+        let expandedHeight = field.frame.height
+        XCTAssertGreaterThan(expandedHeight, collapsedHeight)
+        field.typeText("\nSeventh\nEighth")
+        XCTAssertLessThanOrEqual(field.frame.height, expandedHeight + 2)
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.35))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+        edge.press(forDuration: 0.05, thenDragTo: right)
+        XCTAssertTrue(app.tabBars.buttons["Chats"].waitForExistence(timeout: 5))
     }
 
     func testComposeOpensASavedChatThatCanBeReopened() {

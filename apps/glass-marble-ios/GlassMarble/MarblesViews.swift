@@ -140,7 +140,7 @@ struct EveryoneHistoryView: View {
                 }
                 ForEach(responders, id: \.self) { id in
                     let agent = store.prism.marbles.first { $0.id == id }
-                    MarbleThinkingBubble(name: agent?.name ?? "Marble", speaker: agent.map(store.rosterStyle(for:)))
+                    MarbleThinkingBubble(name: agent?.name ?? "Marble")
                 }
                 MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
             }
@@ -708,7 +708,6 @@ struct MarbleChatScreen: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 MarbleTitleView(title: marble?.name ?? "Marble",
@@ -796,8 +795,7 @@ struct MarbleChatScreen: View {
                     if thinking && !entries.contains(where: {
                         ["pending", "assistant"].contains($0.kind) && $0.taskId == active?.id
                     }) {
-                        MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] },
-                                             speaker: style)
+                        MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] })
                     }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }

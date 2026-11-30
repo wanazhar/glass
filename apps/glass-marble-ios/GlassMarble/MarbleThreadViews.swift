@@ -266,7 +266,6 @@ private struct MarbleFindView: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: scope == nil ? "Search all chats" : "Find in this chat"
         )
-        .toolbarVisibility(.hidden, for: .tabBar)
     }
 }
 
@@ -317,7 +316,6 @@ private struct MarbleThreadInbox: View {
         .marbleFormBackground()
         .navigationTitle("Threads")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.hidden, for: .tabBar)
         .task(id: store.threadUpdates.filter { $0.value.conversationId == conversationId }) {
             await load()
         }
@@ -385,7 +383,6 @@ private struct MarbleThreadView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.hidden, for: .tabBar)
         .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
         .marbleComposerInset {
             if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true && !searching {
@@ -509,7 +506,7 @@ private struct MarbleThreadView: View {
             jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
             workingNames: Array(Set(presentation.responders.filter { !reserved.contains($0) }.map { id in
                 store.prism.marbles.first { $0.id == id }?.name ?? page.thread.participants.first ?? "Marble"
-            } + workingGroupNames)).sorted(),
+            })).sorted().filter { !workingGroupNames.contains($0) },
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
             chooseMemory: { memoryConsent = $0 },
@@ -730,22 +727,20 @@ private struct MarbleJumpTimeline: View {
                                             reasoning: transcript.attached[entry.id], toolRows: transcript.tools[entry.id] ?? [],
                                             timestamp: transcript.timestamps[entry.id],
                                             allowsThreads: parentId == nil, chooseMemory: chooseMemory)
-                            if entry.id == parentId && entries.count > 1 { Divider() }
                         }
                         .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                         .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,
                                     in: MarbleTheme.panel)
                     }
                     ForEach(workingNames, id: \.self) { name in
-                        let agent = store.prism.marbles.first { $0.name == name }
-                        MarbleThinkingBubble(name: name, speaker: agent.map(store.rosterStyle(for:)))
+                        MarbleThinkingBubble(name: name)
                     }
                     ForEach(runningResponders) { responder in
                         let agent = store.agentName(for: responder.id) ?? "Marble"
-                        MarbleInlineButton(title: "Stop \(agent)", role: .destructive) {
+                        MarbleThinkingBubble(name: agent, status: store.workingLines[responder.id],
+                                             stopID: "thread.stopResponder.\(responder.id)") {
                             Task { await store.cancel(responder) }
                         }
-                        .accessibilityIdentifier("thread.stopResponder.\(responder.id)")
                     }
                     if let footer { footer() }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 16)
@@ -800,7 +795,6 @@ private struct MarbleHistoryView: View {
             .marbleSurface()
             .navigationTitle(conversationId == everyoneConversationId ? "Everyone" : store.state.conversation(conversationId)?.title ?? "Chat")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarVisibility(.hidden, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Latest") { latest = true }

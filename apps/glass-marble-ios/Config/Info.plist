@@ -42,7 +42,7 @@
 		</dict>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Marble listens only while you hold the microphone button, and the audio is transcribed on this device.</string>
+	<string>Marble listens while the recording bar is open and transcribes the audio on this device.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Marble turns your voice into a message using on-device speech recognition. Audio never leaves the phone.</string>
 	<key>NSLocalNetworkUsageDescription</key>

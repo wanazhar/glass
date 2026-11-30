@@ -201,12 +201,14 @@ struct MarbleValueRow: View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(title)
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 valueLabel
                     .multilineTextAlignment(.trailing)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
+                    .foregroundStyle(.secondary)
                 valueLabel
             }
         }
@@ -218,7 +220,7 @@ struct MarbleValueRow: View {
     private var valueLabel: some View {
         Text(value)
             .font(MarbleFont.body)
-            .foregroundStyle(MarbleTheme.muted)
+            .foregroundStyle(MarbleTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -453,37 +455,26 @@ struct MarbleThinkingBubble: View {
     var name: String = "Marble"
     var retrying = false
     var status: String? = nil
-    var speaker: MarbleSpeakerStyle? = nil
+    var stopID: String? = nil
+    var onStop: (() -> Void)? = nil
 
     private var title: String { retrying ? "\(name) is retrying…" : status ?? "\(name) is working…" }
 
     var body: some View {
-        HStack(spacing: 8) {
-            if let speaker {
-                MarbleAvatar(
-                    agent: MarbleAgent.resolve(name: speaker.name, glyph: speaker.glyph),
-                    mood: .thinking,
-                    size: .list,
-                    surface: .page,
-                    isActive: true
-                )
-                .scaleEffect(32.0 / 40.0)
-                .frame(width: 32, height: 32)
-            }
+        MarbleProgressRow {
             MarbleWorkingDots()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-                .background(
-                    MarbleTheme.card,
-                    in: MarbleTheme.panel
-                )
+                .scaleEffect(0.65)
+        } content: {
             Text(title)
-                .font(MarbleFont.footnote)
-                .foregroundStyle(MarbleTheme.muted)
+                .accessibilityIdentifier("\(name) is working")
+            if let onStop {
+                Spacer(minLength: 4)
+                Button("Stop", role: .destructive, action: onStop)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .accessibilityLabel("Stop \(name)")
+                    .accessibilityIdentifier(stopID ?? "stop")
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("\(name) is working")
     }
 }

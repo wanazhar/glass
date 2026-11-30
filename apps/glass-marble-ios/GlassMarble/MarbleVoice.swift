@@ -43,43 +43,52 @@ final class MarbleSpeaker {
 final class MarbleDictation: ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var transcript = ""
+    @Published private(set) var levels: [CGFloat] = []
     @Published var errorMessage: String?
 
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-
-    func toggle() {
-        if isRecording {
-            stop()
-        } else {
-            begin()
-        }
-    }
+    private var recordingID: UUID?
+    private var tapInstalled = false
 
     func begin() {
-        guard !isRecording else { return }
+        guard recordingID == nil else { return }
+        let id = UUID()
+        recordingID = id
         transcript = ""
+        levels = []
         errorMessage = nil
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             Task { @MainActor in
+                guard let self, self.recordingID == id else { return }
                 guard status == .authorized else {
-                    self?.errorMessage = "Speech recognition needs permission in Settings."
+                    self.errorMessage = "Speech recognition needs permission in Settings."
+                    self.stop()
                     return
                 }
-                self?.startEngine()
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    guard self.recordingID == id else { return }
+                    self.errorMessage = "Microphone access needs permission in Settings."
+                    self.stop()
+                    return
+                }
+                guard self.recordingID == id else { return }
+                self.startEngine(id: id)
             }
         }
     }
 
-    private func startEngine() {
+    private func startEngine(id: UUID) {
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Speech recognition is not available right now."
+            stop()
             return
         }
         guard recognizer.supportsOnDeviceRecognition else {
             errorMessage = "This device has no offline recognizer, so dictation stays off."
+            stop()
             return
         }
         do {
@@ -93,21 +102,36 @@ final class MarbleDictation: ObservableObject {
 
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
+            guard format.channelCount > 0, format.sampleRate > 0 else {
+                errorMessage = "No microphone input is available."
+                stop()
+                return
             }
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                request.append(buffer)
+                guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+                let count = Int(buffer.frameLength)
+                let meanSquare = (0..<count).reduce(Float.zero) { $0 + samples[$1] * samples[$1] } / Float(count)
+                let decibels = 10 * log10(max(meanSquare, 0.000_000_01))
+                let level = CGFloat(min(1, max(0, (decibels + 55) / 45)))
+                Task { @MainActor [weak self] in
+                    guard let self, self.recordingID == id else { return }
+                    self.levels = Array(self.levels.suffix(22)) + [level]
+                }
+            }
+            tapInstalled = true
             engine.prepare()
             try engine.start()
             self.request = request
             isRecording = true
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
+                    guard let self, self.recordingID == id else { return }
                     if let result {
-                        self?.transcript = result.bestTranscription.formattedString
+                        self.transcript = result.bestTranscription.formattedString
                     }
                     if error != nil || (result?.isFinal ?? false) {
-                        self?.stop()
+                        self.stop()
                     }
                 }
             }
@@ -118,9 +142,13 @@ final class MarbleDictation: ObservableObject {
     }
 
     func stop() {
-        guard isRecording || engine.isRunning else { return }
+        guard recordingID != nil else { return }
+        recordingID = nil
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         request?.endAudio()
         task?.cancel()
         request = nil

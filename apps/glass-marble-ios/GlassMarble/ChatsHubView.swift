@@ -125,28 +125,17 @@ struct ChatsHubView: View {
                 if !agentsWithoutChats.isEmpty {
                     Section {
                         ForEach(agentsWithoutChats) { marble in
-                            Button {
-                                openFirstChat(with: marble)
-                            } label: {
+                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
                                 HStack(spacing: 10) {
                                     MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
                                                  size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(marble.name).font(MarbleFont.headline)
-                                            .foregroundStyle(MarbleTheme.ink)
                                         Text(marble.displayRole).font(MarbleFont.footnote)
                                             .foregroundStyle(MarbleTheme.muted)
                                     }
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.forward")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .accessibilityHidden(true)
                                 }
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .disabled(creatingForAgent != nil)
                         }
                     } header: {
                         MarbleSectionHeader("Start a chat")
@@ -260,16 +249,7 @@ struct ChatsHubView: View {
         }
     }
 
-    private func openFirstChat(with marble: MarblePrismMarble) {
-        if !marble.isDefault, store.state.conversation(marble.conversationId)?.archived != true {
-            navigation.openMarble(marble.id)
-        } else {
-            startNewChat(with: marble, fallBackToExistingChat: true)
-        }
-    }
-
-    private func startNewChat(with marble: MarblePrismMarble, fallBackToExistingChat: Bool = false) {
-        guard creatingForAgent == nil else { return }
+    private func startNewChat(with marble: MarblePrismMarble) {
         if marble.isDefault {
             navigation.openNewChat(nil)
             return
@@ -279,15 +259,7 @@ struct ChatsHubView: View {
             defer { creatingForAgent = nil }
             do {
                 let chat = try await store.createConversation(marbleId: marble.id)
-                if fallBackToExistingChat && chat.marbleId == nil {
-                    navigation.openMarble(marble.id)
-                } else {
-                    navigation.openNewAgentChat(chat, agentId: marble.id)
-                }
-            } catch MarbleClientError.notFound where fallBackToExistingChat {
-                navigation.openMarble(marble.id)
-            } catch MarbleClientError.http(405, _) where fallBackToExistingChat {
-                navigation.openMarble(marble.id)
+                navigation.openNewAgentChat(chat, agentId: marble.id)
             } catch {
                 store.presentError(error)
             }

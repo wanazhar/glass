@@ -1882,13 +1882,9 @@ final class MarbleStore: ObservableObject {
         let conversation: MarbleConversation
         #if DEBUG
         if fixtureThreads != nil {
-            if ProcessInfo.processInfo.arguments.contains("-MarbleUITestChatCreationUnavailable") {
-                throw MarbleClientError.http(405, "")
-            }
-            let legacy = ProcessInfo.processInfo.arguments.contains("-MarbleUITestLegacyChatCreation")
             conversation = MarbleConversation(
                 id: UUID().uuidString, title: "", taskIds: [],
-                updatedAt: UInt64(Date().timeIntervalSince1970 * 1000), marbleId: legacy ? nil : marbleId
+                updatedAt: UInt64(Date().timeIntervalSince1970 * 1000), marbleId: marbleId
             )
             state.conversations.append(conversation)
             return conversation
@@ -2697,12 +2693,6 @@ extension MarbleStore {
                 taskIds: ["task-\(index)"],
                 updatedAt: now - UInt64(index * 60)
             )
-        }
-        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestArchivedAgentChat") {
-            state.conversations.append(MarbleConversation(
-                id: "fixture-ada", title: "Archived review", taskIds: [], updatedAt: now,
-                archived: true, marbleId: "m-ada"
-            ))
         }
         state.transcript = (0..<300).map { index in
             MarbleEntry(

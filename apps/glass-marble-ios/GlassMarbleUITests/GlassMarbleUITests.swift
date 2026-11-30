@@ -358,51 +358,6 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable("No messages yet")
     }
 
-    func testStartChatDoesNotOpenTheAgentsArchivedChat() {
-        app.terminate()
-        app.launchArguments.append("-MarbleUITestArchivedAgentChat")
-        app.launch()
-        let agent = app.buttons["Ada"]
-        XCTAssertTrue(agent.waitForExistence(timeout: 5))
-        agent.tap()
-        XCTAssertFalse(app.staticTexts["Chat archived"].exists)
-        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
-        assertHittable("No messages yet")
-    }
-
-    func testStartChatOpensTheAgentComposerOnLegacyHost() {
-        app.terminate()
-        app.launchArguments.append("-MarbleUITestLegacyChatCreation")
-        app.launch()
-        let agent = app.buttons["Ada"]
-        XCTAssertTrue(agent.waitForExistence(timeout: 5))
-        agent.tap()
-        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
-        assertHittable("Hello! Lovely to meet you — what shall we work on?")
-    }
-
-    func testStartChatOffersRestoreWhenLegacyHostCannotCreateAnAgentChat() {
-        app.terminate()
-        app.launchArguments += ["-MarbleUITestLegacyChatCreation", "-MarbleUITestArchivedAgentChat"]
-        app.launch()
-        let agent = app.buttons["Ada"]
-        XCTAssertTrue(agent.waitForExistence(timeout: 5))
-        agent.tap()
-        assertHittable("Chat archived")
-        XCTAssertTrue(app.buttons["Restore"].isHittable)
-    }
-
-    func testStartChatOffersRestoreWhenHostRejectsChatCreation() {
-        app.terminate()
-        app.launchArguments += ["-MarbleUITestChatCreationUnavailable", "-MarbleUITestArchivedAgentChat"]
-        app.launch()
-        let agent = app.buttons["Ada"]
-        XCTAssertTrue(agent.waitForExistence(timeout: 5))
-        agent.tap()
-        assertHittable("Chat archived")
-        XCTAssertTrue(app.buttons["Restore"].isHittable)
-    }
-
     func testPickerOpensNewMarbleAndEveryoneIsOneTapAway() {
         selectTab("Agents")
         XCTAssertTrue(app.tabBars.buttons["Agents"].isSelected)

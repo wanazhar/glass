@@ -1,23 +1,7 @@
 import SwiftUI
 
-/// A marble's shape and hue as a small avatar — how people tell them apart.
-struct MarbleAvatar: View {
-    var glyph: String
-    var hue: Int
-    var size: CGFloat = 22
-
-    var body: some View {
-        let shape = MarbleSilhouette(glyph: glyph)
-        shape
-            .fill(MarbleTheme.hues.first { $0.degrees == hue }?.fill
-                  ?? MarbleTheme.marble(hue: hue, brightness: 0.85))
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
-    }
-}
-
 /// One marble-to-marble ask as a quiet system row: who asked whom, then the
-/// instruction or reply on one line. Tapping a row with more to say opens
+/// instruction or reply. Tapping a row with more to say opens
 /// the whole reply in place.
 struct HandoffLine: View {
     var handoff: MarbleHandoff
@@ -36,7 +20,6 @@ struct HandoffLine: View {
                     Image(systemName: symbol)
                         .font(.caption)
                         .foregroundStyle(tone)
-                        .frame(width: 14)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(MarbleHandoffLine.title(handoff))
                             .font(.footnote.weight(.semibold))
@@ -45,7 +28,6 @@ struct HandoffLine: View {
                             Text(detail)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
                     }
                     Spacer(minLength: 4)
@@ -56,6 +38,8 @@ struct HandoffLine: View {
                             .rotationEffect(.degrees(expanded ? 180 : 0))
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -119,11 +103,8 @@ struct EveryoneHistoryView: View {
                 } else if entries.isEmpty && store.historyErrors.contains(everyoneConversationId) {
                     MarbleHistoryUnavailable { await store.openEveryoneHistory() }
                 } else if entries.isEmpty {
-                    ContentUnavailableView {
-                        Text("No one has spoken yet")
-                    } description: {
-                        Text("Say something, or use @ to call on an agent.")
-                    }
+                    MarbleEmptyState("No one has spoken yet",
+                                     description: Text("Say something, or use @ to call on an agent."))
                 }
                 let transcript = MarbleReasoningAssociation(entries)
                 ForEach(transcript.standalone, id: \.rowID) { entry in
@@ -147,9 +128,10 @@ struct EveryoneHistoryView: View {
                     MarbleTurnTail(task: task, entries: entries, showsLiveTools: true)
                 }
                 ForEach(responders, id: \.self) { id in
-                    MarbleThinkingBubble(name: store.prism.marbles.first(where: { $0.id == id })?.name ?? "Marble")
+                    let agent = store.prism.marbles.first { $0.id == id }
+                    MarbleThinkingBubble(name: agent?.name ?? "Marble", speaker: agent.map(store.rosterStyle(for:)))
                 }
-                MarbleTranscriptEnd(bottomPadding: 12)
+                MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
             }
             .marbleHistoryScrollTargets()
             .padding(.horizontal, 16)
@@ -165,13 +147,16 @@ struct EveryoneHistoryView: View {
         }
         .marbleComposerInset { composer }
         .task { await store.openEveryoneHistory() }
-        .background(MarbleTheme.paper)
         .navigationTitle("Everyone")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                MarbleTitleView(title: "Everyone")
-                    .marbleToolbarTitle()
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    draft = MarbleMentions.askingEveryone(in: draft)
+                } label: {
+                    Image(systemName: "person.3").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Ask everyone")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: ChatRoute.find(everyoneConversationId)) {
@@ -190,8 +175,9 @@ struct EveryoneHistoryView: View {
                 let names = ids.compactMap { id in members.first { $0.id == id }?.name }
                 if !names.isEmpty {
                     Text("To: \(names.formatted(.list(type: .and)))")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(MarbleTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -202,16 +188,16 @@ struct EveryoneHistoryView: View {
                 names: members.map(\.name)
             )
             if !suggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(suggestions, id: \.self) { name in
                             Button {
                                 draft = MarbleMentions.applying(name, to: draft)
                             } label: {
                                 Text("@\(name)")
-                                    .font(.callout)
+                                    .font(.footnote)
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
+                                    .frame(minWidth: 44, minHeight: 44)
                                     .background(
                                         MarbleTheme.card,
                                         in: Capsule()
@@ -221,7 +207,7 @@ struct EveryoneHistoryView: View {
                             .foregroundStyle(MarbleTheme.tint)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
             }
@@ -259,8 +245,8 @@ struct MarblesView: View {
                     Label("Everyone", systemImage: "bubble.left.and.bubble.right")
                         .frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
             ForEach(store.prism.marbles) { marble in
                 let route = marble.isDefault ? ChatRoute.marbleChats : .marbleChat(marble.id)
                 Group {
@@ -272,7 +258,7 @@ struct MarblesView: View {
                         NavigationLink(value: route) { person(marble) }
                     }
                 }
-                .listRowBackground(selection == route ? MarbleTheme.wash : MarbleTheme.card)
+                .marbleRowBackground(selection == route ? MarbleTheme.wash : MarbleTheme.card)
                 .contextMenu {
                     NavigationLink(value: ChatRoute.marbleInfo(marble.id)) {
                         Label("Agent card", systemImage: "person.crop.rectangle")
@@ -285,47 +271,50 @@ struct MarblesView: View {
             Section {
                 Button { showsNew = true } label: {
                     Label("New agent", systemImage: "plus.circle")
-                        .font(.headline)
+                        .font(.body)
                         .frame(minHeight: 44, alignment: .leading)
                 }
-                .listRowBackground(MarbleTheme.card)
                 Button { showsImport = true } label: {
                     Label("Import agent", systemImage: "square.and.arrow.down")
                         .frame(minHeight: 44, alignment: .leading)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
         }
         .navigationTitle("Agents")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { MarbleNavConnection() } }
         .animation(reduceMotion ? nil : .default, value: store.prism.marbles)
         .contentMargins(.bottom, sizeClass == .compact ? 32 : 0, for: .scrollContent)
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
+        .marbleHostNotices(visible: selection == nil)
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
+                .marbleSheetSurface()
         }
         .sheet(isPresented: $showsImport) {
             NavigationStack { NewMarbleView(importing: true) }
+                .marbleSheetSurface()
         }
     }
 
     private func person(_ marble: MarblePrismMarble) -> some View {
         let style = store.rosterStyle(for: marble)
-        return HStack(spacing: 14) {
-            MarbleAvatar(glyph: style.glyph, hue: style.hue ?? marble.hue, size: 50)
+        let working = store.isAgentWorking(marble)
+        return HStack(spacing: 12) {
+            MarbleAvatar(glyph: style.glyph, hue: style.hue ?? marble.hue, size: 44, isWorking: working)
             VStack(alignment: .leading, spacing: 4) {
-                Text(marble.name).font(.headline).foregroundStyle(MarbleTheme.ink)
+                Text(marble.name).font(.subheadline.weight(.semibold)).foregroundStyle(MarbleTheme.ink)
                 if !marble.role.isEmpty {
                     Text(marble.displayRole)
-                        .font(.subheadline).foregroundStyle(MarbleTheme.muted)
+                        .font(.footnote).foregroundStyle(MarbleTheme.muted)
                 }
-                if store.isAgentWorking(marble) {
+                if working {
                     Label("Working", systemImage: "circle.fill")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(MarbleTheme.waiting)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(.vertical, 6)
@@ -337,10 +326,12 @@ struct MarbleNavConnection: View {
     @EnvironmentObject private var store: MarbleStore
 
     var body: some View {
-        Image(systemName: store.connection == .live ? "circle.fill" : "circle.dotted")
+        Image(systemName: store.control.paused ? "pause.circle.fill" :
+                store.connection == .live ? "circle.fill" : "circle.dotted")
             .font(.footnote)
-            .foregroundStyle(store.connection == .live ? .green : .secondary)
-            .accessibilityLabel(store.statusLabel)
+            .foregroundStyle(store.control.paused ? MarbleTheme.waiting :
+                store.connection == .live ? .green : MarbleTheme.muted)
+            .accessibilityLabel(store.control.paused ? "Paused" : store.statusLabel)
     }
 }
 
@@ -348,14 +339,15 @@ struct MarbleListSkeleton: View {
     var body: some View {
         ForEach(0..<3) { _ in
             HStack(spacing: 14) {
-                Circle().fill(.quaternary).frame(width: 44, height: 44)
+                Circle().fill(MarbleTheme.wash).frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Conversation").font(.headline)
-                    Text("Your latest messages").font(.subheadline)
+                    Text("Conversation").font(.subheadline.weight(.semibold))
+                    Text("Your latest messages").font(.footnote)
                 }
             }
             .redacted(reason: .placeholder)
             .accessibilityHidden(true)
+            .marbleRowBackground()
         }
     }
 }
@@ -377,12 +369,14 @@ struct NewMarbleView: View {
     @State private var hue = 42
     @State private var creating = false
     @State private var creationError: String?
+    @State private var choseAvatar = false
 
     var body: some View {
         Form {
             if importing && !imported {
                 Section("Agent card JSON") {
                     TextEditor(text: $importText)
+                        .scrollContentBackground(.hidden)
                         .font(.body.monospaced())
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -391,6 +385,7 @@ struct NewMarbleView: View {
                     Button("Load card") { loadCard() }
                         .frame(minHeight: 44)
                 }
+                .marbleRowBackground()
             } else {
                 Section("Name") {
                     TextField("Name your agent", text: $name)
@@ -400,18 +395,21 @@ struct NewMarbleView: View {
                         TextField("Role", text: $role).frame(minHeight: 44)
                     }
                 }
+                .marbleRowBackground()
                 if duplicate == nil {
-                    Section("Avatar") { MarbleLookPicker(glyph: $glyph, hue: $hue) }
+                    Section("Avatar") { MarbleLookPicker(glyph: $glyph, hue: $hue, choices: store.avatarChoices()) }
+                        .marbleRowBackground()
                     MarbleAgentCardFields(card: $card, persona: $persona)
                 }
             }
             if let creationError {
                 Text(creationError).foregroundStyle(MarbleTheme.problem)
+                    .marbleRowBackground()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -425,9 +423,11 @@ struct NewMarbleView: View {
             if let duplicate, name.isEmpty {
                 name = "\(duplicate.name) copy"
             }
-            let used = Set(store.prism.marbles.map { MarbleTheme.paletteIndex(for: $0.hue) })
-            if let index = MarbleTheme.hues.indices.first(where: { !used.contains($0) }) {
-                hue = MarbleTheme.hues[index].degrees
+            if !choseAvatar {
+                let choices = store.avatarChoices()
+                glyph = choices.glyphs.first ?? glyph
+                hue = choices.hues.first ?? hue
+                choseAvatar = true
             }
         }
     }
@@ -438,8 +438,7 @@ struct NewMarbleView: View {
             name = draft.name
             role = draft.role
             persona = draft.persona
-            glyph = draft.glyph
-            hue = draft.hue
+            (glyph, hue) = store.avatarChoices().available(glyph: draft.glyph, hue: draft.hue)
             card = draft.card ?? .init()
             creationError = nil
             imported = true
@@ -492,33 +491,46 @@ private struct MarbleAgentCardFields: View {
                 .lineLimit(3...8)
                 .frame(minHeight: 44)
         }
+        .marbleRowBackground()
         Section("Turn settings") {
             TextField("Voice", text: $card.voice).frame(minHeight: 44)
             TextField("Model (host default if empty)", text: $card.model)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .frame(minHeight: 44)
-            Picker("When to speak", selection: $card.whenToSpeak) {
-                ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
-                    Text(choice.label).tag(choice)
+            MarbleAdaptiveRow {
+                Text("When to speak")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Picker("When to speak", selection: $card.whenToSpeak) {
+                    ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
+                        Text(choice.label).tag(choice)
+                    }
                 }
+                .labelsHidden()
             }
             .frame(minHeight: 44)
-            LabeledContent("Tool call limit") {
+            MarbleAdaptiveRow {
+                Text("Tool call limit")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 TextField("Default", value: $card.toolCallLimit, format: .number)
                     .accessibilityLabel("Tool call limit")
-                    .multilineTextAlignment(.trailing)
                     .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 88, maxWidth: 120, minHeight: 44)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .frame(minHeight: 44)
-            LabeledContent("Time limit (seconds)") {
+            MarbleAdaptiveRow {
+                Text("Time limit (seconds)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 TextField("Default", value: $card.turnTimeoutSecs, format: .number)
                     .accessibilityLabel("Time limit in seconds")
-                    .multilineTextAlignment(.trailing)
                     .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 88, maxWidth: 120, minHeight: 44)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .frame(minHeight: 44)
         }
+        .marbleRowBackground()
         Section {
             Toggle("Native tools (all as a group)", isOn: $card.tools.native)
                 .frame(minHeight: 44)
@@ -540,29 +552,30 @@ private struct MarbleAgentCardFields: View {
         } footer: {
             Text("Marble tools are enforced individually. Native tools can only be enabled or disabled together.")
         }
+        .marbleRowBackground()
     }
 }
 
 private struct MarbleLookPicker: View {
     @Binding var glyph: String
     @Binding var hue: Int
+    let choices: MarbleAvatarChoices
 
     var body: some View {
+        let namedShapes = choices.glyphs.filter { !$0.hasPrefix("roster-") }
+        let offeredShapes = namedShapes.isEmpty ? Array(choices.glyphs.prefix(6)) : namedShapes
         MarbleAvatar(glyph: glyph, hue: hue, size: 58)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
         Picker("Shape", selection: $glyph) {
-            ForEach(MarbleMentions.glyphs, id: \.self) { shape in
-                Text(shape == "hex" ? "Hexagon" : shape.capitalized).tag(shape)
+            ForEach(offeredShapes.contains(glyph) ? offeredShapes : [glyph] + offeredShapes, id: \.self) { shape in
+                let label = shape.hasPrefix("roster-") ? "Rosette \(shape.dropFirst(7))" : shape.capitalized
+                Text(label).tag(shape)
             }
         }
-        Picker("Hue", selection: Binding(
-            get: { MarbleTheme.hues[MarbleTheme.paletteIndex(for: hue)].degrees },
-            set: { hue = $0 }
-        )) {
-            ForEach(MarbleTheme.hues.indices, id: \.self) { index in
-                let choice = MarbleTheme.hues[index]
-                Text(choice.name).tag(choice.degrees)
+        Picker("Hue", selection: $hue) {
+            ForEach(choices.hues.contains(hue) ? choices.hues : [hue] + choices.hues, id: \.self) { choice in
+                Text(MarbleTheme.hues.first { $0.degrees == choice }?.name ?? "Hue \(choice)°").tag(choice)
             }
         }
         .sensoryFeedback(.selection, trigger: hue)
@@ -586,9 +599,7 @@ struct MarbleChatScreen: View {
     var body: some View {
         Group {
             if let marble, store.state.conversation(marble.conversationId)?.archived == true {
-                ContentUnavailableView {
-                    Label("Chat archived", systemImage: "archivebox")
-                } actions: {
+                MarbleEmptyState(title: Text("Chat archived"), systemImage: "archivebox") {
                     MarbleInlineButton(title: "Restore") {
                         Task { await store.archiveConversation(marble.conversationId, archived: false) }
                     }
@@ -596,15 +607,21 @@ struct MarbleChatScreen: View {
             } else if let marble {
                 transcript(marble)
             } else {
-                ContentUnavailableView(
+                MarbleEmptyState(
                     "That agent is gone",
-                    systemImage: "person.crop.circle.badge.questionmark",
-                    description: Text("It was removed from your agents.")
+                    description: Text("It was removed from your agents."),
+                    systemImage: "person.crop.circle.badge.questionmark"
                 )
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
+        .marbleChatBar(edge: .top) {
+            MarbleTitleView(title: marble?.name ?? "Marble",
+                            avatar: marble.map(store.rosterStyle(for:)),
+                            avatarWorking: marble.map(store.isAgentWorking) ?? false)
+                .marbleChatHeader()
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -628,18 +645,9 @@ struct MarbleChatScreen: View {
                 }
                 .disabled(creatingChat)
             }
-            ToolbarItem(placement: .principal) {
-                MarbleTitleView(title: marble?.name ?? "Marble")
-                    .marbleToolbarTitle()
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: ChatRoute.marbleInfo(marbleId)) {
-                    if let marble {
-                        MarbleAvatar(glyph: marble.glyph, hue: marble.hue, size: 24)
-                            .accessibilityHidden(false)
-                    } else {
-                        Image(systemName: "person.crop.circle")
-                    }
+                    Image(systemName: "person.crop.circle")
                 }
                 .accessibilityLabel("About this agent")
             }
@@ -658,6 +666,7 @@ struct MarbleChatScreen: View {
 
     @ViewBuilder
     private func transcript(_ marble: MarblePrismMarble) -> some View {
+        let style = store.rosterStyle(for: marble)
         let target = MarbleSendTarget.marble(marble.id)
         let durable = store.marbleTranscript(marble)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: marble.conversationId)
@@ -674,17 +683,13 @@ struct MarbleChatScreen: View {
                     } else if entries.isEmpty && store.historyErrors.contains(marble.conversationId) {
                         MarbleHistoryUnavailable { await store.openMarbleHistory(marble) }
                     } else if entries.isEmpty && !thinking {
-                        ContentUnavailableView {
-                            Text("Nothing yet")
-                        } description: {
-                            Text("Say hello — \(marble.name) answers in its own voice.")
-                        }
+                        MarbleEmptyState("Nothing yet",
+                                         description: Text("Say hello — \(marble.name) answers in its own voice."))
                     }
                     let transcript = MarbleReasoningAssociation(entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending"
-                                        ? MarbleSpeakerStyle(name: marble.name, hue: marble.hue, glyph: marble.glyph)
-                                        : nil, replyHue: marble.hue, reasoning: transcript.attached[entry.id],
+                                        ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
                     }
                     let reasoning = active.map { store.reasoning(for: $0.id) } ?? ""
@@ -698,9 +703,10 @@ struct MarbleChatScreen: View {
                     if thinking && !entries.contains(where: {
                         ["pending", "assistant"].contains($0.kind) && $0.taskId == active?.id
                     }) {
-                        MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] })
+                        MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] },
+                                             speaker: style)
                     }
-                    MarbleTranscriptEnd(bottomPadding: 12)
+                    MarbleTranscriptEnd(rowSpacing: 16, bottomPadding: 12)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
@@ -708,7 +714,6 @@ struct MarbleChatScreen: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }
-        .background(MarbleTheme.paper)
         .scrollDismissesKeyboard(.interactively)
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             await store.loadOlderHistory(marble.conversationId, beforePrepend: beforePrepend)
@@ -720,7 +725,6 @@ struct MarbleChatScreen: View {
                 draft: $draft,
                 isWorking: working,
                 placeholder: "Message \(marble.name)",
-                workingPlaceholder: "Correct \(marble.name)’s reply",
                 steerReady: active?.isRunning == true,
                 onSend: { store.send($0, to: target, entries: durable) },
                 onSteer: {
@@ -765,19 +769,18 @@ struct MarbleInfoView: View {
         Form {
             if let marble {
                 Section {
-                    HStack {
-                        Spacer()
-                        VStack(spacing: 6) {
-                            MarbleAvatar(glyph: glyph, hue: hue, size: 88)
-                            Text(marble.name).font(.largeTitle.weight(.semibold))
-                            if !marble.role.isEmpty {
-                                Text(marble.displayRole).foregroundStyle(MarbleTheme.muted)
-                            }
+                    VStack(spacing: 8) {
+                        MarbleAvatar(glyph: glyph, hue: hue, size: 64)
+                        Text(marble.name).font(.body.weight(.semibold))
+                        if !marble.role.isEmpty {
+                            Text(marble.displayRole).font(.subheadline).foregroundStyle(MarbleTheme.muted)
                         }
-                        Spacer()
                     }
-                    .listRowBackground(Color.clear)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
                 }
+                .marbleRowBackground(.clear)
 
                 Section {
                     NavigationLink {
@@ -786,19 +789,25 @@ struct MarbleInfoView: View {
                         Label("Memory", systemImage: "bookmark")
                     }
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
 
                 if !marble.isDefault {
                     Section("Identity") {
                         TextField("First name", text: $name).frame(minHeight: 44)
-                        TextField("Role", text: $role).frame(minHeight: 44)
+                        TextField("Role", text: $role, axis: .vertical)
+                            .frame(minHeight: 44)
                     }
-                    Section("Avatar") {
-                        MarbleLookPicker(glyph: $glyph, hue: $hue)
+                    .marbleRowBackground()
+                    if MarbleAvatarChoices.builtIns[marble.id] == nil {
+                        Section("Avatar") {
+                            MarbleLookPicker(glyph: $glyph, hue: $hue, choices: store.avatarChoices(excluding: marble.id))
+                        }
+                        .marbleRowBackground()
                     }
                     Section("Everyone") {
                         Toggle("Member of Everyone", isOn: $card.inEveryone).frame(minHeight: 44)
                     }
+                    .marbleRowBackground()
                 }
                 MarbleAgentCardFields(card: $card, persona: $persona)
                 Section {
@@ -808,25 +817,27 @@ struct MarbleInfoView: View {
                         Text(error).foregroundStyle(MarbleTheme.problem)
                     }
                 }
+                .marbleRowBackground()
                 Section {
                     DisclosureGroup("Workspace and abilities") {
-                        LabeledContent("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
+                        MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
-                        LabeledContent("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
+                        MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
                         NavigationLink("Tools") { WhatMarbleCanUseView() }
                     }
                 }
+                .marbleRowBackground()
                 if !marble.isDefault {
                     Section {
                         Button("Remove \(marble.name)", role: .destructive) {
                             confirmRemove = true
                         }
                     }
+                    .marbleRowBackground()
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -836,11 +847,13 @@ struct MarbleInfoView: View {
             name = marble.name
             role = marble.role
             card = marble.card ?? .init()
-            glyph = marble.glyph
-            hue = marble.hue
+            let style = store.rosterStyle(for: marble)
+            glyph = style.glyph
+            hue = style.hue ?? marble.hue
         }
         .sheet(item: $duplicate) { agent in
             NavigationStack { NewMarbleView(duplicate: agent) }
+                .marbleSheetSurface()
         }
         .confirmationDialog(
             "Remove \(marble?.name ?? "this agent") and their chats?",
@@ -865,8 +878,8 @@ struct MarbleInfoView: View {
             await store.updateMarble(marble.id, update: .init(
                 name: marble.isDefault ? nil : name,
                 role: marble.isDefault ? nil : role,
-                glyph: marble.isDefault ? nil : glyph,
-                hue: marble.isDefault ? nil : hue,
+                glyph: MarbleAvatarChoices.builtIns[marble.id] == nil ? glyph : nil,
+                hue: MarbleAvatarChoices.builtIns[marble.id] == nil ? hue : nil,
                 persona: persona,
                 card: card
             ))

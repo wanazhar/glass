@@ -2772,9 +2772,10 @@ fn everyone_threads_run_sequential_handoffs_in_the_group_round_engine() {
     let id = body["thread"]["id"].as_str().unwrap();
     let (status, body) = fixture.post(
         "/api/everyone",
-        json!({"threadId":id,"text":"Verify the handoff"}),
+        json!({"threadId":id,"text":"@Lead Verify the handoff"}),
     );
     assert_eq!(status, 202, "{body}");
+    assert_eq!(body["answering"], json!(["Lead"]));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let entries = everyone_entries(&fixture.state);
@@ -2804,6 +2805,82 @@ fn everyone_threads_run_sequential_handoffs_in_the_group_round_engine() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn stopping_one_everyone_responder_keeps_the_remaining_responders() {
+    assert_single_responder_stop_preserves_round(true);
+}
+
+#[test]
+fn stopping_one_group_responder_keeps_the_remaining_responders() {
+    assert_single_responder_stop_preserves_round(false);
+}
+
+fn assert_single_responder_stop_preserves_round(everyone: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        if everyone {
+            "everyone-stop-one"
+        } else {
+            "group-stop-one"
+        },
+        vec!["--group-rounds".into()],
+    );
+    fixture.state.lock().unwrap().prism.install_template();
+    let thread_spec = if everyone {
+        json!({"conversation_id":"everyone","title":"Stop one"})
+    } else {
+        json!({"conversation_id":"group-chats","title":"Stop one","group":{"members":["engineer"]}})
+    };
+    let (status, thread) = fixture.post("/api/threads", thread_spec);
+    assert_eq!(status, 201);
+    let prompt = "@Lead @Engineer Pause Lead";
+    let (status, body) = fixture.post(
+        if everyone {
+            "/api/everyone"
+        } else {
+            "/api/turns"
+        },
+        json!({"threadId":thread["thread"]["id"],"text":prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    if everyone {
+        assert_eq!(body["answering"], json!(["Lead", "Engineer"]));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let lead = loop {
+        if let Some(lead) = fixture.state.lock().unwrap().tasks.iter().find(|task| {
+            task.prompt == prompt && task.marble_id == "lead" && task.status == "running"
+        }) {
+            break lead.id.clone();
+        }
+        assert!(Instant::now() < deadline, "Lead never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (status, body) = fixture.post(&format!("/api/tasks/{lead}/cancel"), json!({}));
+    assert_eq!(status, 202, "{body}");
+    let tasks = loop {
+        let tasks = fixture.state.lock().unwrap().tasks.clone();
+        if tasks
+            .iter()
+            .any(|task| task.prompt == prompt && task.status == "completed")
+        {
+            break tasks;
+        }
+        assert!(Instant::now() < deadline, "Engineer never completed");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        tasks
+            .iter()
+            .any(|task| task.id == lead && task.status == "cancelled")
+    );
+    assert!(tasks.iter().any(|task| {
+        task.prompt == prompt && task.marble_id == "engineer" && task.status == "completed"
+    }));
 }
 
 #[test]
@@ -4072,7 +4149,15 @@ fn fixture_prism_pool(
     events: &EventBus,
     extra_args: Vec<String>,
 ) -> Arc<glass_marble::PrismPool> {
-    fixture_prism_pool_with_store(script, root, state, events, extra_args, None)
+    fixture_prism_pool_with_store(
+        script,
+        root,
+        state,
+        events,
+        extra_args,
+        None,
+        CancelRegistry::default(),
+    )
 }
 
 fn fixture_prism_pool_with_store(
@@ -4082,12 +4167,15 @@ fn fixture_prism_pool_with_store(
     events: &EventBus,
     extra_args: Vec<String>,
     store: Option<Arc<StateStore>>,
+    cancels: CancelRegistry,
 ) -> Arc<glass_marble::PrismPool> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let script = script.to_path_buf();
     let sequence = std::sync::atomic::AtomicUsize::new(0);
     let factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(move || {
-        let mut command = Command::new("python3");
-        command.arg(&script).arg("runtime");
+        let mut command = Command::new(&script);
+        command.arg("runtime");
         if !extra_args.iter().any(|arg| arg == "--id-prefix") {
             command.arg("--id-prefix").arg(format!(
                 "prism-{}-",
@@ -4107,7 +4195,7 @@ fn fixture_prism_pool_with_store(
         store,
         live: LiveStore::in_data_dir(root),
         events: events.clone(),
-        cancels: CancelRegistry::default(),
+        cancels,
         approvals: ApprovalInbox::default(),
         timeout: Duration::from_secs(60),
     }))
@@ -4228,8 +4316,16 @@ impl NamedTurnFixture {
             .clone();
         let state = Arc::new(Mutex::new(initial));
         let store = persistent.then(|| Arc::new(StateStore::in_data_dir(&root)));
-        let pool =
-            fixture_prism_pool_with_store(&script, &root, &state, &events, args, store.clone());
+        let cancels = CancelRegistry::default();
+        let pool = fixture_prism_pool_with_store(
+            &script,
+            &root,
+            &state,
+            &events,
+            args,
+            store.clone(),
+            cancels.clone(),
+        );
         let server = MarbleServer::new(MarbleServerParts {
             listener: TcpListener::bind("127.0.0.1:0").unwrap(),
             state: Arc::clone(&state),
@@ -4239,7 +4335,7 @@ impl NamedTurnFixture {
             turn_tx: TurnSender::detached(),
             steer_tx: mpsc::channel().0,
             policy: AccessPolicy::new(None),
-            cancels: CancelRegistry::default(),
+            cancels,
         })
         .with_prism(Arc::clone(&pool));
         Self {
@@ -8283,7 +8379,7 @@ fn everyone_threads_keep_ada_private_history_out_and_support_archive_restore_and
 }
 
 #[test]
-fn everyone_dispatches_to_named_members_or_all_when_none_are_mentioned() {
+fn everyone_dispatches_to_named_members_all_or_the_default_when_unsure() {
     if !python3_available() {
         return;
     }
@@ -8293,7 +8389,7 @@ fn everyone_dispatches_to_named_members_or_all_when_none_are_mentioned() {
         ("@Ada hi", true, false),
         ("@Marble take the lead @everyone", true, true),
         ("@Marble and @Ada help", true, true),
-        ("no mention here", true, true),
+        ("no mention here", false, true),
     ] {
         assert_eq!(fixture.post("/api/everyone", json!({"text":prompt})).0, 202);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -8334,6 +8430,55 @@ fn everyone_dispatches_to_named_members_or_all_when_none_are_mentioned() {
                 )));
             }
         }
+    }
+}
+
+#[test]
+fn everyone_routes_code_to_engineer_and_records_the_decision_in_both_timelines() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::new("everyone-expertise-routing");
+    fixture.install_default_worker();
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, created) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Code review"}),
+    );
+    assert_eq!(status, 201);
+    let thread = created["thread"]["id"].as_str().unwrap();
+    for (prompt, thread_id) in [
+        ("Debug this Rust compiler error", None),
+        ("Refactor this Swift function", Some(thread)),
+    ] {
+        let (status, reply) = fixture.post(
+            "/api/everyone",
+            json!({"text":prompt,"thread_id":thread_id}),
+        );
+        assert_eq!(status, 202);
+        assert_eq!(reply["answering"], json!(["Engineer"]));
+        assert_eq!(fixture.completed(prompt).marble_id, "engineer");
+        let state = fixture.state.lock().unwrap();
+        let entry = state
+            .transcript
+            .iter()
+            .find(|entry| {
+                entry.kind == "user" && entry.conversation_id == "everyone" && entry.text == prompt
+            })
+            .unwrap();
+        assert_eq!(entry.thread_id.as_deref(), thread_id);
+        assert_eq!(
+            serde_json::to_value(&entry.routing).unwrap(),
+            json!({"mode":"automatic", "names":["Engineer"]})
+        );
+        assert_eq!(
+            state
+                .tasks
+                .iter()
+                .filter(|task| task.prompt == prompt)
+                .count(),
+            1
+        );
     }
 }
 
@@ -9100,17 +9245,19 @@ fn everyone_thread_message_interrupts_the_active_round() {
         if !replies.is_empty() {
             assert_eq!(replies.len(), 1);
             assert_eq!(replies[0].text, "The handoff is ready for the team.");
+            assert!(!entries.iter().any(|entry| entry.kind == "failure"));
             let guard = state.lock().unwrap();
             assert_eq!(guard.tasks.len(), 2);
-            assert_eq!(
-                guard
-                    .tasks
-                    .iter()
-                    .find(|task| task.prompt == "@Ada Pause this round")
-                    .unwrap()
-                    .status,
-                "cancelled",
-            );
+            let interrupted = guard
+                .tasks
+                .iter()
+                .find(|task| task.prompt == "@Ada Pause this round")
+                .unwrap();
+            assert_eq!(interrupted.status, "cancelled");
+            assert!(!guard.transcript.iter().any(|entry| {
+                entry.task_id == interrupted.id
+                    && matches!(entry.kind.as_str(), "pending" | "failure")
+            }));
             assert!(guard.control.queue.is_empty());
             break;
         }

@@ -167,7 +167,7 @@ def run_turn(identifier, task, text, conversation, request):
         return
     if context.startswith("You're ") and ("--group-rounds" in sys.argv or os.environ.get("MARBLE_FIXTURE_GROUP_ROUNDS") == "1"):
         agent = context.split(" in the group chat ", 1)[0].removeprefix("You're ")
-        if "pause this round" in text.lower():
+        if "pause this round" in text.lower() or (agent == "Lead" and "pause lead" in text.lower()):
             PARKED_RUN["id"] = identifier
             return
         if "--report-round-history" in sys.argv:
@@ -200,6 +200,41 @@ def run_turn(identifier, task, text, conversation, request):
         reply(identifier, {"settled": True})
         return
     if os.environ.get("MARBLE_FIXTURE_TURN_EVIDENCE") == "1":
+        if "Show the Live Activity" in text:
+            delay = float(os.environ.get("MARBLE_FIXTURE_LIVE_ACTIVITY_STEP_SECONDS", "8"))
+            event(turn, "reasoning", {"text": "Plan the check."})
+            event(turn, "text", {"text": "<work"})
+            event(turn, "text", {"text": "ing>Checking the function…</working>\n"})
+            time.sleep(delay)
+            event(turn, "tool_start", {"callId": "activity-check", "name": "bash"})
+            time.sleep(delay)
+            event(turn, "tool_end", {"callId": "activity-check", "text": "Checked.", "isError": False})
+            event(turn, "text", {"text": "The Live Activity "})
+            time.sleep(delay)
+            event(turn, "text", {"text": "can finish now."})
+            event(turn, "settled", {"reason": "completed"})
+            reply(identifier, {"settled": True})
+            return
+        if "Show the avatar motion" in text:
+            event(turn, "text", {"text": "<working>Checking the details…</working>\n"})
+            time.sleep(4)
+            for chunk in ("The avatar ", "can settle ", "now."):
+                event(turn, "text", {"text": chunk})
+                time.sleep(1.6)
+            event(turn, "settled", {"reason": "completed"})
+            reply(identifier, {"settled": True})
+            return
+        if "Which Rust function has a bug?" in text or "What is one thing to check?" in text:
+            event(turn, "text", {"text": "I would check the inputs first."})
+            event(turn, "settled", {"reason": "completed"})
+            reply(identifier, {"settled": True})
+            return
+        if text == "Show a wide code sample.":
+            code = "let values = [" + ", ".join(str(index) for index in range(100)) + "]"
+            event(turn, "text", {"text": f"```swift\n{code}\n```\n\nEnd of code example."})
+            event(turn, "settled", {"reason": "completed"})
+            reply(identifier, {"settled": True})
+            return
         if text == "Approve the report draft":
             attempt_tool(turn, task, "glass.workspace.write", {"path": "report.md", "content": "Draft"})
             event(turn, "settled", {"reason": "completed"})

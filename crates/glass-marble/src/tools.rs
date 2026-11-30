@@ -517,7 +517,9 @@ impl ToolRouter {
             },
             ToolDefinition {
                 name: MARBLE_ASK.into(),
-                description: "Ask another Marble to take part of the job and bring back its                      answer. Use it when another Marble's personality or memory fits the work                      better. You cannot ask yourself, and a Marble that is busy declines."
+                description: "Ask another Marble to take part of the job and bring back its \
+                     answer. Use it when another Marble's personality or memory fits the work \
+                     better. You cannot ask yourself, and a Marble that is busy declines."
                     .into(),
                 input_schema: json!({
                     "type": "object",

@@ -3,6 +3,7 @@ import Foundation
 import Network
 import OSLog
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// Observable product store shared by every iOS surface.
@@ -86,6 +87,8 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var threadUpdates: [String: MarbleThread] = [:]
     @Published private(set) var threadEventSequences: [String: UInt64] = [:]
     @Published private(set) var threadHostRevision: UInt64 = 0
+    @Published private(set) var threadStreamRevision: UInt64 = 0
+    private var everyoneThreadRequest: UInt64 = 0
     private var threadTaskIds: Set<String> = []
     private var chatsRevision: Int = -1
     /// Advanced on every host change or sign-out so late replies from the
@@ -112,6 +115,15 @@ final class MarbleStore: ObservableObject {
     /// Reported by `/healthz` during refresh, for the About section.
     @Published private(set) var hostBuild: MarbleHealth.Build?
     @Published private(set) var engineHealth: MarbleHealth.RuntimeHealth?
+    @Published private(set) var changingHostPause = false
+    @Published var hostPauseError: String?
+    private var hostPauseRevision: UInt64 = 0
+
+    static var appCommit: String? {
+        Bundle.main.object(forInfoDictionaryKey: "MarbleGitCommit") as? String
+    }
+
+    var hostVersionMismatch: Bool { hostBuild?.differs(from: Self.appCommit) == true }
 
     private var client: MarbleClient?
     private let speaker = MarbleSpeaker()
@@ -131,6 +143,12 @@ final class MarbleStore: ObservableObject {
     private var activityStartedForTransition = false
     private var streamConnectedAt: Date?
     private let backgroundConnection = MarbleBackgroundConnection()
+    private let workActivity = MarbleWorkActivity()
+    private var workProgress = MarbleWorkProgress()
+    private var workBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var canStreamInBackground: Bool {
+        backgroundConnection.isKeepingAlive || workBackgroundTask != .invalid
+    }
     private static let streamLog = Logger(subsystem: "com.wanazhar.glassmarble", category: "stream")
     private static let backgroundConnectionKey = "marble.backgroundConnection"
     private static let connectionPausedKey = "marble.connectionPaused"
@@ -250,9 +268,9 @@ final class MarbleStore: ObservableObject {
     /// disagree about what Marble is doing.
     var statusLabel: String {
         if connectionPaused { return "Disconnected" }
+        if control.paused || presence.status == "paused" { return "Paused" }
         if isWorking { return "Working" }
         if presence.status == "waiting" { return "Waiting" }
-        if presence.status == "paused" || control.paused { return "Paused" }
         if presence.status == "working" { return "Working" }
         return status.label
     }
@@ -346,7 +364,7 @@ final class MarbleStore: ObservableObject {
     }
 
     func appWillResignActive() {
-        guard backgroundConnectionEnabled, let streamConnectedAt, let endpoint else { return }
+        guard !workActivity.hasActivity, backgroundConnectionEnabled, let streamConnectedAt, let endpoint else { return }
         activityStartedForTransition = backgroundConnection.startActivity(
             connectedAt: streamConnectedAt, host: endpoint.displayHost
         )
@@ -355,6 +373,7 @@ final class MarbleStore: ObservableObject {
     func appBecameActive() {
         let wasBackgrounded = appInBackground
         appInBackground = false
+        endWorkBackgroundTask()
         if activityStartedForTransition, !wasBackgrounded {
             backgroundConnection.endActivity()
         }
@@ -367,7 +386,13 @@ final class MarbleStore: ObservableObject {
 
     func appDidEnterBackground() {
         appInBackground = true
-        if !backgroundConnection.isKeepingAlive {
+        if workActivity.hasActivity, !backgroundConnection.isKeepingAlive {
+            // Give the active turn a bounded window to deliver its settlement to ActivityKit.
+            workBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Marble turn activity") { [weak self] in
+                Task { @MainActor in self?.endWorkBackgroundTask() }
+            }
+        }
+        if !canStreamInBackground {
             status.suspend()
             stopStreaming()
         }
@@ -377,6 +402,7 @@ final class MarbleStore: ObservableObject {
 
     func sceneDisconnected() {
         appInBackground = true
+        endWorkBackgroundTask()
         status.suspend()
         stopStreaming()
         saveCursor()
@@ -396,6 +422,74 @@ final class MarbleStore: ObservableObject {
         store.status = MarbleConnectionStatus()
     }
 
+    private func endWorkBackgroundTask() {
+        guard workBackgroundTask != .invalid else { return }
+        let task = workBackgroundTask
+        workBackgroundTask = .invalid
+        if appInBackground, !canStreamInBackground {
+            status.suspend()
+            stopStreaming()
+        }
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    static func stopTurnFromLiveActivity(taskID: String, hostID: String) async throws {
+        let store = liveActivityStore
+        let endpoint = store?.endpoint ?? MarblePreferences.baseURL.map {
+            MarbleEndpoint(baseURL: $0, token: MarblePreferences.token)
+        }
+        guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID,
+              let activity = Activity<MarbleWorkActivityAttributes>.activities.first(where: {
+                  $0.attributes.hostID == hostID && $0.content.state.taskID == taskID
+              }) else { return }
+        let client = store?.client ?? MarbleClient(endpoint: endpoint)
+        do {
+            try await client.cancel(taskId: taskID)
+            if let store, store.streamConnectedAt != nil { return }
+        } catch MarbleClientError.conflict("turn_settled") {
+            // The turn finished between displaying the button and receiving the tap.
+        } catch MarbleClientError.notFound {
+            // The host no longer has this turn.
+        }
+        if activity.content.state.taskID == taskID {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    private func syncWorkActivity() {
+        guard let endpoint, !needsToken, !connectionPaused else { return }
+        let running = state.tasks.filter { $0.isRunning && !workProgress.isFinished($0.id) }
+        let now = Date.now
+        let content = running.sorted { $0.at > $1.at }.map { task -> MarbleWorkActivity.State in
+            let agent = prism.marbles.first { $0.id == task.marbleId || activeTaskIds(for: $0).contains(task.id) }
+                ?? prism.marbles.first(where: \.isDefault)
+            let style = agent.map(rosterStyle(for:))
+            return .init(
+                taskID: task.id, agentName: agent?.name ?? "Marble",
+                glyph: style?.glyph ?? "circle", hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
+                isEveryone: task.conversationId == everyoneConversationId
+                    || task.conversationId.hasPrefix("everyone-session-")
+                    || everyoneTaskIds.contains(task.id),
+                phase: workProgress.phase(for: task.id),
+                startedAt: task.at == 0 ? now : min(now, Date(timeIntervalSince1970: Double(task.at) / 1_000)),
+                toolLabel: workProgress.tool(for: task.id).map { MarbleDecisionWords.action(tool: $0) }
+            )
+        }
+        workActivity.present(content, hostID: MarbleWorkActivity.hostID(endpoint.baseURL),
+                             canStart: !appInBackground, streamIsLive: streamConnectedAt != nil)
+        if workActivity.hasActivity {
+            backgroundConnection.endActivity()
+        } else if content.isEmpty, workBackgroundTask != .invalid {
+            let backgroundTask = workBackgroundTask
+            Task {
+                await workActivity.waitForChanges()
+                if workBackgroundTask == backgroundTask, !workActivity.hasActivity {
+                    endWorkBackgroundTask()
+                }
+            }
+        }
+    }
+
     private func setConnectionPaused(_ paused: Bool) {
         connectionPaused = paused
         UserDefaults.standard.set(paused, forKey: Self.connectionPausedKey)
@@ -408,7 +502,7 @@ final class MarbleStore: ObservableObject {
         locationPermissionDenied = backgroundConnectionEnabled && backgroundConnection.permissionDenied
         if !backgroundConnection.isKeepingAlive {
             backgroundConnection.endActivity()
-            if appInBackground, streamTask != nil {
+            if appInBackground, !canStreamInBackground, streamTask != nil {
                 status.suspend()
                 stopStreaming()
             }
@@ -571,6 +665,7 @@ final class MarbleStore: ObservableObject {
         guard let client else { return }
         let generation = hostGeneration.current
         let knownDeletions = deletionSequence
+        let knownPauseRevision = hostPauseRevision
         do {
             async let healthFetch = client.health()
             var snapshot = try await client.state()
@@ -578,6 +673,7 @@ final class MarbleStore: ObservableObject {
             if knownDeletions == deletionSequence {
                 snapshot.reconcileDeletedConversations(&deletedConversationIDs)
             }
+            if knownPauseRevision != hostPauseRevision { snapshot.control = state.control }
             removeDeletedConversations(from: &snapshot)
             let previousChats = Set(state.conversations.map(\.id))
             if !previousChats.isSubset(of: Set(snapshot.conversations.map(\.id))) {
@@ -587,6 +683,7 @@ final class MarbleStore: ObservableObject {
             let finished = Set(snapshot.tasks.filter { !$0.isRunning && $0.status != "queued" }.map(\.id))
             if !everyoneTaskIds.isDisjoint(with: finished) { everyoneTaskIds.subtract(finished) }
             needsToken = false
+            syncWorkActivity()
             errorMessage = nil
             status.refreshSucceeded()
             if let health = try? await healthFetch {
@@ -665,6 +762,8 @@ final class MarbleStore: ObservableObject {
     }
 
     private func resetChatActivity() {
+        workActivity.end()
+        workProgress = MarbleWorkProgress()
         workingLines.removeAll()
         everyoneTaskIds = []
         toolsByTurn = [:]
@@ -1252,9 +1351,20 @@ final class MarbleStore: ObservableObject {
 
     func refreshEveryoneThreads() async throws {
         let revision = threadHostRevision
-        let threads = try await threads(in: everyoneConversationId)
-            .sorted { $0.summary.lastActivityAt > $1.summary.lastActivityAt }
-        guard !Task.isCancelled, revision == threadHostRevision, everyoneThreadList != threads else { return }
+        everyoneThreadRequest &+= 1
+        let request = everyoneThreadRequest
+        let threads: [MarbleThread]
+        do {
+            threads = try await self.threads(in: everyoneConversationId)
+                .sorted { $0.summary.lastActivityAt > $1.summary.lastActivityAt }
+        } catch {
+            try Task.checkCancellation()
+            guard revision == threadHostRevision, request == everyoneThreadRequest else { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard revision == threadHostRevision, request == everyoneThreadRequest else { throw CancellationError() }
+        guard everyoneThreadList != threads else { return }
         everyoneThreadList = threads
         saveCache()
     }
@@ -1574,21 +1684,27 @@ final class MarbleStore: ObservableObject {
     }
 
     func setPaused(_ paused: Bool) async {
-        guard let client else { return }
-        do {
-            try await client.setPaused(paused)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        await refresh()
+        await changeHostPause { try await $0.setPaused(paused) }
     }
 
     func stopEverything() async {
-        guard let client else { return }
+        await changeHostPause { try await $0.stopEverything() }
+    }
+
+    private func changeHostPause(_ request: (MarbleClient) async throws -> MarbleControl) async {
+        guard !changingHostPause else { return }
+        changingHostPause = true
+        defer { changingHostPause = false }
         do {
-            try await client.stopEverything()
+            let control = try await withChatClient(request)
+            hostPauseRevision &+= 1
+            state.control = control
+            saveCache()
+        } catch is CancellationError {
+            return
         } catch {
-            errorMessage = error.localizedDescription
+            hostPauseError = error.localizedDescription
+            return
         }
         await refresh()
     }
@@ -2045,7 +2161,6 @@ final class MarbleStore: ObservableObject {
                         switch update {
                         case .opened:
                             self.status.streamOpened()
-                            self.threadHostRevision &+= 1
                             let openedGeneration = generation
                             // A newly restarted host may not send any live event.
                             Task {
@@ -2054,10 +2169,13 @@ final class MarbleStore: ObservableObject {
                             }
                         case .activity:
                             self.status.streamEvent()
+                            if self.workActivity.hasActivity { self.syncWorkActivity() }
                         case .baseline(let cursor):
                             // A restart can land between /healthz and /api/events.
                             if cursor < self.sequence { break stream }
                             delivery.opened(at: cursor, keepingAlive: self.backgroundConnection.isKeepingAlive)
+                            // Empty threads may be created without an SSE event.
+                            self.threadStreamRevision &+= 1
                             self.backoffSeconds = 1
                             let connectedAt = Date.now
                             self.streamConnectedAt = connectedAt
@@ -2084,7 +2202,7 @@ final class MarbleStore: ObservableObject {
                 self.streamDisconnected(keepingAlive: keepingAlive)
                 self.status.streamEnded(endedReason)
                 self.loaded = true
-                if self.appInBackground && !keepingAlive {
+                if self.appInBackground && !self.canStreamInBackground {
                     self.streamTask = nil
                     return
                 }
@@ -2104,6 +2222,7 @@ final class MarbleStore: ObservableObject {
         if resume.restarted {
             // Keep cached rows visible while fetching fresh transcripts.
             hostGeneration.advance()
+            threadHostRevision &+= 1
             resetChatActivity()
             live = [:]
             syncLive()
@@ -2283,6 +2402,7 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
             return
         }
+        if workProgress.apply(event) { syncWorkActivity() }
         if ["settled", "reply", "error"].contains(event.kind) { finishTools(for: event.taskId) }
         if ["tool_start", "tool_end"].contains(event.kind) { recordTool(event) }
         if event.kind == "text_reset" || event.kind == "error" {
@@ -2364,7 +2484,7 @@ final class MarbleStore: ObservableObject {
             }
         case "approval_pending":
             scheduleEventRefresh()
-        case "approval_resolved", "state", "memory":
+        case "approval_resolved", "state", "memory", "control":
             scheduleEventRefresh()
         case "everyone":
             everyoneTimeline = MarbleEveryoneTimeline.applying(event, to: everyoneTimeline)
@@ -2417,6 +2537,7 @@ final class MarbleStore: ObservableObject {
 
     private func markUnauthorized() {
         needsToken = true
+        workActivity.end()
         stopStreaming()
     }
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct ActivityView: View {
     @EnvironmentObject private var store: MarbleStore
     @State private var confirmStop = false
+    var isRootTab = false
 
     var body: some View {
         List {
@@ -15,28 +16,8 @@ struct ActivityView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(store.state.approvals) { approval in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(MarbleDecisionWords.action(tool: approval.tool))
-                            .font(.callout.weight(.semibold))
-                        Text(approval.argumentsSummary)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                        HStack(spacing: 12) {
-                            Button("Deny", role: .destructive) {
-                                Task { await store.decide(approval, allow: false) }
-                            }
-                            .buttonStyle(.bordered)
-                            Spacer()
-                            Button("Always allow") {
-                                Task { await store.decide(approval, allow: true, remember: true) }
-                            }
-                            .buttonStyle(.bordered)
-                            Button("Allow") {
-                                Task { await store.decide(approval, allow: true) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
+                    ApprovalCard(approval: approval) { allow, remember in
+                        Task { await store.decide(approval, allow: allow, remember: remember) }
                     }
                     .padding(.vertical, 4)
                 }
@@ -44,6 +25,7 @@ struct ActivityView: View {
                     SuggestionCard(suggestion: suggestion)
                 }
             }
+            .marbleRowBackground()
 
             Section(header: Text("Running now")) {
                 if !runningTasks.isEmpty {
@@ -52,7 +34,9 @@ struct ActivityView: View {
                     } label: {
                         Label("Stop everything", systemImage: "stop.circle")
                             .foregroundStyle(.red)
+                            .frame(minHeight: 44)
                     }
+                    .disabled(store.changingHostPause)
                 }
                 if runningTasks.isEmpty {
                     Text("Nothing is running.")
@@ -60,33 +44,35 @@ struct ActivityView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(runningTasks) { task in
-                    HStack {
+                    MarbleAdaptiveRow {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(task.prompt.isEmpty ? task.id : task.prompt)
-                                .font(.callout)
-                                .lineLimit(2)
+                                .font(.subheadline)
                             Text(chatTitle(task.conversationId))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.footnote)
+                                .foregroundStyle(MarbleTheme.muted)
                         }
-                        Spacer()
-                        Button("Stop", role: .destructive) {
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        MarbleInlineButton(title: "Stop", role: .destructive) {
                             Task { await store.cancel(task) }
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section {
                 Toggle(isOn: pausedBinding) {
                     Text("Pause new work")
                 }
+                .disabled(store.changingHostPause)
             } footer: {
                 Text("New messages wait until you resume. What is already running keeps going.")
             }
+            .marbleRowBackground()
 
-            Section(header: Text("Recent decisions")) {
+            Section("Recent decisions") {
                 if store.control.ledger.isEmpty {
                     Text("Marble has not asked to do anything yet.")
                         .font(.footnote)
@@ -100,20 +86,20 @@ struct ActivityView: View {
                     }
                 }
             }
+            .marbleRowBackground()
+            .listSectionSpacing(24)
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Activity")
-        .confirmationDialog(
-            "Stop everything?",
-            isPresented: $confirmStop,
-            titleVisibility: .visible
-        ) {
+        .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
+        .alert("Pause the host?", isPresented: $confirmStop) {
+            Button("Cancel", role: .cancel) {}
             Button("Stop everything", role: .destructive) {
                 Task { await store.stopEverything() }
             }
         } message: {
-            Text("Every running turn is cancelled.")
+            Text("This cancels every running turn and pauses the host. New messages wait until you resume.")
         }
     }
 
@@ -146,14 +132,13 @@ private struct DecisionRow: View {
                 .imageScale(.large)
             VStack(alignment: .leading, spacing: 2) {
                 Text(MarbleDecisionWords.action(tool: entry.tool))
-                    .font(.callout)
-                    .lineLimit(1)
+                    .font(.subheadline)
                 Text(MarbleDecisionWords.outcome(decision: entry.decision, reason: entry.reason)
                      + " · " + decisionDate(entry.at).formatted(.relative(presentation: .named)))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
@@ -167,12 +152,13 @@ private struct DecisionDetailView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("What", value: MarbleDecisionWords.action(tool: entry.tool))
-                LabeledContent("Outcome", value: MarbleDecisionWords.outcome(decision: entry.decision, reason: entry.reason))
-                LabeledContent("When", value: decisionDate(entry.at).formatted(date: .abbreviated, time: .shortened))
-                if let chat { LabeledContent("Chat", value: chat) }
-                if !entry.path.isEmpty { LabeledContent("Path", value: entry.path) }
+                MarbleValueRow("What", value: MarbleDecisionWords.action(tool: entry.tool))
+                MarbleValueRow("Outcome", value: MarbleDecisionWords.outcome(decision: entry.decision, reason: entry.reason))
+                MarbleValueRow("When", value: decisionDate(entry.at).formatted(date: .abbreviated, time: .shortened))
+                if let chat { MarbleValueRow("Chat", value: chat) }
+                if !entry.path.isEmpty { MarbleValueRow("Path", value: entry.path) }
             }
+            .marbleRowBackground()
             Section {
                 if !entry.reason.isEmpty { detail("Host's reason", entry.reason) }
                 detail("Tool", entry.tool)
@@ -181,7 +167,9 @@ private struct DecisionDetailView: View {
             } header: {
                 Text("Details")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Decision")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -189,10 +177,11 @@ private struct DecisionDetailView: View {
     private func detail(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.callout.monospaced())
+                .font(.subheadline.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
     }

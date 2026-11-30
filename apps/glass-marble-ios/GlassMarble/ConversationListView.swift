@@ -20,28 +20,31 @@ struct ConversationListView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(thread.title)
                                 Text(thread.group?.closed == true ? "Completed" : "Group chat")
-                                    .font(.caption)
+                                    .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(minHeight: 44)
                         }
                     }
                 }
+                .marbleRowBackground()
             }
             conversationSection
             Section {
                 NavigationLink(value: ChatRoute.archivedChats) {
                     Label("Archived", systemImage: "archivebox").frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
                 NavigationLink {
                     RecentlyDeletedView(owner: nil)
                 } label: {
                     Label("Recently Deleted", systemImage: "trash").frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Conversations")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search conversations")
@@ -124,17 +127,10 @@ struct ConversationListView: View {
             if !store.loaded && store.state.conversations.isEmpty {
                 MarbleListSkeleton()
             } else if filteredConversations.isEmpty && visibleGroups.isEmpty {
-                VStack(spacing: 8) {
-                    Text("No chats yet")
-                        .font(.callout)
-                    Text("Start one with the compose button.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
+                MarbleEmptyState("No chats yet", description: Text("Start one with the compose button."))
             }
         }
+        .marbleRowBackground()
     }
 
     private func conversationRow(_ conversation: MarbleConversation) -> some View {
@@ -199,50 +195,80 @@ struct ArchivedChatsView: View {
         List {
             let archived = store.state.conversations.filter { $0.archived == true }
                 .sorted { $0.updatedAt > $1.updatedAt }
-            if archived.isEmpty { ContentUnavailableView("No archived chats", systemImage: "archivebox") }
+            if archived.isEmpty {
+                MarbleEmptyState("No archived chats", systemImage: "archivebox")
+                    .marbleRowBackground(.clear)
+            }
             ForEach(archived) { conversation in
-                HStack {
+                MarbleAdaptiveRow {
                     NavigationLink(value: ChatRoute.conversation(conversation.id)) {
                         ConversationRow(conversation: conversation, line: store.stateLine(for: conversation))
                     }
                     .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .navigationLinkIndicatorVisibility(.hidden)
                     MarbleInlineButton(title: "Restore") {
                         Task { await store.archiveConversation(conversation.id, archived: false) }
                     }
+                    .accessibilityLabel("Restore \(conversation.displayTitle)")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Archived")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct MarbleNewChatButton: View {
+    private enum ChatKind { case direct, group }
+
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @State private var creating = false
     @State private var failure: String?
     @State private var makingGroup = false
     @State private var choosingChat = false
+    @State private var choice: ChatKind?
 
     var body: some View {
         Button { choosingChat = true } label: {
-            Label("New Chat", systemImage: "square.and.pencil")
+            Label("New chat", systemImage: "square.and.pencil")
                 .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityIdentifier("chat.compose")
         .disabled(creating)
-        .confirmationDialog("New chat", isPresented: $choosingChat, titleVisibility: .visible) {
-            Button("Private chat") { create() }
-            Button("Group chat") { makingGroup = true }
+        .sheet(isPresented: $choosingChat, onDismiss: openChoice) {
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        MarbleInlineButton(title: "Private chat", prominent: true, expands: true) { choose(.direct) }
+                        MarbleInlineButton(title: "Group chat", expands: true) { choose(.group) }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 420)
+                    .frame(maxWidth: .infinity)
+                }
+                .marbleFormBackground()
+                .navigationTitle("New chat")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { choosingChat = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .marbleSheetSurface()
         }
         .sheet(isPresented: $makingGroup) {
             MarbleGroupComposer { thread in
                 makingGroup = false
                 navigation.openThread(thread.id)
             }
+            .marbleSheetSurface()
         }
         .alert("Couldn’t create chat", isPresented: Binding(
             get: { failure != nil },
@@ -251,6 +277,20 @@ struct MarbleNewChatButton: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(failure ?? "")
+        }
+    }
+
+    private func choose(_ kind: ChatKind) {
+        choice = kind
+        choosingChat = false
+    }
+
+    private func openChoice() {
+        defer { choice = nil }
+        switch choice {
+        case .direct: create()
+        case .group: makingGroup = true
+        case nil: break
         }
     }
 
@@ -296,24 +336,24 @@ private struct MarbleGroupComposer: View {
         NavigationStack {
             Form {
                 Section("Chat") { TextField("Title", text: $title) }
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 Section("Crew presets") {
                     preset("Refactor", ["engineer", "reviewer"])
                     preset("Research", ["researcher", "reviewer"])
                     preset("Launch", ["designer", "engineer", "reviewer"])
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
                 Section("Members") { MarbleGroupMemberPicker(members: $members) }
+                    .marbleRowBackground()
                 Section("Task (optional)") {
                     TextField("Goal", text: $goal, axis: .vertical)
                         .accessibilityIdentifier("group.goal")
                     TextField("Done when", text: $doneWhen, axis: .vertical)
                         .accessibilityIdentifier("group.doneWhen")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("New group chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -361,7 +401,7 @@ struct MarbleGroupMemberPicker: View {
     var body: some View {
         Label("Lead · Required", systemImage: "lock")
             .frame(minHeight: 44)
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         ForEach(store.prism.marbles.filter { $0.id != "lead" }) { agent in
             Toggle(agent.name, isOn: Binding(
                 get: { members.contains(agent.id) },
@@ -370,7 +410,7 @@ struct MarbleGroupMemberPicker: View {
                 }
             ))
             .frame(minHeight: 44)
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
     }
 }
@@ -382,15 +422,14 @@ private struct ConversationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(conversation.displayTitle)
-                .font(.callout)
-                .lineLimit(1)
+                .font(.subheadline)
             if let line {
                 Text(line)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
             }
         }
         .padding(.vertical, 2)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

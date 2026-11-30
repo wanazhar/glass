@@ -122,11 +122,11 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
             .environmentObject(store)
             .environmentObject(navigation)
         let controller = UIHostingController(rootView: root)
-        controller.view.backgroundColor = UIColor(named: "MarblePaper")
+        controller.view.backgroundColor = MarbleTheme.windowPaper
 
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = controller
-        window.backgroundColor = UIColor(named: "MarblePaper")
+        window.backgroundColor = MarbleTheme.windowPaper
         window.tintColor = UIColor(named: "AccentColor")
         window.makeKeyAndVisible()
         self.window = window

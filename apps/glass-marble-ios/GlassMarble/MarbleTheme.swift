@@ -1,8 +1,11 @@
 import SwiftUI
 
 enum MarbleTheme {
-    static let paper = Color("MarblePaper")
+    private static let paperAsset = "MarblePaper"
+    static let paper = Color(paperAsset)
+    static let windowPaper = UIColor(named: paperAsset)
     static let tint = adaptive(0x653E52, 0xE3B7CA)
+    static let onTint = adaptive(0xFFFFFF, 0x282022)
     static let card = adaptive(0xFFFBF6, 0x2D2523)
     static let wash = adaptive(0xEEE3E0, 0x3C2C32)
     static let ink = adaptive(0x282022, 0xFFF4E9)
@@ -23,15 +26,7 @@ enum MarbleTheme {
         })
     }
 
-    static let hues: [(degrees: Int, name: String, fill: Color)] = [
-        (15, "Clay", clay), (27, "Peach", adaptive(0xF6C8AE, 0xE9AD92)),
-        (85, "Moss", moss), (280, "Plum", adaptive(0xD8BFDE, 0xC9A8D1)),
-        (42, "Honey", adaptive(0xECC988, 0xDDB570)), (230, "Iris", adaptive(0xC5C9E9, 0xADB4DD)),
-        (329, "Rose", adaptive(0xE9BDD0, 0xDDA9C3)),
-        (152, "Mint", adaptive(0x9DDEC8, 0x8DCCB5)),
-        (196, "Sky", adaptive(0xA7D6E7, 0x94C9DF)),
-        (56, "Lemon", adaptive(0xEDE3A0, 0xD9CE87))
-    ]
+    static let hues = MarbleAvatarAppearance.hues
 
     static func paletteIndex(for hue: Int) -> Int {
         let normalized = (hue % 360 + 360) % 360
@@ -66,67 +61,177 @@ struct MarbleInlineButton: View {
     let title: LocalizedStringKey
     var role: ButtonRole? = nil
     var prominent = false
+    var expands = false
     let action: () -> Void
 
     var body: some View {
-        if prominent {
-            control.buttonStyle(.glassProminent)
-        } else {
-            control.buttonStyle(.glass)
+        Button(role: role, action: action) {
+            Text(title)
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(role == .destructive ? Color.red : prominent ? MarbleTheme.onTint : MarbleTheme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 44, maxWidth: expands ? .infinity : nil, minHeight: 44)
+                .contentShape(Capsule())
+                .marbleFloating(tint: prominent ? (role == .destructive ? .red : MarbleTheme.tint) : nil,
+                                interactive: true)
         }
+        .buttonStyle(.plain)
+    }
+}
+
+struct MarbleAdaptiveRow<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        let layout = typeSize >= .xxxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+            : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content() }
+    }
+}
+
+struct MarbleValueRow: View {
+    var title: LocalizedStringKey
+    var value: String
+
+    init(_ title: LocalizedStringKey, value: String) {
+        self.title = title
+        self.value = value
     }
 
-    private var control: some View {
-        Button(role: role, action: action) {
-            Text(title).frame(minWidth: 44, minHeight: 44)
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                Spacer(minLength: 0)
+                valueLabel
+                    .multilineTextAlignment(.trailing)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                valueLabel
+            }
         }
-        .buttonBorderShape(.capsule)
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var valueLabel: some View {
+        Text(value)
+            .font(.subheadline)
+            .foregroundStyle(MarbleTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct MarbleEmptyState<Actions: View>: View {
+    let title: Text
+    var description: Text? = nil
+    var systemImage: String? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.body)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            title
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(MarbleTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+            if let description {
+                description.font(.subheadline).foregroundStyle(MarbleTheme.muted)
+            }
+            actions()
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+}
+
+extension MarbleEmptyState where Actions == EmptyView {
+    init(_ title: LocalizedStringKey, description: Text? = nil, systemImage: String? = nil) {
+        self.init(title: Text(title), description: description, systemImage: systemImage) { EmptyView() }
     }
 }
 
 extension View {
     /// Background for controls that float above the transcript.
     /// Liquid Glass with an opaque fill when transparency is reduced.
-    func marbleFloating(in shape: some Shape = Capsule()) -> some View {
-        modifier(MarbleFloatingMaterial(shape: shape))
+    func marbleFloating(in shape: some Shape = Capsule(), tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(MarbleFloatingMaterial(shape: shape, tint: tint, interactive: interactive))
     }
 
     func marbleChatBar<Bar: View>(edge: VerticalEdge, @ViewBuilder content: () -> Bar) -> some View {
         safeAreaBar(edge: edge, spacing: 0, content: content)
     }
 
-    func marbleChatScrollEdges() -> some View {
-        scrollEdgeEffectStyle(.soft, for: .top)
+    func marbleScrollEdges() -> some View {
+        scrollEdgeEffectStyle(.soft, for: .all)
     }
 
-    func marbleToolbarTitle() -> some View {
-        padding(.horizontal, 14)
-            .padding(.vertical, 5)
-            .marbleFloating()
+    func marbleFormBackground() -> some View {
+        scrollContentBackground(.hidden)
+            .marbleScrollEdges()
+            .marbleSurface()
+    }
+
+    func marbleSurface() -> some View {
+        background { MarbleTheme.paper.ignoresSafeArea() }
+    }
+
+    func marbleRowBackground(_ color: Color = MarbleTheme.card) -> some View {
+        listRowBackground(color)
+    }
+
+    func marbleSheetSurface() -> some View {
+        presentationBackground(MarbleTheme.paper)
+    }
+
+    func marbleChatHeader() -> some View {
+        padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
     }
 }
 
 private struct MarbleFloatingMaterial<S: Shape>: ViewModifier {
     var shape: S
+    var tint: Color?
+    var interactive: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         if reduceTransparency {
-            content.background(MarbleTheme.card, in: shape)
+            content.background(tint ?? MarbleTheme.card, in: shape)
         } else {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
         }
     }
 }
 
-/// Toolbar title with a quiet connection mark: a small green dot while
+/// Chat title with a quiet connection mark: a small green dot while
 /// connected, and a word only when it is not.
 struct MarbleTitleView: View {
     var title: String
+    var avatar: MarbleSpeakerStyle? = nil
+    var avatarWorking = false
     @EnvironmentObject private var store: MarbleStore
 
     private var connectionText: String? {
         if store.needsToken { return "Access token expired" }
+        if store.control.paused { return "Paused" }
         if store.connectionPaused { return "Not connected" }
         switch store.connection {
         case .idle: return "Not connected"
@@ -140,9 +245,13 @@ struct MarbleTitleView: View {
         let connectionText = connectionText
         VStack(spacing: 0) {
             HStack(spacing: 5) {
+                if let avatar, let hue = avatar.hue {
+                    MarbleAvatar(glyph: avatar.glyph, hue: hue, size: 20, isWorking: avatarWorking)
+                }
                 Text(title)
-                    .font(.headline)
-                    .lineLimit(1)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 if connectionText == nil {
                     Circle()
                         .fill(MarbleTheme.ready)
@@ -151,12 +260,16 @@ struct MarbleTitleView: View {
             }
             if let connectionText {
                 Text(connectionText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(connectionText ?? "Connected")")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("chat.title")
     }
 }
 
@@ -171,7 +284,7 @@ struct MarbleStatusText: View {
                 .fill(tone)
                 .frame(width: 7, height: 7)
             Text(label)
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
@@ -207,6 +320,7 @@ struct MarbleConnectionNotice: View {
             .background(MarbleTheme.card, in: MarbleTheme.panel)
             .sheet(isPresented: $replacesToken) {
                 MarbleOnboardingView(expiredToken: true) { replacesToken = false }
+                    .marbleSheetSurface()
             }
         }
     }
@@ -240,11 +354,15 @@ struct MarbleThinkingBubble: View {
     var name: String = "Marble"
     var retrying = false
     var status: String? = nil
+    var speaker: MarbleSpeakerStyle? = nil
 
     private var title: String { retrying ? "\(name) is retrying…" : status ?? "\(name) is working…" }
 
     var body: some View {
         HStack(spacing: 10) {
+            if let speaker, let hue = speaker.hue {
+                MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30, isWorking: true)
+            }
             MarbleWorkingDots()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 11)

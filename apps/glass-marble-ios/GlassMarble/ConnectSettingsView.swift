@@ -52,71 +52,58 @@ struct SettingsView: View {
         List {
             Section {
                 NavigationLink(value: MarbleSettingsRoute.connection) {
-                    LabeledContent {
-                        Text(store.statusLabel)
-                    } label: {
-                        Label {
-                            Text(store.endpoint?.displayHost ?? "Host")
-                                .lineLimit(1)
-                        } icon: {
-                            Image(systemName: MarbleSettingsRoute.connection.systemImage)
-                        }
-                    }
+                    rowLabel(.connection, title: store.endpoint?.displayHost ?? "Host", detail: Text(store.statusLabel))
                 }
                 .accessibilityIdentifier("settings.connection")
                 link(.marbles)
             }
+            .marbleRowBackground()
             Section {
                 NavigationLink(value: MarbleSettingsRoute.activity) {
-                    LabeledContent {
-                        if waiting > 0 {
-                            Text("\(waiting) waiting")
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    } label: {
-                        Label(MarbleSettingsRoute.activity.title, systemImage: MarbleSettingsRoute.activity.systemImage)
-                    }
+                    rowLabel(.activity, detail: waiting > 0 ? Text("\(waiting) waiting") : nil)
                 }
                 .accessibilityIdentifier("settings.activity")
                 NavigationLink(value: MarbleSettingsRoute.scheduled) {
-                    LabeledContent {
-                        let count = store.routines.routines.count
-                        if count > 0 { Text("\(count)") }
-                    } label: {
-                        Label(MarbleSettingsRoute.scheduled.title, systemImage: MarbleSettingsRoute.scheduled.systemImage)
-                    }
+                    let count = store.routines.routines.count
+                    rowLabel(.scheduled, detail: count > 0 ? Text("\(count)") : nil)
                 }
                 .accessibilityIdentifier("settings.scheduled")
             }
+            .marbleRowBackground()
             Section {
                 link(.notifications)
                 link(.data)
-            }
-            Section {
                 link(.about)
             }
+            .marbleRowBackground()
             Section {
                 Button(role: .destructive) {
                     confirmStop = true
                 } label: {
-                    Label("Stop everything", systemImage: "stop.circle")
+                    MarbleSettingsLabel("Stop everything", systemImage: "stop.circle")
                         .foregroundStyle(.red)
                 }
                 .accessibilityIdentifier("settings.stopEverything")
+                .disabled(store.changingHostPause)
             } footer: {
-                Text("Cancels every running turn on the host.")
+                Text("Cancels every running turn and pauses the host.")
             }
+            .marbleRowBackground()
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .listSectionSpacing(18)
+        .marbleFormBackground()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MarbleHostNotices()
+        }
         .navigationTitle("Settings")
         .navigationDestination(for: MarbleSettingsRoute.self) { $0.destination }
-        .confirmationDialog("Stop everything?", isPresented: $confirmStop, titleVisibility: .visible) {
+        .alert("Pause the host?", isPresented: $confirmStop) {
+            Button("Cancel", role: .cancel) {}
             Button("Stop everything", role: .destructive) {
                 Task { await store.stopEverything() }
             }
         } message: {
-            Text("Every running turn is cancelled.")
+            Text("This cancels every running turn and pauses the host. New messages wait until you resume.")
         }
     }
 
@@ -126,9 +113,43 @@ struct SettingsView: View {
 
     private func link(_ route: MarbleSettingsRoute) -> some View {
         NavigationLink(value: route) {
-            Label(route.title, systemImage: route.systemImage)
+            rowLabel(route)
         }
         .accessibilityIdentifier("settings.\(route.rawValue)")
+    }
+
+    private func rowLabel(_ route: MarbleSettingsRoute, title: String? = nil, detail: Text? = nil) -> some View {
+        MarbleSettingsLabel(title ?? route.title, systemImage: route.systemImage, detail: detail)
+    }
+}
+
+private struct MarbleSettingsLabel: View {
+    let title: String
+    let systemImage: String
+    var detail: Text?
+
+    init(_ title: String, systemImage: String, detail: Text? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.detail = detail
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.body)
+                .frame(width: 26)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body)
+                if let detail {
+                    detail.font(.footnote).foregroundStyle(MarbleTheme.muted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -140,10 +161,11 @@ struct ConnectionSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Host", value: store.endpoint?.displayHost ?? "not connected")
-                LabeledContent("Status", value: store.statusLabel)
+                MarbleValueRow("Host", value: store.endpoint?.displayHost ?? "not connected")
+                MarbleValueRow("Status", value: store.statusLabel)
                 Button(store.connectionPaused ? "Connect" : "Reconnect now") { store.reconnect(force: true) }
             }
+            .marbleRowBackground()
             Section {
                 Toggle("Keep connection alive in background", isOn: $store.backgroundConnectionEnabled)
                     .accessibilityIdentifier("settings.backgroundConnection")
@@ -154,20 +176,29 @@ struct ConnectionSettingsView: View {
             } footer: {
                 Text("While connected, Marble uses low-accuracy location updates to stay online. This can use more battery, and iOS shows the location indicator. Marble does not save or send your location.")
             }
+            .marbleRowBackground()
             Section {
                 MarbleAppVersionRows()
                 MarbleHostVersionRow()
             }
+            .marbleRowBackground()
             Section {
                 Button("Change host…") { showsChangeHost = true }
                 Button("Sign out", role: .destructive) { store.signOut() }
             } footer: {
                 Text("Signing out forgets this host and token on this iPhone.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
+        .frame(maxWidth: 660)
+        .frame(maxWidth: .infinity)
+        .marbleSurface()
         .navigationTitle("Connection")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsChangeHost) {
             NavigationStack { ChangeHostView() }
+                .marbleSheetSurface()
         }
     }
 }
@@ -177,17 +208,20 @@ struct MarblesModelsSettingsView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink { ModelSettingsView() } label: { Label("Model", systemImage: "cpu") }
-                NavigationLink { PermissionsView() } label: { Label("Permissions", systemImage: "hand.raised") }
-                NavigationLink { MemoryView() } label: { Label("Memory", systemImage: "brain") }
+                NavigationLink { ModelSettingsView() } label: { MarbleSettingsLabel("Model", systemImage: "cpu") }
+                NavigationLink { PermissionsView() } label: { MarbleSettingsLabel("Permissions", systemImage: "hand.raised") }
+                NavigationLink { MemoryView() } label: { MarbleSettingsLabel("Memory", systemImage: "brain") }
                 NavigationLink { WhatMarbleCanUseView() } label: {
-                    Label("What Marble can use", systemImage: "wrench.and.screwdriver")
+                    MarbleSettingsLabel("What Marble can use", systemImage: "wrench.and.screwdriver")
                 }
             } footer: {
                 Text("Edit each agent’s personality and appearance in Agents.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Agents and models")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -209,8 +243,11 @@ struct NotificationSettingsView: View {
             } footer: {
                 Text("Marble alerts you to new replies in other chats. With background connection enabled, alerts can also arrive while Marble is in the background.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Notifications")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -232,6 +269,7 @@ struct DataSettingsView: View {
                     }
                 }
             }
+            .marbleRowBackground()
             Section {
                 Button("Clear the Everyone chat", role: .destructive) {
                     confirmClearEveryone = true
@@ -239,8 +277,11 @@ struct DataSettingsView: View {
             } footer: {
                 Text("Clearing Everyone erases what was said there, including agent replies. Private chats are untouched.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Chats and data")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             "Clear the Everyone chat?",
             isPresented: $confirmClearEveryone,
@@ -264,16 +305,19 @@ struct AboutSettingsView: View {
                 MarbleHostVersionRow()
                 NavigationLink("About this host") { AboutHostView() }
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct MarbleAppVersionRows: View {
     var body: some View {
-        LabeledContent("App version", value: versionLabel)
-        if let commit = Bundle.main.object(forInfoDictionaryKey: "MarbleGitCommit") as? String, !commit.isEmpty {
-            LabeledContent("App commit", value: String(commit.prefix(12)))
+        MarbleValueRow("App version", value: versionLabel)
+        if let commit = MarbleStore.appCommit, !commit.isEmpty, !commit.hasPrefix("$(") {
+            MarbleValueRow("App commit", value: String(commit.prefix(12)))
         }
     }
 
@@ -290,7 +334,7 @@ private struct MarbleHostVersionRow: View {
 
     var body: some View {
         if let build = store.hostBuild {
-            LabeledContent("Host version", value: "\(build.version) · \(build.gitCommitShort)")
+            MarbleValueRow("Host version", value: "\(build.version) · \(build.gitCommitShort)")
         } else {
             Text("Host version unknown (older host — update it)")
                 .foregroundStyle(.secondary)
@@ -314,10 +358,13 @@ struct ChangeHostView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
+                    .frame(minHeight: 44)
                 SecureField("Access token", text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .frame(minHeight: 44)
             }
+            .marbleRowBackground()
             Section {
                 Button(checking ? "Checking…" : "Save") { changeHost() }
                     .disabled(checking)
@@ -329,8 +376,11 @@ struct ChangeHostView: View {
             } footer: {
                 Text("The address is checked against the host before it is saved. The token is kept in the iOS keychain.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Change host")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -370,6 +420,7 @@ struct PermissionsView: View {
             } footer: {
                 Text(footer)
             }
+            .marbleRowBackground()
 
             Section(header: Text("Always allowed")) {
                 if store.control.grants.isEmpty {
@@ -380,11 +431,12 @@ struct PermissionsView: View {
                 ForEach(store.control.grants) { grant in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(grant.tool)
-                            .font(.callout)
+                            .font(.subheadline)
                         Text(grant.scopeLabel)
-                            .font(.caption)
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     .swipeActions(edge: .trailing) {
                         Button("Remove", role: .destructive) {
                             Task { await store.revokeGrant(grant.id) }
@@ -392,6 +444,7 @@ struct PermissionsView: View {
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section(header: Text("Off-limits folders")) {
                 if store.control.deniedPaths.isEmpty {
@@ -400,11 +453,14 @@ struct PermissionsView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(store.control.deniedPaths, id: \.self) { path in
-                    Text(path).font(.callout)
+                    Text(path).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("Permissions")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var footer: String {
@@ -434,9 +490,11 @@ struct PermissionsView: View {
 struct ModelSettingsView: View {
     var body: some View {
         Form {
-            Section { ModelPickerRow() }
+            ModelPickerRow()
         }
+        .marbleFormBackground()
         .navigationTitle("Model")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -447,47 +505,62 @@ struct AboutHostView: View {
     var body: some View {
         Form {
             Section(header: Text("Host")) {
-                LabeledContent("Address", value: store.endpoint?.displayHost ?? "not connected")
+                MarbleValueRow("Address", value: store.endpoint?.displayHost ?? "not connected")
                 MarbleHostVersionRow()
-                LabeledContent("Engine", value: store.engineHealth?.health ?? "unknown")
+                MarbleValueRow("Engine", value: store.engineHealth?.health ?? "unknown")
             }
+            .marbleRowBackground()
             Section {
                 NavigationLink("What Marble can use") { WhatMarbleCanUseView() }
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle("About this host")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 /// Free-text model choice: empty means the host uses its engine default.
 private struct ModelPickerRow: View {
     @EnvironmentObject private var store: MarbleStore
     @State private var draft = ""
-    @State private var loaded = false
+    @State private var saving = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextField("engine default", text: $draft)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            HStack {
-                Text(store.model.isEmpty ? "using engine default" : "using \(store.model)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Apply") {
-                    Task { await store.setModel(draft.isEmpty ? nil : draft) }
-                }
-                Button("Use engine default") {
-                    draft = ""
-                    Task { await store.setModel(nil) }
+        Section {
+            Picker("Model", selection: Binding(get: { store.model }, set: choose)) {
+                Text("Engine default").tag("")
+                if !store.model.isEmpty {
+                    Text(store.model)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tag(store.model)
                 }
             }
-            .font(.caption.weight(.semibold))
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(saving)
         }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            draft = store.model
+        .marbleRowBackground()
+        Section("Custom model") {
+            TextField("Model identifier", text: $draft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .frame(minHeight: 44)
+            Button("Use custom model") {
+                choose(draft.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .marbleRowBackground()
+    }
+
+    private func choose(_ model: String) {
+        guard !saving, model != store.model else { return }
+        saving = true
+        Task {
+            await store.setModel(model.isEmpty ? nil : model)
+            if store.model == model { draft = "" }
+            saving = false
         }
     }
 }

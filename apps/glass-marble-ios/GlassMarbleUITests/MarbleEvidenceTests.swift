@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class MarbleEvidenceTests: XCTestCase {
     private let app = XCUIApplication()
@@ -8,6 +9,16 @@ final class MarbleEvidenceTests: XCTestCase {
         image.name = name
         image.lifetime = .keepAlways
         add(image)
+    }
+
+    /// iPad's floating tab bar exposes its items as cells, not as tab bar buttons.
+    private func tab(_ name: String) -> XCUIElement {
+        let bar = app.tabBars.buttons[name]
+        if bar.exists { return bar }
+        return app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", name))
+            .allElementsBoundByIndex
+            .first { $0.frame.minY < 80 && $0.isHittable } ?? bar
     }
 
     private func button(_ label: String) -> XCUIElement {
@@ -23,7 +34,7 @@ final class MarbleEvidenceTests: XCTestCase {
     private func checkCapsule(_ title: String) {
         let control = button(title)
         check(control)
-        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        XCTAssertEqual(control.frame.height, 44, accuracy: 1)
     }
 
     private func start(address: String = "http://127.0.0.1:4783", expectedAgent: String = "Ada") throws {
@@ -90,7 +101,7 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("threads")
         back()
         back()
-        app.tabBars.buttons["Everyone"].tap()
+        tab("Everyone").tap()
         app.staticTexts["Earlier messages"].tap()
         check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "What should we plan first")).firstMatch)
         shot("everyone")
@@ -178,7 +189,7 @@ final class MarbleEvidenceTests: XCTestCase {
         check(everyoneLink)
         everyoneLink.tap()
         check(app.navigationBars["Everyone"])
-        app.tabBars.buttons["Agents"].tap()
+        tab("Agents").tap()
         let dietrich = app.staticTexts["Dietrich"].firstMatch
         for _ in 0..<4 where !dietrich.isHittable { app.swipeUp() }
         XCTAssertTrue(dietrich.isHittable)
@@ -340,7 +351,7 @@ final class MarbleEvidenceTests: XCTestCase {
         check(app.staticTexts["Done when, Checklist is ready"])
         shot("p2-group-task-header")
         field.tap()
-        field.typeText("Verify the handoff")
+        field.typeText("@Lead @Engineer @Reviewer Verify the handoff")
         button("Send").tap()
         let tutorial = button("Continue")
         if tutorial.exists { tutorial.tap() }
@@ -372,7 +383,7 @@ final class MarbleEvidenceTests: XCTestCase {
 
     func testEveryoneThreads() throws {
         try start(address: "http://127.0.0.1:4785", expectedAgent: "Engineer")
-        app.tabBars.buttons["Everyone"].tap()
+        tab("Everyone").tap()
         let newThread = button("New Everyone thread")
         check(newThread)
         shot("p0-everyone-threads")
@@ -468,7 +479,7 @@ final class MarbleEvidenceTests: XCTestCase {
 
     func testHostedActivityAndSettings() throws {
         try start()
-        app.tabBars.buttons["Settings"].tap()
+        tab("Settings").tap()
         check(button("settings.connection"))
         shot("settings")
         button("settings.activity").tap()
@@ -622,7 +633,7 @@ final class MarbleEvidenceTests: XCTestCase {
         let collapsed = button("Used 2 tools")
         check(collapsed, timeout: 15)
         collapsed.tap()
-        let listing = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Listed appendix.pdf")).firstMatch
+        let listing = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Couldn’t run ls")).firstMatch
         let search = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Searched the web")).firstMatch
         check(listing)
         check(search)
@@ -637,7 +648,7 @@ final class MarbleEvidenceTests: XCTestCase {
         collapsed.tap()
         shot("p1-tools-collapsed")
         collapsed.tap()
-        let failed = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Failed")).firstMatch
+        let failed = listing
         check(failed)
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Done")).firstMatch.exists)
         shot("p1-tools-expanded")
@@ -671,16 +682,171 @@ final class MarbleEvidenceTests: XCTestCase {
         field.tap()
         field.typeText("Approve the report draft")
         button("Send").tap()
-        check(app.staticTexts["Write to workspace"])
+        let approval = app.staticTexts["Write to workspace"]
+        check(approval)
+        let transcript = app.scrollViews.firstMatch
+        let message = transcript.staticTexts["Approve the report draft"]
+        let visibleTranscript = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            message.isHittable || approval.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleTranscript], timeout: 5), .completed)
         let approve = button("Allow")
         let decline = button("Deny")
-        let transcript = app.scrollViews.firstMatch
         for _ in 0..<3 where !approve.isHittable { transcript.swipeUp(velocity: .slow) }
         XCTAssertTrue(approve.isHittable)
         XCTAssertGreaterThanOrEqual(decline.frame.minX, app.frame.minX + 16)
         XCTAssertLessThanOrEqual(approve.frame.maxX, app.frame.maxX - 16)
         shot("p4-inline-approval")
         decline.tap()
+    }
+
+    func testHostedP5CodeAndComposer() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_TURN_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires the local turn presentation fixture")
+        }
+        try start(address: address, expectedAgent: "Marble")
+        app.staticTexts["Marble"].firstMatch.tap()
+        button("chat.compose").tap()
+        button("Private chat").tap()
+        let field = app.textFields["composer.field"]
+        check(field)
+        field.tap()
+        field.typeText("Show a wide code sample.")
+        button("Send").tap()
+        let code = app.scrollViews["chat.code"].firstMatch
+        let copy = button("Copy code")
+        check(code)
+        check(copy)
+        XCTAssertEqual(copy.frame.height, 44, accuracy: 1)
+        XCTAssertTrue(copy.isHittable)
+        shot("p5-code-start")
+        code.swipeLeft(velocity: .slow)
+        XCTAssertTrue(copy.isHittable)
+        shot("p5-code-scrolled")
+        copy.tap()
+        check(button("Copied"))
+        field.tap()
+        check(app.keyboards.firstMatch)
+        let latest = app.staticTexts["End of code example."].firstMatch
+        check(latest)
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertLessThanOrEqual(latest.frame.maxY, field.frame.minY)
+        shot("p5-code-keyboard")
+    }
+
+    func testHostedP5EveryoneRouting() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_TURN_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires the local turn presentation fixture")
+        }
+        try start(address: address, expectedAgent: "Marble")
+        tab("Everyone").tap()
+        app.staticTexts["Earlier messages"].tap()
+        let field = app.textFields["composer.field"]
+        check(field)
+        field.tap()
+        field.typeText("Which Rust function has a bug?")
+        button("Send").tap()
+        check(app.staticTexts["Routed to Engineer"].firstMatch)
+        shot("p5-everyone-routed")
+
+        let askEveryone = button("Ask everyone")
+        check(askEveryone)
+        askEveryone.tap()
+        XCTAssertTrue((field.value as? String)?.hasPrefix("@everyone") == true)
+        field.tap()
+        field.typeText("What is one thing to check?")
+        button("Send").tap()
+        let all = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Asked everyone:")).firstMatch
+        check(all)
+        shot("p5-everyone-ask-all")
+    }
+
+    func testHostedP5AvatarRosterAndHeader() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_TURN_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires the local turn presentation fixture")
+        }
+        try start(address: address, expectedAgent: "Engineer")
+        let engineer = app.staticTexts["Engineer"].firstMatch
+        shot("p5-avatar-roster-idle")
+        Thread.sleep(forTimeInterval: 2)
+        engineer.tap()
+        let field = app.textFields["composer.field"]
+        check(field)
+        shot("p5-avatar-header-idle")
+        field.tap()
+        field.typeText("Show the avatar motion in this chat")
+        button("Send").tap()
+        check(app.descendants(matching: .any)["Engineer is working"].firstMatch)
+        shot("p5-avatar-header-working")
+        Thread.sleep(forTimeInterval: 2)
+        if app.windows.firstMatch.frame.width < 700 {
+            back()
+            check(app.staticTexts["Working"].firstMatch)
+            shot("p5-avatar-roster-working")
+            Thread.sleep(forTimeInterval: 1)
+            engineer.tap()
+        } else {
+            shot("p5-avatar-roster-working")
+        }
+        check(app.staticTexts["The avatar can settle now."].firstMatch, timeout: 18)
+        shot("p5-avatar-header-settled")
+        Thread.sleep(forTimeInterval: 2)
+    }
+
+    func testHostedP5AvatarEveryone() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_TURN_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires the local turn presentation fixture")
+        }
+        if ProcessInfo.processInfo.environment["MARBLE_AVATAR_REDUCE_MOTION"] == "1" {
+            XCTAssertTrue(UIAccessibility.isReduceMotionEnabled)
+        }
+        try start(address: address, expectedAgent: "Engineer")
+        tab("Everyone").tap()
+        app.staticTexts["Earlier messages"].tap()
+        let field = app.textFields["composer.field"]
+        check(field)
+        field.tap()
+        field.typeText("@Engineer Show the avatar motion in Everyone")
+        button("Send").tap()
+        check(app.descendants(matching: .any)["Engineer is working"].firstMatch)
+        shot("p5-avatar-everyone-working")
+        check(app.staticTexts["The avatar can settle now."].firstMatch, timeout: 18)
+        shot("p5-avatar-everyone-settled")
+        Thread.sleep(forTimeInterval: 2)
+    }
+
+    func testHostedP5PauseAcrossTabs() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_TURN_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires the local turn presentation fixture")
+        }
+        try start(address: address, expectedAgent: "Marble")
+        tab("Settings").tap()
+        let stop = button("settings.stopEverything")
+        for _ in 0..<5 where !stop.isHittable { app.swipeUp() }
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        check(app.staticTexts["This cancels every running turn and pauses the host. New messages wait until you resume."])
+        shot("p5-stop-confirmation")
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+                                         "Stop everything", "settings.stopEverything")).firstMatch.tap()
+        let resume = button("host.resume")
+        check(resume)
+        shot("p5-settings-paused")
+        tab("Everyone").tap()
+        check(resume)
+        XCTAssertFalse(app.alerts["Couldn’t update threads"].exists)
+        shot("p5-everyone-paused")
+        resume.tap()
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 9))
+    }
+
+    func testHostedP5BuildMismatch() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_MISMATCH_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires a local host built at a different git commit")
+        }
+        try start(address: address, expectedAgent: "Marble")
+        check(app.descendants(matching: .any)["host.versionMismatch"].firstMatch)
+        shot("p5-host-version-mismatch")
     }
 
     func testHostedNamedStop() throws {
@@ -699,7 +865,7 @@ final class MarbleEvidenceTests: XCTestCase {
         let stop = button("Stop")
         check(stop)
         check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "short list of trails")).firstMatch)
-        check(app.textFields.containing(NSPredicate(format: "placeholderValue == %@", "Correct Ada’s reply")).firstMatch)
+        check(app.textFields.containing(NSPredicate(format: "placeholderValue == %@", "Add a follow-up")).firstMatch)
         if button("Hide keyboard").exists { button("Hide keyboard").tap() }
         shot("named-streaming-stop")
         stop.tap()

@@ -36,8 +36,7 @@ struct MarbleRootView: View {
     @EnvironmentObject private var navigation: MarbleNavigationModel
 
     var body: some View {
-        ZStack {
-            MarbleTheme.paper.ignoresSafeArea()
+        Group {
             if store.onboarded {
                 TabView(selection: Binding(
                     get: { navigation.state.tab }, set: { navigation.selectTab($0) }
@@ -51,7 +50,7 @@ struct MarbleRootView: View {
                     }
                     .accessibilityIdentifier("tab.everyone")
                     Tab("Activity", systemImage: "waveform.path", value: MarbleTab.activity) {
-                        NavigationStack { ActivityView() }
+                        NavigationStack { ActivityView(isRootTab: true) }
                     }
                     .accessibilityIdentifier("tab.activity")
                     .badge(store.state.approvals.count + store.memory.suggestions.count)
@@ -64,7 +63,16 @@ struct MarbleRootView: View {
                 MarbleOnboardingView(expiredToken: store.needsToken)
             }
         }
+        .marbleSurface()
         .tint(MarbleTheme.tint)
+        .alert("Couldn’t change host pause", isPresented: Binding(
+            get: { store.hostPauseError != nil },
+            set: { if !$0 { store.hostPauseError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(store.hostPauseError ?? "")
+        }
         .task { store.start() }
         .onReceive(NotificationCenter.default.publisher(for: .marbleOpenConversation)) { note in
             guard let id = note.object as? String, !store.isDeletedConversation(id) else { return }
@@ -72,6 +80,87 @@ struct MarbleRootView: View {
         }
         .onChange(of: store.onboarded) { _, onboarded in
             if !onboarded { navigation.signOut() }
+        }
+    }
+}
+
+extension View {
+    func marbleHostNotices(visible: Bool = true) -> some View {
+        marbleChatBar(edge: .bottom) {
+            if visible { MarbleHostNotices() }
+        }
+    }
+}
+
+struct MarbleHostNotices: View {
+    @EnvironmentObject private var store: MarbleStore
+    @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
+
+    private var hostBuildKey: String? {
+        guard let endpoint = store.endpoint, let commit = store.hostBuild?.commitID else { return nil }
+        return "\(endpoint.displayHost)@\(commit)"
+    }
+
+    private var showBuildNotice: Bool {
+        store.hostVersionMismatch && hostBuildKey != dismissedHostBuild
+    }
+
+    var body: some View {
+        notices
+            .onChange(of: hostBuildKey, initial: true) { _, current in
+                if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
+            }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if store.control.paused || showBuildNotice {
+            VStack(alignment: .leading, spacing: 4) {
+                if store.control.paused {
+                    MarbleAdaptiveRow(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Paused", systemImage: "pause.circle")
+                                .font(.subheadline.weight(.semibold))
+                            Text("New messages wait until you resume the host.")
+                                .font(.footnote)
+                                .foregroundStyle(MarbleTheme.muted)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        MarbleInlineButton(title: "Resume") { Task { await store.setPaused(false) } }
+                            .disabled(store.changingHostPause)
+                            .accessibilityIdentifier("host.resume")
+                    }
+                    .foregroundStyle(MarbleTheme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(MarbleTheme.card, in: MarbleTheme.panel)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("host.paused")
+                }
+                if showBuildNotice {
+                    HStack(spacing: 8) {
+                        Label("Marble and your host are on different builds.", systemImage: "info.circle")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("host.versionMismatch")
+                        Spacer(minLength: 0)
+                        Button {
+                            dismissedHostBuild = hostBuildKey ?? ""
+                        } label: {
+                            Image(systemName: "xmark")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss build notice")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                }
+            }
+            .frame(maxWidth: 660, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -113,18 +202,20 @@ struct MarblesTabView: View {
                         onSelect: { navigation.setChatPath([$0]) }
                     )
                     .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 380)
+                    .containerBackground(MarbleTheme.paper, for: .navigationSplitView)
                 } detail: {
                     stack(root: {
                         VStack(spacing: 12) {
                             PocketPair().frame(width: 80, height: 80)
-                            Text("Start a chat").font(.largeTitle.weight(.semibold))
+                            Text("Start a chat").font(.subheadline.weight(.semibold))
                             Text("Choose an agent to start a conversation.")
+                                .font(.subheadline)
                                 .foregroundStyle(MarbleTheme.muted)
                         }
                         .multilineTextAlignment(.center)
-                        .padding(24)
+                        .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(MarbleTheme.paper)
+                        .marbleSurface()
                     })
                 }
                 .navigationSplitViewStyle(.balanced)
@@ -185,6 +276,11 @@ struct MarbleChatView: View {
         conversationId.flatMap { store.state.conversation($0) }?.title ?? ""
     }
 
+    private var agent: MarblePrismMarble? {
+        let id = conversationId.flatMap { store.state.conversation($0)?.marbleId }
+        return store.prism.marbles.first { id == nil ? $0.isDefault : $0.id == id }
+    }
+
     var body: some View {
         TranscriptView(conversationId: conversationId)
         .marbleComposerInset {
@@ -192,11 +288,19 @@ struct MarbleChatView: View {
                 draft: $draft,
                 isWorking: store.isWorking,
                 isDictating: dictation.isRecording,
+                notice: store.errorMessage ?? dictation.errorMessage,
                 onSend: send,
                 onSteer: steer,
                 onStop: { Task { await store.cancelActiveTask() } },
                 onDictate: { dictation.toggle() }
             )
+        }
+        .marbleChatBar(edge: .top) {
+            MarbleTitleView(title: conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat",
+                            avatar: agent.map(store.rosterStyle(for:))
+                                ?? .init(name: "Marble", hue: MarbleSpeakerStyle.defaultHue),
+                            avatarWorking: store.isWorking)
+                .marbleChatHeader()
         }
         .toolbarVisibility(.hidden, for: .tabBar)
         .onAppear { store.selectedConversationId = conversationId }
@@ -211,10 +315,6 @@ struct MarbleChatView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                MarbleTitleView(title: conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New Chat")
-                    .marbleToolbarTitle()
-            }
             if conversationId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -269,18 +369,7 @@ struct MarbleChatView: View {
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
                 .padding()
-        }
-        .overlay(alignment: .bottom) {
-            if let message = store.errorMessage ?? dictation.errorMessage {
-                Text(message)
-                    .font(.caption)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .marbleFloating()
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
+                .marbleSheetSurface()
         }
     }
 

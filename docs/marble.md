@@ -759,10 +759,13 @@ private data can be read; sign-out clears the HTTP-only session cookie.
 Four hash-routed destinations work with browser back and forward:
 
 - **Everyone** (`#/everyone`) is home: a shared timeline with named speakers,
-  coloured glyphs, plain handoff lines, a mention-completing composer and a hint
-  following the host's exact answer rule. `@Name` asks the named Marble,
-  `@everyone` asks all named Marbles, and unaddressed messages ask the default
-  Marble. Clear asks for confirmation and leaves individual chats intact.
+  coloured glyphs, plain handoff lines, and a mention-completing composer.
+  `@Name` asks the named Marble and `@everyone` asks the whole Everyone
+  roster. For an unaddressed message, the host selects up to two agents based
+  on the request's terms and their roles, with Marble as the general fallback.
+  The transcript shows who was selected. The iOS **Ask everyone** action adds
+  `@everyone` to the draft. Clear asks for confirmation and leaves individual
+  chats intact.
 - **Marbles** (`#/marbles`) lists personalities and live status. Wide screens
   also show the Marble rows directly in the rail.
 - **Marble chats** (`#/m/<id>`) show safe minimal markdown, collapsed Thought,
@@ -832,7 +835,39 @@ The iOS app lives in `apps/glass-marble-ios` and is built with Xcode, not Cargo.
   user-supplied plain-HTTP origin. Prefer `tailscale serve` if you want TLS.
 
 The project ships one shared scheme, `Glass Marble`, so Xcode and CI build the
-same target without a per-machine scheme.
+same target without a per-machine scheme. Pass
+`MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"` to `xcodebuild` when producing a
+release. The app compares that bundled commit with `/healthz` and shows a
+notice when the two builds differ.
+
+When an agent is working, the iPhone shows its name, shape, phase, and elapsed
+time on the Lock Screen and in the Dynamic Island. Stop on the Lock Screen
+or expanded island cancels the displayed turn on the host. The app starts the
+activity in the foreground and sends local ActivityKit updates from the event
+stream. The optional Background connection setting keeps the stream open
+through the app's existing background location session. Otherwise iOS grants
+a short window for an already-running turn to settle. If the app stops
+receiving events, the activity marks the status unavailable after 45 seconds.
+
+### Shell commands
+
+Shell tools run on the connected host. On iOS, the app sends messages and
+approval decisions over HTTP and displays tool output. No shell processes run
+on the phone or iPad.
+
+For private chats and Everyone’s scoped sessions on a macOS host, Marble uses
+`sandbox-exec`. Shells can read the current session, the current chat or shared
+group workspace, and designated system and toolchain files. They can write to
+that session and workspace, with a temporary directory inside the session.
+Reads of file contents elsewhere, including other chats and unrelated files
+in the host user’s home directory, are denied. File metadata and outbound
+network access are outside this file-content policy. Saved connections use
+the host credential broker so OAuth rotation stays in the shared Core store.
+Update Glass Core alongside Marble on macOS if you use a saved connection.
+
+Linux hosts use Glass Core’s configured sandbox policy for shell tools. The
+Marble per-chat macOS profile is specific to the host, regardless of which
+device connects.
 
 Build and run:
 

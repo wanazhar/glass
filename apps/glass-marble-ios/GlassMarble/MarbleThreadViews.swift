@@ -8,6 +8,7 @@ struct EveryoneView: View {
     @State private var title = ""
     @State private var deleting: MarbleThread?
     @State private var failed = false
+    @State private var loadFailed = false
     @State private var archived = false
 
     private var threads: [MarbleThread] { store.everyoneThreadList ?? [] }
@@ -15,16 +16,26 @@ struct EveryoneView: View {
     private struct RefreshKey: Equatable {
         let updates: [String: MarbleThread]
         let revision: UInt64
+        let streamRevision: UInt64
     }
 
     var body: some View {
         List {
             let active = threads.filter { !$0.archived }
-            if store.everyoneThreadList == nil && !failed {
-                MarbleListSkeleton()
+            if store.everyoneThreadList == nil {
+                if loadFailed {
+                    MarbleEmptyState(title: Text("Couldn’t load threads"),
+                                     systemImage: "bubble.left.and.bubble.right") {
+                        MarbleInlineButton(title: "Retry") { Task { await load(reportFailure: true) } }
+                    }
+                    .marbleRowBackground()
+                } else {
+                    MarbleListSkeleton()
+                }
             } else if active.isEmpty {
-                ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right",
-                                       description: Text("Start a thread to talk with Everyone."))
+                MarbleEmptyState("No threads yet", description: Text("Start a thread to talk with Everyone."),
+                                 systemImage: "bubble.left.and.bubble.right")
+                    .marbleRowBackground()
             }
             ForEach(active) { thread in
                 NavigationLink(value: ChatRoute.thread(thread.id)) {
@@ -35,7 +46,7 @@ struct EveryoneView: View {
                     Button("Archive", systemImage: "archivebox") { update(thread, action: "archive") }
                         .tint(MarbleTheme.tint)
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
             Section {
                 NavigationLink {
@@ -52,10 +63,10 @@ struct EveryoneView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Everyone")
         .animation(reduceMotion ? nil : .default, value: threads)
         .toolbar {
@@ -90,33 +101,39 @@ struct EveryoneView: View {
                 HStack {
                     row(thread)
                     MarbleInlineButton(title: "Restore") { update(thread, action: "restore") }
+                        .accessibilityLabel("Restore \(thread.displayTitle)")
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Archived")
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .task(id: RefreshKey(updates: store.threadUpdates, revision: store.threadHostRevision)) { await load() }
-        .refreshable { await load() }
+        .task(id: RefreshKey(updates: store.threadUpdates, revision: store.threadHostRevision,
+                             streamRevision: store.threadStreamRevision)) { await load() }
+        .refreshable { await load(reportFailure: true) }
     }
 
     private func row(_ thread: MarbleThread) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(thread.displayTitle).font(.headline)
+            Text(thread.displayTitle).font(.subheadline.weight(.semibold))
             Text(marbleMessageDate(thread.summary.lastActivityAt), style: .relative)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.footnote)
+                .foregroundStyle(MarbleTheme.muted)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 
-    private func load() async {
+    private func load(reportFailure: Bool = false) async {
         do {
             try await store.refreshEveryoneThreads()
+            loadFailed = false
         } catch is CancellationError {
         } catch {
-            failed = true
+            guard !Task.isCancelled else { return }
+            if store.everyoneThreadList == nil { loadFailed = true }
+            else if reportFailure { failed = true }
         }
     }
 
@@ -125,6 +142,7 @@ struct EveryoneView: View {
             do {
                 let thread = try await store.startEveryoneThread(title: title)
                 navigation.setEveryonePath([.thread(thread.id)])
+            } catch is CancellationError {
             } catch {
                 failed = true
             }
@@ -135,7 +153,8 @@ struct EveryoneView: View {
         Task {
             do {
                 try await store.updateEveryoneThread(thread.id, action: action)
-                await load()
+                await load(reportFailure: true)
+            } catch is CancellationError {
             } catch {
                 failed = true
             }
@@ -221,19 +240,18 @@ private struct MarbleFindView: View {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Search messages and threads in this chat.")
                     .foregroundStyle(MarbleTheme.muted)
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
             } else {
                 MarbleSearchSection(query: query, conversationId: conversationId) { hit in
                     NavigationLink(value: ChatRoute.searchHit(
                         conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                     )) { MarbleSearchRow(hit: hit) }
-                    .listRowBackground(MarbleTheme.card)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Find")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in this chat")
         .toolbarVisibility(.hidden, for: .tabBar)
     }
@@ -252,36 +270,40 @@ private struct MarbleThreadInbox: View {
                     NavigationLink(value: ChatRoute.thread(thread.id)) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(thread.parentPreview.isEmpty ? "Thread" : thread.parentPreview)
-                                .lineLimit(2)
-                            HStack {
+                                .font(.subheadline)
+                            MarbleAdaptiveRow(spacing: 4) {
                                 if !thread.parentSender.isEmpty { Text(thread.parentSender) }
                                 Text(thread.summary.replyLabel)
-                                Spacer()
                                 Text(marbleMessageDate(thread.summary.lastActivityAt), style: .relative)
                             }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.footnote)
+                            .foregroundStyle(MarbleTheme.muted)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 2)
                     }
+                    .marbleRowBackground()
                 }
                 if threads.isEmpty && !failed {
-                    ContentUnavailableView("No threads yet", systemImage: "text.bubble",
-                                           description: Text("Touch and hold a message to reply in a thread."))
+                    MarbleEmptyState("No threads yet",
+                                     description: Text("Touch and hold a message to reply in a thread."),
+                                     systemImage: "text.bubble")
+                        .marbleRowBackground(.clear)
                 }
             } else if !failed {
-                ProgressView()
+                ProgressView().marbleRowBackground(.clear)
             }
             if failed {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Couldn’t load threads.")
                     MarbleInlineButton(title: "Retry") { Task { await load() } }
                 }
+                .marbleRowBackground()
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Threads")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
         .task(id: store.threadUpdates.filter { $0.value.conversationId == conversationId }) {
             await load()
@@ -338,19 +360,18 @@ private struct MarbleThreadView: View {
                         }
                     }
                 }
+                .marbleFormBackground()
             } else if let page {
                 timeline(page)
             } else if loadFailed {
-                ContentUnavailableView {
-                    Label("Couldn’t load thread", systemImage: "text.bubble")
-                } actions: {
+                MarbleEmptyState(title: Text("Couldn’t load thread"), systemImage: "text.bubble") {
                     MarbleInlineButton(title: "Retry") { Task { await load() } }
                 }
             } else {
                 ProgressView()
             }
         }
-        .navigationTitle(page?.thread.displayTitle ?? "Thread")
+        .navigationTitle("Thread")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
         .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
@@ -371,6 +392,11 @@ private struct MarbleThreadView: View {
             if page?.thread.conversationId == everyoneConversationId {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if page?.thread.archived == false {
+                            Button("Ask everyone", systemImage: "person.3") {
+                                draft = MarbleMentions.askingEveryone(in: draft)
+                            }
+                        }
                         Button("Archive", systemImage: "archivebox") { update("archive") }
                         Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: {
@@ -388,6 +414,7 @@ private struct MarbleThreadView: View {
                 pendingMemoryGrant = (request.id, factId)
                 memoryConsent = nil
             }
+            .marbleSheetSurface()
         }
         .confirmationDialog("Delete this thread?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete thread", role: .destructive) { update("delete") }
@@ -453,38 +480,24 @@ private struct MarbleThreadView: View {
         let conversationId = page.thread.conversationId
         let presentation = store.outgoingPresentation(page.entries, to: target, conversationId: conversationId)
         let reserved = Set(presentation.entries.filter { $0.kind == "pending" }.map(\.speaker))
-        let workingGroupNames = page.thread.group == nil ? [] : store.state.tasks
-            .filter { $0.isRunning && $0.conversationId.hasPrefix("everyone-session-\(id)__") }
+        let runningResponders = store.state.tasks.filter {
+            $0.isRunning && $0.conversationId.hasPrefix("everyone-session-\(id)__")
+        }
+        let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
         return MarbleJumpTimeline(
             entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
-            jump: jump, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
+            jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
             workingNames: presentation.responders.filter { !reserved.contains($0) }.map { id in
                 store.prism.marbles.first { $0.id == id }?.name ?? page.thread.participants.first ?? "Marble"
             } + workingGroupNames,
+            runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
-            chooseMemory: { memoryConsent = $0 }
-        )
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let group = page.thread.group,
-               group.closed || !group.goal.isEmpty || !group.doneWhen.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    if !group.goal.isEmpty { LabeledContent("Goal", value: group.goal) }
-                    if !group.doneWhen.isEmpty { LabeledContent("Done when", value: group.doneWhen) }
-                    if group.closed { Label("Task completed", systemImage: "checkmark.circle") }
-                }
-                .font(.subheadline)
-                .padding(.vertical, 10)
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .marbleFloating(in: MarbleTheme.panel)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+            chooseMemory: { memoryConsent = $0 },
+            footer: page.thread.group?.suggestions.first.map { suggestion in
+                { AnyView(suggestionCard(suggestion)) }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let suggestion = page.thread.group?.suggestions.first { suggestionCard(suggestion) }
-        }
+        )
     }
 
     private func suggestionCard(_ suggestion: MarbleGroupThread.Suggestion) -> some View {
@@ -493,7 +506,7 @@ private struct MarbleThreadView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Label("\(author) suggests adding \(agent)", systemImage: "person.badge.plus")
                 .font(.subheadline)
-            HStack {
+            MarbleAdaptiveRow {
                 MarbleInlineButton(title: "Add", prominent: true) { respond(to: suggestion, add: true) }
                 MarbleInlineButton(title: "Not now") { respond(to: suggestion, add: false) }
             }
@@ -502,7 +515,6 @@ private struct MarbleThreadView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .marbleFloating(in: MarbleTheme.panel)
-        .padding(.horizontal, 16)
     }
 
     private func respond(to suggestion: MarbleGroupThread.Suggestion, add: Bool) {
@@ -538,9 +550,9 @@ private struct MarbleGroupInfo: View {
         NavigationStack {
             Form {
                 Section("Members") { MarbleGroupMemberPicker(members: $members) }
+                    .marbleRowBackground()
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Thread info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -553,6 +565,7 @@ private struct MarbleGroupInfo: View {
             .alert("Couldn’t update members", isPresented: $failed) { Button("OK", role: .cancel) {} }
             .onAppear { members = Set(originalMembers) }
         }
+        .marbleSheetSurface()
     }
 
     private func save() {
@@ -596,6 +609,7 @@ struct MarbleSearchSection<Row: View>: View {
                 ForEach(visibleHits) { row($0) }
             }
         }
+        .marbleRowBackground()
         .task(id: query) {
             do {
                 try await Task.sleep(for: .milliseconds(300))
@@ -617,20 +631,19 @@ struct MarbleSearchRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            MarbleAdaptiveRow(spacing: 4) {
                 Text(hit.sender.isEmpty ? "Message" : hit.sender)
                     .fontWeight(.semibold)
                 if hit.threadId != nil {
                     Text("Thread").foregroundStyle(.secondary)
                 }
-                Spacer()
                 Text(marbleMessageDate(hit.createdAt), format: .dateTime.month().day().hour().minute())
                     .foregroundStyle(.secondary)
             }
-            .font(.caption)
+            .font(.footnote)
             Text(highlightedSnippet)
                 .font(.footnote)
-                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
         .foregroundStyle(.primary)
@@ -642,7 +655,6 @@ struct MarbleSearchRow: View {
         for range in hit.highlights {
             result.append(AttributedString(String(hit.snippet[start..<range.lowerBound])))
             var match = AttributedString(String(hit.snippet[range]))
-            match.font = .footnote.bold()
             match.backgroundColor = Color.accentColor.opacity(0.16)
             result.append(match)
             start = range.upperBound
@@ -662,11 +674,14 @@ private struct MarbleJumpTimeline: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let entries: [MarbleEntry]
     let jump: MarbleMessageJump?
+    var thread: MarbleThread? = nil
     var parentId: String?
     var outgoing: UUID? = nil
     var workingNames: [String] = []
+    var runningResponders: [MarbleTask] = []
     var loadOlder: MarbleOlderHistoryLoader? = nil
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
+    var footer: (() -> AnyView)? = nil
     @State private var highlight: String?
 
     var body: some View {
@@ -674,6 +689,28 @@ private struct MarbleJumpTimeline: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    if let thread {
+                        Text(thread.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(MarbleTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        if let group = thread.group,
+                           group.closed || !group.goal.isEmpty || !group.doneWhen.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !group.goal.isEmpty { MarbleValueRow("Goal", value: group.goal) }
+                                if !group.doneWhen.isEmpty { MarbleValueRow("Done when", value: group.doneWhen) }
+                                if group.closed {
+                                    Label("Task completed", systemImage: "checkmark.circle")
+                                        .foregroundStyle(MarbleTheme.ready)
+                                }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(MarbleTheme.ink)
+                            .padding(16)
+                            .background(MarbleTheme.card, in: MarbleTheme.panel)
+                        }
+                    }
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         VStack(alignment: .leading, spacing: 10) {
                             MarbleEntryView(entry: entry, speaker: store.speakerStyle(for: entry),
@@ -686,8 +723,19 @@ private struct MarbleJumpTimeline: View {
                         .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,
                                     in: MarbleTheme.panel)
                     }
-                    ForEach(workingNames, id: \.self) { MarbleThinkingBubble(name: $0) }
-                    MarbleTranscriptEnd(bottomPadding: 16)
+                    ForEach(workingNames, id: \.self) { name in
+                        let agent = store.prism.marbles.first { $0.name == name }
+                        MarbleThinkingBubble(name: name, speaker: agent.map(store.rosterStyle(for:)))
+                    }
+                    ForEach(runningResponders) { responder in
+                        let agent = store.agentName(for: responder.id) ?? "Marble"
+                        MarbleInlineButton(title: "Stop \(agent)", role: .destructive) {
+                            Task { await store.cancel(responder) }
+                        }
+                        .accessibilityIdentifier("thread.stopResponder.\(responder.id)")
+                    }
+                    if let footer { footer() }
+                    MarbleTranscriptEnd(rowSpacing: 14, bottomPadding: 16)
                 }
                 .marbleHistoryScrollTargets()
                 .padding([.horizontal, .top], 16)
@@ -729,15 +777,14 @@ private struct MarbleHistoryView: View {
                 if let entries {
                     MarbleJumpTimeline(entries: entries, jump: jump)
                 } else if failed {
-                    ContentUnavailableView {
-                        Label("Couldn’t find that message", systemImage: "magnifyingglass")
-                    } actions: {
+                    MarbleEmptyState(title: Text("Couldn’t find that message"), systemImage: "magnifyingglass") {
                         MarbleInlineButton(title: "Retry") { Task { await load() } }
                     }
                 } else {
                     ProgressView()
                 }
             }
+            .marbleSurface()
             .navigationTitle(conversationId == everyoneConversationId ? "Everyone" : store.state.conversation(conversationId)?.title ?? "Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarVisibility(.hidden, for: .tabBar)

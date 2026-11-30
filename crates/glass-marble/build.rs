@@ -33,6 +33,33 @@ fn main() {
     let short: String = commit.chars().take(12).collect();
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=MARBLE_GIT_COMMIT_SHORT={short}");
+    // A merge can retain the PR's Marble sources even when the separate
+    // Glass iOS app, its client package, or review assets moved on main.
+    let equivalent = git(&directory, &["rev-parse", "--verify", "HEAD^2"]).filter(|parent| {
+        commit != "unknown"
+            && git(&directory, &["rev-parse", "--verify", "HEAD^3"]).is_none()
+            && Command::new("git")
+                .current_dir(&directory)
+                .args([
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    parent,
+                    "HEAD",
+                    "--",
+                    ":/",
+                    ":(top,exclude)apps/glass-ios",
+                    ":(top,exclude)apps/shared/GlassClientKit",
+                    ":(top,exclude)pr-assets",
+                ])
+                .status()
+                .is_ok_and(|status| status.success())
+    });
+    println!(
+        "cargo:rustc-env=MARBLE_EQUIVALENT_GIT_COMMIT={}",
+        equivalent.unwrap_or_default()
+    );
     let reference = git(&directory, &["symbolic-ref", "-q", "HEAD"]);
     for reference in [Some("HEAD"), Some("packed-refs"), reference.as_deref()]
         .into_iter()

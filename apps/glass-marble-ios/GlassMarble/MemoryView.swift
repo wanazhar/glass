@@ -29,7 +29,9 @@ struct MemoryView: View {
                     Button { skill = item } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.name).foregroundStyle(MarbleTheme.ink)
-                            Text(item.whenToUse).font(.subheadline).foregroundStyle(MarbleTheme.muted)
+                            Text(MarbleMarkdownView.inline(item.whenToUse))
+                                .font(.subheadline)
+                                .foregroundStyle(MarbleTheme.muted)
                             if let teacher = item.learnedFrom {
                                 Text("Learned from \(store.knowledgeAgentName(teacher)), \(knowledgeDate(item.createdAt))")
                                     .font(.caption).foregroundStyle(MarbleTheme.muted)
@@ -39,11 +41,11 @@ struct MemoryView: View {
                     }
                 }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section {
                 NavigationLink("Recently Deleted") { RecentlyDeletedView(owner: marbleId) }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section("Suggestions · Not saved") {
                 let suggestions = store.memory.suggestions.filter {
                     marbleId == nil || store.owner(of: $0) == marbleId
@@ -55,9 +57,10 @@ struct MemoryView: View {
                     SuggestionCard(suggestion: suggestion)
                 }
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
-                TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?", text: $draft, axis: .vertical)
+                TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
+                          text: $draft, prompt: Text("Memory"), axis: .vertical)
                 Button("Save memory") {
                     let text = draft
                     draft = ""
@@ -65,11 +68,11 @@ struct MemoryView: View {
                 }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Memory & Skills")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await store.refresh() }
         .sheet(item: $editing) { fact in
             SavedKnowledgeView(item: .memory(fact), titleOverride: "Edit memory")
@@ -97,11 +100,13 @@ struct MemoryView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(fact.text).foregroundStyle(MarbleTheme.ink)
                             Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
-                                .font(.caption).foregroundStyle(MarbleTheme.muted)
+                                .font(.footnote).foregroundStyle(MarbleTheme.muted)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Image(systemName: "pencil").foregroundStyle(MarbleTheme.tint)
                     }
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -111,7 +116,7 @@ struct MemoryView: View {
                 }
             }
         }
-        .listRowBackground(MarbleTheme.card)
+        .marbleRowBackground()
     }
 }
 
@@ -148,11 +153,11 @@ struct RecentlyDeletedView: View {
             } footer: {
                 Text("Items can be restored for seven days.")
             }
-            .listRowBackground(MarbleTheme.card)
+            .marbleRowBackground()
         }
-        .scrollContentBackground(.hidden)
-        .background(MarbleTheme.paper)
+        .marbleFormBackground()
         .navigationTitle("Recently Deleted")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -197,6 +202,7 @@ struct SavedKnowledgeView: View {
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
                     }
+                    .marbleRowBackground()
                     Section("Who can use this") {
                         if fact.owner.isEmpty {
                             Text("Shared with all agents")
@@ -206,10 +212,16 @@ struct SavedKnowledgeView: View {
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
                     }
+                    .marbleRowBackground()
                 case let .skill(skill):
                     Section("Skill") {
                         TextField("Name", text: $name)
-                        TextField("When to use it", text: $use, axis: .vertical)
+                        if readOnly {
+                            Text(MarbleMarkdownView.inline(use))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            TextField("When to use it", text: $use, axis: .vertical)
+                        }
                         TextField("Steps, one per line", text: $steps, axis: .vertical)
                             .lineLimit(3...10)
                         if let teacher = skill.learnedFrom {
@@ -217,6 +229,7 @@ struct SavedKnowledgeView: View {
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
                     }
+                    .marbleRowBackground()
                     if !readOnly {
                         Section("Sharing") {
                             Button(recipients.isEmpty ? "Share with agents" : "Share with \(recipients.count) \(recipients.count == 1 ? "agent" : "agents")") {
@@ -224,6 +237,7 @@ struct SavedKnowledgeView: View {
                             }
                             .frame(minHeight: 44)
                         }
+                        .marbleRowBackground()
                     }
                 }
                 if !readOnly {
@@ -236,12 +250,15 @@ struct SavedKnowledgeView: View {
                         }
                         .frame(minHeight: 44)
                     }
+                    .marbleRowBackground()
                 }
-                if let error = store.errorMessage { Text(error).foregroundStyle(MarbleTheme.problem) }
+                if let error = store.errorMessage {
+                    Text(error).foregroundStyle(MarbleTheme.problem)
+                        .marbleRowBackground()
+                }
             }
             .disabled(readOnly)
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle(titleOverride ?? title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -267,13 +284,14 @@ struct SavedKnowledgeView: View {
                         }
                     ))
                     .frame(minHeight: 44)
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 }
-                .scrollContentBackground(.hidden)
-                .background(MarbleTheme.paper)
+                .marbleFormBackground()
                 .navigationTitle("Share skill")
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
+        .marbleSheetSurface()
     }
 
     private var title: String {
@@ -321,7 +339,7 @@ struct MarbleKnowledgeCards: View {
         ForEach(store.savedKnowledge(for: entry)) { saved in
             Button { item = saved } label: {
                 Label(chipTitle(saved), systemImage: "bookmark")
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(MarbleTheme.wash, in: Capsule())
@@ -343,17 +361,30 @@ struct MarbleKnowledgeCards: View {
         ForEach((store.memory.consentRequests ?? []).filter { $0.taskId == entry.taskId && $0.threadId == entry.threadId }) { request in
             let hasMemory = store.memory.facts.contains { $0.owner == request.owner }
             VStack(alignment: .leading, spacing: 8) {
-                Text("Use a private memory here?").font(.subheadline.weight(.semibold))
-                Text(hasMemory ? "Only the memory you choose can be used in this chat." : "There are no saved memories to choose from.")
-                    .font(.footnote).foregroundStyle(MarbleTheme.muted)
+                Text(hasMemory ? "Use a private memory here?" : "No private memories available")
+                    .font(.subheadline.weight(.semibold))
                 if hasMemory {
-                    MarbleInlineButton(title: "Choose memory", prominent: true) { chooseMemory(request) }
+                    Text("Only the memory you choose can be used in this chat.")
+                        .font(.footnote).foregroundStyle(MarbleTheme.muted)
                 }
-                MarbleInlineButton(title: "Not now") { Task { await store.updateKnowledge(id: request.id, .resolveConsent) } }
+                MarbleAdaptiveRow {
+                    consentActions(request, hasMemory: hasMemory, chooseMemory: chooseMemory)
+                }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(MarbleTheme.wash, in: MarbleTheme.panel)
+        }
+    }
+
+    @ViewBuilder
+    private func consentActions(_ request: MarbleMemoryConsent, hasMemory: Bool,
+                                chooseMemory: @escaping (MarbleMemoryConsent) -> Void) -> some View {
+        MarbleInlineButton(title: hasMemory ? "Not now" : "Dismiss", expands: true) {
+            Task { await store.updateKnowledge(id: request.id, .resolveConsent) }
+        }
+        if hasMemory {
+            MarbleInlineButton(title: "Choose memory", prominent: true, expands: true) { chooseMemory(request) }
         }
     }
 
@@ -381,10 +412,9 @@ struct MarbleMemoryConsentPicker: View {
                     }
                     .frame(minHeight: 44)
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle("Allow in this chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -402,18 +432,29 @@ private struct MarblePruningCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Suggested cleanup").font(.subheadline.weight(.semibold))
+            Label("Suggested cleanup", systemImage: "trash")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.red)
             ForEach(items) { item in
                 let selected = !unchecked.contains(item.id)
                 Button {
                     if selected { unchecked.insert(item.id) } else { unchecked.remove(item.id) }
                 } label: {
                     HStack {
-                        Text(item.summary)
+                        Group {
+                            switch item {
+                            case let .memory(fact):
+                                Text(fact.text)
+                            case let .skill(skill):
+                                Text("\(skill.name) — \(Text(MarbleMarkdownView.inline(skill.whenToUse)))")
+                            }
+                        }
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if selected {
                             Image(systemName: "checkmark").font(.body.weight(.semibold))
-                                .foregroundStyle(MarbleTheme.tint)
+                                .foregroundStyle(.red)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -423,22 +464,18 @@ private struct MarblePruningCard: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            ViewThatFits {
-                HStack { actions }
-                VStack(alignment: .leading) { actions }
-            }
+            MarbleAdaptiveRow { actions }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MarbleTheme.wash, in: MarbleTheme.panel)
+        .marbleFloating(in: MarbleTheme.panel)
     }
 
     @ViewBuilder private var actions: some View {
         let selected = items.map(\.id).filter { !unchecked.contains($0) }
-        MarbleInlineButton(title: "Delete selected", role: .destructive, prominent: true) { resolve(selected) }
-            .tint(MarbleTheme.problem)
+        MarbleInlineButton(title: "Delete selected", role: .destructive, expands: true) { resolve(selected) }
             .disabled(selected.isEmpty)
-        MarbleInlineButton(title: "Keep all") { resolve([]) }
+        MarbleInlineButton(title: "Keep all", expands: true) { resolve([]) }
     }
 
     private func resolve(_ selected: [String]) {
@@ -460,7 +497,7 @@ private struct MemoryDecisionView: View {
         NavigationStack {
             Form {
                 Section("Who can use this") { Text(scope) }
-                    .listRowBackground(MarbleTheme.card)
+                    .marbleRowBackground()
                 Section("Memory") {
                     if editable {
                         TextField("Memory", text: $text, axis: .vertical).lineLimit(3...9)
@@ -468,13 +505,13 @@ private struct MemoryDecisionView: View {
                         Text(text)
                     }
                 }
-                .listRowBackground(MarbleTheme.card)
+                .marbleRowBackground()
                 if let error = store.errorMessage {
                     Text(error).foregroundStyle(MarbleTheme.problem)
+                        .marbleRowBackground()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(MarbleTheme.paper)
+            .marbleFormBackground()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -492,6 +529,7 @@ private struct MemoryDecisionView: View {
                 }
             }
         }
+        .marbleSheetSurface()
     }
 }
 
@@ -503,14 +541,11 @@ struct SuggestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(store.memoryScope(store.owner(of: suggestion)))
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(MarbleTheme.muted)
             Text(suggestion.text)
                 .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits {
-                HStack { actions }
-                VStack(alignment: .leading) { actions }
-            }
+            MarbleAdaptiveRow { actions }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -522,9 +557,8 @@ struct SuggestionCard: View {
     }
 
     @ViewBuilder private var actions: some View {
-        MarbleInlineButton(title: "Not now") { Task { await store.dismiss(suggestion) } }
-        Button("Review") { review = true }
-            .buttonStyle(.glassProminent)
+        MarbleInlineButton(title: "Not now", expands: true) { Task { await store.dismiss(suggestion) } }
+        MarbleInlineButton(title: "Review", prominent: true, expands: true) { review = true }
     }
 }
 

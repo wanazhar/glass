@@ -20,21 +20,19 @@ struct TranscriptView: View {
                         && store.liveTools.isEmpty {
                         // Load failed: say so and offer a retry, never a silent
                         // empty conversation that looks settled.
-                        ContentUnavailableView {
-                            Label("Could not reach the host", systemImage: "network.slash")
-                        } description: {
-                            Text(store.errorMessage ?? "")
-                        } actions: {
+                        MarbleEmptyState(title: Text("Could not reach the host"),
+                                         description: store.errorMessage.map { Text($0) },
+                                         systemImage: "network.slash") {
                             MarbleInlineButton(title: "Retry", prominent: true) { Task { await store.refresh() } }
                         }
                     } else if entries.isEmpty
                         && store.liveText.isEmpty
                         && store.liveReasoning.isEmpty
                         && store.liveTools.isEmpty {
-                        ContentUnavailableView(
+                        MarbleEmptyState(
                             "No messages yet",
-                            systemImage: "text.bubble",
-                            description: Text("Say hello, ask a question, or share what’s on your mind.")
+                            description: Text("Say hello, ask a question, or share what’s on your mind."),
+                            systemImage: "text.bubble"
                         )
                     }
                     let transcript = MarbleReasoningAssociation(entries)
@@ -66,7 +64,7 @@ struct TranscriptView: View {
                             Task { await store.decide(approval, allow: allow, remember: remember) }
                         }
                     }
-                    MarbleTranscriptEnd(bottomPadding: 14)
+                    MarbleTranscriptEnd(rowSpacing: 12, bottomPadding: 14)
                 }
                 .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
@@ -76,7 +74,6 @@ struct TranscriptView: View {
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }
-        .background(MarbleTheme.paper)
         .scrollDismissesKeyboard(.interactively)
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             if let conversationId { await store.loadOlderHistory(conversationId, beforePrepend: beforePrepend) }
@@ -103,9 +100,7 @@ struct MarbleHistoryUnavailable: View {
     let retry: () async -> Void
 
     var body: some View {
-        ContentUnavailableView {
-            Label("Couldn’t load messages", systemImage: "network.slash")
-        } actions: {
+        MarbleEmptyState(title: Text("Couldn’t load messages"), systemImage: "network.slash") {
             MarbleInlineButton(title: "Retry") { Task { await retry() } }
         }
     }
@@ -120,6 +115,7 @@ struct MarbleEntryView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.marbleMeasuresHistory) private var measuresHistory
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var creatingThread = false
     @State private var threadError = false
     @State private var showsMessageActions = false
@@ -151,8 +147,8 @@ struct MarbleEntryView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let timestamp {
                 Text(timestamp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
                     .frame(maxWidth: .infinity)
             }
             if entry.kind == "assistant" || entry.kind == "pending" || failure {
@@ -171,6 +167,21 @@ struct MarbleEntryView: View {
                 MarbleToolTimeline(tools: tools)
             } else {
                 entryContent(isFailure: failure)
+            }
+            if isUser, let routing = entry.routing, !routing.names.isEmpty {
+                let names = routing.names.formatted(.list(type: .and))
+                Group {
+                    if routing.mode == "all" {
+                        Text("Asked everyone: \(names)")
+                    } else {
+                        Text("Routed to \(names)")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(MarbleTheme.muted)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityIdentifier("everyone.routing")
             }
             if entry.kind == "assistant" && !failure {
                 MarbleKnowledgeCards(entry: entry, chooseMemory: chooseMemory)
@@ -233,7 +244,8 @@ struct MarbleEntryView: View {
                 if let thread = store.threadSummary(for: entry) {
                     NavigationLink(value: ChatRoute.thread(thread.id)) {
                         Label(thread.replyLabel, systemImage: "text.bubble")
-                            .font(.footnote.weight(.medium))
+                            .font(.footnote)
+                            .frame(minHeight: 44)
                     }
                     .buttonStyle(.borderless)
                 }
@@ -282,6 +294,8 @@ struct MarbleEntryView: View {
             Text(entry.text)
                 .font(.body)
                 .foregroundStyle(MarbleTheme.ink)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
@@ -289,12 +303,12 @@ struct MarbleEntryView: View {
                     MarbleTheme.wash,
                     in: MarbleTheme.panel
                 )
-                .padding(.leading, 48)
+                .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else if entry.kind == "pending" {
             MarbleThinkingBubble(name: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble",
                                  retrying: store.automaticRetries.contains(entry.taskId),
-                                 status: store.workingLines[entry.taskId])
+                                 status: store.workingLines[entry.taskId], speaker: speaker)
         } else if entry.kind == "handoff", let handoff = entry.handoff {
             HandoffLine(handoff: handoff)
         } else if entry.kind == "reasoning" {
@@ -315,18 +329,22 @@ struct MarbleEntryView: View {
 
     private func replyBubble(_ text: String) -> some View {
         let hue = speaker?.hue ?? replyHue
+        let settledAt = store.replyRevealStart(for: entry)
         return VStack(alignment: .leading, spacing: 6) {
             if let speaker {
                 HStack(spacing: 7) {
-                    MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 20)
+                    MarbleAvatar(glyph: speaker.glyph, hue: hue, size: 30,
+                                 isWorking: settledAt == nil && task.map(store.isTaskWorking) == true,
+                                 settledAt: settledAt)
                     Text(speaker.name)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(MarbleTheme.marble(hue: hue, brightness: colorScheme == .dark ? 1 : 0.38))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(speaker.name) said")
             }
-            if !reduceMotion, let start = store.replyRevealStart(for: entry),
+            if !reduceMotion, let start = settledAt,
                Date().timeIntervalSince(start) < MarbleReplyReveal.duration {
                 MarbleRevealedReply(text: text, startsAt: start)
             } else {
@@ -380,12 +398,17 @@ struct MarbleToolRow: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: tool.isWebSearch ? "magnifyingglass" : "wrench.and.screwdriver")
-                Text([sender, tool.title].compactMap { $0 }.joined(separator: " · "))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tool.title)
+                        .foregroundStyle(tool.status == .failed ? Color.red : MarbleTheme.muted)
+                    if let sender { Text(sender).foregroundStyle(MarbleTheme.muted) }
+                }
                 Spacer(minLength: 4)
                 if let elapsed = tool.details?.elapsedMs { Text(MarbleToolTimeline.duration(elapsed)) }
                 if tool.status == .failed {
-                    Label("Failed", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .accessibilityHidden(true)
                 } else {
                     Text(tool.status.rawValue)
                 }
@@ -394,7 +417,7 @@ struct MarbleToolRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .font(.caption)
+        .font(.footnote)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
         .sheet(isPresented: $showsDetails) {
@@ -405,22 +428,28 @@ struct MarbleToolRow: View {
                         detail("Output", tool.details?.output ?? "")
                     }
                     .padding(16)
+                    .frame(maxWidth: 660, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .marbleFormBackground()
                 .navigationTitle(tool.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { showsDetails = false } }
             }
+            .marbleSheetSurface()
         }
     }
 
     private func detail(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
+            Text(title).font(.subheadline.weight(.semibold))
             Text(text.isEmpty ? "Not recorded" : text)
                 .font(.body)
                 .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(MarbleTheme.card, in: MarbleTheme.panel)
     }
 }
 
@@ -473,6 +502,7 @@ struct MarbleReasoningRow: View {
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -554,12 +584,14 @@ private struct MarbleFailedTurnRow: View {
 /// inside. Return adds a line; the arrow sends.
 struct ComposerBar: View {
     @EnvironmentObject private var store: MarbleStore
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var submitting = false
     @Binding var draft: String
     var isWorking: Bool
     var isDictating: Bool = false
+    var notice: String? = nil
     var placeholder: String = "Message"
-    var workingPlaceholder: String = "Add to what Marble is doing"
     /// False where the host cannot take a correction mid-turn.
     var canSteer: Bool = true
     var steerReady: Bool = true
@@ -568,7 +600,6 @@ struct ComposerBar: View {
     var onSteer: (String) async -> Bool = { _ in false }
     var onStop: () -> Void
     var onDictate: (() -> Void)? = nil
-    @FocusState private var focused: Bool
 
     private var action: MarbleSteer.Action {
         MarbleSteer.action(isWorking: isWorking, canSteer: canSteer)
@@ -578,6 +609,13 @@ struct ComposerBar: View {
         VStack(alignment: .leading, spacing: 6) {
             MarbleConnectionNotice()
                 .padding(.horizontal, 16)
+            if let notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.problem)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
             if action == .stopOnly {
                 Text(MarbleSteer.unsupportedNote)
                     .font(.footnote)
@@ -590,58 +628,76 @@ struct ComposerBar: View {
     }
 
     private var field: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            if let onDictate {
-                Button(action: onDictate) {
-                    Image(systemName: isDictating ? "waveform" : "mic")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(isDictating ? .red : .secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(isDictating ? "Stop dictation" : "Dictate")
+        let stacked = sizeClass == .compact && typeSize >= .xxxLarge
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
+        return layout {
+            if !stacked {
+                dictationButton
             }
-
             TextField(
-                action == .steer ? workingPlaceholder : placeholder,
+                action == .steer ? "Add a follow-up" : placeholder,
                 text: $draft,
                 axis: .vertical
             )
-            .lineLimit(1...6)
-            .focused($focused)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .font(.body)
+            .tint(MarbleTheme.tint)
+            .lineLimit(1...(typeSize >= .xxxLarge ? 2 : 6))
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .accessibilityIdentifier("composer.field")
-
-            if action == .send || (action == .steer && !trimmed.isEmpty) {
-                Button { submit() } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 32))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(MarbleTheme.card, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                if stacked {
+                    dictationButton
+                    Spacer(minLength: 0)
                 }
-                .disabled(trimmed.isEmpty || submitting || store.connectionPaused || store.needsToken
-                          || (action == .steer && !steerReady))
-                .accessibilityLabel(action == .steer ? "Steer" : "Send")
-            }
-            if isWorking {
-                Button(action: onStop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.red)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Stop")
+                sendAndStop
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 5)
         .marbleFloating()
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private var dictationButton: some View {
+        if let onDictate {
+            Button(action: onDictate) {
+                Image(systemName: isDictating ? "waveform" : "mic")
+                    .font(.body)
+                    .foregroundStyle(isDictating ? .red : .secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(isDictating ? "Stop dictation" : "Dictate")
+        }
+    }
+
+    @ViewBuilder private var sendAndStop: some View {
+        if action == .send || (action == .steer && !trimmed.isEmpty) {
+            Button { submit() } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(MarbleTheme.onTint, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(trimmed.isEmpty || submitting || store.connectionPaused || store.needsToken
+                      || (action == .steer && !steerReady))
+            .accessibilityLabel(action == .steer ? "Steer" : "Send")
+        }
+        if isWorking {
+            Button(action: onStop) {
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.red)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Stop")
+        }
     }
 
     private func submit() {
@@ -666,11 +722,20 @@ struct ComposerBar: View {
 
 struct MarbleTranscriptEnd: View {
     static let rowID = "marble-timeline-end"
+    var rowSpacing: CGFloat
     var bottomPadding: CGFloat
+    @Environment(\.marbleComposerTop) private var composerTop
+    @Environment(\.marbleEndVisibilityChanged) private var endVisibilityChanged
 
     var body: some View {
         Color.clear
-            .frame(height: bottomPadding)
+            .frame(height: 1)
+            .onGeometryChange(for: Bool.self) { geometry in
+                guard let composerTop else { return false }
+                return geometry.frame(in: .global).minY - rowSpacing <= composerTop
+            } action: { endVisibilityChanged($0) }
+            .onDisappear { endVisibilityChanged(false) }
+            .padding(.bottom, bottomPadding - 1)
             .accessibilityHidden(true)
             .id(Self.rowID)
     }
@@ -689,15 +754,19 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
 
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
+    @Entry var marbleComposerTop: CGFloat? = nil
+    @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
 }
 
 extension View {
     func marbleHistoryScrollTargets() -> some View {
-        scrollTargetLayout().coordinateSpace(name: MarbleHistoryRowPositions.space)
+        // No scrollTargetLayout: with it, a deep drag across estimated lazy
+        // rows can leave SwiftUI re-measuring estimates on the main thread.
+        coordinateSpace(name: MarbleHistoryRowPositions.space)
     }
 
     func marbleComposerInset(@ViewBuilder content: () -> some View) -> some View {
-        marbleChatBar(edge: .bottom, content: content)
+        modifier(MarbleComposerBar(composer: content()))
     }
 
     func marbleFollowsLatest(hasMessages: Bool, searchJump: UUID? = nil, outgoing: UUID? = nil,
@@ -710,6 +779,28 @@ extension View {
     }
 }
 
+private struct MarbleComposerBar<Composer: View>: ViewModifier {
+    let composer: Composer
+    @State private var composerTop: CGFloat?
+
+    func body(content: Content) -> some View {
+        // Let the transcript extend beneath the floating controls. The safe
+        // area bar drives the system's soft scroll edge at the keyboard.
+        content.environment(\.marbleComposerTop, composerTop)
+            .marbleChatBar(edge: .bottom) {
+                VStack(spacing: 0) {
+                    MarbleHostNotices()
+                    composer
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                    composerTop = $0
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .marbleSurface()
+    }
+}
+
 private struct MarbleFollowLatest: ViewModifier {
     let hasMessages: Bool
     let searchJump: UUID?
@@ -717,12 +808,18 @@ private struct MarbleFollowLatest: ViewModifier {
     let startsAtLatest: Bool
     let loadOlder: MarbleOlderHistoryLoader?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.marbleComposerTop) private var composerTop
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
-    @State private var beyondViewport = false
+    @State private var canScrollToBottom = false
+    @State private var endMarkerIsVisible = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
+
+    private var transcriptEndIsVisible: Bool {
+        composerTop == nil ? !canScrollToBottom : endMarkerIsVisible
+    }
 
     init(hasMessages: Bool, searchJump: UUID?, outgoing: UUID?, startsAtLatest: Bool,
          loadOlder: MarbleOlderHistoryLoader?) {
@@ -738,62 +835,87 @@ private struct MarbleFollowLatest: ViewModifier {
     // ScrollPosition retains the top row during a prepend but aligns it flush
     // to the top. Preserve its offset as well, including a partially read row.
     private final class PrependMeasurement {
-        var offset: CGFloat = 0
+        var layout: Layout?
         var rowPositions: [String: CGFloat] = [:]
         var anchor: (id: String, rowY: CGFloat, offset: CGFloat)?
+        var gestureStart: Layout?
         var followCorrection: Task<Void, Never>?
+        var settledCorrection: Task<Void, Never>?
     }
 
     private struct Layout: Equatable {
-        let bottom: CGFloat
+        let contentHeight: CGFloat
         let viewport: CGFloat
         let offset: CGFloat
         let topInset: CGFloat
+        let bottomInset: CGFloat
 
         init(_ geometry: ScrollGeometry) {
-            bottom = geometry.contentSize.height + geometry.contentInsets.bottom
+            contentHeight = geometry.contentSize.height
+            bottomInset = geometry.contentInsets.bottom
             viewport = geometry.containerSize.height
             offset = geometry.contentOffset.y
             topInset = geometry.contentInsets.top
         }
 
-        var distanceFromBottom: Double {
-            Double(max(-topInset, bottom - viewport) - offset)
-        }
+        // The container already excludes the safe-area insets. ScrollPosition
+        // uses coordinates starting at the top of the content, unlike contentOffset.
+        var contentY: CGFloat { offset + topInset }
+        var bottomY: CGFloat { max(0, contentHeight - viewport) }
+        var distanceFromBottom: Double { Double(bottomY - contentY) }
+        var canScroll: Bool { bottomY > 1 }
 
-        var distanceFromTop: Double {
-            Double(offset + topInset)
+        func sharesViewport(with other: Self) -> Bool {
+            abs(viewport - other.viewport) <= 1
+                && abs(topInset - other.topInset) <= 1 && abs(bottomInset - other.bottomInset) <= 1
         }
     }
 
     func body(content: Content) -> some View {
         content
-            .marbleChatScrollEdges()
+            .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
-            .defaultScrollAnchor(searchJump == nil ? .bottom : .top, for: .initialOffset)
+            .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
+            .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
-                if newPhase.isUserScrolling {
+                let layout = Layout(context.geometry)
+                measurement.layout = layout
+                if !oldPhase.isUserScrolling && newPhase.isUserScrolling {
+                    measurement.gestureStart = layout
                     measurement.anchor = nil
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
+                    measurement.settledCorrection?.cancel()
+                    measurement.settledCorrection = nil
                 }
                 guard oldPhase.isUserScrolling, newPhase == .idle else { return }
-                let layout = Layout(context.geometry)
+                let start = measurement.gestureStart
+                measurement.gestureStart = nil
                 let distance = layout.distanceFromBottom
-                updateFollow(distance: distance, userMoved: oldPhase != .tracking)
-                if hasMessages && follow.following && abs(distance) > 1 {
-                    correctBottomAfterLayout()
+                let viewportChanged = start.map { !layout.sharesViewport(with: $0) } ?? false
+                let viewportGrowth = start.map { Double(abs(layout.viewport - $0.viewport)) } ?? 0
+                // A drag that also dismisses the keyboard resizes the viewport.
+                // It reads older history only if the end is farther away than
+                // the resize explains.
+                let moved = oldPhase != .tracking
+                    && abs(layout.offset - (start?.offset ?? layout.offset)) > 1
+                    && (!viewportChanged || distance > viewportGrowth + 12)
+                updateFollow(distance: distance, userMoved: moved)
+                if hasMessages && follow.following && (viewportChanged || abs(distance) > 1) {
+                    correctBottomAfterSettling()
                 }
-                if hasMessages, oldPhase != .tracking, let loadOlder, layout.distanceFromTop < 180 {
+                if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
                         await loadOlder {
-                            guard !follow.following, let id = position.viewID(type: String.self),
-                                  let rowY = measurement.rowPositions[id] else { return }
-                            measurement.anchor = (id, rowY, measurement.offset)
+                            guard !follow.following, let layout = measurement.layout,
+                                  let row = measurement.rowPositions
+                                      .filter({ $0.value >= layout.contentY })
+                                      .min(by: { $0.value < $1.value }) else { return }
+                            measurement.anchor = (row.key, row.value, layout.contentY)
                         }
                     }
                 }
@@ -801,21 +923,24 @@ private struct MarbleFollowLatest: ViewModifier {
             .onScrollGeometryChange(for: Layout.self) { geometry in
                 Layout(geometry)
             } action: { old, new in
-                // ScrollPosition's y coordinate starts after the top inset.
-                measurement.offset = new.offset + new.topInset
-                let resized = old.viewport != new.viewport || old.bottom != new.bottom || old.topInset != new.topInset
+                measurement.layout = new
+                let viewportChanged = !old.sharesViewport(with: new)
+                let contentResized = old.contentHeight != new.contentHeight
                 let distance = new.distanceFromBottom
-                beyondViewport = distance > new.viewport && new.viewport > 0
-                updateFollow(
-                    distance: distance,
-                    userMoved: phase.isUserScrolling && old.offset != new.offset && !resized
-                )
-                guard hasMessages, new.viewport > 0, new.bottom > 0 else { return }
+                canScrollToBottom = new.canScroll && distance > 12
+                updateFollow(distance: distance, userMoved: false)
+                guard hasMessages, new.viewport > 0, new.contentHeight > 0 else { return }
                 let initialLayout = !positionedHistory
                 positionedHistory = true
-                if follow.following && !phase.isUserScrolling && abs(distance) > 1
-                    && (resized || (initialLayout && searchJump == nil)) {
+                guard follow.following && !phase.isUserScrolling else { return }
+                if viewportChanged || (contentResized && old.canScroll) {
+                    correctBottomAfterSettling()
+                } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
                     correctBottomAfterLayout()
+                } else if new.canScroll && distance < -1 && phase == .idle {
+                    // UIKit can move an idle transcript past its end without a
+                    // content or viewport change. Return it to the end.
+                    correctBottomAfterSettling()
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -842,15 +967,17 @@ private struct MarbleFollowLatest: ViewModifier {
             }
             .onChange(of: outgoing) { _, send in
                 if send != nil && follow.following && !phase.isUserScrolling {
-                    jumpToLatest()
+                    correctBottomAfterLayout()
                 }
             }
             .onDisappear {
                 measurement.followCorrection?.cancel()
                 measurement.followCorrection = nil
+                measurement.settledCorrection?.cancel()
+                measurement.settledCorrection = nil
             }
             .overlay(alignment: .bottomTrailing) {
-                if follow.showJumpButton && beyondViewport {
+                if hasMessages && follow.showJumpButton && canScrollToBottom && !transcriptEndIsVisible {
                     Button {
                         jumpToLatest()
                     } label: {
@@ -869,7 +996,11 @@ private struct MarbleFollowLatest: ViewModifier {
     private func jumpToLatest() {
         follow.jumpToLatest()
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            scrollToEnd()
+            if let layout = measurement.layout {
+                position.scrollTo(y: layout.bottomY)
+            } else {
+                position.scrollTo(edge: .bottom)
+            }
         }
     }
 
@@ -884,18 +1015,44 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     private func scrollToEnd() {
+        // The transcript has no scroll target layout, so ID targets don't resolve.
         position.scrollTo(edge: .bottom)
     }
 
+    private func correctBottomAfterSettling() {
+        // A growing lazy row can report its new height before SwiftUI's bottom
+        // anchor is updated. Resolve the destination after the layout settles.
+        measurement.settledCorrection?.cancel()
+        measurement.settledCorrection = Task { @MainActor in
+            defer {
+                if !Task.isCancelled { measurement.settledCorrection = nil }
+            }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling, let layout = measurement.layout,
+                  layout.viewport > 0, abs(layout.distanceFromBottom) > 1 else { return }
+            position.scrollTo(y: layout.bottomY)
+
+            // SwiftUI can clamp the first position write against a previous
+            // lazy layout. Check the landing once and target the actual end
+            // if the transcript is still short of it.
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, follow.following, phase == .idle,
+                  let landed = measurement.layout, landed.distanceFromBottom > 1,
+                  !transcriptEndIsVisible else { return }
+            scrollToEnd()
+        }
+    }
+
     private func correctBottomAfterLayout() {
-        guard measurement.followCorrection == nil else { return }
+        guard measurement.followCorrection == nil && measurement.settledCorrection == nil else { return }
         // Writing to ScrollPosition inside the lazy stack's geometry update
         // can trigger another layout before the first transaction completes.
         measurement.followCorrection = Task { @MainActor in
             await Task.yield()
             guard !Task.isCancelled else { return }
             measurement.followCorrection = nil
-            if follow.following && !phase.isUserScrolling { scrollToEnd() }
+            guard follow.following && !phase.isUserScrolling else { return }
+            scrollToEnd()
         }
     }
 }
@@ -918,30 +1075,46 @@ struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(MarbleDecisionWords.action(tool: approval.tool))
-                .font(.headline)
-            Text(approval.argumentsSummary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
+                .font(.subheadline.weight(.semibold))
+            if case .object(let parameters) = approval.arguments {
+                ForEach(parameters.keys.sorted(), id: \.self) { key in
+                    if let value = parameters[key] {
+                        parameter(key, value: value.summary)
+                    }
+                }
+            } else if approval.arguments != .null {
+                parameter("Details", value: approval.arguments.summary)
+            }
             if let conflict = approval.conflict, !conflict.isEmpty {
                 Label(conflict, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions }
-                VStack(alignment: .leading, spacing: 8) { actions }
-            }
+            MarbleAdaptiveRow { actions }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .marbleFloating(in: MarbleTheme.panel)
     }
 
+    private func parameter(_ key: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(key.replacingOccurrences(of: "_", with: " ").capitalized)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(MarbleTheme.muted)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(MarbleTheme.ink)
+                .textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder private var actions: some View {
-        MarbleInlineButton(title: "Deny", role: .destructive) { onDecision(false, false) }
-        MarbleInlineButton(title: "Always allow") { onDecision(true, true) }
-        MarbleInlineButton(title: "Allow", prominent: true) { onDecision(true, false) }
+        MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { onDecision(false, false) }
+        MarbleInlineButton(title: "Always allow", expands: true) { onDecision(true, true) }
+        MarbleInlineButton(title: "Allow", prominent: true, expands: true) { onDecision(true, false) }
     }
 }

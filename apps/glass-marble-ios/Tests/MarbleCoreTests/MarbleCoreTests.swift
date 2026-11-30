@@ -125,6 +125,20 @@ final class FixtureDecodeTests: XCTestCase {
         XCTAssertEqual(health.build?.gitCommitShort, "6e211232b75e")
     }
 
+    func testHostVersionWarnsOnlyWhenKnownCommitsDiffer() {
+        let first = "198e346cc960afc2dc17d1f39f2db93a124d55de"
+        let second = String(first.dropLast()) + "1"
+        let build = MarbleHealth.Build(version: "0.3.14", gitCommit: first, gitCommitShort: "198e346c")
+        XCTAssertFalse(build.differs(from: nil))
+        XCTAssertFalse(build.differs(from: "$(MARBLE_GIT_COMMIT)"))
+        XCTAssertFalse(build.differs(from: "198E346"))
+        XCTAssertFalse(build.differs(from: first.uppercased()))
+        XCTAssertTrue(build.differs(from: second))
+        var merge = build
+        merge.equivalentGitCommit = second
+        XCTAssertFalse(merge.differs(from: second))
+    }
+
     func testLeanStateDecodes() throws {
         let state = try decode(MarbleState.self, "state-lean.json")
         XCTAssertFalse(state.conversations.isEmpty)
@@ -236,6 +250,12 @@ final class SSEParserTests: XCTestCase {
 }
 
 final class ErrorMappingTests: XCTestCase {
+    func testCancelledNetworkRequestPreservesTaskCancellation() {
+        XCTAssertTrue(MarbleClientError.requestError(URLError(.cancelled)) is CancellationError)
+        XCTAssertTrue(MarbleClientError.requestError(CancellationError()) is CancellationError)
+        XCTAssertEqual(MarbleClientError.requestError(URLError(.timedOut)) as? MarbleClientError, .timeout)
+    }
+
     private func validate(status: Int, body: String = "", acceptsNotFound: Bool = false) throws {
         let response = HTTPURLResponse(
             url: URL(string: "http://h/api")!,
@@ -1198,6 +1218,21 @@ final class MarbleMentionTests: XCTestCase {
             Set(MarbleMentions.mentions(in: "@Ada and @ben", names: names)),
             Set(["Ada", "Ben"])
         )
+    }
+
+    func testAskEveryonePreservesTheDraftAndAddsTheMentionOnce() {
+        XCTAssertEqual(MarbleMentions.askingEveryone(in: "Review this"), "@everyone Review this")
+        XCTAssertEqual(MarbleMentions.askingEveryone(in: "@Everyone Review this"), "@Everyone Review this")
+        XCTAssertEqual(MarbleMentions.askingEveryone(in: ""), "@everyone ")
+    }
+
+    func testRoutingNoteDecodesAndOlderEntriesStillLoad() throws {
+        let older = #"{"conversationId":"everyone","kind":"user","text":"Debug this","at":1}"#
+        let routed = older.dropLast() + #","routing":{"mode":"automatic","names":["Engineer"]}}"#
+        let decoder = JSONDecoder()
+        XCTAssertNil(try decoder.decode(MarbleEntry.self, from: Data(older.utf8)).routing)
+        XCTAssertEqual(try decoder.decode(MarbleEntry.self, from: Data(routed.utf8)).routing,
+                       MarbleEveryoneRouting(mode: "automatic", names: ["Engineer"]))
     }
 
     func testNextHueFillsTheLargestGap() {

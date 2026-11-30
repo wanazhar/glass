@@ -58,6 +58,7 @@ pub type AcceptedHook<'a> = &'a mut dyn FnMut(&str, &str);
 pub struct TurnOptions<'a> {
     pub group: bool,
     pub cancel: Option<&'a AtomicBool>,
+    pub round_cancel: Option<&'a AtomicBool>,
     pub timeout: Duration,
     /// Called once the durable task id exists, before the model runs.
     pub on_accepted: Option<AcceptedHook<'a>>,
@@ -71,6 +72,7 @@ impl<'a> Default for TurnOptions<'a> {
         Self {
             group: false,
             cancel: None,
+            round_cancel: None,
             timeout: DEFAULT_TURN_TIMEOUT,
             on_accepted: None,
             live: None,
@@ -236,6 +238,7 @@ fn run_with_retry(
             TurnOptions {
                 group: options.group,
                 cancel: options.cancel,
+                round_cancel: options.round_cancel,
                 timeout: options.timeout,
                 on_accepted: Some(&mut on_accepted),
                 live: options.live.as_deref_mut(),
@@ -249,7 +252,9 @@ fn run_with_retry(
             || error.to_string().contains("waiting for runtime response")
             || options
                 .cancel
-                .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                .into_iter()
+                .chain(options.round_cancel)
+                .any(|cancel| cancel.load(Ordering::Relaxed))
         {
             return result;
         }
@@ -330,6 +335,7 @@ fn run_attempt(
     let deadline = Instant::now() + options.timeout;
     let mut text = String::new();
     let mut reasoning = String::new();
+    let mut announced_replying = false;
     let mut reasoning_boundary = false;
     let mut splitter = ThinkSplitter::default();
     let mut working_line = None;
@@ -349,6 +355,7 @@ fn run_attempt(
     let uncancelled = AtomicBool::new(false);
     let cancel = CancelToken {
         requested: options.cancel.unwrap_or(&uncancelled),
+        round_cancel: options.round_cancel,
         task_id: &engine_task_id,
         deadline: Some(deadline),
     };
@@ -365,12 +372,21 @@ fn run_attempt(
                         // Providers may inline `<think>` blocks inside ordinary text
                         // deltas; split them out so reasoning never lands in replies.
                         let (visible, thought) = splitter.feed(delta);
+                        text.push_str(&visible);
+                        if !announced_replying && has_visible_reply_text(&text) {
+                            events.publish(
+                                &conversation_id,
+                                &task_id,
+                                "replying",
+                                serde_json::json!({}),
+                            );
+                            announced_replying = true;
+                        }
                         publish_reasoning(&append_reasoning(
                             &mut reasoning,
                             &mut reasoning_boundary,
                             &thought,
                         ));
-                        text.push_str(&visible);
                         if let Some(turn) = live.as_deref_mut() {
                             turn.progress("", &reasoning);
                         }
@@ -389,6 +405,9 @@ fn run_attempt(
                     }
                 }
                 "text_block_start" | "tool_start" => {
+                    if event.kind == "tool_start" {
+                        announced_replying = false;
+                    }
                     if event.kind == "text_block_start"
                         && (!text_block_boundaries
                             || event
@@ -434,6 +453,7 @@ fn run_attempt(
     let limit_reply = budget.reply();
     if let Err(error) = outcome
         && limit_reply.is_none()
+        && !cancel.is_requested()
     {
         if let Some(turn) = live.as_deref_mut() {
             turn.progress("", &reasoning);
@@ -457,7 +477,7 @@ fn run_attempt(
     if let Some(reply) = limit_reply {
         text = reply;
     }
-    if text.trim_start().starts_with("[Generation failed]") {
+    if !cancel.is_requested() && text.trim_start().starts_with("[Generation failed]") {
         return Err(MarbleError::Protocol(
             "provider_rejected: model returned a generation failure".into(),
         ));
@@ -477,10 +497,7 @@ fn run_attempt(
     if !text.is_empty() {
         conversation.publish("text", serde_json::json!({"text": text}));
     }
-    let cancelled = options
-        .cancel
-        .map(|requested| requested.load(Ordering::Relaxed))
-        .unwrap_or(false);
+    let cancelled = cancel.is_requested();
     if !cancelled && text.trim().is_empty() && group_action.is_none() {
         return Err(MarbleError::Protocol(
             "provider returned an empty reply".into(),
@@ -505,6 +522,18 @@ fn run_attempt(
         }),
     );
     Ok(reply)
+}
+
+fn has_visible_reply_text(text: &str) -> bool {
+    const WORKING_TAG: &str = "<working>";
+    let trimmed = text.trim();
+    if WORKING_TAG.starts_with(trimmed) {
+        return false;
+    }
+    if trimmed.starts_with(WORKING_TAG) {
+        return !WORKING_TAG.starts_with(remove_working_lines(text, &mut None).trim());
+    }
+    true
 }
 
 fn remove_working_lines(text: &str, status: &mut Option<String>) -> String {
@@ -776,6 +805,26 @@ mod tests {
             ""
         );
         assert_eq!(status, None);
+    }
+
+    #[test]
+    fn replying_waits_until_visible_text_follows_working_metadata() {
+        use super::has_visible_reply_text;
+
+        for thinking in [
+            " \n",
+            "<work",
+            "<working>Checking",
+            "<working>Checking the report…</working>\n",
+            "<working>Checking the report…</working>\n<work",
+        ] {
+            assert!(!has_visible_reply_text(thinking), "{thinking:?}");
+        }
+        assert!(has_visible_reply_text("The answer"));
+        assert!(has_visible_reply_text(
+            "<working>Checking the report…</working>\nThe answer"
+        ));
+        assert!(has_visible_reply_text("`<working>` is a tag"));
     }
 
     #[test]

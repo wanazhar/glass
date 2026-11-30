@@ -17,10 +17,11 @@ struct WhatMarbleCanUseView: View {
                 if let error = store.errorMessage {
                     Section {
                         Text(error)
-                            .font(.caption)
+                            .font(.footnote)
                             .foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .marbleRowBackground()
                 }
 
                 Section(header: Text("Tools this host has used")) {
@@ -38,6 +39,7 @@ struct WhatMarbleCanUseView: View {
                         )
                     }
                 }
+                .marbleRowBackground()
 
                 Section(header: Text("Workspace actions Marble manages")) {
                     if store.toolInventory.governed.isEmpty {
@@ -53,11 +55,12 @@ struct WhatMarbleCanUseView: View {
                         )
                     }
                 }
+                .marbleRowBackground()
             }
             .refreshable { await store.loadTools() }
+            .marbleFormBackground()
             .navigationTitle("What Marble can use")
             .navigationBarTitleDisplayMode(.inline)
-            
             .task { await store.loadTools() }
     }
 }
@@ -70,17 +73,17 @@ private struct ToolRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            MarbleAdaptiveRow(spacing: 4) {
                 Text(tag)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(tone)
                 Text(title)
-                    .font(.body.monospaced())
-                Spacer(minLength: 0)
+                    .font(.subheadline.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !detail.isEmpty {
-                Text(detail)
-                    .font(.caption)
+                Text(MarbleMarkdownView.inline(detail))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

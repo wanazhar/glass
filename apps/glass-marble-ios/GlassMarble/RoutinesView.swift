@@ -19,25 +19,27 @@ struct ScheduledView: View {
                     Button {
                         editing = routine
                     } label: {
-                        HStack {
+                        MarbleAdaptiveRow {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(routine.title.isEmpty ? routine.prompt : routine.title)
-                                    .font(.callout)
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
                                 Text(scheduleSummary(routine))
-                                    .font(.caption)
+                                    .font(.footnote)
                                     .foregroundStyle(.secondary)
                                 if let next = routine.nextRunLabel {
                                     Text(next)
-                                        .font(.caption2)
+                                        .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Spacer()
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             Toggle("", isOn: enabledBinding(routine))
                                 .labelsHidden()
+                                .accessibilityLabel("Schedule enabled")
                         }
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -54,6 +56,7 @@ struct ScheduledView: View {
                     }
                 }
             }
+            .marbleRowBackground()
 
             Section {
                 Toggle("Don't run between", isOn: quietEnabled)
@@ -68,8 +71,12 @@ struct ScheduledView: View {
             } footer: {
                 Text("Times follow this iPhone's time zone.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
+        .marbleHostNotices()
         .navigationTitle("Scheduled")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { adding = true } label: {
@@ -80,9 +87,11 @@ struct ScheduledView: View {
         }
         .sheet(isPresented: $adding) {
             NavigationStack { ScheduleEditor(routine: nil) }
+                .marbleSheetSurface()
         }
         .sheet(item: $editing) { routine in
             NavigationStack { ScheduleEditor(routine: routine) }
+                .marbleSheetSurface()
         }
         // Time zone is set silently — never a control for it.
         .task { await store.useLocalRoutineTime() }
@@ -186,6 +195,7 @@ struct ScheduleEditor: View {
                 TextField("What should Marble do each time?", text: $prompt, axis: .vertical)
                     .lineLimit(2...6)
             }
+            .marbleRowBackground()
             Section {
                 Picker("Repeat", selection: $kind) {
                     Text("Every N minutes").tag(Kind.everyMinutes)
@@ -202,6 +212,7 @@ struct ScheduleEditor: View {
             } footer: {
                 Text(schedule.summary)
             }
+            .marbleRowBackground()
             Section {
                 Picker("For", selection: $marbleId) {
                     Text("Marble").tag("")
@@ -212,8 +223,11 @@ struct ScheduleEditor: View {
             } footer: {
                 Text("The schedule runs in that Marble's chat once it has one.")
             }
+            .marbleRowBackground()
         }
+        .marbleFormBackground()
         .navigationTitle(routine == nil ? "Add schedule" : "Edit schedule")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }

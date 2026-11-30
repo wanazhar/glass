@@ -60,7 +60,7 @@ struct MarbleConversation: Codable, Identifiable, Equatable {
     var archived: Bool? = nil
     var marbleId: String? = nil
 
-    var displayTitle: String { title.isEmpty ? "New Chat" : title }
+    var displayTitle: String { title.isEmpty ? "New chat" : title }
     var isEveryoneSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") }
 }
 
@@ -86,7 +86,6 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
 
     var id: String { requestId }
 
-    var argumentsSummary: String { arguments.summary }
 }
 
 struct MarbleToolDetails: Codable, Equatable {
@@ -116,12 +115,13 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     var speakerName: String
     /// One marble asking another for help, when this row records an ask.
     var handoff: MarbleHandoff?
+    var routing: MarbleEveryoneRouting? = nil
 
     enum CodingKeys: String, CodingKey {
         case conversationId, kind, text, taskId, at, speaker, speakerName, handoff
         case serverID = "id"
         case clientMessageID = "client_message_id"
-        case threadId, thread, failure, cancelled, toolDetails
+        case threadId, thread, failure, cancelled, toolDetails, routing
     }
 
     init(from decoder: Decoder) throws {
@@ -144,6 +144,7 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
         speaker = try container.decodeIfPresent(String.self, forKey: .speaker) ?? ""
         speakerName = try container.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
         handoff = try container.decodeIfPresent(MarbleHandoff.self, forKey: .handoff)
+        routing = try container.decodeIfPresent(MarbleEveryoneRouting.self, forKey: .routing)
     }
 
     init(
@@ -773,6 +774,21 @@ struct MarbleHealth: Decodable, Equatable {
         var version: String
         var gitCommit: String
         var gitCommitShort: String
+        var equivalentGitCommit: String? = nil
+
+        private func fullCommit(_ value: String?) -> String? {
+            guard let value = value?.lowercased(), [40, 64].contains(value.utf8.count),
+                  value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return nil }
+            return value
+        }
+
+        var commitID: String? { fullCommit(gitCommit) }
+
+        func differs(from appCommit: String?) -> Bool {
+            guard let app = fullCommit(appCommit), let host = commitID else { return false }
+            return app != host && app != fullCommit(equivalentGitCommit)
+        }
     }
 
     struct RuntimeHealth: Decodable, Equatable {
@@ -918,13 +934,6 @@ enum MarbleSavedItem: Decodable, Identifiable, Equatable {
 
     var title: String {
         switch self { case let .memory(fact): fact.text; case let .skill(skill): skill.name }
-    }
-
-    var summary: String {
-        switch self {
-        case let .memory(fact): fact.text
-        case let .skill(skill): "\(skill.name) — \(skill.whenToUse)"
-        }
     }
 }
 

@@ -137,6 +137,17 @@ final class FixtureDecodeTests: XCTestCase {
         var merge = build
         merge.equivalentGitCommit = second
         XCTAssertFalse(merge.differs(from: second))
+
+        // Squash-merged commits differ in commit SHA but share the same sourceTree hash.
+        let treeA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let treeB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        var squashed = build
+        squashed.sourceTree = treeA
+        XCTAssertFalse(squashed.differs(from: second, appSourceTree: treeA.uppercased()))
+        XCTAssertTrue(squashed.differs(from: first, appSourceTree: treeB))
+        // Unexpanded build setting falls back to commit comparison.
+        XCTAssertTrue(squashed.differs(from: second, appSourceTree: "$(MARBLE_SOURCE_TREE)"))
+        XCTAssertFalse(squashed.differs(from: first, appSourceTree: "$(MARBLE_SOURCE_TREE)"))
     }
 
     func testLeanStateDecodes() throws {
@@ -782,7 +793,8 @@ final class MarbleNavigationTests: XCTestCase {
         nav.openConversation("a")
         nav.selectTab(.settings)
         nav.launch()
-        XCTAssertEqual(nav.tab, .marbles)
+        XCTAssertEqual(nav.tab, .everyone)
+        XCTAssertTrue(nav.everyonePath.isEmpty)
         XCTAssertTrue(nav.chatPath.isEmpty)
         XCTAssertNil(nav.viewingConversationId)
     }
@@ -799,9 +811,9 @@ final class MarbleNavigationTests: XCTestCase {
         var nav = MarbleNavigation()
         nav.newChat()
         nav.newChat() // a second tap does not stack drafts
-        XCTAssertEqual(nav.chatPath, [.draft])
+        XCTAssertEqual(nav.everyonePath, [.draft])
         nav.draftResolved("conv-1")
-        XCTAssertEqual(nav.chatPath, [.conversation("conv-1")])
+        XCTAssertEqual(nav.everyonePath, [.conversation("conv-1")])
         XCTAssertEqual(nav.viewingConversationId, "conv-1")
     }
 
@@ -811,25 +823,23 @@ final class MarbleNavigationTests: XCTestCase {
         let response = Data(#"{"id":"chat-1","title":"","taskIds":[],"updatedAt":0}"#.utf8)
         var chat = try JSONDecoder().decode(MarbleConversation.self, from: response)
         nav.openNewAgentChat(chat, agentId: "ada")
-        XCTAssertEqual(nav.chatPath, [.marbleChat("ada")])
+        XCTAssertEqual(nav.everyonePath, [.marbleChat("ada")])
 
         chat.marbleId = "ada"
         nav.openNewAgentChat(chat, agentId: "ada")
-        XCTAssertEqual(nav.chatPath, [.marbleChat("ada"), .conversation("chat-1")])
+        XCTAssertEqual(nav.everyonePath, [.marbleChat("ada"), .conversation("chat-1")])
     }
 
     func testDeletedPopsBackToList() {
         var nav = MarbleNavigation()
         nav.openConversation("a")
         nav.deleted("a")
-        XCTAssertTrue(nav.chatPath.isEmpty)
+        XCTAssertTrue(nav.everyonePath.isEmpty)
     }
 
     func testDeletingChatFromSearchLatestClosesBothSearchRoutes() {
         var nav = MarbleNavigation()
-        nav.openMarble("marble")
-        // Latest swaps the content of the search destination without replacing its route.
-        nav.chatPath.append(.searchHit(conversationId: "a", threadId: nil, entryId: "message"))
+        nav.chatPath = [.marbleChats, .searchHit(conversationId: "a", threadId: nil, entryId: "message")]
         nav.everyonePath = [.searchHit(conversationId: "a", threadId: "thread", entryId: "reply")]
         nav.selectTab(.everyone)
         nav.queuePendingOpen("a")
@@ -859,8 +869,8 @@ final class MarbleNavigationTests: XCTestCase {
         nav.openConversation("a")
         nav.selectTab(.settings)
         nav.notificationTapped("b")
-        XCTAssertEqual(nav.tab, .marbles)
-        XCTAssertEqual(nav.chatPath, [.marbleChats, .conversation("b")])
+        XCTAssertEqual(nav.tab, .everyone)
+        XCTAssertEqual(nav.everyonePath, [.conversation("b")])
     }
 
     func testPendingOpenDrainsOnce() {
@@ -1147,14 +1157,14 @@ final class MarbleChatRowNavigationTests: XCTestCase {
         var navigation = MarbleNavigation()
         navigation.launch()
         navigation.openConversation("conv-3")
-        XCTAssertEqual(navigation.tab, .marbles)
-        XCTAssertEqual(navigation.chatPath, [.conversation("conv-3")])
+        XCTAssertEqual(navigation.tab, .everyone)
+        XCTAssertEqual(navigation.everyonePath, [.conversation("conv-3")])
         XCTAssertEqual(navigation.viewingConversationId, "conv-3")
         // Back returns to the list, and a refresh cannot undo that.
         navigation.back()
-        XCTAssertTrue(navigation.chatPath.isEmpty)
+        XCTAssertTrue(navigation.everyonePath.isEmpty)
         navigation.refreshed()
-        XCTAssertTrue(navigation.chatPath.isEmpty)
+        XCTAssertTrue(navigation.everyonePath.isEmpty)
     }
 
     /// A search hit opens the hit's chat even from another tab or over a draft.
@@ -1163,11 +1173,11 @@ final class MarbleChatRowNavigationTests: XCTestCase {
         navigation.launch()
         navigation.selectTab(.settings)
         navigation.openConversation("hit-9")
-        XCTAssertEqual(navigation.chatPath, [.conversation("hit-9")])
+        XCTAssertEqual(navigation.everyonePath, [.conversation("hit-9")])
         // Over a draft, the hit replaces it — the person lands in that chat.
         navigation.newChat()
         navigation.openConversation("hit-7")
-        XCTAssertEqual(navigation.chatPath, [.conversation("hit-9"), .conversation("hit-7")])
+        XCTAssertEqual(navigation.everyonePath, [.conversation("hit-9"), .conversation("hit-7")])
     }
 }
 
@@ -1391,16 +1401,16 @@ final class MarbleVisionNavigationTests: XCTestCase {
     func testLaunchLandsOnPicker() {
         var nav = MarbleNavigation()
         nav.launch()
-        XCTAssertEqual(nav.tab, .marbles)
+        XCTAssertEqual(nav.tab, .everyone)
     }
 
     func testRosterRowOpensTheRightDestination() {
         var nav = MarbleNavigation()
         nav.openMarble("m-ada")
-        XCTAssertEqual(nav.tab, .marbles)
-        XCTAssertEqual(nav.chatPath, [.marbleChat("m-ada")])
+        XCTAssertEqual(nav.tab, .everyone)
+        XCTAssertEqual(nav.everyonePath, [.marbleChat("m-ada")])
         nav.openMarble("marble")
-        XCTAssertEqual(nav.chatPath.last, .marbleChats)
+        XCTAssertEqual(nav.everyonePath.last, .marbleChats)
     }
 
     func testMarbleInfoFromEveryoneUsesTheEveryoneStack() {

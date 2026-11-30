@@ -836,9 +836,11 @@ The iOS app lives in `apps/glass-marble-ios` and is built with Xcode, not Cargo.
 
 The project ships one shared scheme, `Glass Marble`, so Xcode and CI build the
 same target without a per-machine scheme. Pass
-`MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"` to `xcodebuild` when producing a
-release. The app compares that bundled commit with `/healthz` and shows a
-notice when the two builds differ.
+`MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"` and
+`MARBLE_SOURCE_TREE="$(git rev-parse HEAD:crates/glass-marble)"` to
+`xcodebuild` when producing a release. The app compares the bundled source tree
+(falling back to the commit for older hosts) with `/healthz` and shows a notice
+only when the Marble host sources actually differ.
 
 When an agent is working, the iPhone shows its name, shape, phase, and elapsed
 time on the Lock Screen and in the Dynamic Island. Stop on the Lock Screen

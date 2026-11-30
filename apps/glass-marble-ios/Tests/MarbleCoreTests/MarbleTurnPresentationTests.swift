@@ -333,4 +333,83 @@ final class MarbleTurnPresentationTests: XCTestCase {
             dietrich.id: dietrichReasoning.text,
         ])
     }
+
+    func testCompletedToolRowsSitBeforeSingleFinalAnswerButKeepMidTurnChronology() {
+        var answer = MarbleEntry(conversationId: everyoneConversationId, kind: "assistant",
+                                 text: "Done checking.", taskId: "turn-1", at: 100)
+        answer.serverID = "ans-1"
+        var tool1 = MarbleEntry(conversationId: everyoneConversationId, kind: "tool",
+                                text: "bash · ls · ok", taskId: "turn-1", at: 105)
+        tool1.serverID = "tool-1"
+        var tool2 = MarbleEntry(conversationId: everyoneConversationId, kind: "tool",
+                                text: "read · README.md · ok", taskId: "turn-1", at: 110)
+        tool2.serverID = "tool-2"
+
+        let single = MarbleReasoningAssociation([answer, tool1, tool2])
+        XCTAssertEqual(single.standalone.map(\.id), ["tool-1", "ans-1"])
+        XCTAssertEqual(single.tools["tool-1"]?.map(\.id), ["tool-1", "tool-2"])
+
+        // Genuine mid-turn text followed by a tool call and final answer keeps chronological order.
+        var midText = MarbleEntry(conversationId: "chat", kind: "assistant",
+                                  text: "Let me check that.", taskId: "turn-2", at: 200)
+        midText.serverID = "mid-2"
+        var midTool = MarbleEntry(conversationId: "chat", kind: "tool",
+                                  text: "bash · pwd · ok", taskId: "turn-2", at: 210)
+        midTool.serverID = "tool-2b"
+        var finalText = MarbleEntry(conversationId: "chat", kind: "assistant",
+                                    text: "Here is the result.", taskId: "turn-2", at: 220)
+        finalText.serverID = "final-2"
+        let multi = MarbleReasoningAssociation([midText, midTool, finalText])
+        XCTAssertEqual(multi.standalone.map(\.id), ["mid-2", "tool-2b", "final-2"])
+    }
+
+    func testPrependAnchorPreservesReadingPositionInsideViewportFillingReply() throws {
+        // One tall reply starts at y=14 and fills the viewport; reader is at y=120.
+        let anchor = try XCTUnwrap(MarblePrependAnchor.capture(
+            rowPositions: ["long-reply": 14],
+            contentY: 120
+        ))
+        XCTAssertEqual(anchor.id, "long-reply")
+        XCTAssertEqual(anchor.rowY, 14)
+        XCTAssertEqual(anchor.offset, 120)
+
+        // Prepending 900pt of older messages moves long-reply to y=914.
+        let restored = try XCTUnwrap(anchor.restoredOffset(for: 914))
+        XCTAssertEqual(restored.targetY, 1020)
+        // A second lazy-layout refinement of +40pt shifts target by +40pt.
+        let refined = try XCTUnwrap(restored.next.restoredOffset(for: 954))
+        XCTAssertEqual(refined.targetY, 1060)
+
+        // When scrolled to y=0 above top padding, fall back to the first row.
+        let topAnchor = try XCTUnwrap(MarblePrependAnchor.capture(
+            rowPositions: ["first": 14, "second": 96],
+            contentY: 0
+        ))
+        XCTAssertEqual(topAnchor.id, "first")
+    }
+
+    func testStreamPacerAdaptsToBacklogWithoutBurstsAndSnapsToWords() {
+        var pacer = MarbleStreamPacer()
+        let burst = String(repeating: "steady streaming output ", count: 40) // 960 bytes
+        pacer.start(total: 40, streaming: true, resumedFrom: nil, now: 10.0)
+        XCTAssertFalse(pacer.caughtUp)
+        XCTAssertGreaterThanOrEqual(pacer.rate, MarbleStreamPacer.pace)
+        XCTAssertLessThanOrEqual(pacer.rate, MarbleStreamPacer.cap)
+
+        // A large burst arrives 0.2s later: rate speeds up smoothly and stays capped.
+        let initialRate = pacer.rate
+        pacer.arrive(total: burst.utf8.count, streaming: true, now: 10.2)
+        XCTAssertGreaterThan(pacer.rate, initialRate)
+        XCTAssertLessThanOrEqual(pacer.rate, MarbleStreamPacer.cap)
+
+        // Mid-reveal snaps cleanly to a word boundary and never dumps the entire burst immediately.
+        let mid = pacer.visibleText(in: burst, at: 10.5)
+        XCTAssertGreaterThan(mid.utf8.count, 0)
+        XCTAssertLessThan(mid.utf8.count, burst.utf8.count)
+        XCTAssertTrue(burst.hasPrefix(mid))
+
+        // After enough time passes, full text is visible.
+        let end = pacer.visibleText(in: burst, at: 20.0)
+        XCTAssertEqual(end, burst)
+    }
 }

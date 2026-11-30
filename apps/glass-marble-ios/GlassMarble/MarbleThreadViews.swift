@@ -216,7 +216,11 @@ struct MarbleThreadDestination: View {
         case .find(let conversationId):
             MarbleFindView(conversationId: conversationId)
         case .threadInbox(let conversationId):
-            MarbleThreadInbox(conversationId: conversationId)
+            if conversationId == everyoneConversationId {
+                EveryoneView()
+            } else {
+                MarbleThreadInbox(conversationId: conversationId)
+            }
         case .thread(let id):
             MarbleThreadView(id: id)
         case .searchHit(_, let threadId?, let entryId):
@@ -235,14 +239,18 @@ private struct MarbleFindView: View {
     let conversationId: String
     @State private var query = ""
 
+    private var scope: String? {
+        conversationId.isEmpty ? nil : conversationId
+    }
+
     var body: some View {
         List {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Search messages and threads in this chat.")
+                Text(scope == nil ? "Search messages across Everyone and all chats." : "Search messages and threads in this chat.")
                     .foregroundStyle(MarbleTheme.muted)
                     .marbleRowBackground()
             } else {
-                MarbleSearchSection(query: query, conversationId: conversationId) { hit in
+                MarbleSearchSection(query: query, conversationId: scope) { hit in
                     NavigationLink(value: ChatRoute.searchHit(
                         conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                     )) { MarbleSearchRow(hit: hit) }
@@ -252,7 +260,11 @@ private struct MarbleFindView: View {
         .marbleFormBackground()
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in this chat")
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: scope == nil ? "Search all chats" : "Find in this chat"
+        )
         .toolbarVisibility(.hidden, for: .tabBar)
     }
 }
@@ -825,6 +837,7 @@ private struct MarbleLatestChat: View {
     }
 }
 
-private func marbleMessageDate(_ milliseconds: UInt64) -> Date {
-    Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
+private func marbleMessageDate(_ raw: UInt64) -> Date {
+    let seconds = raw >= 100_000_000_000 ? Double(raw) / 1_000 : Double(raw)
+    return Date(timeIntervalSince1970: seconds)
 }

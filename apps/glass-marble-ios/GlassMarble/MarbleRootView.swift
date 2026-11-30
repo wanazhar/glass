@@ -41,14 +41,14 @@ struct MarbleRootView: View {
                 TabView(selection: Binding(
                     get: { navigation.state.tab }, set: { navigation.selectTab($0) }
                 )) {
+                    Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: MarbleTab.everyone) {
+                        EveryoneTabView()
+                    }
+                    .accessibilityIdentifier("tab.chats")
                     Tab("Agents", systemImage: "person.2", value: MarbleTab.marbles) {
                         MarblesTabView()
                     }
                     .accessibilityIdentifier("tab.marbles")
-                    Tab("Everyone", systemImage: "bubble.left.and.bubble.right", value: MarbleTab.everyone) {
-                        EveryoneTabView()
-                    }
-                    .accessibilityIdentifier("tab.everyone")
                     Tab("Activity", systemImage: "waveform.path", value: MarbleTab.activity) {
                         NavigationStack { ActivityView(isRootTab: true) }
                     }
@@ -97,8 +97,9 @@ struct MarbleHostNotices: View {
     @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
 
     private var hostBuildKey: String? {
-        guard let endpoint = store.endpoint, let commit = store.hostBuild?.commitID else { return nil }
-        return "\(endpoint.displayHost)@\(commit)"
+        guard let endpoint = store.endpoint,
+              let identity = store.hostBuild?.sourceTreeID ?? store.hostBuild?.commitID else { return nil }
+        return "\(endpoint.displayHost)@\(identity)"
     }
 
     private var showBuildNotice: Bool {
@@ -166,15 +167,27 @@ struct MarbleHostNotices: View {
 }
 
 struct EveryoneTabView: View {
+    @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
 
     var body: some View {
         NavigationStack(path: Binding(
             get: { navigation.state.everyonePath }, set: { navigation.setEveryonePath($0) }
         )) {
-            EveryoneView()
+            ChatsHubView()
                 .navigationDestination(for: ChatRoute.self) { route in
                     switch route {
+                    case .everyoneLive:
+                        EveryoneHistoryView()
+                            .toolbarVisibility(.hidden, for: .tabBar)
+                    case .agentChats(let id):
+                        AgentChatsListView(marbleId: id)
+                    case .marbleChats:
+                        ConversationListView()
+                    case .archivedChats:
+                        ArchivedChatsView()
+                    case .marbleChat(let id):
+                        MarbleChatScreen(marbleId: id)
                     case .marbleInfo(let id):
                         MarbleInfoView(marbleId: id)
                             .toolbarVisibility(.hidden, for: .tabBar)
@@ -184,6 +197,11 @@ struct EveryoneTabView: View {
                         MarbleThreadDestination(route: route)
                     }
                 }
+        }
+        .onAppear {
+            if let id = navigation.drainPendingOpen(), !store.isDeletedConversation(id) {
+                navigation.notificationTapped(id)
+            }
         }
     }
 }

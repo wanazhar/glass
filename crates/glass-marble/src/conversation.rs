@@ -1912,9 +1912,21 @@ impl Conversation {
             })
             .cloned()
             .collect();
-        state
-            .transcript
-            .retain(|entry| !existing.iter().any(|previous| previous.id == entry.id));
+        let active_ids: HashSet<String> = tools
+            .rows
+            .iter()
+            .flat_map(|(call, _, _)| {
+                let mut ids = vec![format!("entry-tool-{}-{call}", self.active_task)];
+                if shared {
+                    ids.push(format!("entry-tool-{}-{call}-everyone", self.active_task));
+                }
+                ids
+            })
+            .collect();
+        state.transcript.retain(|entry| {
+            !existing.iter().any(|previous| previous.id == entry.id)
+                || active_ids.contains(&entry.id)
+        });
         for (call, text, _) in &tools.rows {
             let tool_details = tools.details.get(call).map(|(_, detail)| detail.clone());
             let id = format!("entry-tool-{}-{call}", self.active_task);

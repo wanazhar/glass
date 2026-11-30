@@ -123,7 +123,13 @@ final class MarbleStore: ObservableObject {
         Bundle.main.object(forInfoDictionaryKey: "MarbleGitCommit") as? String
     }
 
-    var hostVersionMismatch: Bool { hostBuild?.differs(from: Self.appCommit) == true }
+    static var appSourceTree: String? {
+        Bundle.main.object(forInfoDictionaryKey: "MarbleSourceTree") as? String
+    }
+
+    var hostVersionMismatch: Bool {
+        hostBuild?.differs(from: Self.appCommit, appSourceTree: Self.appSourceTree) == true
+    }
 
     private var client: MarbleClient?
     private let speaker = MarbleSpeaker()

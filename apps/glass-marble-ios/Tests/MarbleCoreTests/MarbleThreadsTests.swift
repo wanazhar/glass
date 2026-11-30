@@ -79,10 +79,10 @@ final class MarbleThreadsTests: XCTestCase {
         var navigation = MarbleNavigation()
         navigation.notificationTapped("everyone")
         navigation.openThread("t")
-        XCTAssertEqual(navigation.everyonePath, [.thread("t")])
+        XCTAssertEqual(navigation.everyonePath, [.everyoneLive, .thread("t")])
         navigation.openMarble("ada")
         navigation.openThread("u")
-        XCTAssertEqual(navigation.chatPath, [.marbleChat("ada"), .thread("u")])
+        XCTAssertEqual(navigation.everyonePath.suffix(2), [.marbleChat("ada"), .thread("u")])
     }
 
     func testHistoryPagingRemainsOptionalAndDistinguishesAPrunedCursor() throws {

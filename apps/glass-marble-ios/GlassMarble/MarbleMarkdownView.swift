@@ -5,8 +5,8 @@ import SwiftUI
 /// so it can be swapped for the shared rich components when they land.
 struct MarbleMarkdownView: View, Equatable {
     var text: String
-    var font: Font = .body
-    var color: Color = .primary
+    var font: Font = MarbleFont.body
+    var color: Color = MarbleTheme.ink
 
     var body: some View {
         MarbleMarkdownBlocks(blocks: MarbleMarkdown.parse(text), font: font, color: color)
@@ -36,12 +36,12 @@ private struct MarbleMarkdownBlocks: View {
     var color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
         }
-        .lineSpacing(3)
+        .lineSpacing(2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -55,7 +55,7 @@ private struct MarbleMarkdownBlocks: View {
                 .fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let value):
             Text(MarbleMarkdownView.inline(value))
-                .font(level == 1 ? .body.weight(.semibold) : .subheadline.weight(.semibold))
+                .font(level == 1 ? MarbleFont.headline : MarbleFont.subheadlineSemibold)
                 .foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)

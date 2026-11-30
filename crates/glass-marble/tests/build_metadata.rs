@@ -46,17 +46,41 @@ fn metadata_rejects_archives_inside_another_checkout() {
         ],
     );
     let commit = git(&directory, &["rev-parse", "HEAD"]);
+    let tree = git(&directory, &["rev-parse", "HEAD:crates/glass-marble"]);
     assert_eq!(build_script::git_commit(&directory), Some(commit.clone()));
+    assert_eq!(build_script::source_tree(&directory), Some(tree.clone()));
+
+    // A squash-merge or unrelated commit elsewhere in the workspace changes
+    // HEAD while leaving crates/glass-marble's tree hash identical.
+    std::fs::write(workspace.join("README.md"), "unrelated\n").unwrap();
+    git(&workspace, &["add", "README.md"]);
+    git(
+        &workspace,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "unrelated",
+        ],
+    );
+    let new_commit = git(&directory, &["rev-parse", "HEAD"]);
+    assert_ne!(new_commit, commit);
+    assert_eq!(build_script::source_tree(&directory), Some(tree));
 
     let archive = workspace.join("vendor/archive/crates/glass-marble");
     std::fs::create_dir_all(&archive).unwrap();
     std::fs::copy(directory.join("Cargo.toml"), archive.join("Cargo.toml")).unwrap();
-    assert_eq!(git(&archive, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&archive, &["rev-parse", "HEAD"]), new_commit);
     assert_eq!(
         build_script::git_commit(&archive),
         None,
         "archive borrowed the outer checkout's commit"
     );
+    assert_eq!(build_script::source_tree(&archive), None);
 
     let standalone = root.join("archive/crates/glass-marble");
     std::fs::create_dir_all(&standalone).unwrap();

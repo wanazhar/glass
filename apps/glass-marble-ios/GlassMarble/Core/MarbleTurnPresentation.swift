@@ -261,10 +261,8 @@ struct MarbleToolActivity: Identifiable, Equatable {
         }.sorted { $0.0 < $1.0 }
         var rows = entries
         for (_, entry) in live {
-            // Everyone's reserved reply slot precedes its tools.
             let index = rows.firstIndex {
-                $0.taskId == entry.taskId && ["assistant", "failure"].contains($0.kind)
-                    && $0.conversationId != everyoneConversationId
+                $0.taskId == entry.taskId && ["pending", "assistant", "failure"].contains($0.kind)
             }
             rows.insert(entry, at: index ?? rows.endIndex)
         }
@@ -322,14 +320,15 @@ struct MarbleReasoningAssociation {
     let timestamps: [String: String]
 
     init(_ entries: [MarbleEntry], keepVisible entryId: String? = nil) {
-        let outcomes = Dictionary(entries.compactMap { entry -> (String, String)? in
+        let ordered = Self.normalizeToolOrdering(entries)
+        let outcomes = Dictionary(ordered.compactMap { entry -> (String, String)? in
             guard !entry.taskId.isEmpty, ["pending", "assistant", "failure", "error"].contains(entry.kind) else { return nil }
             return (entry.taskId, entry.id)
         }, uniquingKeysWith: { first, _ in first })
         var attached: [String: String] = [:]
         var tools: [String: [MarbleEntry]] = [:]
         var toolAnchors: [String: String] = [:]
-        standalone = entries.filter { entry in
+        standalone = ordered.filter { entry in
             if entry.kind == "tool", entry.id != entryId, !entry.taskId.isEmpty {
                 let anchor = toolAnchors[entry.taskId, default: entry.id]
                 toolAnchors[entry.taskId] = anchor
@@ -357,5 +356,124 @@ struct MarbleReasoningAssociation {
             previous = date
         }
         self.timestamps = timestamps
+    }
+
+    /// Place tool rows before the final answer bubble for single-answer turns
+    /// (for example when a reserved pending slot preceded tool persistence),
+    /// while preserving true chronological order when an agent sent text
+    /// mid-turn before running further tools.
+    private static func normalizeToolOrdering(_ entries: [MarbleEntry]) -> [MarbleEntry] {
+        var assistantCounts: [String: Int] = [:]
+        for entry in entries where !entry.taskId.isEmpty && ["assistant", "failure", "error"].contains(entry.kind) {
+            assistantCounts[entry.taskId, default: 0] += 1
+        }
+        var rows = entries
+        var movedTasks: Set<String> = []
+        for entry in entries where !entry.taskId.isEmpty && assistantCounts[entry.taskId] == 1 {
+            guard movedTasks.insert(entry.taskId).inserted else { continue }
+            guard let answerIndex = rows.firstIndex(where: {
+                $0.taskId == entry.taskId && ["assistant", "failure", "error"].contains($0.kind)
+            }) else { continue }
+            let answerID = rows[answerIndex].id
+            let trailingTools = rows[(answerIndex + 1)...].filter {
+                $0.taskId == entry.taskId && $0.kind == "tool"
+            }
+            guard !trailingTools.isEmpty else { continue }
+            let trailingIDs = Set(trailingTools.map(\.id))
+            rows.removeAll { trailingIDs.contains($0.id) }
+            if let insertAt = rows.firstIndex(where: { $0.id == answerID }) {
+                rows.insert(contentsOf: trailingTools, at: insertAt)
+            }
+        }
+        return rows
+    }
+}
+
+/// Adaptive stream pacing state machine matching Glass iOS's RevealingReply:
+/// smooths bursty network chunks into a steady, readable reveal rate that
+/// adapts to buffered backlog and recent network gaps, without abrupt bursts.
+public struct MarbleStreamPacer: Sendable, Equatable {
+    public static let freshStart = 600
+    public static let pace = 70.0
+    public static let catchUp = 900.0
+    public static let cap = 420.0
+    public static let keyLength = 80
+
+    public private(set) var anchor = 0
+    public private(set) var anchorTime: TimeInterval = 0
+    public private(set) var rate = 400.0
+    public private(set) var lastArrival: TimeInterval?
+    public private(set) var gap = 0.9
+    public private(set) var caughtUp = true
+
+    public init() {}
+
+    public static func progressKey(for text: String) -> String {
+        String(text.prefix(keyLength))
+    }
+
+    public mutating func start(total: Int, streaming: Bool, resumedFrom: Int?, now: TimeInterval, forceFresh: Bool = false) {
+        if streaming, let resumedFrom {
+            anchor = min(resumedFrom, total)
+            anchorTime = now
+            arrive(total: total, streaming: streaming, now: now)
+        } else if (streaming && total < Self.freshStart) || (forceFresh && total > 0) {
+            anchor = 0
+            anchorTime = now
+            arrive(total: total, streaming: streaming, now: now)
+        } else {
+            anchor = total
+            anchorTime = now
+            caughtUp = true
+        }
+    }
+
+    public mutating func arrive(total: Int, streaming: Bool, now: TimeInterval) {
+        let shown = min(revealedCount(total: total, at: now), total)
+        if let lastArrival {
+            let latest = min(max(now - lastArrival, 0.016), 2.0)
+            gap = max(latest, gap * 0.97)
+        }
+        lastArrival = now
+        let backlog = Double(max(0, total - shown))
+        let horizon = streaming ? min(max(gap * 1.2, 0.6), 2.5) + backlog / Self.catchUp : 1.2
+        let target = min(max(Self.pace, backlog / horizon), streaming ? Self.cap : Self.cap * 2.5)
+        rate = caughtUp ? target : rate + (target - rate) * 0.4
+        anchor = shown
+        anchorTime = now
+        caughtUp = shown >= total
+    }
+
+    public func revealedCount(total: Int, at now: TimeInterval) -> Int {
+        min(total, anchor + Int(max(0, now - anchorTime) * rate))
+    }
+
+    public func remainingDuration(total: Int) -> TimeInterval {
+        guard total > anchor, rate > 0 else { return 0 }
+        return Double(total - anchor) / rate
+    }
+
+    public mutating func markCaughtUp(total: Int) {
+        anchor = total
+        caughtUp = true
+    }
+
+    /// Returns the revealed prefix snapped to a UTF-8 safe word boundary.
+    public func visibleText(in text: String, at now: TimeInterval) -> String {
+        let utf8 = text.utf8
+        var count = revealedCount(total: utf8.count, at: now)
+        guard count < utf8.count else { return text }
+        var index = utf8.index(utf8.startIndex, offsetBy: count)
+        var scanned = 0
+        while index < utf8.endIndex, scanned < 24, utf8[index] != 0x20, utf8[index] != 0x0A {
+            index = utf8.index(after: index)
+            scanned += 1
+            count += 1
+        }
+        guard index < utf8.endIndex else { return text }
+        while index > utf8.startIndex, utf8[index] & 0xC0 == 0x80 {
+            index = utf8.index(before: index)
+        }
+        return String(text[..<index])
     }
 }

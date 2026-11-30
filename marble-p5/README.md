@@ -2,25 +2,27 @@
 
 The audit used iOS 26.5 Simulator, Xcode 26.6, and an offline fixture host. Default, XXXL and AX1 are the Simulator’s `large`, `extra-extra-extra-large`, and `accessibility-medium` text sizes.
 
-## Design review and build 9
+## Build 11
 
-The IPA below uses `8cf83df`. The [current build 9 manifest](MANIFEST-8cf83df.md) includes iPhone and iPad Paused Settings, first-message approval, working avatars, and concurrent Stop and Live Activity captures. The SE jump-arrow discrepancy and the remaining design retest are still open.
+The [build 11 manifest](MANIFEST-3a8c6fb.md) links the Simulator captures, before-and-after comparisons, and validation. The captures and unsigned IPA use the same source commit.
 
-The [pre-review screenshots](screenshots/design-before-95d57d6) show the build 6 baseline. The [build 7 captures](MANIFEST-6e98026.md) and earlier build 9 retests at [`0afacf3`](MANIFEST-0afacf3.md) and [`8b907b0`](MANIFEST-8b907b0.md) document intermediate revisions.
+With the keyboard open in iPad light direct chat, a long reply can settle with its final line behind the composer. The manifest includes the reproduction.
 
 ### Unsigned Release IPA
 
-[Download GlassMarble 0.2.0 (9)](GlassMarble-8cf83df.ipa)
+[Download GlassMarble 0.2.0 (11)](GlassMarble-3a8c6fb.ipa)
 
-GlassMarble 0.2.0 (9), from `8cf83df71706b020a4aee3ef1c646bdebefe1e03`.
+Build 11 uses `3a8c6fbc5d3112afcd2984333744cf8412847f4a`.
 
 | Size | SHA-256 |
 | ---: | --- |
-| 2,428,184 bytes | `4e56a2ffdcb3a0fa2c657a0dbc869a44d9d52af41665043a5857d9c0b201a12a` |
+| 2,450,251 bytes | `1e7572c4d268ab4cf04f03c40856418428095ce1d4bdfccbf59d900c27803e67` |
 
-The ZIP contains unsigned, executable arm64 iPhoneOS app and WidgetKit binaries. The app is `com.wanazhar.glassmarble` with `NSSupportsLiveActivities=true`. The extension is `com.wanazhar.glassmarble.LiveActivity`. The app embeds the full release revision.
+The archive contains the unsigned arm64 iPhoneOS app (`com.wanazhar.glassmarble`) and its WidgetKit extension (`com.wanazhar.glassmarble.LiveActivity`). The app embeds the full revision above.
 
-## Full layout and typography audit
+The [build 6 baseline](screenshots/design-before-95d57d6), [build 7 captures](MANIFEST-6e98026.md), and build 9 retests at [`0afacf3`](MANIFEST-0afacf3.md), [`8b907b0`](MANIFEST-8b907b0.md), and [`8cf83df`](MANIFEST-8cf83df.md) record earlier stages of the review.
+
+## Historical layout and typography audit
 
 The item 17 and 18 baseline is [c12b589](https://github.com/wanazhar/glass/commit/c12b589eab53d19d40ca93b82e4bcde2a8ba98d3). The first audit revision is [78828f9](https://github.com/wanazhar/glass/commit/78828f9965e1adb7d668791b7a4c007ced9885a3). The [first-pass manifest](MANIFEST-78828f9.md) records the Simulator versions, captured screens, validation and findings from that revision.
 
@@ -92,4 +94,4 @@ The `06dcdf7` iPhone 14 Pro Max dark AX1 retest covers Model, Permissions, Memor
 
 ## Everyone reconnect retest
 
-On iPhone 17 Pro in light mode at the default text size, an empty thread created on the same host while the app’s event stream was disconnected appeared after reconnecting, with no refresh alert. The test ran on `9a28bbb`, which has the same Swift sources as the packaged revision. [Screenshots](screenshots/retest-9a28bbb/iphone17pro-light-reconnect) · [Recording](recordings/everyone-reconnect-iphone17pro-light-9a28bbb.mp4)
+On iPhone 17 Pro in light mode at the default text size, an empty thread created on the same host while the app’s event stream was disconnected appeared after reconnecting, with no refresh alert. This historical test ran on `9a28bbb`. [Screenshots](screenshots/retest-9a28bbb/iphone17pro-light-reconnect) · [Recording](recordings/everyone-reconnect-iphone17pro-light-9a28bbb.mp4)

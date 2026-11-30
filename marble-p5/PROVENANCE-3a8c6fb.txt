@@ -1,0 +1,16 @@
+Marble iOS 0.2.0 (11)
+
+Source commit: 3a8c6fbc5d3112afcd2984333744cf8412847f4a
+Source tree: 76c6929405c4fda46a90eadf7527d7a084ee5027
+Parents: d0a540670ace2c46c21e8b8c972f78696c61ef96 and main at 48ddcb496515cffa88bac56d622a4550f912da00
+Marble's iOS and host source trees match d0a5406. The merge brings in main's changes to Glass iOS, GlassClientKit, Core's connection bridge, and review assets.
+
+Device package: GlassMarble-3a8c6fb.ipa
+SHA-256: 1e7572c4d268ab4cf04f03c40856418428095ce1d4bdfccbf59d900c27803e67
+Size: 2450251 bytes
+Xcode 26.6, iPhoneOS 26.5 SDK, generic iOS device, Release, code signing disabled.
+The app and WidgetKit extension are unsigned arm64 Mach-O executables. The app embeds the source commit.
+
+Simulator: iOS 26.5 (23F73), Debug, from the same checkout with the same embedded revision.
+Devices: iPhone 14 Pro Max, iPhone 17 Pro, iPhone SE (3rd generation), and 13-inch iPad Pro.
+Offline local fixture: glass-marble 0.3.14 built from the same checkout. UI test changes are limited to navigation, assertions, and capture timing. Fixtures seed local agents, history, skills, approvals, and concurrent turns. The overflowing thread fixture returns the same 40-line test reply as direct chat. The notice lifecycle test temporarily uses host revision d0a5406 to exercise a new mismatch.

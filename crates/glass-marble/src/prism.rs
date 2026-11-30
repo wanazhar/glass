@@ -848,6 +848,16 @@ fn valid_role(role: &str) -> Result<String, String> {
     Ok(role.to_string())
 }
 
+const CHARACTER_GLYPHS: [&str; 7] = [
+    "marble",
+    "dietrich",
+    "ada",
+    "lead",
+    "engineer",
+    "designer",
+    "researcher",
+];
+
 fn valid_glyph(glyph: &str) -> Result<String, String> {
     let glyph = glyph.trim();
     if glyph.is_empty() {
@@ -858,7 +868,7 @@ fn valid_glyph(glyph: &str) -> Result<String, String> {
             .parse::<usize>()
             .is_ok_and(|index| (1..=PRISM_LIMIT).contains(&index) && suffix == index.to_string())
     });
-    if !GLYPHS.contains(&glyph) && !generated {
+    if !GLYPHS.contains(&glyph) && !CHARACTER_GLYPHS.contains(&glyph) && !generated {
         return Err(format!("unknown glyph {glyph}: use {}", GLYPHS.join(", ")));
     }
     Ok(glyph.to_string())

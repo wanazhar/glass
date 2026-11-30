@@ -6,10 +6,37 @@ extension MarbleAgent {
         if let id, let matched = MarbleAgent(agentName: id) { return matched }
         if let name, let matched = MarbleAgent(agentName: name) { return matched }
         if let glyph, let matched = MarbleAgent(agentName: glyph) { return matched }
+        if let glyph, let matched = MarbleAgent.fromHostGlyph(glyph) { return matched }
         let key = (id ?? name ?? glyph ?? "marble").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cases = MarbleAgent.allCases
         let index = key.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         return cases[abs(index) % cases.count]
+    }
+
+    /// Host-compatible glyph name so agent creation/saves work against both current and older hosts.
+    var hostGlyph: String {
+        switch self {
+        case .marble: "circle"
+        case .dietrich: "capsule"
+        case .ada: "petal"
+        case .lead: "hex"
+        case .engineer: "square"
+        case .designer: "drop"
+        case .researcher: "star"
+        }
+    }
+
+    static func fromHostGlyph(_ glyph: String) -> MarbleAgent? {
+        switch glyph.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "marble": .marble
+        case "dietrich", "capsule": .dietrich
+        case "ada", "petal": .ada
+        case "lead", "hex": .lead
+        case "engineer", "square": .engineer
+        case "designer", "drop": .designer
+        case "researcher", "star": .researcher
+        default: nil
+        }
     }
 
     var displayName: String {

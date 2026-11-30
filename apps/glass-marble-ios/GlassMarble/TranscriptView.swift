@@ -760,7 +760,9 @@ private extension EnvironmentValues {
 
 extension View {
     func marbleHistoryScrollTargets() -> some View {
-        scrollTargetLayout().coordinateSpace(name: MarbleHistoryRowPositions.space)
+        // No scrollTargetLayout: with it, a deep drag across estimated lazy
+        // rows can leave SwiftUI re-measuring estimates on the main thread.
+        coordinateSpace(name: MarbleHistoryRowPositions.space)
     }
 
     func marbleComposerInset(@ViewBuilder content: () -> some View) -> some View {
@@ -811,13 +813,12 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
     @State private var canScrollToBottom = false
-    @State private var endIsVisible = false
     @State private var endMarkerIsVisible = false
     @State private var positionedHistory = false
     @State private var measurement = PrependMeasurement()
 
     private var transcriptEndIsVisible: Bool {
-        composerTop == nil ? endIsVisible : endMarkerIsVisible
+        composerTop == nil ? !canScrollToBottom : endMarkerIsVisible
     }
 
     init(hasMessages: Bool, searchJump: UUID?, outgoing: UUID?, startsAtLatest: Bool,
@@ -879,9 +880,6 @@ private struct MarbleFollowLatest: ViewModifier {
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(startsAtLatest && follow.following ? .bottom : nil, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
-            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.5) { visibleIDs in
-                endIsVisible = visibleIDs.contains(MarbleTranscriptEnd.rowID)
-            }
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
                 let layout = Layout(context.geometry)
@@ -899,8 +897,13 @@ private struct MarbleFollowLatest: ViewModifier {
                 measurement.gestureStart = nil
                 let distance = layout.distanceFromBottom
                 let viewportChanged = start.map { !layout.sharesViewport(with: $0) } ?? false
-                let moved = oldPhase != .tracking && !viewportChanged
+                let viewportGrowth = start.map { Double(abs(layout.viewport - $0.viewport)) } ?? 0
+                // A drag that also dismisses the keyboard resizes the viewport.
+                // It reads older history only if the end is farther away than
+                // the resize explains.
+                let moved = oldPhase != .tracking
                     && abs(layout.offset - (start?.offset ?? layout.offset)) > 1
+                    && (!viewportChanged || distance > viewportGrowth + 12)
                 updateFollow(distance: distance, userMoved: moved)
                 if hasMessages && follow.following && (viewportChanged || abs(distance) > 1) {
                     correctBottomAfterSettling()
@@ -908,10 +911,11 @@ private struct MarbleFollowLatest: ViewModifier {
                 if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
                         await loadOlder {
-                            guard !follow.following, let id = position.viewID(type: String.self),
-                                  let layout = measurement.layout,
-                                  let rowY = measurement.rowPositions[id] else { return }
-                            measurement.anchor = (id, rowY, layout.contentY)
+                            guard !follow.following, let layout = measurement.layout,
+                                  let row = measurement.rowPositions
+                                      .filter({ $0.value >= layout.contentY })
+                                      .min(by: { $0.value < $1.value }) else { return }
+                            measurement.anchor = (row.key, row.value, layout.contentY)
                         }
                     }
                 }
@@ -933,6 +937,10 @@ private struct MarbleFollowLatest: ViewModifier {
                     correctBottomAfterSettling()
                 } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
                     correctBottomAfterLayout()
+                } else if new.canScroll && distance < -1 && phase == .idle {
+                    // UIKit can move an idle transcript past its end without a
+                    // content or viewport change. Return it to the end.
+                    correctBottomAfterSettling()
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -1007,7 +1015,8 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     private func scrollToEnd() {
-        position.scrollTo(id: MarbleTranscriptEnd.rowID, anchor: .bottom)
+        // The transcript has no scroll target layout, so ID targets don't resolve.
+        position.scrollTo(edge: .bottom)
     }
 
     private func correctBottomAfterSettling() {

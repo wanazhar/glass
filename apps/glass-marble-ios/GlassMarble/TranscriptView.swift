@@ -1015,12 +1015,22 @@ private struct MarbleFollowLatest: ViewModifier {
         // anchor is updated. Resolve the destination after the layout settles.
         measurement.settledCorrection?.cancel()
         measurement.settledCorrection = Task { @MainActor in
+            defer {
+                if !Task.isCancelled { measurement.settledCorrection = nil }
+            }
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            measurement.settledCorrection = nil
-            guard follow.following, !phase.isUserScrolling, let layout = measurement.layout,
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling, let layout = measurement.layout,
                   layout.viewport > 0, abs(layout.distanceFromBottom) > 1 else { return }
             position.scrollTo(y: layout.bottomY)
+
+            // SwiftUI can clamp the first position write against a previous
+            // lazy layout. Check the landing once and target the actual end
+            // if the transcript is still short of it.
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, follow.following, phase == .idle,
+                  let landed = measurement.layout, landed.distanceFromBottom > 1,
+                  !transcriptEndIsVisible else { return }
+            scrollToEnd()
         }
     }
 

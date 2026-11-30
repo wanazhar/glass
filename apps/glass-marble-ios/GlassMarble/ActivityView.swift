@@ -26,7 +26,7 @@ struct ActivityView: View {
             ActivityTimelineItem.decision(entry)
         }
         let settledTasks = store.state.tasks
-            .filter { ["completed", "failed", "cancelled"].contains($0.status) && $0.at > 0 }
+            .filter { ["completed", "failed", "error", "interrupted", "cancelled"].contains($0.status) && $0.at > 0 }
             .sorted { $0.at > $1.at }
             .prefix(15)
             .map { ActivityTimelineItem.task($0) }

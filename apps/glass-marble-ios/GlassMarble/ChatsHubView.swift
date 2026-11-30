@@ -125,17 +125,28 @@ struct ChatsHubView: View {
                 if !agentsWithoutChats.isEmpty {
                     Section {
                         ForEach(agentsWithoutChats) { marble in
-                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
+                            Button {
+                                startNewChat(with: marble)
+                            } label: {
                                 HStack(spacing: 10) {
                                     MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
                                                  size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(marble.name).font(MarbleFont.headline)
+                                            .foregroundStyle(MarbleTheme.ink)
                                         Text(marble.displayRole).font(MarbleFont.footnote)
                                             .foregroundStyle(MarbleTheme.muted)
                                     }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.forward")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(creatingForAgent != nil)
                         }
                     } header: {
                         MarbleSectionHeader("Start a chat")
@@ -250,6 +261,7 @@ struct ChatsHubView: View {
     }
 
     private func startNewChat(with marble: MarblePrismMarble) {
+        guard creatingForAgent == nil else { return }
         if marble.isDefault {
             navigation.openNewChat(nil)
             return

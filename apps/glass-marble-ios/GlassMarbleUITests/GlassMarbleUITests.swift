@@ -358,6 +358,18 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable("No messages yet")
     }
 
+    func testStartChatDoesNotOpenTheAgentsArchivedChat() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestArchivedAgentChat")
+        app.launch()
+        let agent = app.buttons["Ada"]
+        XCTAssertTrue(agent.waitForExistence(timeout: 5))
+        agent.tap()
+        XCTAssertFalse(app.staticTexts["Chat archived"].exists)
+        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        assertHittable("No messages yet")
+    }
+
     func testPickerOpensNewMarbleAndEveryoneIsOneTapAway() {
         selectTab("Agents")
         XCTAssertTrue(app.tabBars.buttons["Agents"].isSelected)

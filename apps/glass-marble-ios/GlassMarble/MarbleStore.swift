@@ -2694,6 +2694,12 @@ extension MarbleStore {
                 updatedAt: now - UInt64(index * 60)
             )
         }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestArchivedAgentChat") {
+            state.conversations.append(MarbleConversation(
+                id: "fixture-ada", title: "Archived review", taskIds: [], updatedAt: now,
+                archived: true, marbleId: "m-ada"
+            ))
+        }
         state.transcript = (0..<300).map { index in
             MarbleEntry(
                 conversationId: "fixture-0",

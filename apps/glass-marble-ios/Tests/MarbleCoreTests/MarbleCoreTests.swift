@@ -14,6 +14,20 @@ private func decode<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
     try JSONDecoder().decode(type, from: fixture(name))
 }
 
+final class VoiceLevelTests: XCTestCase {
+    func testNormalizesRMSAndClampsSilenceAndLoudSamples() {
+        func level(_ samples: [Float]) -> CGFloat {
+            samples.withUnsafeBufferPointer(MarbleVoiceLevel.normalized)
+        }
+
+        XCTAssertEqual(level([]), 0)
+        XCTAssertEqual(level([0, 0]), 0)
+        XCTAssertEqual(level([0.01, -0.01]), 1.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(level([0.1, -0.1]), 7.0 / 9.0, accuracy: 0.0001)
+        XCTAssertEqual(level([1, -1]), 1)
+    }
+}
+
 final class EndpointTests: XCTestCase {
     func testBareHostGetsHTTP() throws {
         let e = try MarbleEndpoint.parse("  100.98.115.95:4783  ").get()

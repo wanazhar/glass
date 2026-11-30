@@ -52,6 +52,9 @@ final class MarbleDictation: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var recordingID: UUID?
     private var tapInstalled = false
+    #if DEBUG && targetEnvironment(simulator)
+    private var fixtureTask: Task<Void, Never>?
+    #endif
 
     func begin() {
         guard recordingID == nil else { return }
@@ -60,6 +63,27 @@ final class MarbleDictation: ObservableObject {
         transcript = ""
         levels = []
         errorMessage = nil
+        #if DEBUG && targetEnvironment(simulator)
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MarbleUITestFixture"), arguments.contains("-MarbleUITestVoiceLevels") {
+            isRecording = true
+            fixtureTask = Task { [weak self] in
+                let amplitudes: [Float] = [0.015, 0.06, 0.24, 0.12, 0.02, 0.08, 0.28, 0.18, 0.04, 0.01]
+                var index = 0
+                while !Task.isCancelled, self?.recordingID == id {
+                    let amplitude = amplitudes[index % amplitudes.count]
+                    let level = [amplitude, -amplitude].withUnsafeBufferPointer(MarbleVoiceLevel.normalized)
+                    self?.appendLevel(level)
+                    if index == amplitudes.count {
+                        self?.transcript = "Please summarize the workspace results."
+                    }
+                    index += 1
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+            }
+            return
+        }
+        #endif
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             Task { @MainActor in
                 guard let self, self.recordingID == id else { return }
@@ -110,13 +134,12 @@ final class MarbleDictation: ObservableObject {
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
                 request.append(buffer)
                 guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-                let count = Int(buffer.frameLength)
-                let meanSquare = (0..<count).reduce(Float.zero) { $0 + samples[$1] * samples[$1] } / Float(count)
-                let decibels = 10 * log10(max(meanSquare, 0.000_000_01))
-                let level = CGFloat(min(1, max(0, (decibels + 55) / 45)))
+                let level = MarbleVoiceLevel.normalized(
+                    samples: UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))
+                )
                 Task { @MainActor [weak self] in
                     guard let self, self.recordingID == id else { return }
-                    self.levels = Array(self.levels.suffix(22)) + [level]
+                    self.appendLevel(level)
                 }
             }
             tapInstalled = true
@@ -141,9 +164,21 @@ final class MarbleDictation: ObservableObject {
         }
     }
 
+    private func appendLevel(_ level: CGFloat) {
+        levels = Array(levels.suffix(22)) + [level]
+    }
+
     func stop() {
         guard recordingID != nil else { return }
         recordingID = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtureTask {
+            fixtureTask.cancel()
+            self.fixtureTask = nil
+            isRecording = false
+            return
+        }
+        #endif
         engine.stop()
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)

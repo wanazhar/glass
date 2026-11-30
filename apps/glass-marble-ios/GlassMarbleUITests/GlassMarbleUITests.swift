@@ -267,6 +267,18 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Fixture conversation 3"].waitForExistence(timeout: 5))
     }
 
+    func testThreadSearchOpensOnlyFromThreadOptions() {
+        app.staticTexts["Thread with 2 fixture replies"].tap()
+        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.searchFields["Search this thread"].exists)
+        app.buttons["Thread options"].tap()
+        app.buttons["Search thread"].tap()
+        XCTAssertTrue(app.searchFields["Search this thread"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.searchFields["Search this thread"].exists)
+    }
+
     func testComposerExpandsAndTabBarReturnsAfterBackSwipe() {
         app.staticTexts["Fixture conversation 0"].tap()
         let field = app.textFields["composer.field"]

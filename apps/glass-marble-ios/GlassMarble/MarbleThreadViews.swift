@@ -356,23 +356,7 @@ private struct MarbleThreadView: View {
 
     var body: some View {
         Group {
-            if searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                List {
-                    MarbleSearchSection(query: query, threadId: id) { hit in
-                        Button {
-                            if let entryId = hit.entryId { jump = MarbleMessageJump(entryId: entryId) }
-                            searching = false
-                            query = ""
-                            if page?.entries.contains(where: { $0.id == hit.entryId }) != true {
-                                Task { await load() }
-                            }
-                        } label: {
-                            MarbleSearchRow(hit: hit)
-                        }
-                    }
-                }
-                .marbleFormBackground()
-            } else if let page {
+            if let page {
                 timeline(page)
             } else if loadFailed {
                 MarbleEmptyState(title: Text("Couldn’t load thread"), systemImage: "text.bubble") {
@@ -383,9 +367,8 @@ private struct MarbleThreadView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, isPresented: $searching, prompt: "Search this thread")
         .marbleComposerInset {
-            if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true && !searching {
+            if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true {
                 ComposerBar(draft: $draft, isWorking: false, placeholder: "Reply in thread",
                             onSend: send, onStop: {})
             }
@@ -401,22 +384,55 @@ private struct MarbleThreadView: View {
                         .frame(minWidth: 44, minHeight: 44)
                 }
             }
-            if page?.thread.conversationId == everyoneConversationId {
+            if let page {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if page?.thread.archived == false {
-                            Button("Ask everyone", systemImage: "person.3") {
-                                draft = MarbleMentions.askingEveryone(in: draft)
+                        Button("Search thread", systemImage: "magnifyingglass") { searching = true }
+                        if page.thread.conversationId == everyoneConversationId {
+                            if !page.thread.archived {
+                                Button("Ask everyone", systemImage: "person.3") {
+                                    draft = MarbleMentions.askingEveryone(in: draft)
+                                }
                             }
+                            Button("Archive", systemImage: "archivebox") { update("archive") }
+                            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         }
-                        Button("Archive", systemImage: "archivebox") { update("archive") }
-                        Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: {
                         Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("Thread options")
                 }
             }
+        }
+        .sheet(isPresented: $searching, onDismiss: { query = "" }) {
+            NavigationStack {
+                List {
+                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        MarbleSearchSection(query: query, threadId: id) { hit in
+                            Button {
+                                if let entryId = hit.entryId { jump = MarbleMessageJump(entryId: entryId) }
+                                searching = false
+                                if page?.entries.contains(where: { $0.id == hit.entryId }) != true {
+                                    Task { await load() }
+                                }
+                            } label: {
+                                MarbleSearchRow(hit: hit)
+                            }
+                        }
+                    }
+                }
+                .marbleFormBackground()
+                .navigationTitle("Search thread")
+                .navigationBarTitleDisplayMode(.inline)
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                            prompt: "Search this thread")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { searching = false }
+                    }
+                }
+            }
+            .marbleSheetSurface()
         }
         .sheet(isPresented: $showingGroupInfo) {
             if let group = page?.thread.group { groupInfo(group) }

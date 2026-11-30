@@ -19,7 +19,7 @@ struct ChatsHubView: View {
     private func conversations(for marble: MarblePrismMarble) -> [MarbleConversation] {
         store.state.conversations
             .filter { chat in
-                guard chat.archived != true, chat.id != everyoneConversationId else { return false }
+                guard chat.archived != true, !chat.isEveryoneSession else { return false }
                 if marble.isDefault {
                     return chat.marbleId == nil || chat.marbleId == marble.id
                 }
@@ -348,7 +348,7 @@ struct AgentChatsListView: View {
         guard let marble else { return [] }
         return store.state.conversations
             .filter { chat in
-                guard chat.archived != true, chat.id != everyoneConversationId else { return false }
+                guard chat.archived != true, !chat.isEveryoneSession else { return false }
                 if marble.isDefault {
                     return chat.marbleId == nil || chat.marbleId == marble.id
                 }

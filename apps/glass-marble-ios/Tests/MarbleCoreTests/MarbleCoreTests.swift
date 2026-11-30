@@ -1626,6 +1626,15 @@ final class MarbleMarkdownTests: XCTestCase {
 }
 
 final class MarbleDecisionWordsTests: XCTestCase {
+    func testWritePreviewDoesNotTruncateFullReplacement() {
+        let content = String(repeating: "replacement\n", count: 24) + "// end\n"
+        let approval = MarbleApproval(requestId: "approval", callId: "call", tool: "glass.workspace.write",
+                                      arguments: .object(["content": .string(content)]), conflict: nil)
+        let summary = MarbleDecisionWords.approvalSummary(approval)
+        XCTAssertEqual(summary.preview, String(content.prefix(240)) + "…")
+        XCTAssertEqual(summary.fullChange, content)
+    }
+
     func testKnownToolsReadAsActions() {
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.write"), "Write to workspace")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.list"), "List workspace files")

@@ -4,10 +4,10 @@ import Foundation
 /// and how it was settled, instead of raw tool names and request ids. The
 /// raw values stay available behind a tap.
 enum MarbleDecisionWords {
-    static func approvalSummary(_ approval: MarbleApproval) -> (action: String, path: String?, preview: String?) {
+    static func approvalSummary(_ approval: MarbleApproval) -> (action: String, path: String?, preview: String?, fullChange: String?) {
         let action = action(tool: approval.tool)
         guard case .object(let arguments) = approval.arguments else {
-            return (action, nil, nil)
+            return (action, nil, nil, nil)
         }
         func text(_ key: String) -> String? {
             guard case .string(let raw) = arguments[key],
@@ -17,7 +17,8 @@ enum MarbleDecisionWords {
         let path = text("path")
         let excerpt = ["content", "query", "prompt", "command"].lazy.compactMap(text).first
         let preview = excerpt.map { $0.count > 240 ? String($0.prefix(240)) + "…" : $0 }
-        return (action, path, preview)
+        let fullChange = approval.tool == "glass.workspace.write" ? text("content") : nil
+        return (action, path, preview, fullChange)
     }
 
     /// What the call would have done, e.g. "Write to workspace".

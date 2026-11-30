@@ -2702,7 +2702,18 @@ extension MarbleStore {
             MarbleApproval(
                 requestId: "req-fixture-1", callId: "call-1", tool: "glass.workspace.write",
                 arguments: .object(["path": .string("Sources/App.swift"),
-                                    "content": .string("import SwiftUI\n\n@main struct App: SwiftUI.App { … }")]),
+                                    "content": .string("""
+                                        import SwiftUI
+
+                                        @main
+                                        struct WorkspaceApp: App {
+                                            var body: some Scene {
+                                                WindowGroup {
+                                                    Text("Workspace ready")
+                                                }
+                                            }
+                                        }
+                                        """)]),
                 conflict: nil
             )
         ]

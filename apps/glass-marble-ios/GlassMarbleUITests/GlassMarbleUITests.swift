@@ -253,6 +253,25 @@ final class GlassMarbleUITests: XCTestCase {
         shot("phase3-approval-chat")
     }
 
+    func testApprovalShowsFullReplacement() {
+        for tab in ["Activity", "Chats"] {
+            selectTab(tab)
+            let show = app.buttons["Show full change"]
+            if tab == "Chats" {
+                app.staticTexts["Fixture conversation 2"].tap()
+            }
+            XCTAssertTrue(show.waitForExistence(timeout: 5))
+            show.tap()
+            let content = app.staticTexts["approval.fullChange"]
+            XCTAssertTrue(content.waitForExistence(timeout: 5))
+            XCTAssertTrue(content.label.contains("Workspace ready"))
+            XCTAssertTrue(content.isHittable)
+            shot("full-approval-" + tab.lowercased())
+            app.buttons["Done"].tap()
+            XCTAssertTrue(show.waitForExistence(timeout: 5))
+        }
+    }
+
     func testActivityAndScheduledScreens() {
         selectTab("Settings")
         app.buttons["settings.activity"].tap()

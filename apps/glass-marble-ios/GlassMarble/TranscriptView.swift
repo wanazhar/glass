@@ -1310,6 +1310,7 @@ private extension ScrollPhase {
 
 /// A governed call asking for a decision, rendered as a grouped inset block.
 struct ApprovalCard: View {
+    @State private var showsFullChange = false
     var approval: MarbleApproval
     /// `remember` widens one allow into a standing grant for this directory.
     var onDecision: (_ allow: Bool, _ remember: Bool) -> Void
@@ -1336,6 +1337,10 @@ struct ApprovalCard: View {
                         .padding(8)
                         .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 8))
                 }
+                if summary.fullChange != nil {
+                    Button("Show full change") { showsFullChange = true }
+                        .font(.footnote.weight(.semibold))
+                }
             }
             if let conflict = approval.conflict, !conflict.isEmpty {
                 Label(conflict, systemImage: "exclamationmark.triangle")
@@ -1348,6 +1353,28 @@ struct ApprovalCard: View {
         .padding(MarbleSurfaceMetrics.rowInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .marbleCard()
+        .sheet(isPresented: $showsFullChange) {
+            if let content = summary.fullChange {
+                NavigationStack {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(content)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("approval.fullChange")
+                            .fixedSize(horizontal: true, vertical: true)
+                            .padding(MarbleSurfaceMetrics.rowInset)
+                            .marbleCard()
+                            .padding(MarbleSurfaceMetrics.pageMargin)
+                    }
+                    .defaultScrollAnchor(.topLeading, for: .alignment)
+                    .marbleFormBackground()
+                    .navigationTitle(summary.path ?? "Full change")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { showsFullChange = false } }
+                }
+                .marbleSheetSurface()
+            }
+        }
     }
 
     @ViewBuilder private var actions: some View {

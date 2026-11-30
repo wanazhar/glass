@@ -1356,15 +1356,20 @@ struct ApprovalCard: View {
         .sheet(isPresented: $showsFullChange) {
             if let content = summary.fullChange {
                 NavigationStack {
-                    ScrollView([.vertical, .horizontal]) {
-                        Text(content)
-                            .font(.body.monospaced())
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("approval.fullChange")
-                            .fixedSize(horizontal: true, vertical: true)
-                            .padding(MarbleSurfaceMetrics.rowInset)
-                            .marbleCard()
-                            .padding(MarbleSurfaceMetrics.pageMargin)
+                    ScrollView {
+                        ScrollView(.horizontal) {
+                            Text(content)
+                                .font(.body.monospaced())
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("approval.fullChange")
+                                .fixedSize(horizontal: true, vertical: true)
+                                .padding(MarbleSurfaceMetrics.rowInset)
+                        }
+                        .accessibilityIdentifier("approval.codeScroll")
+                        .frame(maxWidth: .infinity)
+                        .marbleCard()
+                        .clipShape(RoundedRectangle(cornerRadius: MarbleSurfaceMetrics.cardRadius))
+                        .padding(MarbleSurfaceMetrics.pageMargin)
                     }
                     .defaultScrollAnchor(.topLeading, for: .alignment)
                     .marbleFormBackground()

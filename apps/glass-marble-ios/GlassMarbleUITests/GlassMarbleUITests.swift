@@ -267,6 +267,14 @@ final class GlassMarbleUITests: XCTestCase {
             XCTAssertTrue(content.label.contains("Workspace ready"))
             XCTAssertTrue(content.isHittable)
             shot("full-approval-" + tab.lowercased())
+            let code = app.scrollViews["approval.codeScroll"]
+            XCTAssertTrue(code.exists)
+            XCTAssertGreaterThan(code.frame.minX, app.frame.minX)
+            XCTAssertLessThan(code.frame.maxX, app.frame.maxX)
+            XCTAssertTrue(content.label.contains("visible at the end"))
+            code.swipeLeft(velocity: .fast)
+            code.swipeLeft(velocity: .fast)
+            shot("scrolled-approval-" + tab.lowercased())
             app.buttons["Done"].tap()
             XCTAssertTrue(show.waitForExistence(timeout: 5))
         }

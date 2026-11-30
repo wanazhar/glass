@@ -2709,7 +2709,7 @@ extension MarbleStore {
                                         struct WorkspaceApp: App {
                                             var body: some Scene {
                                                 WindowGroup {
-                                                    Text("Workspace ready")
+                                                    Text("Workspace ready — the full replacement is visible at the end")
                                                 }
                                             }
                                         }

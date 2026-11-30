@@ -239,14 +239,18 @@ private struct MarbleFindView: View {
     let conversationId: String
     @State private var query = ""
 
+    private var scope: String? {
+        conversationId.isEmpty ? nil : conversationId
+    }
+
     var body: some View {
         List {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Search messages and threads in this chat.")
+                Text(scope == nil ? "Search messages across Everyone and all chats." : "Search messages and threads in this chat.")
                     .foregroundStyle(MarbleTheme.muted)
                     .marbleRowBackground()
             } else {
-                MarbleSearchSection(query: query, conversationId: conversationId) { hit in
+                MarbleSearchSection(query: query, conversationId: scope) { hit in
                     NavigationLink(value: ChatRoute.searchHit(
                         conversationId: hit.conversationId, threadId: hit.threadId, entryId: hit.entryId
                     )) { MarbleSearchRow(hit: hit) }
@@ -256,7 +260,11 @@ private struct MarbleFindView: View {
         .marbleFormBackground()
         .navigationTitle("Find")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in this chat")
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: scope == nil ? "Search all chats" : "Find in this chat"
+        )
         .toolbarVisibility(.hidden, for: .tabBar)
     }
 }

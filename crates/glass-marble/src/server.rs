@@ -1481,7 +1481,12 @@ impl MarbleServer {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default();
-        if text.is_empty() {
+        let has_attachments = parsed
+            .get("attachmentIds")
+            .or_else(|| parsed.get("attachment_ids"))
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if text.is_empty() && !has_attachments {
             return Response::error(400, "empty_message");
         }
         if text.len() > 64 * 1024 {
@@ -2264,12 +2269,26 @@ impl MarbleServer {
     }
 
     fn attachment_store(&self) -> Option<crate::attachments::AttachmentStore> {
+        self.attachment_store_for(None)
+    }
+
+    fn attachment_store_for(
+        &self,
+        scope_id: Option<&str>,
+    ) -> Option<crate::attachments::AttachmentStore> {
         let data_dir = self
             .store
             .as_ref()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
             .unwrap_or_else(|| std::env::temp_dir().join("glass-marble-attachments"));
-        let workspace = std::env::current_dir().ok();
+        let workspace = scope_id
+            .and_then(|scope| {
+                self.store
+                    .as_ref()
+                    .and_then(|store| store.conversation_root(scope))
+                    .map(|root| root.join("workspace"))
+            })
+            .or_else(|| std::env::current_dir().ok());
         Some(crate::attachments::AttachmentStore::new(
             data_dir, workspace,
         ))
@@ -2308,7 +2327,7 @@ impl MarbleServer {
             Ok(bytes) => bytes,
             Err(_) => return Response::error(400, "invalid_base64"),
         };
-        let Some(store) = self.attachment_store() else {
+        let Some(store) = self.attachment_store_for(Some(scope_id)) else {
             return Response::error(503, "attachment_storage_unavailable");
         };
         let record = match store.save(scope_id, name, declared_media, &bytes, now_millis()) {
@@ -2352,7 +2371,24 @@ impl MarbleServer {
             return Response::error(503, "attachment_storage_unavailable");
         };
         match store.read_bytes(&record.scope_id, &record.id) {
-            Ok(bytes) => Response::bytes(200, &record.media_type, bytes),
+            Ok(bytes) => {
+                let mut response = Response::bytes(200, &record.media_type, bytes);
+                response
+                    .headers
+                    .push(("X-Content-Type-Options".into(), "nosniff".into()));
+                if !record.is_image {
+                    let safe_name = record.name.replace(['"', '\\', '\r', '\n'], "_");
+                    response.headers.push((
+                        "Content-Disposition".into(),
+                        format!("attachment; filename=\"{safe_name}\""),
+                    ));
+                    response.headers.push((
+                        "Content-Security-Policy".into(),
+                        "default-src 'none'; sandbox".into(),
+                    ));
+                }
+                response
+            }
             Err(_) => Response::error(404, "attachment_missing"),
         }
     }
@@ -2467,6 +2503,9 @@ impl MarbleServer {
                 at: now_millis(),
                 ..Default::default()
             });
+            let record = state.conversation_mut(id);
+            record.engine_conversation_id.clear();
+            record.needs_engine_session = true;
             state.bump();
             drop_count
         };
@@ -2557,6 +2596,9 @@ impl MarbleServer {
                 idx += 1;
                 keep
             });
+            let record = state.conversation_mut(id);
+            record.engine_conversation_id.clear();
+            record.needs_engine_session = true;
             state.bump();
             dropped
         };
@@ -5522,6 +5564,13 @@ impl MarbleServer {
             served += 1;
             let head_text = String::from_utf8_lossy(&head_bytes).to_string();
             let head = parse_head(&head_text);
+            if head.method == "POST"
+                && head.path() == "/api/attachments"
+                && !self.policy.authorize(&head)
+            {
+                self.log_request(peer, head_bytes.len(), &head, 401, started, tls);
+                return write_response(&mut conn, Response::error(401, "unauthorized"), false);
+            }
             let max_body = if head.method == "POST" && head.path() == "/api/attachments" {
                 MAX_ATTACHMENT_BODY_BYTES
             } else {

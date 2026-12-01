@@ -2380,7 +2380,6 @@ impl PrismPool {
 
     /// Run one marble's turn to settlement.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn run_marble(
         self: &Arc<Self>,
         marble: &PrismMarble,

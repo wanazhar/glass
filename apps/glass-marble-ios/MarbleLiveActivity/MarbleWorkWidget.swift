@@ -26,28 +26,28 @@ struct MarbleWorkWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    avatarStack(context, size: 30)
-                        .padding(.leading, 6)
+                    avatarStack(context, size: 26)
+                        .padding(.leading, 4)
                         .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     Text(headline(context))
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.9)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    stop(context)
+                    compactStop(context)
                         .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     statusSubtitle(context)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 4)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 6)
                 }
             } compactLeading: {
                 avatarStack(context, size: 18)
@@ -184,6 +184,20 @@ struct MarbleWorkWidget: Widget {
                 }
             }
         }
+    }
+
+    private func compactStop(_ context: Context) -> some View {
+        Button(intent: MarbleStopTurnIntent(taskID: context.state.taskID, hostID: context.attributes.hostID)) {
+            Text("Stop")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.red.opacity(0.88), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(context.state.phase == .stopping && !context.isStale)
     }
 
     private func stop(_ context: Context) -> some View {

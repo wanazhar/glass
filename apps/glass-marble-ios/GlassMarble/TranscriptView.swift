@@ -1395,7 +1395,7 @@ private struct MarbleFollowLatest: ViewModifier {
                     && (!viewportChanged || distance > viewportGrowth + 12)
                 updateFollow(distance: distance, userMoved: moved)
                 if hasMessages && follow.following && !viewportChanged && abs(distance) > 1 {
-                    correctBottomAfterSettling()
+                    correctBottomAfterSettling(using: proxy)
                 }
                 if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
@@ -1428,16 +1428,16 @@ private struct MarbleFollowLatest: ViewModifier {
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
                     if searchJump == nil {
-                        correctBottomAfterSettling()
+                        correctBottomAfterSettling(using: proxy)
                     }
-                } else if contentResized && old.canScroll {
-                    correctBottomAfterSettling()
+                } else if contentResized && (old.canScroll || new.canScroll) {
+                    correctBottomAfterSettling(using: proxy)
                 } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
-                    correctBottomAfterLayout()
+                    correctBottomAfterLayout(using: proxy)
                 } else if new.canScroll && distance < -1 && phase == .idle {
                     // UIKit can move an idle transcript past its end without a
                     // content or viewport change. Return it to the end.
-                    correctBottomAfterSettling()
+                    correctBottomAfterSettling(using: proxy)
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -1540,31 +1540,41 @@ private struct MarbleFollowLatest: ViewModifier {
         position.scrollTo(edge: .bottom)
     }
 
-    private func correctBottomAfterSettling() {
-        // A growing lazy row can report its new height before SwiftUI's bottom
-        // anchor is updated. Resolve the destination after the layout settles.
+    private func correctBottomAfterSettling(using proxy: ScrollViewProxy) {
+        // A growing lazy row (reply, attachment thumbnail, or keyboard resize) can report
+        // its new height before SwiftUI's bottom anchor updates. Pin immediately and verify once settled.
         measurement.settledCorrection?.cancel()
         measurement.settledCorrection = Task { @MainActor in
             defer {
                 if !Task.isCancelled { measurement.settledCorrection = nil }
             }
+            await Task.yield()
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+            if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
+                position.scrollTo(y: layout.bottomY)
+                proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            }
+
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, follow.following, !phase.isUserScrolling, let layout = measurement.layout,
-                  layout.viewport > 0, abs(layout.distanceFromBottom) > 1 else { return }
-            position.scrollTo(y: layout.bottomY)
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+            if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
+                position.scrollTo(y: layout.bottomY)
+                proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            }
 
             // SwiftUI can clamp the first position write against a previous
             // lazy layout. Check the landing once and target the actual end
             // if the transcript is still short of it.
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, follow.following, phase == .idle,
-                  let landed = measurement.layout, landed.distanceFromBottom > 1,
-                  !transcriptEndIsVisible else { return }
+                  let landed = measurement.layout,
+                  (landed.distanceFromBottom > 1 || !transcriptEndIsVisible) else { return }
             scrollToEnd()
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
     }
 
-    private func correctBottomAfterLayout() {
+    private func correctBottomAfterLayout(using proxy: ScrollViewProxy) {
         guard measurement.followCorrection == nil && measurement.settledCorrection == nil else { return }
         // Writing to ScrollPosition inside the lazy stack's geometry update
         // can trigger another layout before the first transaction completes.
@@ -1574,6 +1584,7 @@ private struct MarbleFollowLatest: ViewModifier {
             measurement.followCorrection = nil
             guard follow.following && !phase.isUserScrolling else { return }
             scrollToEnd()
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
     }
 }

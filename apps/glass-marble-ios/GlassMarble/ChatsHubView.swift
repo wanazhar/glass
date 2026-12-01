@@ -70,7 +70,7 @@ struct ChatsHubView: View {
 
                 Section {
                     NavigationLink(value: ChatRoute.everyoneLive) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: ChatsRowMetrics.spacing) {
                             MarbleEveryoneBadge()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Everyone")
@@ -84,6 +84,7 @@ struct ChatsHubView: View {
                             Spacer(minLength: 4)
                         }
                         .padding(.vertical, 2)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
                     }
                     .accessibilityIdentifier("chats.everyone.live")
 
@@ -112,7 +113,7 @@ struct ChatsHubView: View {
                     Section {
                         ForEach(agentsWithoutChats) { marble in
                             NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
-                                HStack(spacing: 10) {
+                                HStack(spacing: ChatsRowMetrics.spacing) {
                                     MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
                                                  size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
                                     VStack(alignment: .leading, spacing: 2) {
@@ -259,7 +260,7 @@ private struct MarbleEveryoneBadge: View {
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(MarbleTheme.wash)
-                .frame(width: 34, height: 34)
+                .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MarbleTheme.tint)
@@ -268,17 +269,23 @@ private struct MarbleEveryoneBadge: View {
     }
 }
 
+private struct ChatsThreadBadge: View {
+    var body: some View {
+        Image(systemName: "text.bubble")
+            .font(MarbleFont.footnoteMedium)
+            .foregroundStyle(MarbleTheme.tint)
+            .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
+            .background(MarbleTheme.wash, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 private struct ChatsThreadRow: View {
     let thread: MarbleThread
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "text.bubble")
-                .font(MarbleFont.footnoteMedium)
-                .foregroundStyle(MarbleTheme.tint)
-                .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
-                .background(MarbleTheme.wash, in: Circle())
-                .accessibilityHidden(true)
+        HStack(spacing: ChatsRowMetrics.spacing) {
+            ChatsThreadBadge()
             VStack(alignment: .leading, spacing: 2) {
                 let rawTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = thread.parentPreview.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -307,7 +314,8 @@ private struct ChatsConversationRow: View {
     let chat: MarbleConversation
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(spacing: ChatsRowMetrics.spacing) {
+            ChatsThreadBadge()
             VStack(alignment: .leading, spacing: 2) {
                 Text(chat.displayTitle)
                     .font(MarbleFont.bodyMedium)
@@ -323,11 +331,13 @@ private struct ChatsConversationRow: View {
             }
         }
         .padding(.vertical, 1)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
     }
 }
 
 private enum ChatsRowMetrics {
-    static let textInset = MarbleAvatarSize.list.points + 10
+    static let spacing: CGFloat = 10
+    static let textInset = MarbleAvatarSize.list.points + spacing
 }
 
 /// Full list of DMs for a single agent, opened via "View all" in Chats.

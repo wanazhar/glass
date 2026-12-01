@@ -20,18 +20,18 @@ struct ConfiguredAgentToolsView: View {
         List {
             if let tools {
                 Section {
-                    MarbleValueRow("Native tools", value: tools.native ? "Enabled" : "Off")
+                    ConfiguredToolStateRow(title: "Native tools", isOn: tools.native, onLabel: "Enabled")
                 } footer: {
                     Text("Core’s native tools are enabled or disabled as a group.")
                 }
                 .marbleRowBackground()
                 Section {
                     ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
-                        MarbleValueRow(LocalizedStringKey(label), value: tools.allowed.contains(tool) ? "On" : "Off")
+                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
                             .accessibilityIdentifier("agent.tool.\(tool)")
                     }
                     ForEach(tools.allowed.filter { allowed in !MarbleAgentTools.choices.contains { $0.1 == allowed } }, id: \.self) { tool in
-                        MarbleValueRow(LocalizedStringKey(tool), value: "On")
+                        ConfiguredToolStateRow(title: LocalizedStringKey(tool), isOn: true)
                     }
                 } header: {
                     MarbleSectionHeader("Workspace actions")
@@ -49,6 +49,46 @@ struct ConfiguredAgentToolsView: View {
         .marbleFormBackground()
         .navigationTitle("\(agentName)’s tools")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ConfiguredToolStateRow: View {
+    let title: LocalizedStringKey
+    let isOn: Bool
+    var onLabel: LocalizedStringKey = "On"
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                Spacer(minLength: 0)
+                state
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                state
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(MarbleFont.body)
+        .foregroundStyle(MarbleTheme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var state: some View {
+        HStack(spacing: 5) {
+            if isOn {
+                Image(systemName: "checkmark")
+                    .font(MarbleFont.footnoteMedium)
+                    .foregroundStyle(MarbleTheme.tint)
+                    .accessibilityHidden(true)
+                Text(onLabel)
+            } else {
+                Text("Off")
+                    .foregroundStyle(MarbleTheme.muted)
+            }
+        }
     }
 }
 

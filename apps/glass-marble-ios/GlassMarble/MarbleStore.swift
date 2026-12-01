@@ -83,6 +83,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var historyBefore: [String: String] = [:]
     @Published private(set) var threadPages: [String: MarbleThreadPage] = [:]
     @Published private(set) var everyoneThreadList: [MarbleThread]?
+    @Published private(set) var groupThreadList: [MarbleThread] = []
     private var loadingOlder: [String: String] = [:]
     private var loadingOlderThreads: [String: String] = [:]
     private var deletedConversationIDs: Set<String> = []
@@ -778,6 +779,7 @@ final class MarbleStore: ObservableObject {
         historyBefore = [:]
         threadPages = [:]
         everyoneThreadList = nil
+        groupThreadList = []
         loadingOlder = [:]
         loadingOlderThreads = [:]
         deletedConversationIDs = []
@@ -1465,6 +1467,14 @@ final class MarbleStore: ObservableObject {
         saveCache()
     }
 
+    func refreshGroupThreads() async throws {
+        let revision = threadHostRevision
+        let threads = try await self.threads(in: marbleGroupConversationId)
+        try Task.checkCancellation()
+        guard revision == threadHostRevision else { throw CancellationError() }
+        groupThreadList = threads
+    }
+
     func threadPage(_ id: String) -> MarbleThreadPage? {
         #if DEBUG
         if let page = fixtureThreads?[id] { return page }
@@ -1572,6 +1582,9 @@ final class MarbleStore: ObservableObject {
         try await withChatClient { try await $0.updateEveryoneThread(id, action: action) }
         threadPages.removeValue(forKey: id)
         threadUpdates.removeValue(forKey: id)
+        if action == "delete" || action == "archive" {
+            groupThreadList.removeAll { $0.id == id }
+        }
     }
 
     func threadSummary(for entry: MarbleEntry) -> MarbleThreadSummary? {
@@ -2972,6 +2985,18 @@ extension MarbleStore {
             state.transcript.removeAll { $0.conversationId == everyoneConversationId }
         }
         store.fixtureThreads = [:]
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestGroupChat") {
+            let fields: [String: Any] = [
+                "id": "fixture-group", "conversation_id": marbleGroupConversationId, "parent_entry_id": "",
+                "title": "Fixture group chat", "reply_count": 0, "last_activity_at": now,
+                "created_at": now,
+                "group": ["members": ["m-ada", "m-ben"], "goal": "", "doneWhen": "", "closed": false, "suggestions": []]
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: fields),
+               let thread = try? JSONDecoder().decode(MarbleThread.self, from: data) {
+                store.fixtureThreads?[thread.id] = MarbleThreadPage(thread: thread, entries: [])
+            }
+        }
         for count in [2, 60] {
             let id = "fixture-thread-\(count)"
             let parentId = "\(id)-parent"

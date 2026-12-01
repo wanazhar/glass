@@ -22,6 +22,10 @@ struct ChatsHubView: View {
         Array(everyoneThreads.prefix(5))
     }
 
+    private var groupThreads: [MarbleThread] {
+        store.groupThreadList.filter { !$0.archived }
+    }
+
     /// A5: Every conversation has exactly one owning agent — never duplicated under Marble.
     private func ownerId(for chat: MarbleConversation) -> String {
         if let id = chat.marbleId, !id.isEmpty { return id }
@@ -42,6 +46,7 @@ struct ChatsHubView: View {
 
     private var hasAnyActivity: Bool {
         !everyoneThreads.isEmpty
+            || !groupThreads.isEmpty
             || !store.everyoneEntries.isEmpty
             || store.prism.marbles.contains { !conversations(for: $0).isEmpty }
     }
@@ -109,17 +114,7 @@ struct ChatsHubView: View {
                     }
 
                     ForEach(recentEveryoneThreads) { thread in
-                        NavigationLink(value: ChatRoute.thread(thread.id)) {
-                            ChatsThreadRow(thread: thread)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                pendingDeleteThread = thread
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                            .disabled(deletingID == thread.id)
-                        }
+                        threadRow(thread)
                     }
 
                     if !everyoneThreads.isEmpty {
@@ -135,6 +130,17 @@ struct ChatsHubView: View {
                     }
                 }
                 .marbleRowBackground()
+
+                if !groupThreads.isEmpty {
+                    Section {
+                        ForEach(groupThreads) { thread in
+                            threadRow(thread)
+                        }
+                    } header: {
+                        MarbleSectionHeader("Group chats")
+                    }
+                    .marbleRowBackground()
+                }
 
                 let agentsWithoutChats = store.prism.marbles.filter { conversations(for: $0).isEmpty }
                 if !agentsWithoutChats.isEmpty {
@@ -266,7 +272,11 @@ struct ChatsHubView: View {
                     defer { deletingID = nil }
                     do {
                         try await store.updateEveryoneThread(thread.id, action: "delete")
-                        try? await store.refreshEveryoneThreads()
+                        if thread.group != nil {
+                            try? await store.refreshGroupThreads()
+                        } else {
+                            try? await store.refreshEveryoneThreads()
+                        }
                     } catch {
                         deleteErrorMessage = MarbleErrorPresenter.message(for: error)
                     }
@@ -293,10 +303,26 @@ struct ChatsHubView: View {
         }
         .task {
             try? await store.refreshEveryoneThreads()
+            try? await store.refreshGroupThreads()
         }
         .refreshable {
             await store.refresh()
             try? await store.refreshEveryoneThreads()
+            try? await store.refreshGroupThreads()
+        }
+    }
+
+    private func threadRow(_ thread: MarbleThread) -> some View {
+        NavigationLink(value: ChatRoute.thread(thread.id)) {
+            ChatsThreadRow(thread: thread)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                pendingDeleteThread = thread
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+            .disabled(deletingID == thread.id)
         }
     }
 
@@ -478,7 +504,7 @@ private struct ChatsGroupAvatarStack: View {
 }
 
 /// A9: Native New Chat sheet for Everyone threads, Group chats, or Direct messages.
-private struct NewChatSheet: View {
+struct NewChatSheet: View {
     @EnvironmentObject private var store: MarbleStore
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .everyone
@@ -488,7 +514,7 @@ private struct NewChatSheet: View {
     @State private var errorText: String?
 
     let onOpenThread: (MarbleThread) -> Void
-    let onStartAgentChat: (MarblePrismMarble) -> Void
+    let onStartAgentChat: ((MarblePrismMarble) -> Void)?
 
     enum Mode: String, CaseIterable, Identifiable {
         case everyone = "Everyone"
@@ -559,7 +585,7 @@ private struct NewChatSheet: View {
                         Text("Only selected agents can participate and route in this group.")
                     }
                     .marbleRowBackground()
-                } else {
+                } else if let onStartAgentChat {
                     Section {
                         ForEach(store.prism.marbles) { marble in
                             Button {
@@ -631,6 +657,7 @@ private struct NewChatSheet: View {
                 let thread: MarbleThread
                 if mode == .everyone {
                     thread = try await store.startEveryoneThread(title: cleanTitle.isEmpty ? "Everyone" : cleanTitle)
+                    try? await store.refreshEveryoneThreads()
                 } else {
                     let orderedMembers = store.prism.marbles
                         .map(\.id)
@@ -643,8 +670,8 @@ private struct NewChatSheet: View {
                         title: cleanTitle.isEmpty ? defaultTitle : cleanTitle,
                         group: MarbleGroupThread(members: orderedMembers)
                     )
+                    try? await store.refreshGroupThreads()
                 }
-                try? await store.refreshEveryoneThreads()
                 onOpenThread(thread)
             } catch {
                 errorText = MarbleErrorPresenter.message(for: error)

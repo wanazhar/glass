@@ -427,7 +427,7 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("p0-restored")
         app.staticTexts[name].tap()
         button("Thread options").tap()
-        button("Delete").tap()
+        button("Delete Chat").tap()
         button("Delete thread").tap()
         check(newThread)
         XCTAssertFalse(app.staticTexts[name].exists)

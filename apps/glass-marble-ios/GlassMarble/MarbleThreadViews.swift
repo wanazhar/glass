@@ -340,6 +340,7 @@ private struct MarbleThreadInbox: View {
 
 private struct MarbleThreadView: View {
     @EnvironmentObject private var store: MarbleStore
+    @EnvironmentObject private var navigation: MarbleNavigationModel
     @Environment(\.dismiss) private var dismiss
     let id: String
     var initialEntryId: String?
@@ -352,6 +353,7 @@ private struct MarbleThreadView: View {
     @State private var loadFailed = false
     @State private var changeFailed = false
     @State private var confirmDelete = false
+    @State private var showingNewChat = false
     @State private var showingGroupInfo = false
     @State private var memoryConsent: MarbleMemoryConsent?
     @State private var pendingMemoryGrant: (requestId: String, factId: String)?
@@ -406,13 +408,16 @@ private struct MarbleThreadView: View {
                     Menu {
                         Button("Search thread", systemImage: "magnifyingglass") { searching = true }
                         if page.thread.conversationId == everyoneConversationId {
+                            Button("New chat", systemImage: "square.and.pencil") { showingNewChat = true }
                             if !page.thread.archived {
                                 Button("Ask everyone", systemImage: "person.3") {
                                     draft = MarbleMentions.askingEveryone(in: draft)
                                 }
                             }
+                        }
+                        if page.thread.conversationId == everyoneConversationId || page.thread.group != nil {
                             Button("Archive", systemImage: "archivebox") { update("archive") }
-                            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                            Button("Delete Chat", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
@@ -420,6 +425,15 @@ private struct MarbleThreadView: View {
                     .accessibilityLabel("Thread options")
                 }
             }
+        }
+        .sheet(isPresented: $showingNewChat) {
+            NewChatSheet(
+                onOpenThread: { thread in
+                    showingNewChat = false
+                    navigation.openThread(thread.id)
+                },
+                onStartAgentChat: nil
+            )
         }
         .sheet(isPresented: $searching, onDismiss: { query = "" }) {
             NavigationStack {

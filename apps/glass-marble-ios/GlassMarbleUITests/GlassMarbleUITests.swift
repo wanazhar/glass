@@ -234,15 +234,22 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testChatsToolbarOpensEveryoneAndGroupCreation() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestGroupChat")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Fixture group chat"].waitForExistence(timeout: 5))
+        shot("group-chat-row")
         app.buttons["chats.newChat"].tap()
         XCTAssertTrue(app.navigationBars["New Chat"].exists)
         XCTAssertTrue(app.textFields["Topic (optional)"].exists)
         shot("new-chat-everyone")
         app.buttons["Group"].tap()
-        XCTAssertFalse(app.buttons["newChat.create"].isEnabled)
-        app.buttons.containing(.staticText, identifier: "Ada").firstMatch.tap()
-        app.buttons.containing(.staticText, identifier: "Ben").firstMatch.tap()
-        XCTAssertTrue(app.buttons["newChat.create"].isEnabled)
+        XCTAssertTrue(app.textFields["Group name (optional)"].waitForExistence(timeout: 5))
+        let create = app.buttons["newChat.create"].firstMatch
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ada")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ben")).firstMatch.tap()
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         shot("new-chat-group-members")
     }
 

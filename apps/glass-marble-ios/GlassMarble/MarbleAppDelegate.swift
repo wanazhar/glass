@@ -16,6 +16,19 @@ final class MarbleAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotific
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         MarbleFont.applyGlobalAppearance()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestClipboard") {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 96)).image { context in
+                UIColor.systemIndigo.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 128, height: 96))
+                UIColor.systemYellow.setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 32, y: 16, width: 64, height: 64))
+            }
+            if let data = image.pngData() {
+                UIPasteboard.general.items = [["public.png": data, "public.utf8-plain-text": "Clipboard proof: Indigo Lantern"]]
+            }
+        }
+        #endif
         UNUserNotificationCenter.current().delegate = self
         MarbleBackgroundConnection.endActivitiesFromPreviousLaunch()
         return true

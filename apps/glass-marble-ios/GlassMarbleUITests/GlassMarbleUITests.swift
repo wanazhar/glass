@@ -129,6 +129,27 @@ final class GlassMarbleUITests: XCTestCase {
         captureWorkLiveActivity("Multi")
     }
 
+    func testMinimalWorkLiveActivities() throws {
+        guard let bundleID = ProcessInfo.processInfo.environment["MARBLE_ISLAND_FIXTURE_BUNDLE"] else {
+            throw XCTSkip("Requires a second Simulator app bundle to show two Live Activities")
+        }
+        let companion = XCUIApplication(bundleIdentifier: bundleID)
+        for variant in ["Single", "Multi"] {
+            let arguments = ["-MarbleUITestFixture", "-MarbleSkipLaunchIntro", "-MarbleUITest\(variant)Activity"]
+            companion.launchArguments = arguments
+            companion.launch()
+            XCTAssertTrue(companion.buttons["chats.everyone.live"].waitForExistence(timeout: 5))
+            app.terminate()
+            app.launchArguments = arguments
+            app.launch()
+            XCTAssertTrue(app.buttons["chats.everyone.live"].waitForExistence(timeout: 5))
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: 2)
+            shot("live-\(variant)-minimal")
+        }
+        companion.terminate()
+    }
+
     private func captureWorkLiveActivity(_ variant: String) {
         app.terminate()
         app.launchArguments.append("-MarbleUITest\(variant)Activity")

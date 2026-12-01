@@ -131,11 +131,11 @@ extension View {
 
     /// Standard native scroll-edge navigation appearance (V items / R3):
     /// keeps the navigation bar legible over scrolled content without custom chrome.
-    func marbleNativeScrollEdge() -> some View {
+    func marbleNativeScrollEdge(navigationBarVisibility: Visibility = .automatic) -> some View {
         self
             .scrollBounceBehavior(.basedOnSize)
             .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackgroundVisibility(.automatic, for: .navigationBar)
+            .toolbarBackgroundVisibility(navigationBarVisibility, for: .navigationBar)
     }
 }
 

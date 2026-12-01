@@ -490,7 +490,7 @@ final class MarbleEvidenceTests: XCTestCase {
         button("Photo Library").tap()
         let photo = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info")).firstMatch
         check(photo)
-        photo.tap()
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         button("Add").tap()
         let chips = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
         check(chips.firstMatch)
@@ -510,7 +510,7 @@ final class MarbleEvidenceTests: XCTestCase {
         button("Open").tap()
         check(chips.element(boundBy: 1))
         shot("photo-and-pdf-removable-chips")
-        sendEvidencePrompt("Name the animal, crate code, and collection time.")
+        sendEvidencePrompt("Detail the photo, crate code, and collection time.")
         let image = app.images["transcript.attachment-image"].firstMatch
         check(image, timeout: 15)
         XCTAssertGreaterThanOrEqual(image.frame.minY, app.navigationBars.firstMatch.frame.maxY)
@@ -522,7 +522,53 @@ final class MarbleEvidenceTests: XCTestCase {
         for answer in ["AMBER-731", "06:45"] {
             check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", answer)).firstMatch)
         }
-        shot("photo-and-pdf-real-model-reply")
+        XCTAssertTrue(app.keyboards.firstMatch.isHittable)
+        shot("photo-and-pdf-real-model-reply-keyboard")
+    }
+
+    func testComposerCameraAndPaste() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_CLIPBOARD_URL"] else {
+            throw XCTSkip("Requires a local host for testing pasted attachments")
+        }
+        app.launchArguments.append("-MarbleUITestClipboard")
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat()
+        let add = button("composer.attach")
+        add.tap()
+        button("Camera").tap()
+        let notice = app.staticTexts["Camera is unavailable on this device."]
+        check(notice)
+        XCTAssertTrue(notice.isHittable)
+        shot("camera-unavailable")
+
+        let chip = button("Remove pasted-image.png")
+        func pasteImage() {
+            add.tap()
+            button("Paste Image").tap()
+            allowPasteIfPrompted()
+            check(chip)
+        }
+        pasteImage()
+        shot("paste-image-chip")
+        chip.tap()
+        XCTAssertFalse(chip.exists)
+        pasteImage()
+        let text = "Clipboard proof: Indigo Lantern"
+        add.tap()
+        button("Paste Text").tap()
+        allowPasteIfPrompted()
+        let composer = app.textFields["composer.field"]
+        XCTAssertEqual(composer.value as? String, text)
+        shot("paste-text-composer")
+        button("composer.send").tap()
+        check(app.staticTexts[text])
+        check(app.images["transcript.attachment-image"])
+        shot("pasted-image-sent")
+    }
+
+    private func allowPasteIfPrompted() {
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if prompt.waitForExistence(timeout: 3) { prompt.tap() }
     }
 
     func testHostedNamedChatImage() throws {

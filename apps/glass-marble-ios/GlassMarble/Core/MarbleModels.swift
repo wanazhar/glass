@@ -1097,7 +1097,7 @@ public enum MarbleActivityFilter: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .all: return "All"
         case .approvals: return "Approvals"
-        case .deniedCancelled: return "Denied / Cancelled"
+        case .deniedCancelled: return "Denied"
         }
     }
 }

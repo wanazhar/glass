@@ -52,6 +52,7 @@ final class GlassMarbleUITests: XCTestCase {
         app.staticTexts["Fixture conversation 2"].tap()
         let newest = app.staticTexts["Fixture message 2"]
         assertHittable("Fixture message 2")
+        shot("long-conversation-header")
         let field = app.textFields["composer.field"]
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -358,6 +359,7 @@ final class GlassMarbleUITests: XCTestCase {
         selectTab("Activity")
         XCTAssertFalse(app.staticTexts["Working now"].exists)
         XCTAssertFalse(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.staticTexts["No agent runs yet."].isHittable)
         shot("activity-idle")
     }
 
@@ -538,6 +540,27 @@ final class GlassMarbleUITests: XCTestCase {
         shot("phase3-approval-chat")
     }
 
+    func testActivityTabShowsApprovalAndFoldedRunTools() {
+        selectTab("Activity")
+        XCTAssertTrue(app.navigationBars["Activity"].exists)
+        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.buttons["Allow"].isHittable)
+        XCTAssertTrue(app.buttons["Deny"].isHittable)
+        shot("activity-busy-approval")
+        let toolsRun = app.buttons.containing(.staticText, identifier: "Review the workspace documentation").firstMatch
+        app.swipeUp(velocity: .slow)
+        for _ in 0..<4 where !toolsRun.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(app.staticTexts["Today"].exists)
+        XCTAssertTrue(toolsRun.isHittable)
+        XCTAssertFalse(app.staticTexts["README.md"].isHittable)
+        shot("activity-busy-folded")
+        toolsRun.tap()
+        XCTAssertTrue(app.staticTexts["README.md"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("activity-busy-expanded")
+    }
+
     func testApprovalShowsFullReplacement() {
         for tab in ["Activity", "Chats"] {
             selectTab(tab)
@@ -574,12 +597,14 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["settings.approvals.openActivity"].tap()
         XCTAssertTrue(app.staticTexts["Needs you"].waitForExistence(timeout: 5))
         shot("12-activity-items")
-        let filter = app.buttons["activity.filter"]
-        filter.tap()
+        let filter = app.segmentedControls["activity.filter"]
+        for _ in 0..<3 where !filter.buttons["Denied"].isHittable {
+            app.swipeUp(velocity: .slow)
+        }
         XCTAssertTrue(app.buttons["All"].exists)
         XCTAssertTrue(app.buttons["Approvals"].exists)
-        shot("activity-filter-menu")
-        app.buttons["Denied / Cancelled"].tap()
+        shot("activity-segmented-filter")
+        filter.buttons["Denied"].tap()
         XCTAssertTrue(app.staticTexts["a cancelled fixture turn"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts.matching(identifier: "renaming the fixture files").count, 1)
         selectTab("Settings")
@@ -614,6 +639,7 @@ final class GlassMarbleUITests: XCTestCase {
     func testThreadSearchOpensOnlyFromThreadOptions() {
         app.staticTexts["Thread with 2 fixture replies"].tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        shot("long-thread-header")
         XCTAssertFalse(app.searchFields["Search this thread"].exists)
         app.buttons["Thread options"].tap()
         app.buttons["Search thread"].tap()

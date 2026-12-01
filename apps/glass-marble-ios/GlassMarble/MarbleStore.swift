@@ -2800,6 +2800,10 @@ extension MarbleStore {
             owner: "agent", prompt: "a cancelled fixture turn", at: now - 5
         ))
         // Activity: one approval waiting, one running turn, recent decisions.
+        state.tasks.append(MarbleTask(
+            id: "task-0", conversationId: "fixture-0", status: "completed",
+            owner: "agent", prompt: "Review the workspace documentation", at: now - 600
+        ))
         state.approvals = [
             MarbleApproval(
                 requestId: "req-fixture-1", callId: "call-1", tool: "glass.workspace.write",
@@ -3066,7 +3070,10 @@ extension MarbleStore {
             }
         }
         if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityIdle") {
-            state.tasks.removeAll(where: \.isRunning)
+            state.tasks = []
+            state.control?.ledger = []
+            state.approvals = []
+            state.memory?.suggestions = []
         }
         if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityNoApprovals") {
             state.approvals = []

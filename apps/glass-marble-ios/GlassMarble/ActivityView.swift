@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Run-grouped Activity tab (A13):
 /// 1) Pending approvals pinned at the top only when non-empty
-/// 2) Filter: All / Approvals / Denied / Cancelled
+/// 2) Filter: All / Approvals / Denied
 /// 3) Working now (live agent runs with Stop)
 /// 4) Agent runs grouped by day — one row per run, folded tool calls expandable with auto-reveal (A11)
 struct ActivityView: View {
@@ -82,6 +82,14 @@ struct ActivityView: View {
                         }
                     }
 
+                    Picker("Filter activity", selection: $filter) {
+                        ForEach(MarbleActivityFilter.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("activity.filter")
+
                     // Active runs when working
                     if !runningTasks.isEmpty {
                         sectionHeader("Working now", count: runningTasks.count, accent: MarbleTheme.tint)
@@ -139,23 +147,6 @@ struct ActivityView: View {
         .marbleHostNotices()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Filter", selection: $filter) {
-                        ForEach(MarbleActivityFilter.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                } label: {
-                    Label("Filter activity", systemImage: filter == .all
-                          ? "line.3.horizontal.decrease.circle"
-                          : "line.3.horizontal.decrease.circle.fill")
-                }
-                .accessibilityValue(filter.title)
-                .accessibilityIdentifier("activity.filter")
-            }
-        }
         .task(id: filter) {
             await store.refreshActivity(filter: filter)
         }

@@ -419,7 +419,8 @@ struct MarbleTitleView: View {
 
     private var resolvedTitles: (primary: String, secondary: String?) {
         if let subtitle, !subtitle.isEmpty, subtitle != title {
-            return (title, subtitle)
+            let prefix = "\(title) · "
+            return (title, subtitle.hasPrefix(prefix) ? String(subtitle.dropFirst(prefix.count)) : subtitle)
         }
         let parts = title.components(separatedBy: " · ")
         if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
@@ -447,7 +448,7 @@ struct MarbleTitleView: View {
                 HStack(spacing: 5) {
                     Text(names.primary)
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(names.secondary == nil ? 2 : 1)
                         .minimumScaleFactor(0.85)
                     Circle()
                         .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
@@ -457,14 +458,14 @@ struct MarbleTitleView: View {
                     Text(secondary)
                         .font(.caption2)
                         .foregroundStyle(MarbleTheme.muted)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .minimumScaleFactor(0.85)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(connectionText ?? "Connected")")
+        .accessibilityLabel([names.primary, names.secondary, connectionText ?? "Connected"].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("chat.title")
     }

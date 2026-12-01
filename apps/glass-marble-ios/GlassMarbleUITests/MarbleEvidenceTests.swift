@@ -462,6 +462,69 @@ final class MarbleEvidenceTests: XCTestCase {
         check(app.staticTexts[prompt])
     }
 
+    func testRealModelFirstDefaultReply() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_FIRST_URL"] else {
+            throw XCTSkip("Requires a fresh host configured for a real model")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Marble")
+        check(app.staticTexts["No messages yet"])
+        shot("default-first-empty-chat")
+        sendEvidencePrompt("Which planet has the Great Red Spot?")
+        if button("Allow").waitForExistence(timeout: 4) { button("Allow").tap() }
+        check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "Jupiter")).firstMatch, timeout: 90)
+        shot("default-first-real-model-reply")
+    }
+
+    func testRealModelReadsPhotoAndPDF() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a real-model host and photo and PDF fixtures")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat()
+        button("composer.attach").tap()
+        for label in ["Photo Library", "Camera", "Choose File", "Paste Text"] {
+            check(button(label))
+        }
+        shot("attachments-menu")
+        button("Photo Library").tap()
+        let photo = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info")).firstMatch
+        check(photo)
+        photo.tap()
+        button("Add").tap()
+        let chips = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
+        check(chips.firstMatch)
+        button("composer.attach").tap()
+        button("Choose File").tap()
+        let file = app.staticTexts["Field Note"].firstMatch
+        if !file.exists {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.exists { browse.tap() }
+            let backToBrowse = app.navigationBars.buttons["Browse"].firstMatch
+            if backToBrowse.exists { backToBrowse.tap() }
+            let onMyPhone = app.staticTexts["On My iPhone"].firstMatch
+            if onMyPhone.exists { onMyPhone.tap() }
+        }
+        check(file)
+        file.tap()
+        button("Open").tap()
+        check(chips.element(boundBy: 1))
+        shot("photo-and-pdf-removable-chips")
+        sendEvidencePrompt("Which animal is pictured, and what are the crate code and collection time in the PDF? Answer in two short lines.")
+        let image = app.images["transcript.attachment-image"].firstMatch
+        check(image, timeout: 15)
+        XCTAssertGreaterThanOrEqual(image.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        check(app.staticTexts["Field Note.pdf"])
+        shot("photo-and-pdf-sent")
+        if button("Allow").waitForExistence(timeout: 4) { button("Allow").tap() }
+        let photoAnswer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "deer", "elk")).firstMatch
+        check(photoAnswer, timeout: 90)
+        for answer in ["AMBER-731", "06:45"] {
+            check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", answer)).firstMatch)
+        }
+        shot("photo-and-pdf-real-model-reply")
+    }
+
     func testHostedNamedChatImage() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
         try startHostedChatEvidence()

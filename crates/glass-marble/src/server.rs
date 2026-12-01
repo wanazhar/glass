@@ -4744,16 +4744,15 @@ impl MarbleServer {
             let Some(marble) = self.lock_state().prism.get(&id).cloned() else {
                 return Response::error(404, "unknown_marble");
             };
-            let mut response = if let Some((pool, conversation)) =
-                self.prism.as_ref().zip(conversation_id.as_deref())
-            {
+            let mut response = if let Some(pool) = self.prism.as_ref() {
                 match pool.dispatch_private_chat(
                     &text,
                     &id,
-                    conversation,
+                    conversation_id.as_deref(),
                     thread.as_deref(),
                     client,
                     device_time_zone,
+                    &attachments,
                 ) {
                     Ok(dispatch) => {
                         let mut document = dispatch.document();

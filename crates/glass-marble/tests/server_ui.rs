@@ -4392,6 +4392,46 @@ impl NamedTurnFixture {
 }
 
 #[test]
+fn named_private_chat_keeps_sent_image_on_user_entry() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("named-private-image", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let conversation = body["conversation"]["id"].as_str().unwrap();
+    let (status, uploaded) = fixture.post(
+        "/api/attachments",
+        json!({
+            "scopeId": conversation,
+            "name": "photo.png",
+            "mediaType": "image/png",
+            "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=",
+        }),
+    );
+    assert_eq!(status, 201, "{uploaded}");
+    let image_id = uploaded["attachment"]["id"].as_str().unwrap();
+    let prompt = "Keep this image in this chat";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conversation, "text": prompt, "attachmentIds": [image_id]}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let task = fixture.completed(prompt);
+    assert_eq!(task.marble_id, fixture.marble_id);
+    assert_eq!(task.conversation_id, conversation);
+    let state = fixture.state.lock().unwrap();
+    let entry = state
+        .transcript
+        .iter()
+        .find(|entry| entry.task_id == task.id && entry.kind == "user")
+        .unwrap();
+    assert_eq!(entry.attachments.len(), 1);
+    assert_eq!(entry.attachments[0].id, image_id);
+    assert_eq!(entry.attachments[0].scope_id, conversation);
+}
+
+#[test]
 fn new_private_chats_with_the_same_agent_keep_separate_history() {
     if !python3_available() {
         return;

@@ -17,6 +17,7 @@
 //! working is refused rather than silently queued behind an engine nobody can
 //! see, so presence never claims two things are happening in one place.
 
+use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::events::EventBus;
 use crate::live::LiveStore;
 use crate::state::{ProductState, TaskRecord, TranscriptEntry};
@@ -929,7 +930,16 @@ pub fn plan_dispatch(
     text: &str,
     requested: Option<&[String]>,
 ) -> Result<Vec<PrismMarble>, DispatchRefusal> {
-    if text.trim().is_empty() {
+    plan_dispatch_with_media(state, text, requested, &[])
+}
+
+fn plan_dispatch_with_media(
+    state: &ProductState,
+    text: &str,
+    requested: Option<&[String]>,
+    attachments: &[AttachmentRecord],
+) -> Result<Vec<PrismMarble>, DispatchRefusal> {
+    if text.trim().is_empty() && attachments.is_empty() {
         return Err(refuse(400, "empty_prompt", "a dispatch needs a prompt"));
     }
     if state.control.paused {
@@ -1623,6 +1633,7 @@ impl PrismPool {
                     everyone_entry: everyone.then_some(entry_id),
                     retry_task_id: retry.map(|task| task.id.as_str()),
                 }),
+                &[],
             ) else {
                 continue;
             };
@@ -1690,7 +1701,7 @@ impl PrismPool {
         text: &str,
         requested: Option<&[String]>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, None, None, None, None)
+        self.dispatch_inner(text, requested, None, None, None, None, None, &[])
     }
 
     pub fn dispatch_in_thread(
@@ -1699,7 +1710,7 @@ impl PrismPool {
         requested: Option<&[String]>,
         thread: Option<&str>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, thread, None, None, None)
+        self.dispatch_inner(text, requested, None, thread, None, None, None, &[])
     }
 
     pub(crate) fn dispatch_client_in_thread(
@@ -1718,17 +1729,20 @@ impl PrismPool {
             client,
             device_time_zone,
             None,
+            &[],
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_private_chat(
         self: &Arc<Self>,
         text: &str,
         marble: &str,
-        conversation: &str,
+        conversation: Option<&str>,
         thread: Option<&str>,
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
+        attachments: &[AttachmentRecord],
     ) -> Result<PrismDispatch, DispatchRefusal> {
         self.dispatch_inner(
             text,
@@ -1737,7 +1751,8 @@ impl PrismPool {
             thread,
             client,
             device_time_zone,
-            Some(conversation),
+            conversation,
+            attachments,
         )
     }
 
@@ -1799,6 +1814,7 @@ impl PrismPool {
                 entry.client_message.clone(),
                 entry.device_time_zone.as_deref(),
                 entry.conversation_id.as_deref(),
+                &[],
             ) {
                 Ok(_) => dispatched += 1,
                 Err(error)
@@ -1840,10 +1856,11 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
         conversation: Option<&str>,
+        attachments: &[AttachmentRecord],
     ) -> Result<PrismDispatch, DispatchRefusal> {
         let targets = {
             let state = self.lock_state();
-            let mut targets = plan_dispatch(&state, text, requested)?;
+            let mut targets = plan_dispatch_with_media(&state, text, requested, attachments)?;
             if let Some(id) = conversation.filter(|id| !crate::everyone::is_session(id)) {
                 let owner = state.conversation_agent(id).ok_or_else(|| {
                     refuse(
@@ -1957,6 +1974,7 @@ impl PrismPool {
                 identity.entry_id = format!("{}-{}", identity.entry_id, marble.id);
             }
             let turn_identity = identity.clone();
+            let attachments = attachments.to_vec();
             let device_time_zone = device_time_zone.map(str::to_owned);
             let spawned = std::thread::Builder::new()
                 .name(format!("glass-marble-prism-{marble_id}"))
@@ -1969,6 +1987,7 @@ impl PrismPool {
                         turn_identity,
                         device_time_zone,
                         None,
+                        &attachments,
                     );
                 });
             if let Err(error) = spawned {
@@ -2109,7 +2128,16 @@ impl PrismPool {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(marble.id.clone(), depth);
         }
-        self.run_marble(marble, root, text, thread_id, None, device_time_zone, None);
+        self.run_marble(
+            marble,
+            root,
+            text,
+            thread_id,
+            None,
+            device_time_zone,
+            None,
+            &[],
+        );
     }
 
     /// Runs an ask from the marble that owns `scope`.
@@ -2352,6 +2380,7 @@ impl PrismPool {
 
     /// Run one marble's turn to settlement.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn run_marble(
         self: &Arc<Self>,
         marble: &PrismMarble,
@@ -2361,6 +2390,7 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<String>,
         group: Option<GroupTurn<'_>>,
+        attachments: &[AttachmentRecord],
     ) -> Option<crate::MarbleReply> {
         let engine = match self.engine(marble, &root) {
             Ok(engine) => engine,
@@ -2463,6 +2493,22 @@ impl PrismPool {
         {
             input.text = format!("{context}\n\n{}", input.text);
         }
+        if !attachments.is_empty()
+            && let Some(data_dir) = self.store.as_ref().and_then(|store| store.data_dir())
+        {
+            let allow_images = marble
+                .card
+                .as_ref()
+                .and_then(|card| card.image_input)
+                .unwrap_or(true);
+            let store = AttachmentStore::new(data_dir.to_path_buf(), Some(root));
+            let (images, context, note) = store.project_for_turn(attachments, allow_images);
+            input.images.extend(images);
+            input.context.extend(context);
+            if let Some(note) = note {
+                input.text = format!("{note}\n\n{}", input.text);
+            }
+        }
         let turn = crate::MarbleTurn {
             device_time_zone,
             conversation_id: (!conversation_id.is_empty()).then_some(conversation_id),
@@ -2532,6 +2578,7 @@ impl PrismPool {
                         text: text.to_string(),
                         task_id: task_id.to_string(),
                         at: now,
+                        attachments: attachments.to_vec(),
                         ..Default::default()
                     });
                 }

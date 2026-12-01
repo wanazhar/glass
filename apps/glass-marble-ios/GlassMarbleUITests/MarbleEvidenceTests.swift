@@ -510,11 +510,11 @@ final class MarbleEvidenceTests: XCTestCase {
         button("Open").tap()
         check(chips.element(boundBy: 1))
         shot("photo-and-pdf-removable-chips")
-        sendEvidencePrompt("Which animal is pictured, and what are the crate code and collection time in the PDF? Answer in two short lines.")
+        sendEvidencePrompt("Name the animal, crate code, and collection time.")
         let image = app.images["transcript.attachment-image"].firstMatch
         check(image, timeout: 15)
         XCTAssertGreaterThanOrEqual(image.frame.minY, app.navigationBars.firstMatch.frame.maxY)
-        check(app.staticTexts["Field Note.pdf"])
+        check(app.staticTexts["Field_Note.pdf"])
         shot("photo-and-pdf-sent")
         if button("Allow").waitForExistence(timeout: 4) { button("Allow").tap() }
         let photoAnswer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "deer", "elk")).firstMatch

@@ -166,6 +166,8 @@ final class GlassMarbleUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         _ = XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
         Thread.sleep(forTimeInterval: 1)
+        let allow = springboard.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
         shot("live-\(variant)-lock-screen")
         XCUIDevice.shared.press(.home)
         app.activate()

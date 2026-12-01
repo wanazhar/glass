@@ -471,9 +471,36 @@ final class MarbleEvidenceTests: XCTestCase {
         check(app.staticTexts["No messages yet"])
         shot("default-first-empty-chat")
         sendEvidencePrompt("Which planet has the Great Red Spot?")
-        if button("Allow").waitForExistence(timeout: 4) { button("Allow").tap() }
-        check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "Jupiter")).firstMatch, timeout: 90)
+        checkReplyAboveKeyboard(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "Jupiter")).firstMatch)
         shot("default-first-real-model-reply")
+    }
+
+    func testRealModelLongTextReplyAboveKeyboard() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_FIRST_URL"] else {
+            throw XCTSkip("Requires a host configured for a real model")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Marble")
+        sendEvidencePrompt("Write eight two-sentence paragraphs on lighthouse history. End with a new paragraph: End of lighthouse report.")
+        let ending = app.staticTexts["End of lighthouse report."].firstMatch
+        checkReplyAboveKeyboard(ending)
+        shot("long-text-reply-keyboard")
+    }
+
+    private func checkReplyAboveKeyboard(_ reply: XCUIElement) {
+        let deadline = Date().addingTimeInterval(90)
+        let allow = button("Allow")
+        while Date() < deadline && !reply.waitForExistence(timeout: 1) {
+            if allow.exists && allow.isHittable { allow.tap() }
+        }
+        XCTAssertTrue(reply.exists, "Missing final reply text")
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: reply)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        let keyboard = app.keyboards.firstMatch
+        let composer = app.textFields["composer.field"]
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertGreaterThanOrEqual(reply.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(reply.frame.maxY, min(composer.frame.minY, keyboard.frame.minY))
     }
 
     func testRealModelReadsPhotoAndPDF() throws {
@@ -510,13 +537,13 @@ final class MarbleEvidenceTests: XCTestCase {
         button("Open").tap()
         check(chips.element(boundBy: 1))
         shot("photo-and-pdf-removable-chips")
-        sendEvidencePrompt("Detail the photo, crate code, and collection time.")
+        sendEvidencePrompt("Photo, crate code, and time? End with: Review complete.")
         let image = app.images["transcript.attachment-image"].firstMatch
         check(image, timeout: 15)
         XCTAssertGreaterThanOrEqual(image.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         check(app.staticTexts["Field_Note.pdf"])
         shot("photo-and-pdf-sent")
-        if button("Allow").waitForExistence(timeout: 4) { button("Allow").tap() }
+        checkReplyAboveKeyboard(app.staticTexts["Review complete."].firstMatch)
         let photoAnswer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "deer", "elk")).firstMatch
         check(photoAnswer, timeout: 90)
         for answer in ["AMBER-731", "06:45"] {

@@ -25,29 +25,27 @@ struct MarbleWorkWidget: Widget {
             .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    avatarStack(context, size: 26)
-                        .padding(.leading, 4)
-                        .accessibilityHidden(true)
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    Text(headline(context))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .minimumScaleFactor(0.9)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    compactStop(context)
-                        .padding(.trailing, 4)
-                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    statusSubtitle(context)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, 6)
+                    HStack(spacing: 8) {
+                        avatarStack(context, size: 26)
+                            .fixedSize()
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(headline(context))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.9)
+                            statusSubtitle(context)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        compactStop(context)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 4)
                 }
             } compactLeading: {
                 avatarStack(context, size: 18)

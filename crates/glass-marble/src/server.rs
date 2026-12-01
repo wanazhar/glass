@@ -2413,7 +2413,7 @@ impl MarbleServer {
         let Some(record) = removed else {
             return Response::error(404, "unknown_attachment");
         };
-        if let Some(store) = self.attachment_store() {
+        if let Some(store) = self.attachment_store_for(Some(&record.scope_id)) {
             store.delete_one(&record);
         }
         self.save_state();
@@ -2834,7 +2834,7 @@ impl MarbleServer {
         };
         match outcome {
             Ok(()) => {
-                if let Some(att_store) = self.attachment_store() {
+                if let Some(att_store) = self.attachment_store_for(Some(id)) {
                     att_store.delete_scope(id);
                 }
                 // Its live journal goes too — a deleted chat must not replay
@@ -3157,9 +3157,11 @@ impl MarbleServer {
             tracing::warn!(%error, thread = %id, "could not persist thread deletion");
             return Response::error(503, "state_save_failed");
         }
-        if let Some(att_store) = self.attachment_store() {
+        if let Some(att_store) = self.attachment_store_for(Some(id)) {
             att_store.delete_scope(id);
-            for record in records {
+        }
+        for record in records {
+            if let Some(att_store) = self.attachment_store_for(Some(record)) {
                 att_store.delete_scope(record);
             }
         }

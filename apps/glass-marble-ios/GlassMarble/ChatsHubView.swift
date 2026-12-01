@@ -93,30 +93,16 @@ struct ChatsHubView: View {
                         }
                     }
 
-                    if everyoneThreads.count > 5 {
+                    if !everyoneThreads.isEmpty {
                         NavigationLink(value: ChatRoute.threadInbox(everyoneConversationId)) {
                             HStack {
-                                Text("View all (\(everyoneThreads.count))")
+                                Text(everyoneThreads.count > 5 ? "View all (\(everyoneThreads.count))" : "View all")
                                     .font(MarbleFont.footnoteMedium)
                                     .foregroundStyle(MarbleTheme.tint)
                                 Spacer()
                             }
                         }
                         .accessibilityIdentifier("chats.everyone.viewAll")
-                    }
-                } header: {
-                    HStack {
-                        MarbleSectionHeader("Everyone")
-                        Spacer()
-                        if !everyoneThreads.isEmpty && everyoneThreads.count <= 5 {
-                            NavigationLink(value: ChatRoute.threadInbox(everyoneConversationId)) {
-                                Text("View all")
-                                    .font(MarbleFont.captionMedium)
-                                    .foregroundStyle(MarbleTheme.tint)
-                                    .textCase(nil)
-                            }
-                            .navigationLinkIndicatorVisibility(.hidden)
-                        }
                     }
                 }
                 .marbleRowBackground()
@@ -135,6 +121,7 @@ struct ChatsHubView: View {
                                             .foregroundStyle(MarbleTheme.muted)
                                     }
                                 }
+                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
                             }
                         }
                     } header: {
@@ -285,10 +272,13 @@ private struct ChatsThreadRow: View {
     let thread: MarbleThread
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "text.bubble")
-                .font(MarbleFont.caption)
-                .foregroundStyle(MarbleTheme.muted)
+                .font(MarbleFont.footnoteMedium)
+                .foregroundStyle(MarbleTheme.tint)
+                .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
+                .background(MarbleTheme.wash, in: Circle())
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 let rawTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = thread.parentPreview.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -309,6 +299,7 @@ private struct ChatsThreadRow: View {
             }
         }
         .padding(.vertical, 1)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
     }
 }
 
@@ -333,6 +324,10 @@ private struct ChatsConversationRow: View {
         }
         .padding(.vertical, 1)
     }
+}
+
+private enum ChatsRowMetrics {
+    static let textInset = MarbleAvatarSize.list.points + 10
 }
 
 /// Full list of DMs for a single agent, opened via "View all" in Chats.

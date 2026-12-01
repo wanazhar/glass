@@ -109,6 +109,30 @@ final class GlassMarbleUITests: XCTestCase {
         shot("inline-microphone-notice")
     }
 
+    func testTypedSendBringsOutgoingMessageIntoView() {
+        app.terminate()
+        app.launchArguments += ["-MarbleDesignProof", "-MarbleUITestEveryoneSend"]
+        app.launch()
+        app.buttons["chats.everyone.live"].tap()
+        let field = app.textFields["composer.field"]
+        field.tap()
+        let message = "The import report is ready for review."
+        field.typeText(message)
+        app.buttons["Send"].tap()
+        let matches = app.staticTexts.matching(identifier: message)
+        let row = matches.firstMatch
+        let visible = NSPredicate { _, _ in
+            guard row.exists else { return false }
+            let frame = row.frame
+            return !frame.isEmpty && frame.minY >= self.app.navigationBars.firstMatch.frame.maxY
+                && frame.maxY <= field.frame.minY
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: visible, object: nil
+        )], timeout: 5), .completed, "Outgoing message did not scroll above the composer")
+        XCTAssertEqual(matches.count, 1)
+    }
+
     func testComposerGrowsWithEachLineThenScrollsInternally() {
         app.terminate()
         app.launchArguments += ["-MarbleDesignProof"]

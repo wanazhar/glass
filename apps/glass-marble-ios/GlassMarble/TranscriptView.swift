@@ -1012,6 +1012,14 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
     }
 }
 
+private struct MarbleTitleEdge: PreferenceKey {
+    static let defaultValue: Anchor<CGPoint>? = nil
+
+    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
+        value = nextValue() ?? value
+    }
+}
+
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
     @Entry var marbleComposerTop: CGFloat? = nil
@@ -1063,22 +1071,31 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                         .ignoresSafeArea(.container, edges: .bottom)
                 }
             }
-            .overlay(alignment: .top) {
-                if contentUnderTitle {
-                    VStack(spacing: 0) {
-                        MarbleTheme.paper
-                            .frame(height: 12)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear.frame(height: 0)
+                    .anchorPreference(key: MarbleTitleEdge.self, value: .top) { $0 }
+            }
+            .overlayPreferenceValue(MarbleTitleEdge.self) { edge in
+                GeometryReader { geometry in
+                    if contentUnderTitle, let edge {
                         Rectangle()
                             .fill(.thickMaterial)
-                            .overlay(MarbleTheme.paper.opacity(0.92))
-                            .frame(height: 28)
-                        .mask {
-                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        }
+                            .overlay(MarbleTheme.paper.opacity(0.98))
+                            .frame(height: 44)
+                            .mask {
+                                LinearGradient(stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 16.0 / 44),
+                                    .init(color: .black.opacity(0.85), location: 0.52),
+                                    .init(color: .black.opacity(0.18), location: 0.86),
+                                    .init(color: .clear, location: 1)
+                                ], startPoint: .top, endPoint: .bottom)
+                            }
+                            .offset(y: geometry[edge].y)
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
@@ -1102,6 +1119,7 @@ private struct MarbleFollowLatest: ViewModifier {
     @State private var canScrollToBottom = false
     @State private var endMarkerIsVisible = false
     @State private var positionedHistory = false
+    @State private var pendingOutgoingScroll: UUID?
     @State private var measurement = PrependMeasurement()
 
     private var transcriptEndIsVisible: Bool {
@@ -1161,6 +1179,12 @@ private struct MarbleFollowLatest: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            transcript(content, proxy: proxy)
+        }
+    }
+
+    private func transcript(_ content: Content, proxy: ScrollViewProxy) -> some View {
         content
             .scrollEdgeEffectStyle(.hard, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
@@ -1170,11 +1194,6 @@ private struct MarbleFollowLatest: ViewModifier {
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top > 1
-            } action: { _, scrolled in
-                contentUnderTitle(scrolled)
-            }
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
                 let layout = Layout(context.geometry)
@@ -1222,6 +1241,9 @@ private struct MarbleFollowLatest: ViewModifier {
                 Layout(geometry)
             } action: { old, new in
                 measurement.layout = new
+                if (old.contentY > 1) != (new.contentY > 1) || !positionedHistory {
+                    contentUnderTitle(new.contentY > 1)
+                }
                 let viewportChanged = !old.sharesViewport(with: new)
                 let contentResized = old.contentHeight != new.contentHeight
                 let distance = new.distanceFromBottom
@@ -1276,9 +1298,18 @@ private struct MarbleFollowLatest: ViewModifier {
                 }
             }
             .onChange(of: outgoing) { _, send in
-                if send != nil && follow.following && !phase.isUserScrolling {
-                    correctBottomAfterLayout()
-                }
+                pendingOutgoingScroll = send
+            }
+            .task(id: pendingOutgoingScroll) {
+                guard pendingOutgoingScroll != nil else { return }
+                follow.jumpToLatest()
+                await Task.yield()
+                guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+                scrollToSentMessage(using: proxy)
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, follow.following, !phase.isUserScrolling,
+                      !transcriptEndIsVisible else { return }
+                scrollToSentMessage(using: proxy)
             }
             .onDisappear {
                 measurement.anchorCleanup?.cancel()
@@ -1303,6 +1334,12 @@ private struct MarbleFollowLatest: ViewModifier {
                     .padding(.bottom, 8)
                 }
             }
+    }
+
+    private func scrollToSentMessage(using proxy: ScrollViewProxy) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+        }
     }
 
     private func jumpToLatest() {

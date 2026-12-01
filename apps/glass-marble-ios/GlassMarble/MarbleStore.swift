@@ -1085,7 +1085,34 @@ final class MarbleStore: ObservableObject {
                                           conversationId: conversationId ?? "")
     }
 
+    @Published var activitySnapshot: MarbleActivitySnapshot = .empty
+
+    func refreshActivity(filter: MarbleActivityFilter = .all) async {
+        guard let client else { return }
+        do {
+            activitySnapshot = try await client.fetchActivity(filter: filter)
+        } catch {
+            // Fall back cleanly to local state projection if older host doesn't expose /api/activity.
+        }
+    }
+
+    func uploadAttachment(scopeId: String, name: String, mediaType: String, data: Data) async throws -> MarbleAttachment {
+        try await withChatClient {
+            try await $0.uploadAttachment(scopeId: scopeId, name: name, mediaType: mediaType, data: data)
+        }
+    }
+
+    func deleteAttachment(scopeId: String, id: String) async {
+        guard let client else { return }
+        try? await client.deleteAttachment(scopeId: scopeId, id: id)
+    }
+
+    func attachmentURL(scopeId: String, id: String) -> URL? {
+        client?.attachmentURL(scopeId: scopeId, id: id)
+    }
+
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],
+              attachments: [MarbleAttachment] = [],
               onConversation: ((String) -> Void)? = nil) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         #if DEBUG
@@ -1093,7 +1120,7 @@ final class MarbleStore: ObservableObject {
         #else
         let isFixtureSend = false
         #endif
-        guard client != nil || isFixtureSend, !trimmed.isEmpty,
+        guard client != nil || isFixtureSend, (!trimmed.isEmpty || !attachments.isEmpty),
               canSend(to: target) else { return false }
         let responders: [String]
         switch target {
@@ -1107,7 +1134,7 @@ final class MarbleStore: ObservableObject {
         let previous = target.isEveryone
             ? outgoingPresentation(entries, to: target, conversationId: everyoneConversationId).entries
             : entries
-        let message = MarbleOutgoing(target: target, text: trimmed, responders: responders, entries: previous)
+        let message = MarbleOutgoing(target: target, text: trimmed, responders: responders, entries: previous, attachments: attachments)
         if let onConversation { draftResolutions[message.id] = onConversation }
         outgoing.append(message)
         if !isFixtureSend { transmit(message) }
@@ -1151,7 +1178,11 @@ final class MarbleStore: ObservableObject {
                         busyNames = reply.busy
                     case .conversation(let id, let thread):
                         let reply = try await client.send(
-                            text: message.text, conversationId: id, threadId: thread, clientMessageId: message.id
+                            text: message.text,
+                            conversationId: id,
+                            threadId: thread,
+                            clientMessageId: message.id,
+                            attachmentIds: message.attachments.map(\.id)
                         )
                         guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
                         conversationID = reply.conversationId
@@ -1171,9 +1202,13 @@ final class MarbleStore: ObservableObject {
                             taskID = reply.taskId
                         } else {
                             let reply = try await client.send(
-                                text: message.text, conversationId: marble.conversationId, clientMessageId: message.id
+                                text: message.text,
+                                conversationId: marble.conversationId,
+                                clientMessageId: message.id,
+                                attachmentIds: message.attachments.map(\.id)
                             )
                             guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
+                            conversationID = reply.conversationId
                             taskID = reply.taskId
                             entryID = reply.entry_id
                             clientMessageID = reply.client_message_id
@@ -1212,10 +1247,14 @@ final class MarbleStore: ObservableObject {
     private var draftResolutions: [UUID: (String) -> Void] = [:]
 
     private func moveDraft(_ message: inout MarbleOutgoing, to conversationID: String?) -> String? {
-        guard case .conversation(nil, nil) = message.target,
-              let conversationID, !conversationID.isEmpty else { return nil }
-        message.target = .conversation(conversationID)
-        return conversationID
+        guard let conversationID, !conversationID.isEmpty else { return nil }
+        switch message.target {
+        case .conversation(nil, nil), .marble:
+            message.target = .conversation(conversationID)
+            return conversationID
+        default:
+            return nil
+        }
     }
 
     private func finishDraftResolution(_ id: UUID, conversationID: String) {
@@ -1987,6 +2026,9 @@ final class MarbleStore: ObservableObject {
         marbleTranscripts = cache.transcripts
         if everyoneTimeline != cache.everyone { everyoneTimeline = cache.everyone }
         everyoneTimeline.removeAll { taskIDs.contains($0.taskId) }
+        if !taskIDs.isEmpty {
+            syncWorkActivity()
+        }
         liveEntries[everyoneConversationId]?.removeAll { taskIDs.contains($0.taskId) }
         marbleHistoryRevisions.removeValue(forKey: id)
         historyBefore.removeValue(forKey: id)

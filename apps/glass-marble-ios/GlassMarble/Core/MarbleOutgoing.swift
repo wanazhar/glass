@@ -30,6 +30,7 @@ struct MarbleOutgoing: Identifiable, Equatable {
     let previousUserIDs: Set<String>
     let previousOutcomeIDs: Set<String>
     var responders: [String]
+    var attachments: [MarbleAttachment] = []
     var delivery: Delivery = .sending
     var confirmedEntryID: String?
 
@@ -47,11 +48,13 @@ struct MarbleOutgoing: Identifiable, Equatable {
         return !outgoing.contains { $0.target == target && $0.delivery != .failed }
     }
 
-    init(id: UUID = UUID(), target: MarbleSendTarget, text: String, responders: [String], entries: [MarbleEntry]) {
+    init(id: UUID = UUID(), target: MarbleSendTarget, text: String, responders: [String],
+         entries: [MarbleEntry], attachments: [MarbleAttachment] = []) {
         self.id = id
         self.target = target
         self.text = text
         self.responders = responders
+        self.attachments = attachments
         previousUserIDs = Set(entries.lazy.filter { $0.kind == "user" && $0.text == text }.map(\.id))
         previousOutcomeIDs = Set(entries.lazy.filter(\.representsReply).map(\.id))
     }
@@ -60,6 +63,7 @@ struct MarbleOutgoing: Identifiable, Equatable {
         var entry = MarbleEntry(conversationId: conversationId, kind: "user", text: text, taskId: "", at: 0)
         entry.threadId = target.threadId
         entry.presentationID = rowID
+        entry.attachments = attachments
         if delivery == .failed { entry.failedSendID = id }
         return entry
     }

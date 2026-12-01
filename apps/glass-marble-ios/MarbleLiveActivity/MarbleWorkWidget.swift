@@ -14,90 +14,55 @@ struct MarbleWorkWidget: Widget {
                     Spacer(minLength: 0)
                     stop(context)
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     lockScreenDetails(context)
                     stop(context).frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 14)
             .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    avatar(context, size: 24).accessibilityHidden(true)
+                    avatarStack(context, size: 28).accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    elapsed(context)
-                        .font(.footnote)
+                    stop(context)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) {
-                                details(context)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                stop(context)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                details(context)
-                                stop(context).frame(maxWidth: .infinity, alignment: .trailing)
-                            }
-                        }
-                        if let work = concurrentWork(context) {
-                            let names = work.names.formatted(.list(type: .and))
-                            let remaining = work.count - work.names.count
-                            ViewThatFits(in: .horizontal) {
-                                Group {
-                                    if remaining > 0 {
-                                        Text("Also working: \(names) and \(remaining) more")
-                                    } else {
-                                        Text("Also working: \(names)")
-                                    }
-                                }
-                                .fixedSize()
-                                Text("\(work.count) other active turns")
-                            }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(headline(context))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        statusSubtitle(context)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        }
+                            .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        avatar(context, size: 14)
-                        Group {
-                            if let work = concurrentWork(context) {
-                                Text("\(work.count + 1) active")
-                            } else {
-                                Text(context.state.agentName)
-                            }
-                        }
-                        .font(.caption2)
-                        .fixedSize()
-                    }
-                    avatar(context, size: 17)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(context.state.agentName)
-                .accessibilityValue(concurrentWork(context).map {
-                    Text("\(status(context)). \($0.count + 1) active turns")
-                } ?? status(context))
+                avatarStack(context, size: 18)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(headline(context))
             } compactTrailing: {
                 if context.isStale {
-                    Text("—").accessibilityLabel("Status unavailable")
-                } else {
-                    elapsed(context)
+                    Text("—")
                         .font(.caption2)
-                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Status unavailable")
+                } else {
+                    Text(compactBadge(context))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             } minimal: {
-                avatar(context, size: 17)
+                avatarStack(context, size: 18)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(context.state.agentName)
-                    .accessibilityValue(status(context))
+                    .accessibilityLabel(headline(context))
             }
             .keylineTint(MarbleAvatarAppearance.fill(for: context.state.hue))
         }
@@ -108,35 +73,52 @@ struct MarbleWorkWidget: Widget {
     }
 
     private func lockScreenDetails(_ context: Context) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            avatar(context, size: 32).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                details(context)
-                elapsed(context)
+        HStack(alignment: .center, spacing: 12) {
+            avatarStack(context, size: 34).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline(context))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                statusSubtitle(context)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func details(_ context: Context) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(context.state.agentName)
-                .font(.subheadline.weight(.semibold))
-            status(context)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+    private func headline(_ context: Context) -> String {
+        if context.isStale {
+            return "\(context.state.agentName)"
         }
-        .fixedSize(horizontal: false, vertical: true)
+        if context.state.phase == .stopping {
+            return "Stopping \(context.state.agentName)…"
+        }
+        if let work = concurrentWork(context), !work.names.isEmpty {
+            let total = work.count + 1
+            if total == 2, let peer = work.names.first {
+                return "\(context.state.agentName) & \(peer) are working…"
+            }
+            let others = work.count
+            return "\(context.state.agentName) + \(others) others are working…"
+        }
+        return "\(context.state.agentName) is working…"
     }
 
-    private func avatar(_ context: Context, size: CGFloat) -> some View {
-        MarbleWorkAvatar(glyph: context.state.glyph, hue: context.state.hue,
-                         phase: context.state.phase, stale: context.isStale)
-            .frame(width: size, height: size)
+    private func compactBadge(_ context: Context) -> String {
+        if let work = concurrentWork(context), work.count > 0 {
+            return "\(work.count + 1)"
+        }
+        switch context.state.phase {
+        case .thinking: return "Working"
+        case .tool: return "Tool"
+        case .replying: return "Replying"
+        case .stopping: return "Stopping"
+        }
     }
 
-    private func status(_ context: Context) -> Text {
+    private func statusSubtitle(_ context: Context) -> Text {
         let phase: LocalizedStringKey
         if context.isStale {
             phase = "Status unavailable"
@@ -145,7 +127,7 @@ struct MarbleWorkWidget: Widget {
             case .thinking: phase = "Thinking"
             case .tool:
                 if let tool = context.state.toolLabel {
-                    phase = "Using a tool · \(tool)"
+                    phase = "Using \(tool)"
                 } else {
                     phase = "Running a tool"
                 }
@@ -157,21 +139,46 @@ struct MarbleWorkWidget: Widget {
     }
 
     @ViewBuilder
-    private func elapsed(_ context: Context) -> some View {
-        if !context.isStale {
-            Text(context.state.startedAt, style: .timer)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
-                .accessibilityLabel("Elapsed time")
+    private func avatarStack(_ context: Context, size: CGFloat) -> some View {
+        let peers = concurrentWork(context)?.peers ?? []
+        if peers.isEmpty {
+            MarbleFeltLiveAvatar(
+                glyph: context.state.glyph,
+                hue: context.state.hue,
+                phase: context.state.phase,
+                stale: context.isStale,
+                size: size
+            )
+        } else {
+            HStack(spacing: -size * 0.34) {
+                MarbleFeltLiveAvatar(
+                    glyph: context.state.glyph,
+                    hue: context.state.hue,
+                    phase: context.state.phase,
+                    stale: context.isStale,
+                    size: size
+                )
+                .zIndex(3)
+                ForEach(Array(peers.prefix(2).enumerated()), id: \.offset) { idx, peer in
+                    MarbleFeltLiveAvatar(
+                        glyph: peer.glyph,
+                        hue: peer.hue,
+                        phase: context.state.phase,
+                        stale: context.isStale,
+                        size: size * 0.92
+                    )
+                    .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 1))
+                    .zIndex(Double(2 - idx))
+                }
+            }
         }
     }
 
     private func stop(_ context: Context) -> some View {
         Button(intent: MarbleStopTurnIntent(taskID: context.state.taskID, hostID: context.attributes.hostID)) {
             Text("Stop")
-                .font(.footnote)
-                .frame(minWidth: 44, minHeight: 44)
+                .font(.footnote.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 36)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
@@ -181,32 +188,45 @@ struct MarbleWorkWidget: Widget {
     }
 }
 
-private struct MarbleWorkAvatar: View {
+struct MarbleFeltLiveAvatar: View {
     var glyph: String
     var hue: Int
     var phase: MarbleWorkPhase
     var stale: Bool
+    var size: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let moving = !reduceMotion && !stale
-        MarbleSilhouette(glyph: glyph)
-            .fill(MarbleAvatarAppearance.fill(for: hue))
-            .padding(2)
-            .scaleEffect(moving && phase == .replying ? 1.1 : 1)
-            .rotationEffect(.degrees(moving ? rotation : 0))
-            .opacity(stale ? 0.55 : 1)
-            .id(moving ? phase : .thinking)
-            .transition(moving ? .scale(scale: 0.94).combined(with: .opacity) : .identity)
-            .animation(moving ? .easeInOut(duration: 0.35) : nil, value: phase)
-    }
-
-    private var rotation: Double {
-        switch phase {
-        case .thinking: 0
-        case .tool: -9
-        case .replying: 9
-        case .stopping: 0
+        let base = MarbleAvatarAppearance.fill(for: hue)
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [base.opacity(0.95), base, base.opacity(0.78)],
+                        center: .topLeading,
+                        startRadius: size * 0.08,
+                        endRadius: size * 0.95
+                    )
+                )
+            MarbleSilhouette(glyph: glyph)
+                .fill(Color.white.opacity(0.92))
+                .padding(size * 0.22)
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.42), Color.black.opacity(0.18)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: max(0.75, size * 0.05)
+                )
         }
+        .frame(width: size, height: size)
+        .scaleEffect(moving && phase == .replying ? 1.06 : 1)
+        .opacity(stale ? 0.55 : 1)
+        .id("\(glyph)-\(hue)-\(moving ? String(describing: phase) : "still")")
+        .transition(moving ? .scale(scale: 0.92).combined(with: .opacity) : .identity)
+        .animation(moving ? .easeInOut(duration: 0.3) : nil, value: phase)
     }
 }

@@ -3,9 +3,16 @@ import AppIntents
 import Foundation
 
 struct MarbleWorkActivityAttributes: ActivityAttributes {
+    struct PeerAgent: Codable, Hashable {
+        let name: String
+        let glyph: String
+        let hue: Int
+    }
+
     struct ConcurrentWork: Codable, Hashable {
         let names: [String]
         let count: Int
+        var peers: [PeerAgent] = []
     }
 
     struct ContentState: Codable, Hashable {

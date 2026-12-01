@@ -116,12 +116,13 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     /// One marble asking another for help, when this row records an ask.
     var handoff: MarbleHandoff?
     var routing: MarbleEveryoneRouting? = nil
+    var attachments: [MarbleAttachment] = []
 
     enum CodingKeys: String, CodingKey {
         case conversationId, kind, text, taskId, at, speaker, speakerName, handoff
         case serverID = "id"
         case clientMessageID = "client_message_id"
-        case threadId, thread, failure, cancelled, toolDetails, routing
+        case threadId, thread, failure, cancelled, toolDetails, routing, attachments
     }
 
     init(from decoder: Decoder) throws {
@@ -145,6 +146,7 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
         speakerName = try container.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
         handoff = try container.decodeIfPresent(MarbleHandoff.self, forKey: .handoff)
         routing = try container.decodeIfPresent(MarbleEveryoneRouting.self, forKey: .routing)
+        attachments = try container.decodeIfPresent([MarbleAttachment].self, forKey: .attachments) ?? []
     }
 
     init(
@@ -1053,6 +1055,90 @@ struct MarbleVoice: Decodable, Equatable {
     static let empty = MarbleVoice(enabled: false, rate: 0.5, voice: "", provider: "on-device")
 }
 
+public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var scopeId: String
+    public var name: String
+    public var mediaType: String
+    public var sizeBytes: UInt64
+    public var isImage: Bool
+    public var workspacePath: String?
+    public var createdAt: UInt64
+
+    public init(id: String, scopeId: String, name: String, mediaType: String,
+                sizeBytes: UInt64, isImage: Bool, workspacePath: String? = nil, createdAt: UInt64 = 0) {
+        self.id = id
+        self.scopeId = scopeId
+        self.name = name
+        self.mediaType = mediaType
+        self.sizeBytes = sizeBytes
+        self.isImage = isImage
+        self.workspacePath = workspacePath
+        self.createdAt = createdAt
+    }
+}
+
+public struct MarbleClientRenderCapability: Encodable, Equatable, Sendable {
+    public var schema: Int = 1
+    public var name: String = "glass-marble-ios"
+    public var components: [String] = ["keyValue", "table", "callout", "checklist"]
+
+    public static let marbleIOS = MarbleClientRenderCapability()
+}
+
+public enum MarbleActivityFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "all"
+    case approvals = "approvals"
+    case deniedCancelled = "denied_cancelled"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "All"
+        case .approvals: return "Approvals"
+        case .deniedCancelled: return "Denied / Cancelled"
+        }
+    }
+}
+
+struct MarbleActivityToolCall: Decodable, Identifiable, Equatable {
+    var id: String { "\(tool)-\(at)-\(path)" }
+    var tool: String
+    var path: String
+    var decision: String
+    var reason: String
+    var at: UInt64
+}
+
+struct MarbleActivityRun: Decodable, Identifiable, Equatable {
+    var id: String
+    var conversationId: String
+    var threadId: String?
+    var agentId: String
+    var agentName: String
+    var prompt: String
+    var status: String
+    var startedAt: UInt64
+    var toolCount: Int
+    var deniedCount: Int
+    var approvedCount: Int
+    var tools: [MarbleActivityToolCall]
+
+    var isDeniedOrCancelled: Bool {
+        deniedCount > 0 || ["cancelled", "interrupted", "failed", "error", "denied"].contains(status.lowercased())
+    }
+}
+
+struct MarbleActivitySnapshot: Decodable, Equatable {
+    var pendingApprovals: [MarbleApproval]
+    var runs: [MarbleActivityRun]
+    var totalRuns: Int
+    var totalPending: Int
+
+    static let empty = MarbleActivitySnapshot(pendingApprovals: [], runs: [], totalRuns: 0, totalPending: 0)
+}
+
 /// The /api/turns request body: exactly the composer text and the conversation
 /// the person is looking at — nothing else, so a stale prompt can never ride
 /// along inside a later send.
@@ -1061,17 +1147,23 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
     public var conversationId: String?
     public var threadId: String?
     public var clientMessageId: UUID?
+    public var attachmentIds: [String]?
+    public var client: MarbleClientRenderCapability?
 
     enum CodingKeys: String, CodingKey {
-        case text, conversationId
+        case text, conversationId, attachmentIds, client
         case threadId = "thread_id"
         case clientMessageId = "client_message_id"
     }
 
-    public init(text: String, conversationId: String?, threadId: String? = nil, clientMessageId: UUID? = nil) {
+    public init(text: String, conversationId: String?, threadId: String? = nil,
+                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil,
+                client: MarbleClientRenderCapability? = nil) {
         self.text = text
         self.conversationId = conversationId
         self.threadId = threadId
         self.clientMessageId = clientMessageId
+        self.attachmentIds = attachmentIds?.isEmpty == false ? attachmentIds : nil
+        self.client = client
     }
 }

@@ -10,7 +10,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         switch self {
         case .connection: "Connection"
         case .marbles: "Agents and models"
-        case .activity: "Approvals and activity"
+        case .activity: "Approvals"
         case .scheduled: "Scheduled"
         case .notifications: "Notifications"
         case .data: "Chats and data"
@@ -35,7 +35,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         switch self {
         case .connection: ConnectionSettingsView()
         case .marbles: MarblesModelsSettingsView()
-        case .activity: ActivityView()
+        case .activity: ApprovalPolicySettingsView()
         case .scheduled: ScheduledView()
         case .notifications: NotificationSettingsView()
         case .data: DataSettingsView()
@@ -92,6 +92,7 @@ struct SettingsView: View {
             .marbleRowBackground()
         }
         .marbleFormBackground()
+        .marbleNativeScrollEdge()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             MarbleHostNotices()
         }
@@ -144,8 +145,7 @@ private struct MarbleSettingsLabel: View {
                 Text(title).font(MarbleFont.body).lineLimit(1)
                 if let detail {
                     detail
-                        .font(.footnote)
-                        .foregroundStyle(MarbleTheme.muted)
+                        .marbleTrailingValue()
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
@@ -579,5 +579,111 @@ private struct ModelPickerRow: View {
             if store.model == model { draft = "" }
             saving = false
         }
+    }
+}
+
+/// Settings -> Approvals (A13): policy and standing grants only, with a link to
+/// the Activity tab for run history and live approvals.
+struct ApprovalPolicySettingsView: View {
+    @EnvironmentObject private var store: MarbleStore
+    @EnvironmentObject private var navigation: MarbleNavigationModel
+    @State private var savingProfile = false
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(store.control.profiles) { option in
+                    Button {
+                        guard !savingProfile, store.control.profile != option.id else { return }
+                        savingProfile = true
+                        Task {
+                            await store.setProfile(option.id)
+                            savingProfile = false
+                        }
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.label)
+                                    .font(MarbleFont.bodyMedium)
+                                    .foregroundStyle(MarbleTheme.ink)
+                                Text(option.description)
+                                    .font(MarbleFont.footnote)
+                                    .foregroundStyle(MarbleTheme.muted)
+                            }
+                            Spacer(minLength: 8)
+                            if store.control.profile == option.id {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(MarbleTheme.tint)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(savingProfile)
+                }
+            } header: {
+                MarbleSectionHeader("Tool approval policy")
+            } footer: {
+                Text("Applies to workspace file writes and shell commands across agents.")
+            }
+            .marbleRowBackground()
+
+            Section {
+                if store.control.grants.isEmpty {
+                    Text("No remembered grants yet.")
+                        .font(MarbleFont.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
+                } else {
+                    ForEach(store.control.grants) { grant in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(MarbleDecisionWords.action(tool: grant.tool))
+                                    .font(MarbleFont.bodyMedium)
+                                    .foregroundStyle(MarbleTheme.ink)
+                                Text(grant.scopeLabel)
+                                    .font(MarbleFont.footnote)
+                                    .foregroundStyle(MarbleTheme.muted)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Revoke", role: .destructive) {
+                                Task { await store.revokeGrant(grant.id) }
+                            }
+                            .font(MarbleFont.footnoteMedium)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            } header: {
+                MarbleSectionHeader("Remembered grants")
+            }
+            .marbleRowBackground()
+
+            Section {
+                Button {
+                    navigation.selectTab(.activity)
+                } label: {
+                    HStack {
+                        Label("Open Activity", systemImage: "bolt.horizontal.circle")
+                            .font(MarbleFont.body)
+                            .foregroundStyle(MarbleTheme.ink)
+                        Spacer()
+                        MarbleTrailingValue(
+                            store.state.approvals.isEmpty
+                                ? "History"
+                                : "\(store.state.approvals.count) pending"
+                        )
+                    }
+                }
+                .accessibilityIdentifier("settings.approvals.openActivity")
+            } footer: {
+                Text("Run history, tool calls, and pending approvals live in the Activity tab.")
+            }
+            .marbleRowBackground()
+        }
+        .marbleFormBackground()
+        .marbleNativeScrollEdge()
+        .navigationTitle("Approvals")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

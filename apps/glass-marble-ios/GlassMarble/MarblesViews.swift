@@ -226,7 +226,9 @@ struct EveryoneHistoryView: View {
                 draft: $draft,
                 isWorking: false,
                 placeholder: "Message Everyone",
+                attachmentScopeId: everyoneConversationId,
                 onSend: { store.send($0, to: target, entries: store.everyoneEntries) },
+                onSendWithAttachments: { store.send($0, to: target, entries: store.everyoneEntries, attachments: $1) },
                 onStop: {}
             )
         }
@@ -287,6 +289,7 @@ struct MarblesView: View {
         .animation(reduceMotion ? nil : .default, value: store.prism.marbles)
         .contentMargins(.bottom, sizeClass == .compact ? 32 : 0, for: .scrollContent)
         .marbleFormBackground()
+        .marbleNativeScrollEdge()
         .marbleHostNotices(visible: selection == nil)
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
@@ -818,7 +821,9 @@ struct MarbleChatScreen: View {
                 isWorking: working,
                 placeholder: "Message \(marble.name)",
                 steerReady: active?.isRunning == true,
+                attachmentScopeId: marble.conversationId.isEmpty ? marble.id : marble.conversationId,
                 onSend: { store.send($0, to: target, entries: durable) },
+                onSendWithAttachments: { store.send($0, to: target, entries: durable, attachments: $1) },
                 onSteer: {
                     await store.steer($0, conversationId: marble.conversationId, taskId: active?.id)
                 },

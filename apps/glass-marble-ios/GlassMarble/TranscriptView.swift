@@ -1,5 +1,7 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct TranscriptView: View {
     @EnvironmentObject private var store: MarbleStore
@@ -193,6 +195,9 @@ struct MarbleEntryView: View {
             if !tools.isEmpty {
                 MarbleToolTimeline(tools: tools)
             } else {
+                if isUser, !entry.attachments.isEmpty {
+                    MarbleEntryAttachmentsStrip(attachments: entry.attachments)
+                }
                 entryContent(isFailure: failure)
             }
             if isUser, let routing = entry.routing, !routing.names.isEmpty {
@@ -676,6 +681,12 @@ struct ComposerBar: View {
     @State private var discardingVoice = false
     @State private var pendingVoiceSend: UUID?
     @State private var submitting = false
+    @State private var pendingAttachments: [MarbleAttachment] = []
+    @State private var uploadingAttachment = false
+    @State private var attachmentError: String?
+    @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @Binding var draft: String
     var isWorking: Bool
     var notice: String? = nil
@@ -683,7 +694,9 @@ struct ComposerBar: View {
     /// False where the host cannot take a correction mid-turn.
     var canSteer: Bool = true
     var steerReady: Bool = true
+    var attachmentScopeId: String? = nil
     var onSend: (String) -> Bool
+    var onSendWithAttachments: ((String, [MarbleAttachment]) -> Bool)? = nil
     /// Correct the running turn instead of starting a new one.
     var onSteer: (String) async -> Bool = { _ in false }
     var onStop: () -> Void
@@ -712,6 +725,48 @@ struct ComposerBar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
+            }
+            if let attachmentError {
+                Label(attachmentError, systemImage: "paperclip.badge.ellipsis")
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.problem)
+                    .padding(.horizontal, 16)
+            }
+            if !pendingAttachments.isEmpty || uploadingAttachment {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(pendingAttachments) { item in
+                            HStack(spacing: 6) {
+                                Image(systemName: item.isImage ? "photo" : "doc")
+                                    .font(.caption)
+                                    .foregroundStyle(MarbleTheme.tint)
+                                Text(item.name)
+                                    .font(MarbleFont.captionMedium)
+                                    .foregroundStyle(MarbleTheme.ink)
+                                    .lineLimit(1)
+                                Button {
+                                    removeAttachment(item)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(MarbleTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(item.name)")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(MarbleTheme.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+                        }
+                        if uploadingAttachment {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.horizontal, 8)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
             if action == .stopOnly {
                 Text(MarbleSteer.unsupportedNote)
@@ -755,7 +810,26 @@ struct ComposerBar: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: dictation.isRecording)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: dictation.isRecording)
+        }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .images)
+        .onChange(of: selectedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotos = []
+            Task { await handlePickedPhotos(picked) }
+        }
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await handlePickedFiles(urls) }
+            case .failure(let error):
+                attachmentError = error.localizedDescription
+            }
         }
         .onChange(of: dictation.isRecording) { _, recording in
             if recording {
@@ -844,13 +918,33 @@ struct ComposerBar: View {
 
     private var addMenu: some View {
         Menu {
-            Button("Paste text", systemImage: "clipboard") {
+            if attachmentScopeId != nil {
+                Button("Photo Library", systemImage: "photo.on.rectangle") {
+                    showingPhotoPicker = true
+                }
+                Button("Choose File", systemImage: "doc") {
+                    showingFileImporter = true
+                }
+            }
+            if UIPasteboard.general.hasImages, attachmentScopeId != nil {
+                Button("Paste Image", systemImage: "photo.badge.plus") {
+                    if let image = UIPasteboard.general.image, let data = image.pngData() {
+                        Task { await uploadData(data, name: "pasted-image.png", mediaType: "image/png") }
+                    }
+                }
+            }
+            Button("Paste Text", systemImage: "clipboard") {
                 if let text = UIPasteboard.general.string { insert(text) }
             }
         } label: {
             composerIcon("plus")
         }
         .accessibilityLabel("Add to message")
+        .accessibilityIdentifier("composer.attach")
+    }
+
+    private var hasContent: Bool {
+        !trimmed.isEmpty || !pendingAttachments.isEmpty
     }
 
     private var dictateButton: some View {
@@ -859,25 +953,33 @@ struct ComposerBar: View {
             focused = false
             dictation.begin()
         } label: {
-            composerIcon("mic", filled: true)
+            // A3 / R6: one filled primary action at a time (mic is filled only when idle with empty draft).
+            composerIcon("mic", filled: !hasContent && !isWorking)
         }
         .accessibilityLabel("Dictate")
     }
 
-    private func composerIcon(_ symbol: String, size: CGFloat = 34, filled: Bool = false) -> some View {
+    private func composerIcon(
+        _ symbol: String,
+        size: CGFloat = MarbleComposerMetrics.circleDiameter,
+        filled: Bool = false,
+        tint: Color = MarbleTheme.tint
+    ) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(filled ? MarbleTheme.onTint : MarbleTheme.ink)
             .frame(width: size, height: size)
-            .background(filled ? MarbleTheme.tint : Color.primary.opacity(0.09), in: Circle())
+            .background(filled ? tint : Color.primary.opacity(0.09), in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
     }
 
     private var recordingBar: some View {
             HStack(spacing: 6) {
-                Button { finishVoice(send: false) } label: { composerIcon("stop.fill", size: 40, filled: true) }
-                    .accessibilityLabel("Stop dictation")
+                Button { finishVoice(send: false) } label: {
+                    composerIcon("stop.fill", filled: true, tint: MarbleTheme.problem)
+                }
+                .accessibilityLabel("Stop dictation")
                 Button {
                     finishVoice(send: false, discard: true)
                 } label: {
@@ -904,8 +1006,10 @@ struct ComposerBar: View {
                 }
                 .frame(height: 30)
                 .accessibilityHidden(true)
-                Button { finishVoice(send: true) } label: { composerIcon("arrow.up", size: 40, filled: true) }
-                    .accessibilityLabel("Send dictation")
+                Button { finishVoice(send: true) } label: {
+                    composerIcon("arrow.up", filled: true)
+                }
+                .accessibilityLabel("Send dictation")
                     .disabled(dictation.isFinishing || store.connectionPaused || store.needsToken)
             }
             .padding(.horizontal, 4)
@@ -949,44 +1053,95 @@ struct ComposerBar: View {
     }
 
     @ViewBuilder private var sendAndStop: some View {
-        if action == .send || (action == .steer && !trimmed.isEmpty) {
+        if (action == .send && hasContent) || (action == .steer && !trimmed.isEmpty) {
             Button { submit() } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(MarbleTheme.onTint, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                composerIcon("arrow.up", filled: true)
             }
-            .disabled(trimmed.isEmpty || submitting || store.connectionPaused || store.needsToken
+            .disabled(!hasContent || submitting || uploadingAttachment || store.connectionPaused || store.needsToken
                       || (action == .steer && !steerReady))
             .accessibilityLabel(action == .steer ? "Steer" : "Send")
+            .accessibilityIdentifier("composer.send")
         }
         if isWorking {
             Button(action: onStop) {
-                Image(systemName: "stop.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(MarbleTheme.problem)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                composerIcon("stop.fill", filled: true, tint: MarbleTheme.problem)
             }
             .accessibilityLabel("Stop")
+            .accessibilityIdentifier("composer.stop")
         }
     }
 
     private func submit() {
-        guard !trimmed.isEmpty, !submitting, !store.connectionPaused, !store.needsToken else { return }
+        guard hasContent, !submitting, !uploadingAttachment, !store.connectionPaused, !store.needsToken else { return }
         let sent = draft
+        let attached = pendingAttachments
         submitting = true
         guard action == .steer else {
             defer { submitting = false }
-            if onSend(sent) { draft = "" }
+            let accepted: Bool
+            if let onSendWithAttachments {
+                accepted = onSendWithAttachments(sent, attached)
+            } else {
+                accepted = onSend(sent)
+            }
+            if accepted {
+                draft = ""
+                pendingAttachments = []
+                attachmentError = nil
+            }
             return
         }
         Task {
             defer { submitting = false }
             let accepted = await onSteer(sent)
             draft = MarbleDraft.draft(after: sent, current: draft, accepted: accepted)
+        }
+    }
+
+    private func removeAttachment(_ item: MarbleAttachment) {
+        pendingAttachments.removeAll { $0.id == item.id }
+        Task { await store.deleteAttachment(scopeId: item.scopeId, id: item.id) }
+    }
+
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items.prefix(max(0, 4 - pendingAttachments.count)) {
+            do {
+                if let data = try await item.loadTransferable(type: Data.self) {
+                    let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
+                    let ext = isPNG ? "png" : "jpg"
+                    let mime = isPNG ? "image/png" : "image/jpeg"
+                    await uploadData(data, name: "photo-\(Int(Date().timeIntervalSince1970)).\(ext)", mediaType: mime)
+                }
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handlePickedFiles(_ urls: [URL]) async {
+        for url in urls.prefix(max(0, 4 - pendingAttachments.count)) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                await uploadData(data, name: url.lastPathComponent, mediaType: mime)
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    private func uploadData(_ data: Data, name: String, mediaType: String) async {
+        guard let scopeId = attachmentScopeId else { return }
+        uploadingAttachment = true
+        attachmentError = nil
+        defer { uploadingAttachment = false }
+        do {
+            let uploaded = try await store.uploadAttachment(scopeId: scopeId, name: name, mediaType: mediaType, data: data)
+            pendingAttachments.append(uploaded)
+        } catch {
+            attachmentError = MarbleErrorPresenter.message(for: error)
         }
     }
 
@@ -1230,8 +1385,9 @@ private struct MarbleFollowLatest: ViewModifier {
 
     private func transcript(_ content: Content, proxy: ScrollViewProxy) -> some View {
         content
-            .scrollEdgeEffectStyle(.hard, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollEdgeEffectHidden(true, for: .bottom)
+            .toolbarBackground(.automatic, for: .navigationBar)
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
             .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
@@ -1298,10 +1454,12 @@ private struct MarbleFollowLatest: ViewModifier {
                 positionedHistory = true
                 guard follow.following && !phase.isUserScrolling else { return }
                 if viewportChanged {
+                    // A2 / R2: re-pin latest message cleanly above composer/keyboard after inset changes.
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
-                    measurement.settledCorrection?.cancel()
-                    measurement.settledCorrection = nil
+                    if searchJump == nil {
+                        correctBottomAfterSettling()
+                    }
                 } else if contentResized && old.canScroll {
                     correctBottomAfterSettling()
                 } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
@@ -1537,5 +1695,53 @@ struct ApprovalCard: View {
         MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { onDecision(false, false) }
         MarbleInlineButton(title: "Always allow", expands: true) { onDecision(true, true) }
         MarbleInlineButton(title: "Allow", prominent: true, expands: true) { onDecision(true, false) }
+    }
+}
+
+/// A14: Renders image thumbnails and file chips attached to a user message.
+struct MarbleEntryAttachmentsStrip: View {
+    @EnvironmentObject private var store: MarbleStore
+    let attachments: [MarbleAttachment]
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 32)
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(attachments) { item in
+                    if item.isImage, let url = store.attachmentURL(scopeId: item.scopeId, id: item.id) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(maxWidth: 220, maxHeight: 160)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            default:
+                                fileChip(item)
+                            }
+                        }
+                    } else {
+                        fileChip(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func fileChip(_ item: MarbleAttachment) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: item.isImage ? "photo" : "doc.fill")
+                .font(.caption)
+                .foregroundStyle(MarbleTheme.tint)
+            Text(item.name)
+                .font(MarbleFont.captionMedium)
+                .foregroundStyle(MarbleTheme.ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(MarbleTheme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
     }
 }

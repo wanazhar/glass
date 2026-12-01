@@ -351,7 +351,9 @@ struct MarbleChatView: View {
                 draft: $draft,
                 isWorking: store.isWorking,
                 notice: store.errorMessage,
+                attachmentScopeId: conversationId ?? "default",
                 onSend: send,
+                onSendWithAttachments: sendWithAttachments,
                 onSteer: steer,
                 onStop: { Task { await store.cancelActiveTask() } }
             )
@@ -429,7 +431,16 @@ struct MarbleChatView: View {
     }
 
     private func send(_ text: String) -> Bool {
-        return store.send(text, to: .conversation(conversationId), entries: store.transcript(for: conversationId)) { [weak navigation] id in
+        sendWithAttachments(text, [])
+    }
+
+    private func sendWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) -> Bool {
+        return store.send(
+            text,
+            to: .conversation(conversationId),
+            entries: store.transcript(for: conversationId),
+            attachments: attachments
+        ) { [weak navigation] id in
             if case .draft = route { navigation?.draftResolved(id) }
         }
     }

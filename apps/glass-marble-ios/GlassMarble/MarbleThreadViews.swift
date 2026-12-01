@@ -373,8 +373,21 @@ private struct MarbleThreadView: View {
         .navigationBarTitleDisplayMode(.inline)
         .marbleComposerInset {
             if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true {
-                ComposerBar(draft: $draft, isWorking: false, placeholder: "Reply in thread",
-                            onSend: send, onStop: {})
+                ComposerBar(
+                    draft: $draft,
+                    isWorking: false,
+                    placeholder: "Reply in thread",
+                    attachmentScopeId: page?.thread.conversationId,
+                    onSend: send,
+                    onSendWithAttachments: { text, attachments in
+                        guard let page else { return false }
+                        let target: MarbleSendTarget = page.thread.conversationId == everyoneConversationId
+                            ? .everyone(thread: page.thread.id)
+                            : .conversation(page.thread.conversationId, thread: page.thread.id)
+                        return store.send(text, to: target, entries: page.entries, attachments: attachments)
+                    },
+                    onStop: {}
+                )
             }
         }
         .toolbar {

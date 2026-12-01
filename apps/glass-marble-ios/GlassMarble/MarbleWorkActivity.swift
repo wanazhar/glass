@@ -64,7 +64,11 @@ final class MarbleWorkActivity {
             if states.count > 1 {
                 let id = state.taskID
                 let peers = states.lazy.filter { $0.taskID != id }.prefix(2)
-                state.concurrentWork = .init(names: peers.map(\.agentName), count: states.count - 1)
+                state.concurrentWork = .init(
+                    names: peers.map(\.agentName),
+                    count: states.count - 1,
+                    peers: peers.map { .init(name: $0.agentName, glyph: $0.glyph, hue: $0.hue) }
+                )
             }
             let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(45))
             if var presentation = presentations[state.taskID] {

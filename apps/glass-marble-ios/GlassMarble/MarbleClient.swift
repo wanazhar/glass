@@ -159,13 +159,55 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     func send(text: String, conversationId: String?, threadId: String? = nil,
-              clientMessageId: UUID? = nil) async throws -> MarbleAccepted {
+              clientMessageId: UUID? = nil, attachmentIds: [String]? = nil) async throws -> MarbleAccepted {
         let data = try JSONEncoder().encode(
-            MarbleTurnBody(text: text, conversationId: conversationId, threadId: threadId, clientMessageId: clientMessageId)
+            MarbleTurnBody(
+                text: text,
+                conversationId: conversationId,
+                threadId: threadId,
+                clientMessageId: clientMessageId,
+                attachmentIds: attachmentIds,
+                client: .marbleIOS
+            )
         )
         return try await fetch(
             try makeRequest(path: "/api/turns", method: "POST", body: data)
         )
+    }
+
+    func uploadAttachment(scopeId: String, name: String, mediaType: String, data: Data) async throws -> MarbleAttachment {
+        struct Body: Encodable {
+            let scopeId: String
+            let name: String
+            let mediaType: String
+            let dataBase64: String
+        }
+        struct Reply: Decodable {
+            let attachment: MarbleAttachment
+        }
+        let reply: Reply = try await postJSON(
+            "/api/attachments",
+            body: Body(
+                scopeId: scopeId,
+                name: name,
+                mediaType: mediaType,
+                dataBase64: data.base64EncodedString()
+            )
+        )
+        return reply.attachment
+    }
+
+    func deleteAttachment(scopeId: String, id: String) async throws {
+        try await post("/api/attachments/\(encoded(scopeId))/\(encoded(id))/delete")
+    }
+
+    func attachmentURL(scopeId: String, id: String) -> URL? {
+        try? makeRequest(path: "/api/attachments/\(encoded(scopeId))/\(encoded(id))").url
+    }
+
+    func fetchActivity(filter: MarbleActivityFilter = .all) async throws -> MarbleActivitySnapshot {
+        let query = [URLQueryItem(name: "filter", value: filter.rawValue)]
+        return try await fetch(try makeRequest(path: "/api/activity", query: query))
     }
 
     /// Correct the running turn without stopping and restarting it.
@@ -194,7 +236,7 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     func deleteConversation(id: String) async throws {
-        try await post("/api/conversations/\(encoded(id))/delete", acceptsNotFound: true)
+        try await post("/api/conversations/\(encoded(id))/delete", acceptsNotFound: false)
     }
 
     func archiveConversation(id: String, archived: Bool) async throws {

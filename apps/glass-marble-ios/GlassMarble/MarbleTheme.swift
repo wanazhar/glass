@@ -86,6 +86,58 @@ enum MarbleTheme {
     }
 }
 
+/// Shared composer geometry (A3 / R6): one circle diameter for every drawn
+/// composer button and one filled primary action.
+enum MarbleComposerMetrics {
+    static let circleDiameter: CGFloat = 36
+}
+
+/// Unified trailing value label (A12 / R8) — readable contrast everywhere,
+/// never disabled-looking `.tertiary` or dimmed opacity.
+struct MarbleTrailingValue: View {
+    let text: String
+    var showChevron = false
+
+    init(_ text: String, showChevron: Bool = false) {
+        self.text = text
+        self.showChevron = showChevron
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(MarbleFont.subheadline)
+                .foregroundStyle(MarbleTheme.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if showChevron {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.muted.opacity(0.85))
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Unified trailing value styling (A12 / R8).
+    func marbleTrailingValue() -> some View {
+        self
+            .font(MarbleFont.subheadline)
+            .foregroundStyle(MarbleTheme.muted)
+            .lineLimit(1)
+    }
+
+    /// Standard native scroll-edge navigation appearance (V items / R3):
+    /// keeps the navigation bar legible over scrolled content without custom chrome.
+    func marbleNativeScrollEdge() -> some View {
+        self
+            .scrollBounceBehavior(.basedOnSize)
+            .toolbarBackground(.automatic, for: .navigationBar)
+    }
+}
+
 struct MarbleInlineButton: View {
     let title: LocalizedStringKey
     var role: ButtonRole? = nil
@@ -221,7 +273,7 @@ struct MarbleValueRow: View {
 
     private var valueLabel: some View {
         Text(value)
-            .font(MarbleFont.body)
+            .font(MarbleFont.subheadline)
             .foregroundStyle(MarbleTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
     }

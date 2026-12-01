@@ -1107,8 +1107,10 @@ final class MarbleStore: ObservableObject {
         try? await client.deleteAttachment(scopeId: scopeId, id: id)
     }
 
-    func attachmentURL(scopeId: String, id: String) -> URL? {
-        client?.attachmentURL(scopeId: scopeId, id: id)
+    func fetchAttachment(_ attachment: MarbleAttachment) async throws -> Data {
+        try await withChatClient {
+            try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+        }
     }
 
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],

@@ -233,6 +233,19 @@ final class GlassMarbleUITests: XCTestCase {
         shot("01-chats-list")
     }
 
+    func testChatsToolbarOpensEveryoneAndGroupCreation() {
+        app.buttons["chats.newChat"].tap()
+        XCTAssertTrue(app.navigationBars["New Chat"].exists)
+        XCTAssertTrue(app.textFields["Topic (optional)"].exists)
+        shot("new-chat-everyone")
+        app.buttons["Group"].tap()
+        XCTAssertFalse(app.buttons["newChat.create"].isEnabled)
+        app.buttons.containing(.staticText, identifier: "Ada").firstMatch.tap()
+        app.buttons.containing(.staticText, identifier: "Ben").firstMatch.tap()
+        XCTAssertTrue(app.buttons["newChat.create"].isEnabled)
+        shot("new-chat-group-members")
+    }
+
     func testEveryTabIsReachable() {
         for tab in ["Agents", "Chats", "Activity", "Settings"] {
             selectTab(tab)
@@ -387,9 +400,24 @@ final class GlassMarbleUITests: XCTestCase {
     func testActivityAndScheduledScreens() {
         selectTab("Settings")
         app.buttons["settings.activity"].tap()
+        XCTAssertTrue(app.navigationBars["Approvals"].exists)
+        XCTAssertFalse(app.staticTexts["Needs you"].exists)
+        shot("approvals-policy")
+        app.buttons["settings.approvals.openActivity"].tap()
         XCTAssertTrue(app.staticTexts["Needs you"].waitForExistence(timeout: 5))
         shot("12-activity-items")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let filter = app.buttons["activity.filter"]
+        filter.tap()
+        XCTAssertTrue(app.buttons["All"].exists)
+        XCTAssertTrue(app.buttons["Approvals"].exists)
+        shot("activity-filter-menu")
+        app.buttons["Denied / Cancelled"].tap()
+        XCTAssertTrue(app.staticTexts["a cancelled fixture turn"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "renaming the fixture files").count, 1)
+        selectTab("Settings")
+        if app.navigationBars["Approvals"].exists {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
         app.buttons["settings.scheduled"].tap()
         XCTAssertTrue(app.staticTexts["Morning check"].waitForExistence(timeout: 5))
         shot("13-scheduled-list")

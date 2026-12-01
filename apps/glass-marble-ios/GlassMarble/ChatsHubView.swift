@@ -6,7 +6,7 @@ struct ChatsHubView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @State private var creatingForAgent: String?
-    @State private var showingNewChat = false
+    @Binding var showingNewChat: Bool
     @State private var pendingDeleteChat: MarbleConversation?
     @State private var pendingDeleteThread: MarbleThread?
     @State private var confirmClearEveryone = false
@@ -140,7 +140,9 @@ struct ChatsHubView: View {
                 if !agentsWithoutChats.isEmpty {
                     Section {
                         ForEach(agentsWithoutChats) { marble in
-                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
+                            Button {
+                                startNewChat(with: marble)
+                            } label: {
                                 HStack(spacing: ChatsRowMetrics.spacing) {
                                     MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
                                                  size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
@@ -151,7 +153,12 @@ struct ChatsHubView: View {
                                     }
                                 }
                                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(creatingForAgent != nil)
+                            .accessibilityIdentifier("chats.start.\(marble.id)")
                         }
                     } header: {
                         MarbleSectionHeader("Start a chat")
@@ -198,13 +205,7 @@ struct ChatsHubView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showingNewChat = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("New chat")
-                .accessibilityIdentifier("chats.newChat")
+                ChatsHubComposeButton(isPresented: $showingNewChat)
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) {
@@ -357,10 +358,7 @@ struct ChatsHubView: View {
     }
 
     private func startNewChat(with marble: MarblePrismMarble) {
-        if marble.isDefault {
-            navigation.openNewChat(nil)
-            return
-        }
+        guard creatingForAgent == nil else { return }
         creatingForAgent = marble.id
         Task {
             defer { creatingForAgent = nil }
@@ -655,6 +653,18 @@ private struct NewChatSheet: View {
     }
 }
 
+struct ChatsHubComposeButton: View {
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button("New chat", systemImage: "square.and.pencil") {
+            isPresented = true
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityIdentifier("chats.newChat")
+    }
+}
+
 private struct ChatsConversationRow: View {
     let chat: MarbleConversation
 
@@ -738,10 +748,6 @@ struct AgentChatsListView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     guard let marble else { return }
-                    if marble.isDefault {
-                        navigation.openNewChat(nil)
-                        return
-                    }
                     creating = true
                     Task {
                         defer { creating = false }

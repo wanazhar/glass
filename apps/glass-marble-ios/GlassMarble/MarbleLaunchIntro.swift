@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Place around the Chats root view to run the splash once per root lifetime.
-@available(iOS 15.0, *)
+@available(iOS 17.0, *)
 public struct MarbleLaunchIntro<Chats: View>: View {
     private let chats: Chats
     private let preferPageMatteInLightMode: Bool
@@ -34,7 +34,7 @@ public struct MarbleLaunchIntro<Chats: View>: View {
                     .zIndex(1)
             }
         }
-        .onChange(of: scenePhase) { phase in
+        .onChange(of: scenePhase) { _, phase in
             if phase == .background { showChats() }
         }
     }
@@ -68,7 +68,7 @@ public struct MarbleLaunchIntro<Chats: View>: View {
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
-        .onChange(of: url) { _ in videoIsReady = false }
+        .onChange(of: url) { videoIsReady = false }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if reduceMotion || url == nil {
@@ -84,7 +84,7 @@ public struct MarbleLaunchIntro<Chats: View>: View {
                 return
             }
         }
-        .onChange(of: reduceMotion) { enabled in
+        .onChange(of: reduceMotion) { _, enabled in
             if enabled && scenePhase == .active { showChats() }
         }
     }

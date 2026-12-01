@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Run-grouped Activity tab (A13):
-/// 1) Pending approvals & suggestions pinned at top ONLY when non-empty
+/// 1) Pending approvals pinned at the top only when non-empty
 /// 2) Filter: All / Approvals / Denied / Cancelled
 /// 3) Working now (live agent runs with Stop)
 /// 4) Agent runs grouped by day — one row per run, folded tool calls expandable with auto-reveal (A11)
@@ -22,10 +22,6 @@ struct ActivityView: View {
     private var pendingApprovals: [MarbleApproval] {
         let remote = store.activitySnapshot.pendingApprovals
         return remote.isEmpty ? store.state.approvals : remote
-    }
-
-    private var needsCount: Int {
-        pendingApprovals.count + store.memory.suggestions.count
     }
 
     private var displayedRuns: [MarbleActivityRun] {
@@ -70,9 +66,8 @@ struct ActivityView: View {
                 VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
                     statusStrip
 
-                    // Pending approvals pinned at top ONLY when pending (A13)
-                    if needsCount > 0 {
-                        sectionHeader("Needs you", count: needsCount, accent: MarbleTheme.waiting)
+                    if !pendingApprovals.isEmpty {
+                        sectionHeader("Needs you", count: pendingApprovals.count, accent: MarbleTheme.waiting)
                         VStack(spacing: MarbleSurfaceMetrics.spacing) {
                             ForEach(pendingApprovals) { approval in
                                 ApprovalCard(approval: approval) { allow, remember in
@@ -81,9 +76,6 @@ struct ActivityView: View {
                                         await store.refreshActivity(filter: filter)
                                     }
                                 }
-                            }
-                            ForEach(store.memory.suggestions) { suggestion in
-                                SuggestionCard(suggestion: suggestion)
                             }
                         }
                     }
@@ -101,15 +93,6 @@ struct ActivityView: View {
                         }
                         .marbleCard()
                     }
-
-                    // Filter picker: All / Approvals / Denied / Cancelled (A13)
-                    Picker("Filter", selection: $filter) {
-                        ForEach(MarbleActivityFilter.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("activity.filter")
 
                     if dayGroups.isEmpty {
                         Text(emptyMessage)
@@ -133,6 +116,13 @@ struct ActivityView: View {
                             .marbleCard()
                         }
                     }
+
+                    if !store.memory.suggestions.isEmpty {
+                        sectionHeader("Memory suggestions", count: store.memory.suggestions.count, accent: MarbleTheme.muted)
+                        ForEach(store.memory.suggestions) { suggestion in
+                            SuggestionCard(suggestion: suggestion)
+                        }
+                    }
                 }
                 .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
                 .padding(.top, 8)
@@ -146,6 +136,23 @@ struct ActivityView: View {
         .marbleHostNotices()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Filter", selection: $filter) {
+                        ForEach(MarbleActivityFilter.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                } label: {
+                    Label("Filter activity", systemImage: filter == .all
+                          ? "line.3.horizontal.decrease.circle"
+                          : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityValue(filter.title)
+                .accessibilityIdentifier("activity.filter")
+            }
+        }
         .task(id: filter) {
             await store.refreshActivity(filter: filter)
         }
@@ -236,7 +243,6 @@ struct ActivityView: View {
 
     private var statusDetail: String {
         if store.control.paused { return "New messages wait until you resume." }
-        if needsCount > 0 { return "\(needsCount) waiting on you" }
         return store.endpoint?.shortHost ?? "Connected"
     }
 

@@ -35,6 +35,7 @@ struct MarbleRootView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showingNewChat = false
 
     var body: some View {
         Group {
@@ -48,6 +49,10 @@ struct MarbleRootView: View {
                             .navigationBarTitleDisplayMode(.large)
                             .toolbar {
                                 if navigation.state.tab == .everyone {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        ChatsHubComposeButton(isPresented: $showingNewChat)
+                                    }
+                                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
                                     ToolbarItem(placement: .topBarTrailing) {
                                         NavigationLink(value: ChatRoute.find("")) {
                                             Image(systemName: "magnifyingglass")
@@ -119,7 +124,7 @@ struct MarbleRootView: View {
                 if sizeClass == .regular {
                     EveryoneTabView()
                 } else {
-                    ChatsHubView()
+                    ChatsHubView(showingNewChat: $showingNewChat)
                 }
             }
             .accessibilityIdentifier("tab.chats")
@@ -229,12 +234,13 @@ struct MarbleHostNotices: View {
 struct EveryoneTabView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
+    @State private var showingNewChat = false
 
     var body: some View {
         NavigationStack(path: Binding(
             get: { navigation.state.everyonePath }, set: { navigation.setEveryonePath($0) }
         )) {
-            ChatsHubView()
+            ChatsHubView(showingNewChat: $showingNewChat)
                 .navigationDestination(for: ChatRoute.self) { route in
                     MarbleChatDestination(route: route)
                 }

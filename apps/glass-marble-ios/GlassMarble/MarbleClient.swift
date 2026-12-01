@@ -201,8 +201,8 @@ final class MarbleClient: @unchecked Sendable {
         try await post("/api/attachments/\(encoded(scopeId))/\(encoded(id))/delete")
     }
 
-    func attachmentURL(scopeId: String, id: String) -> URL? {
-        try? makeRequest(path: "/api/attachments/\(encoded(scopeId))/\(encoded(id))").url
+    func fetchAttachment(scopeId: String, id: String) async throws -> Data {
+        try await fetchData(makeRequest(path: "/api/attachments/\(encoded(scopeId))/\(encoded(id))"))
     }
 
     func fetchActivity(filter: MarbleActivityFilter = .all) async throws -> MarbleActivitySnapshot {

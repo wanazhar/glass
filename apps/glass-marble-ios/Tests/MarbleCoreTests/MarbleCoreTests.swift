@@ -881,6 +881,14 @@ final class MarbleNavigationTests: XCTestCase {
         XCTAssertEqual(nav.everyonePath, [.marbleChat("ada"), .conversation("chat-1")])
     }
 
+    func testNewDefaultMarbleChatOpensWhenHostOmitsDefaultOwner() throws {
+        var nav = MarbleNavigation()
+        let response = Data(#"{"id":"new-default","title":"","taskIds":[],"updatedAt":0}"#.utf8)
+        let chat = try JSONDecoder().decode(MarbleConversation.self, from: response)
+        nav.openNewAgentChat(chat, agentId: "marble")
+        XCTAssertEqual(nav.everyonePath, [.conversation("new-default")])
+    }
+
     func testDeletedPopsBackToList() {
         var nav = MarbleNavigation()
         nav.openConversation("a")

@@ -30,7 +30,7 @@ public enum MarbleAvatarSurface: String, Sendable {
     case card, page, transparent
 }
 
-@available(iOS 15.0, *)
+@available(iOS 17.0, *)
 public struct MarbleAvatar: View {
     public var agent: MarbleAgent
     public var mood: MarbleMood
@@ -93,8 +93,8 @@ public struct MarbleAvatar: View {
         .frame(width: size.points, height: size.points)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: mood)
         .animation(canPlay ? .easeInOut(duration: 0.30) : nil, value: videoURL)
-        .onChange(of: videoURL) { _ in readyURL = nil }
-        .onChange(of: mood) { nextMood in
+        .onChange(of: videoURL) { readyURL = nil }
+        .onChange(of: mood) { _, nextMood in
             if nextMood != .done { playedDone = false }
         }
         .task(id: skipDoneAnimation) {
@@ -185,7 +185,7 @@ private struct MarbleClip: View {
     ]
 
     var body: some View {
-        MarblePlayerView(url: url, loop: loop, onFinished: onFinished) { ready in
+        MarblePlayerView(url: url, loop: loop, onFinished: { onFinished() }) { ready in
             withAnimation(.easeInOut(duration: 0.30)) { self.ready = ready }
             onReady(ready)
         }

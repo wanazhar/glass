@@ -1708,19 +1708,8 @@ struct MarbleEntryAttachmentsStrip: View {
             Spacer(minLength: 32)
             VStack(alignment: .trailing, spacing: 6) {
                 ForEach(attachments) { item in
-                    if item.isImage, let url = store.attachmentURL(scopeId: item.scopeId, id: item.id) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(maxWidth: 220, maxHeight: 160)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            default:
-                                fileChip(item)
-                            }
-                        }
+                    if item.isImage {
+                        MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
                     } else {
                         fileChip(item)
                     }
@@ -1743,5 +1732,33 @@ struct MarbleEntryAttachmentsStrip: View {
         .padding(.vertical, 6)
         .background(MarbleTheme.card, in: Capsule())
         .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+    }
+}
+
+private struct MarbleAttachmentThumbnail<Fallback: View>: View {
+    @EnvironmentObject private var store: MarbleStore
+    @State private var image: UIImage?
+    let attachment: MarbleAttachment
+    @ViewBuilder let fallback: () -> Fallback
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 220, maxHeight: 160)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityLabel(attachment.name)
+            } else {
+                fallback()
+            }
+        }
+        .task(id: attachment.id) {
+            image = nil
+            if let bytes = try? await store.fetchAttachment(attachment), !Task.isCancelled {
+                image = UIImage(data: bytes)
+            }
+        }
     }
 }

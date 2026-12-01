@@ -26,8 +26,7 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testColdOpenShowsLatestEveryoneAndThreadHistoryWithoutScrolling() {
-        app.tabBars.buttons["Everyone"].tap()
-        app.staticTexts["Earlier messages"].tap()
+        openEveryoneHistory()
         assertHittable("Everyone history row 59")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         for count in [60, 2] {
@@ -41,8 +40,7 @@ final class GlassMarbleUITests: XCTestCase {
         app.terminate()
         app.launchArguments.append("-MarbleUITestDelayedEveryone")
         app.launch()
-        app.tabBars.buttons["Everyone"].tap()
-        app.staticTexts["Earlier messages"].tap()
+        openEveryoneHistory()
         XCTAssertTrue(app.descendants(matching: .any)["Loading messages"].firstMatch.waitForExistence(timeout: 2))
         XCTAssertFalse(app.staticTexts["No one has spoken yet"].exists)
         // Allow an accessibility poll after the fixture's five-second delay.
@@ -50,8 +48,7 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testEveryoneSavedMessageCanBeCopied() {
-        app.tabBars.buttons["Everyone"].tap()
-        app.staticTexts["Earlier messages"].tap()
+        openEveryoneHistory()
         let text = "Everyone history row 59"
         assertHittable(text)
 
@@ -170,8 +167,7 @@ final class GlassMarbleUITests: XCTestCase {
         app.terminate()
         app.launchArguments.append("-MarbleUITestEveryoneSend")
         app.launch()
-        app.tabBars.buttons["Everyone"].tap()
-        app.staticTexts["Earlier messages"].tap()
+        openEveryoneHistory()
         assertHittable("Everyone history row 59")
 
         let message = "@everyone whats the system time?"
@@ -202,9 +198,17 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable("Fixture message 2")
     }
 
+    private func openEveryoneHistory() {
+        selectTab("Chats")
+        app.buttons["chats.everyone.viewAll"].tap()
+        app.staticTexts["Earlier messages"].tap()
+    }
+
     private func openDefaultChats() {
-        app.tabBars.buttons["Agents"].tap()
-        app.staticTexts["Marble"].tap()
+        selectTab("Chats")
+        let viewAll = app.buttons["chats.agent.marble.viewAll"]
+        for _ in 0..<3 where !viewAll.isHittable { app.swipeUp() }
+        viewAll.tap()
     }
 
     private func assertHittable(
@@ -222,7 +226,7 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testLaunchLeavesTheTabsVisibleWithNoChatPushed() {
-        XCTAssertTrue(app.tabBars.buttons["Everyone"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Chats"].exists)
         XCTAssertTrue(app.tabBars.buttons["Agents"].exists)
         openDefaultChats()
         XCTAssertTrue(app.staticTexts["Fixture conversation 0"].waitForExistence(timeout: 5))

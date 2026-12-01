@@ -279,9 +279,27 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Tools"].isHittable)
         app.buttons["Tools"].tap()
         XCTAssertTrue(app.navigationBars["Ada’s tools"].exists)
-        XCTAssertTrue(app.staticTexts["Read files"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Search files"].exists)
-        XCTAssertFalse(app.staticTexts["Write files"].exists)
+        let read = app.descendants(matching: .any)["agent.tool.glass.workspace.read"].firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
+        XCTAssertTrue(read.label.contains("Read files"))
+        XCTAssertTrue(read.label.contains("On"))
+        let search = app.descendants(matching: .any)["agent.tool.glass.workspace.search"].firstMatch
+        XCTAssertTrue(search.label.contains("Search files"))
+        XCTAssertTrue(search.label.contains("On"))
+        let write = app.descendants(matching: .any)["agent.tool.glass.workspace.write"].firstMatch
+        XCTAssertTrue(write.label.contains("Write files"))
+        XCTAssertTrue(write.label.contains("Off"))
+        shot("ada-tools-on-off")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let turnSettings = app.buttons["Turn settings"]
+        for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
+        XCTAssertTrue(turnSettings.isHittable)
+        turnSettings.tap()
+        let limit = app.textFields["Time limit in seconds"]
+        for _ in 0..<3 where !limit.isHittable { app.swipeUp() }
+        XCTAssertTrue(limit.isHittable)
+        XCTAssertTrue(app.textFields["Tool call limit"].isHittable)
+        shot("ada-turn-settings")
     }
 
     func testProfileSaveOnlyEnablesForEdits() {

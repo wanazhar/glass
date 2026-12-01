@@ -10,9 +10,6 @@ enum MarbleAgentTools {
         ("List repository crates", "glass.crates.list"),
     ]
 
-    static func label(for tool: String) -> String {
-        choices.first { $0.1 == tool }?.0 ?? tool
-    }
 }
 
 struct ConfiguredAgentToolsView: View {
@@ -29,16 +26,15 @@ struct ConfiguredAgentToolsView: View {
                 }
                 .marbleRowBackground()
                 Section {
-                    if tools.allowed.isEmpty {
-                        Text("No workspace actions enabled")
-                            .foregroundStyle(MarbleTheme.muted)
-                    } else {
-                        ForEach(tools.allowed, id: \.self) { tool in
-                            Text(MarbleAgentTools.label(for: tool))
-                        }
+                    ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
+                        MarbleValueRow(LocalizedStringKey(label), value: tools.allowed.contains(tool) ? "On" : "Off")
+                            .accessibilityIdentifier("agent.tool.\(tool)")
+                    }
+                    ForEach(tools.allowed.filter { allowed in !MarbleAgentTools.choices.contains { $0.1 == allowed } }, id: \.self) { tool in
+                        MarbleValueRow(LocalizedStringKey(tool), value: "On")
                     }
                 } header: {
-                    MarbleSectionHeader("Allowed actions")
+                    MarbleSectionHeader("Workspace actions")
                 }
                 .marbleRowBackground()
             } else {

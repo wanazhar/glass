@@ -70,11 +70,19 @@ final class GlassMarbleUITests: XCTestCase {
 
     func testSwipeToSendWaitsForFinalDictation() {
         app.terminate()
-        app.launchArguments += ["-MarbleUITestVoiceLevels", "-MarbleUITestEveryoneSend"]
+        app.launchArguments += ["-MarbleDesignProof", "-MarbleUITestVoiceLevels", "-MarbleUITestEveryoneSend"]
         app.launch()
         app.buttons["chats.everyone.live"].tap()
         app.buttons["Dictate"].tap()
         let send = app.buttons["Send dictation"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true"), object: send
+        )], timeout: 5), .completed)
+        let cancelStart = send.coordinate(withNormalizedOffset: CGVector(dx: -0.7, dy: 0.5))
+        cancelStart.press(forDuration: 0.05, thenDragTo: cancelStart.withOffset(CGVector(dx: -150, dy: 0)))
+        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Please summarize the workspace results."].exists)
+        app.buttons["Dictate"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == true AND enabled == true"), object: send
         )], timeout: 5), .completed)
@@ -85,6 +93,53 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Please summarize"].exists)
         let echo = app.staticTexts.matching(identifier: "Please summarize the workspace results.")
         XCTAssertEqual(echo.count, 1)
+    }
+
+    func testMissingMicrophoneNoticeAppearsAboveComposer() {
+        app.terminate()
+        app.launchArguments += ["-MarbleDesignProof", "-MarbleUITestVoiceNoInput"]
+        app.launch()
+        app.buttons["chats.everyone.live"].tap()
+        app.buttons["Dictate"].tap()
+        let notice = app.staticTexts["No microphone input is available."]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        let field = app.textFields["composer.field"]
+        XCTAssertLessThan(notice.frame.maxY, field.frame.minY)
+        XCTAssertLessThan(field.frame.minY - notice.frame.maxY, 45)
+        shot("inline-microphone-notice")
+    }
+
+    func testComposerGrowsWithEachLineThenScrollsInternally() {
+        app.terminate()
+        app.launchArguments += ["-MarbleDesignProof"]
+        app.launch()
+        app.staticTexts["Workspace release review"].tap()
+        let field = app.textFields["composer.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let lines = [
+            "The import is ready.", "I ran the smoke tests.", "The old snapshot is safe.",
+            "Retry kept the queued work.", "The log includes each step.", "I checked a clean install.",
+            "Next is a slower network.", "Then I will post the report.", "No host changes are needed."
+        ]
+        var previousHeight = field.frame.height
+        for (index, line) in lines.enumerated() {
+            field.typeText((index == 0 ? "" : "\n") + line)
+            let height = field.frame.height
+            if (2...5).contains(index) {
+                XCTAssertGreaterThan(height, previousHeight)
+            } else if index >= 6 {
+                XCTAssertEqual(height, previousHeight, accuracy: 2)
+            }
+            previousHeight = height
+            shot("composer-line-\(index + 1)")
+        }
+        let top = field.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.20))
+        let bottom = field.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.80))
+        top.press(forDuration: 0.05, thenDragTo: bottom)
+        shot("composer-scrolled-to-start")
+        bottom.press(forDuration: 0.05, thenDragTo: top)
+        shot("composer-scrolled-to-end")
     }
 
     func testEveryoneSendKeepsHistoryAndThreeWorkingAgentsVisible() {

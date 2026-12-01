@@ -68,6 +68,10 @@ final class MarbleDictation: ObservableObject {
         errorMessage = nil
         #if DEBUG && targetEnvironment(simulator)
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MarbleUITestFixture"), arguments.contains("-MarbleUITestVoiceNoInput") {
+            failForMissingInput()
+            return
+        }
         if arguments.contains("-MarbleUITestFixture"), arguments.contains("-MarbleUITestVoiceLevels") {
             isRecording = true
             fixtureTask = Task { [weak self] in
@@ -130,8 +134,7 @@ final class MarbleDictation: ObservableObject {
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.channelCount > 0, format.sampleRate > 0 else {
-                errorMessage = "No microphone input is available."
-                stop()
+                failForMissingInput()
                 return
             }
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
@@ -165,6 +168,11 @@ final class MarbleDictation: ObservableObject {
             errorMessage = MarbleErrorPresenter.message(for: error, fallback: "Couldn’t start dictation. Try again.")
             stop()
         }
+    }
+
+    private func failForMissingInput() {
+        errorMessage = "No microphone input is available."
+        stop()
     }
 
     private func appendLevel(_ level: CGFloat) {

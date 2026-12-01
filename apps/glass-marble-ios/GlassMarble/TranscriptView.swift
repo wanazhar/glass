@@ -1015,6 +1015,7 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
     @Entry var marbleComposerTop: CGFloat? = nil
+    @Entry var marbleContentUnderTitle: (Bool) -> Void = { _ in }
     @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
 }
 
@@ -1042,9 +1043,11 @@ extension View {
 private struct MarbleComposerBar<Composer: View>: ViewModifier {
     let composer: Composer
     @State private var composerTop: CGFloat?
+    @State private var contentUnderTitle = false
 
     func body(content: Content) -> some View {
         content.environment(\.marbleComposerTop, composerTop)
+            .environment(\.marbleContentUnderTitle) { contentUnderTitle = $0 }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     MarbleHostNotices()
@@ -1061,20 +1064,21 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                 }
             }
             .overlay(alignment: .top) {
-                VStack(spacing: 0) {
-                    MarbleTheme.paper
-                        .frame(height: 1)
-                        .ignoresSafeArea(.container, edges: .top)
-                    Rectangle()
-                        .fill(.regularMaterial)
-                        .overlay(MarbleTheme.paper.opacity(0.85))
+                if contentUnderTitle {
+                    VStack(spacing: 0) {
+                        MarbleTheme.paper
+                            .frame(height: 12)
+                        Rectangle()
+                            .fill(.thickMaterial)
+                            .overlay(MarbleTheme.paper.opacity(0.92))
+                            .frame(height: 28)
                         .mask {
                             LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
                         }
-                        .frame(height: 34)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
             .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
@@ -1091,6 +1095,7 @@ private struct MarbleFollowLatest: ViewModifier {
     let loadOlder: MarbleOlderHistoryLoader?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.marbleComposerTop) private var composerTop
+    @Environment(\.marbleContentUnderTitle) private var contentUnderTitle
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
@@ -1165,6 +1170,11 @@ private struct MarbleFollowLatest: ViewModifier {
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top > 1
+            } action: { _, scrolled in
+                contentUnderTitle(scrolled)
+            }
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
                 let layout = Layout(context.geometry)

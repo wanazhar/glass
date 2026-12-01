@@ -344,6 +344,8 @@ extension View {
 
     func marbleScrollEdges() -> some View {
         scrollEdgeEffectStyle(.soft, for: .all)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackgroundVisibility(.automatic, for: .navigationBar)
     }
 
     func marbleFormBackground() -> some View {

@@ -26,25 +26,32 @@ struct MarbleWorkWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    avatarStack(context, size: 28).accessibilityHidden(true)
+                    avatarStack(context, size: 30)
+                        .padding(.leading, 6)
+                        .accessibilityHidden(true)
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    Text(headline(context))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     stop(context)
+                        .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(headline(context))
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
-                        statusSubtitle(context)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    statusSubtitle(context)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 4)
                 }
             } compactLeading: {
                 avatarStack(context, size: 18)
+                    .padding(.leading, 2)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(headline(context))
             } compactTrailing: {
@@ -52,12 +59,14 @@ struct MarbleWorkWidget: Widget {
                     Text("—")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .padding(.trailing, 2)
                         .accessibilityLabel("Status unavailable")
                 } else {
                     Text(compactBadge(context))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .padding(.trailing, 2)
                 }
             } minimal: {
                 avatarStack(context, size: 18)

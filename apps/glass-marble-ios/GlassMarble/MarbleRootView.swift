@@ -371,6 +371,7 @@ struct MarbleChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .marbleNativeScrollEdge()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 let chatTitle = conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat"

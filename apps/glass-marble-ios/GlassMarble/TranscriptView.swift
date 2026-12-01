@@ -1717,7 +1717,7 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(minWidth: 140, maxWidth: 240, minHeight: 96, maxHeight: 180)
+                    .frame(maxWidth: 220, maxHeight: 160)
                     .background(MarbleTheme.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(

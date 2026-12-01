@@ -327,7 +327,7 @@ extension View {
     }
 
     func marbleScrollEdges() -> some View {
-        scrollEdgeEffectStyle(.soft, for: .all)
+        scrollEdgeEffectStyle(.hard, for: .all)
     }
 
     func marbleFormBackground() -> some View {

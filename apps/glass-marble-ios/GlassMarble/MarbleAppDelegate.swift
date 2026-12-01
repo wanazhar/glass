@@ -101,6 +101,9 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let store = MarbleStore()
     #endif
     private let navigation = MarbleNavigationModel()
+    #if DEBUG
+    private var didPresentTestActivity = false
+    #endif
 
     func shouldPresentNotification(target: String?, threadId: String?, mirroredInEveryone: Bool) -> Bool {
         guard store.onboarded, !store.needsToken,
@@ -170,6 +173,14 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         scenePhaseBridge.phase = .active
         store.appBecameActive()
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if !didPresentTestActivity, arguments.contains("-MarbleUITestFixture"),
+           let option = arguments.last, let count = ["-MarbleUITestSingleActivity": 1, "-MarbleUITestMultiActivity": 2][option] {
+            didPresentTestActivity = true
+            store.presentTestWorkActivity(agentCount: count)
+        }
+        #endif
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {

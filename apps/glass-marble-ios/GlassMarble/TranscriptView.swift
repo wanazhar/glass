@@ -789,7 +789,7 @@ struct ComposerBar: View {
                 }
                 ZStack {
                     field
-                        .opacity(dictation.isRecording ? 0 : 1)
+                        .modifier(MarbleComposerFieldFade(progress: dictation.isRecording ? 1 : 0))
                         .accessibilityHidden(dictation.isRecording)
                         .allowsHitTesting(!dictation.isRecording)
                     if dictation.isRecording {
@@ -1150,6 +1150,19 @@ struct ComposerBar: View {
     }
 }
 
+private struct MarbleComposerFieldFade: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.opacity(max(0, 1 - 2 * progress))
+    }
+}
+
 private struct MarbleVoiceMorph: ViewModifier, Animatable {
     var progress: CGFloat
 
@@ -1168,6 +1181,7 @@ private struct MarbleVoiceMorph: ViewModifier, Animatable {
                     .position(x: (width - 72) * (1 - progress) + width / 2 * progress, y: height / 2)
             }
         }
+        .opacity(max(0, 2 * progress - 1))
     }
 }
 

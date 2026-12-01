@@ -2698,6 +2698,16 @@ final class MarbleStore: ObservableObject {
 
 #if DEBUG
 extension MarbleStore {
+    func presentTestWorkActivity(agentCount: Int) {
+        let agents = [("Marble", "circle", 250), ("Engineer", "square", 144)]
+        let states = agents.prefix(agentCount).enumerated().map { index, agent in
+            MarbleWorkActivity.State(taskID: "fixture-work-\(index)", agentName: agent.0,
+                                     glyph: agent.1, hue: agent.2, isEveryone: false,
+                                     phase: .thinking, startedAt: .now)
+        }
+        workActivity.present(states, hostID: "fixture", canStart: true, streamIsLive: true)
+    }
+
     /// In-memory fixture for XCUITest runs (`-MarbleUITestFixture`): a seeded
     /// host state and a timer that keeps "streaming" so scroll-follow and
     /// navigation can be exercised without any network. Debug builds only;
@@ -3048,6 +3058,12 @@ extension MarbleStore {
                                               status: "running", owner: "prism", prompt: entry.text, at: now,
                                               marbleId: "m-ben"))
             }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityIdle") {
+            state.tasks.removeAll(where: \.isRunning)
+        }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityNoApprovals") {
+            state.approvals = []
         }
         store.state = state
         // The long chat keeps emitting text so streaming-follow behavior is testable.

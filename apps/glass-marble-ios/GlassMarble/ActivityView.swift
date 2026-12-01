@@ -131,6 +131,7 @@ struct ActivityView: View {
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .marbleScrollEdges()
         }
         .marbleSurface()
         .marbleNativeScrollEdge()

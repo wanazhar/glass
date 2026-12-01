@@ -685,6 +685,7 @@ struct ComposerBar: View {
     @State private var uploadingAttachment = false
     @State private var attachmentError: String?
     @State private var showingPhotoPicker = false
+    @State private var showingCameraPicker = false
     @State private var showingFileImporter = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @Binding var draft: String
@@ -819,6 +820,13 @@ struct ComposerBar: View {
             selectedPhotos = []
             Task { await handlePickedPhotos(picked) }
         }
+        .sheet(isPresented: $showingCameraPicker) {
+            MarbleCameraPicker { image in
+                if let data = image.jpegData(compressionQuality: 0.88) {
+                    Task { await uploadData(data, name: "camera-photo.jpg", mediaType: "image/jpeg") }
+                }
+            }
+        }
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json, .data],
@@ -921,6 +929,13 @@ struct ComposerBar: View {
             if attachmentScopeId != nil {
                 Button("Photo Library", systemImage: "photo.on.rectangle") {
                     showingPhotoPicker = true
+                }
+                Button("Camera", systemImage: "camera") {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        showingCameraPicker = true
+                    } else {
+                        attachmentError = "Camera is unavailable on this device."
+                    }
                 }
                 Button("Choose File", systemImage: "doc") {
                     showingFileImporter = true
@@ -1702,8 +1717,13 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 220, maxHeight: 160)
+                    .frame(minWidth: 140, maxWidth: 240, minHeight: 96, maxHeight: 180)
+                    .background(MarbleTheme.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(MarbleTheme.line, lineWidth: 0.5)
+                    )
                     .accessibilityLabel(attachment.name)
                     .accessibilityIdentifier("transcript.attachment-image")
             } else {
@@ -1715,6 +1735,48 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
             if let bytes = try? await store.fetchAttachment(attachment), !Task.isCancelled {
                 image = UIImage(data: bytes)
             }
+        }
+    }
+}
+
+private struct MarbleCameraPicker: UIViewControllerRepresentable {
+    var onCapture: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onCapture: (UIImage) -> Void
+        let dismiss: DismissAction
+
+        init(onCapture: @escaping (UIImage) -> Void, dismiss: DismissAction) {
+            self.onCapture = onCapture
+            self.dismiss = dismiss
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let image = info[.originalImage] as? UIImage {
+                onCapture(image)
+            }
+            dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            dismiss()
         }
     }
 }

@@ -291,7 +291,7 @@ struct ChatsHubView: View {
                 Task { await store.clearEveryone() }
             }
         } message: {
-            Text("The default Everyone room stays available, but its visible timeline will be cleared.")
+            Text("The default Everyone room stays available, but its timeline and Everyone threads will be cleared.")
         }
         .alert("Could not delete", isPresented: Binding(
             get: { deleteErrorMessage != nil },

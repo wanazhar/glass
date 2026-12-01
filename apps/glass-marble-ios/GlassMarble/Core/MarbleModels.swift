@@ -1130,13 +1130,51 @@ struct MarbleActivityRun: Decodable, Identifiable, Equatable {
     }
 }
 
+struct MarbleActivityCounts: Decodable, Equatable {
+    var all: Int = 0
+    var approvals: Int = 0
+    var deniedCancelled: Int = 0
+}
+
 struct MarbleActivitySnapshot: Decodable, Equatable {
     var pendingApprovals: [MarbleApproval]
     var runs: [MarbleActivityRun]
-    var totalRuns: Int
-    var totalPending: Int
+    var counts: MarbleActivityCounts
 
-    static let empty = MarbleActivitySnapshot(pendingApprovals: [], runs: [], totalRuns: 0, totalPending: 0)
+    var totalRuns: Int { counts.all }
+    var totalPending: Int { pendingApprovals.count }
+
+    enum CodingKeys: String, CodingKey {
+        case pendingApprovals, runs, counts, totalRuns, totalPending
+    }
+
+    init(
+        pendingApprovals: [MarbleApproval],
+        runs: [MarbleActivityRun],
+        counts: MarbleActivityCounts = .init()
+    ) {
+        self.pendingApprovals = pendingApprovals
+        self.runs = runs
+        self.counts = counts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pendingApprovals = try c.decodeIfPresent([MarbleApproval].self, forKey: .pendingApprovals) ?? []
+        runs = try c.decodeIfPresent([MarbleActivityRun].self, forKey: .runs) ?? []
+        if let decodedCounts = try c.decodeIfPresent(MarbleActivityCounts.self, forKey: .counts) {
+            counts = decodedCounts
+        } else {
+            let legacyTotal = try c.decodeIfPresent(Int.self, forKey: .totalRuns) ?? runs.count
+            counts = MarbleActivityCounts(
+                all: legacyTotal,
+                approvals: runs.filter { $0.approvedCount > 0 }.count,
+                deniedCancelled: runs.filter(\.isDeniedOrCancelled).count
+            )
+        }
+    }
+
+    static let empty = MarbleActivitySnapshot(pendingApprovals: [], runs: [], counts: .init())
 }
 
 /// The /api/turns request body: exactly the composer text and the conversation

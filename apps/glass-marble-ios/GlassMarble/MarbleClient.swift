@@ -610,9 +610,19 @@ final class MarbleClient: @unchecked Sendable {
 
     /// One message on the shared plane; the marbles it names answer.
     @discardableResult
-    func sendEveryone(text: String, threadId: String? = nil, clientMessageId: UUID? = nil) async throws -> MarbleEveryoneReply {
+    func sendEveryone(
+        text: String,
+        threadId: String? = nil,
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> MarbleEveryoneReply {
         try await postJSON("/api/everyone", body: MarbleTurnBody(
-            text: text, conversationId: nil, threadId: threadId, clientMessageId: clientMessageId
+            text: text,
+            conversationId: nil,
+            threadId: threadId,
+            clientMessageId: clientMessageId,
+            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds,
+            client: .marbleIOS
         ))
     }
 
@@ -624,15 +634,26 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     /// Hand one prompt to several marbles at once. Empty `marbles` means all.
-    func dispatchSwarm(text: String, marbles: [String], clientMessageId: UUID? = nil) async throws -> DispatchReply {
+    func dispatchSwarm(
+        text: String,
+        marbles: [String],
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> DispatchReply {
         struct Body: Encodable {
             var text: String
             var marbles: [String]?
             var client_message_id: UUID?
+            var attachmentIds: [String]?
         }
         return try await postJSON(
             "/api/prism/dispatch",
-            body: Body(text: text, marbles: marbles.isEmpty ? nil : marbles, client_message_id: clientMessageId)
+            body: Body(
+                text: text,
+                marbles: marbles.isEmpty ? nil : marbles,
+                client_message_id: clientMessageId,
+                attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds
+            )
         )
     }
 

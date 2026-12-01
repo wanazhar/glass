@@ -1173,7 +1173,10 @@ final class MarbleStore: ObservableObject {
                     switch message.target {
                     case .everyone(let thread):
                         let reply = try await client.sendEveryone(
-                            text: message.text, threadId: thread, clientMessageId: message.id
+                            text: message.text,
+                            threadId: thread,
+                            clientMessageId: message.id,
+                            attachmentIds: message.attachments.map(\.id)
                         )
                         guard reply.ok else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
                         taskID = reply.taskId
@@ -1199,7 +1202,10 @@ final class MarbleStore: ObservableObject {
                         }
                         if marble.conversationId.isEmpty {
                             let reply = try await client.dispatchSwarm(
-                                text: message.text, marbles: [id], clientMessageId: message.id
+                                text: message.text,
+                                marbles: [id],
+                                clientMessageId: message.id,
+                                attachmentIds: message.attachments.map(\.id)
                             )
                             entryID = reply.entry_id
                             clientMessageID = reply.client_message_id

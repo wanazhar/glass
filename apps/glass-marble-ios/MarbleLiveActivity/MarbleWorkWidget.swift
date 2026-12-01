@@ -143,6 +143,7 @@ struct MarbleWorkWidget: Widget {
         let peers = concurrentWork(context)?.peers ?? []
         if peers.isEmpty {
             MarbleFeltLiveAvatar(
+                agentName: context.state.agentName,
                 glyph: context.state.glyph,
                 hue: context.state.hue,
                 phase: context.state.phase,
@@ -152,6 +153,7 @@ struct MarbleWorkWidget: Widget {
         } else {
             HStack(spacing: -size * 0.34) {
                 MarbleFeltLiveAvatar(
+                    agentName: context.state.agentName,
                     glyph: context.state.glyph,
                     hue: context.state.hue,
                     phase: context.state.phase,
@@ -161,6 +163,7 @@ struct MarbleWorkWidget: Widget {
                 .zIndex(3)
                 ForEach(Array(peers.prefix(2).enumerated()), id: \.offset) { idx, peer in
                     MarbleFeltLiveAvatar(
+                        agentName: peer.name,
                         glyph: peer.glyph,
                         hue: peer.hue,
                         phase: context.state.phase,
@@ -189,6 +192,7 @@ struct MarbleWorkWidget: Widget {
 }
 
 struct MarbleFeltLiveAvatar: View {
+    var agentName: String = "Marble"
     var glyph: String
     var hue: Int
     var phase: MarbleWorkPhase
@@ -196,36 +200,81 @@ struct MarbleFeltLiveAvatar: View {
     var size: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var resolvedAssetKey: String {
+        let lower = agentName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let known = ["marble", "engineer", "designer", "researcher", "ada", "dietrich", "lead"]
+        if known.contains(lower) { return lower }
+        switch glyph.lowercased() {
+        case "terminal", "hammer", "wrench": return "engineer"
+        case "paintpalette", "paintbrush", "sparkles": return "designer"
+        case "magnifyingglass", "book", "eyeglasses": return "researcher"
+        case "star", "crown": return "lead"
+        default: return "marble"
+        }
+    }
+
+    private var moodSuffix: String {
+        switch phase {
+        case .thinking, .tool: return "-thinking"
+        case .replying: return "-talking"
+        case .stopping: return ""
+        }
+    }
+
+    private func loadBundledAvatar() -> UIImage? {
+        let key = resolvedAssetKey
+        let candidates = ["\(key)\(moodSuffix)@3x", "\(key)@3x", "marble\(moodSuffix)@3x", "marble@3x"]
+        for name in candidates {
+            if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Avatars")
+                ?? Bundle.main.url(forResource: name, withExtension: "png"),
+               let image = UIImage(contentsOfFile: url.path) {
+                return image
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         let moving = !reduceMotion && !stale
-        let base = MarbleAvatarAppearance.fill(for: hue)
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [base.opacity(0.95), base, base.opacity(0.78)],
-                        center: .topLeading,
-                        startRadius: size * 0.08,
-                        endRadius: size * 0.95
-                    )
-                )
-            MarbleSilhouette(glyph: glyph)
-                .fill(Color.white.opacity(0.92))
-                .padding(size * 0.22)
-            Circle()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.42), Color.black.opacity(0.18)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: max(0.75, size * 0.05)
-                )
+        Group {
+            if let avatarImage = loadBundledAvatar() {
+                Image(uiImage: avatarImage)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .clipShape(Circle())
+            } else {
+                let base = MarbleAvatarAppearance.fill(for: hue)
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [base.opacity(0.95), base, base.opacity(0.78)],
+                                center: .topLeading,
+                                startRadius: size * 0.08,
+                                endRadius: size * 0.95
+                            )
+                        )
+                    MarbleSilhouette(glyph: glyph)
+                        .fill(Color.white.opacity(0.92))
+                        .padding(size * 0.22)
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.42), Color.black.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: max(0.75, size * 0.05)
+                        )
+                }
+            }
         }
         .frame(width: size, height: size)
         .scaleEffect(moving && phase == .replying ? 1.06 : 1)
         .opacity(stale ? 0.55 : 1)
-        .id("\(glyph)-\(hue)-\(moving ? String(describing: phase) : "still")")
+        .id("\(agentName)-\(glyph)-\(hue)-\(moving ? String(describing: phase) : "still")")
         .transition(moving ? .scale(scale: 0.92).combined(with: .opacity) : .identity)
         .animation(moving ? .easeInOut(duration: 0.3) : nil, value: phase)
     }

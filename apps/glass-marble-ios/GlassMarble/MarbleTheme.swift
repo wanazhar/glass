@@ -400,6 +400,7 @@ private struct MarbleFloatingMaterial<S: Shape>: ViewModifier {
 /// connected, and a word only when it is not.
 struct MarbleTitleView: View {
     var title: String
+    var subtitle: String? = nil
     var avatar: MarbleSpeakerStyle? = nil
     var avatarWorking = false
     @EnvironmentObject private var store: MarbleStore
@@ -416,9 +417,21 @@ struct MarbleTitleView: View {
         }
     }
 
+    private var resolvedTitles: (primary: String, secondary: String?) {
+        if let subtitle, !subtitle.isEmpty, subtitle != title {
+            return (title, subtitle)
+        }
+        let parts = title.components(separatedBy: " · ")
+        if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+            return (parts[0], parts[1])
+        }
+        return (title, nil)
+    }
+
     var body: some View {
         let connectionText = connectionText
-        HStack(spacing: 5) {
+        let names = resolvedTitles
+        HStack(spacing: 6) {
             if let avatar {
                 MarbleAvatar(
                     agent: MarbleAgent.resolve(name: avatar.name, glyph: avatar.glyph),
@@ -430,12 +443,25 @@ struct MarbleTitleView: View {
                 .scaleEffect(24.0 / 40.0)
                 .frame(width: 24, height: 24)
             }
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-            Circle()
-                .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
-                .frame(width: 5, height: 5)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(names.primary)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Circle()
+                        .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
+                        .frame(width: 5, height: 5)
+                }
+                if let secondary = names.secondary {
+                    Text(secondary)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(connectionText ?? "Connected")")

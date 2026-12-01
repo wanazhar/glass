@@ -1203,18 +1203,9 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
     }
 }
 
-private struct MarbleTitleEdge: PreferenceKey {
-    static let defaultValue: Anchor<CGPoint>? = nil
-
-    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
-        value = nextValue() ?? value
-    }
-}
-
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
     @Entry var marbleComposerTop: CGFloat? = nil
-    @Entry var marbleContentUnderTitle: (Bool) -> Void = { _ in }
     @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
 }
 
@@ -1242,12 +1233,10 @@ extension View {
 private struct MarbleComposerBar<Composer: View>: ViewModifier {
     let composer: Composer
     @State private var composerTop: CGFloat?
-    @State private var contentUnderTitle = false
 
     func body(content: Content) -> some View {
         content.environment(\.marbleComposerTop, composerTop)
-            .environment(\.marbleContentUnderTitle) { contentUnderTitle = $0 }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .marbleChatBar(edge: .bottom) {
                 VStack(spacing: 0) {
                     MarbleHostNotices()
                     composer
@@ -1255,49 +1244,7 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
                     composerTop = $0
                 }
-                .background {
-                    Rectangle()
-                        .fill(.regularMaterial)
-                        .overlay(MarbleTheme.paper.opacity(0.9))
-                        .ignoresSafeArea(.container, edges: .bottom)
-                        .mask {
-                            VStack(spacing: 0) {
-                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 16)
-                                Rectangle()
-                            }
-                        }
-                        .padding(.top, -16)
-                }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: 0)
-                    .anchorPreference(key: MarbleTitleEdge.self, value: .top) { $0 }
-            }
-            .overlayPreferenceValue(MarbleTitleEdge.self) { edge in
-                GeometryReader { geometry in
-                    if contentUnderTitle, let edge {
-                        Rectangle()
-                            .fill(.thickMaterial)
-                            .overlay(MarbleTheme.paper.opacity(0.98))
-                            .frame(height: 44)
-                            .mask {
-                                LinearGradient(stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: 16.0 / 44),
-                                    .init(color: .black.opacity(0.85), location: 0.52),
-                                    .init(color: .black.opacity(0.18), location: 0.86),
-                                    .init(color: .clear, location: 1)
-                                ], startPoint: .top, endPoint: .bottom)
-                            }
-                            .offset(y: geometry[edge].y)
-                    }
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .scrollContentBackground(.hidden)
             .marbleSurface()
     }
@@ -1311,7 +1258,6 @@ private struct MarbleFollowLatest: ViewModifier {
     let loadOlder: MarbleOlderHistoryLoader?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.marbleComposerTop) private var composerTop
-    @Environment(\.marbleContentUnderTitle) private var contentUnderTitle
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
@@ -1385,9 +1331,7 @@ private struct MarbleFollowLatest: ViewModifier {
 
     private func transcript(_ content: Content, proxy: ScrollViewProxy) -> some View {
         content
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .scrollEdgeEffectHidden(true, for: .bottom)
-            .toolbarBackground(.automatic, for: .navigationBar)
+            .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
             .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
@@ -1441,9 +1385,6 @@ private struct MarbleFollowLatest: ViewModifier {
                 Layout(geometry)
             } action: { old, new in
                 measurement.layout = new
-                if (old.contentY > 1) != (new.contentY > 1) || !positionedHistory {
-                    contentUnderTitle(new.contentY > 1)
-                }
                 let viewportChanged = !old.sharesViewport(with: new)
                 let contentResized = old.contentHeight != new.contentHeight
                 let distance = new.distanceFromBottom

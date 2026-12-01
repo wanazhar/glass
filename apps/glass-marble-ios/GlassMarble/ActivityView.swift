@@ -25,10 +25,11 @@ struct ActivityView: View {
     }
 
     private var displayedRuns: [MarbleActivityRun] {
+        let activeIDs = Set(runningTasks.map(\.id))
         if !store.activitySnapshot.runs.isEmpty {
-            return store.activitySnapshot.runs
+            return store.activitySnapshot.runs.filter { !activeIDs.contains($0.id) }
         }
-        return fallbackRuns(filter: filter)
+        return fallbackRuns(filter: filter).filter { !activeIDs.contains($0.id) }
     }
 
     private var dayGroups: [(key: String, title: String, runs: [MarbleActivityRun])] {

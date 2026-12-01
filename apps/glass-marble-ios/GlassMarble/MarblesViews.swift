@@ -554,8 +554,8 @@ private struct MarbleAgentTextField: View {
                 .foregroundStyle(MarbleTheme.ink)
                 .frame(width: typeSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
-            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.placeholder))
-                .foregroundStyle(MarbleTheme.muted)
+            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.muted))
+                .marbleTrailingValue()
                 .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .accessibilityLabel(Text(title))
         }
@@ -595,17 +595,24 @@ private struct MarbleAgentCardFields: View {
             MarbleAdaptiveRow {
                 Text("When to speak")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Picker("When to speak", selection: $card.whenToSpeak) {
-                    ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
+                Menu {
+                    Picker("When to speak", selection: $card.whenToSpeak) {
+                        ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
+                            Text(choice.label).tag(choice)
+                        }
                     }
+                } label: {
+                    MarbleTrailingValue(card.whenToSpeak.label, showChevron: true)
                 }
-                .labelsHidden()
+                .accessibilityLabel("When to speak")
+                .accessibilityValue(card.whenToSpeak.label)
             }
             MarbleAdaptiveRow {
                 Text("Tool call limit")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Default", value: $card.toolCallLimit, format: .number)
+                TextField("Tool call limit", value: $card.toolCallLimit, format: .number,
+                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
+                    .marbleTrailingValue()
                     .accessibilityLabel("Tool call limit")
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
@@ -615,7 +622,9 @@ private struct MarbleAgentCardFields: View {
             MarbleAdaptiveRow {
                 Text("Time limit (seconds)")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Default", value: $card.turnTimeoutSecs, format: .number)
+                TextField("Time limit in seconds", value: $card.turnTimeoutSecs, format: .number,
+                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
+                    .marbleTrailingValue()
                     .accessibilityLabel("Time limit in seconds")
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)

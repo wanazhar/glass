@@ -3,6 +3,17 @@ import XCTest
 @testable import MarbleCore
 
 final class MarbleTurnPresentationTests: XCTestCase {
+    func testDurableReplyReconcilesItsStaleRunWithoutStoppingAnother() {
+        let ben = MarbleTask(id: "ben", conversationId: "one", status: "running", owner: "prism", prompt: "", at: 1)
+        let ada = MarbleTask(id: "ada", conversationId: "two", status: "running", owner: "prism", prompt: "", at: 2)
+        var reply = MarbleEntry(conversationId: "one", kind: "assistant", text: "Done", taskId: "ben", at: 3)
+
+        XCTAssertTrue(MarbleRunReconciliation.isActive(ben, settled: [], entries: [reply]))
+        reply.serverID = "final"
+        XCTAssertFalse(MarbleRunReconciliation.isActive(ben, settled: [], entries: [reply]))
+        XCTAssertTrue(MarbleRunReconciliation.isActive(ada, settled: ["ben"], entries: [reply]))
+        XCTAssertFalse(MarbleRunReconciliation.isActive(ada, settled: ["ada"], entries: []))
+    }
     func testRevealPreservesOriginalValidatedTextAndBoundsFrameCount() {
         let text = "  A 👩🏽‍💻 reply.\n\n- Next item"
         XCTAssertEqual(MarbleReplyReveal.frames(for: text), [
@@ -224,6 +235,18 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertNil(labels[rows[1].id])
         XCTAssertNotNil(labels[rows[2].id])
         XCTAssertNotNil(labels[rows[3].id])
+    }
+
+    func testTimestampNormalizationSuppressesEpochAndClampsFutureRelativeTimes() {
+        let seconds: UInt64 = 1_769_904_000
+        let now = Date(timeIntervalSince1970: Double(seconds))
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(MarbleMessageTime.date(seconds), MarbleMessageTime.date(seconds * 1_000))
+        XCTAssertEqual(MarbleMessageTime.relativeLabel(seconds + 59, now: now, locale: locale), "now")
+        XCTAssertEqual(MarbleMessageTime.relativeLabel((seconds + 1) * 1_000, now: now, locale: locale), "now")
+        XCTAssertNil(MarbleMessageTime.relativeLabel(1, now: now, locale: locale))
+        let epoch = MarbleEntry(conversationId: "chat", kind: "user", text: "Hello", taskId: "", at: 1)
+        XCTAssertNil(MarbleReasoningAssociation([epoch]).timestamps[epoch.id])
     }
 
     func testNamelessEndUpdatesMatchingCallAndKeepsEveryoneAttribution() throws {

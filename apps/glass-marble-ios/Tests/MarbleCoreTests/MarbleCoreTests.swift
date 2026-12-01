@@ -14,6 +14,20 @@ private func decode<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
     try JSONDecoder().decode(type, from: fixture(name))
 }
 
+final class VoiceLevelTests: XCTestCase {
+    func testNormalizesRMSAndClampsSilenceAndLoudSamples() {
+        func level(_ samples: [Float]) -> CGFloat {
+            samples.withUnsafeBufferPointer(MarbleVoiceLevel.normalized)
+        }
+
+        XCTAssertEqual(level([]), 0)
+        XCTAssertEqual(level([0, 0]), 0)
+        XCTAssertEqual(level([0.01, -0.01]), 1.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(level([0.1, -0.1]), 7.0 / 9.0, accuracy: 0.0001)
+        XCTAssertEqual(level([1, -1]), 1)
+    }
+}
+
 final class EndpointTests: XCTestCase {
     func testBareHostGetsHTTP() throws {
         let e = try MarbleEndpoint.parse("  100.98.115.95:4783  ").get()
@@ -70,6 +84,23 @@ final class EndpointTests: XCTestCase {
             url?.absoluteString,
             "http://h/api/transcript/search?q=a%20b%26c&limit=5"
         )
+    }
+}
+
+final class ErrorPresenterTests: XCTestCase {
+    func testNavigationCancellationIsNotPresented() {
+        for error: Error in [CancellationError(), URLError(.cancelled),
+                             NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)] {
+            XCTAssertNil(MarbleErrorPresenter.message(for: error))
+            XCTAssertTrue(MarbleClientError.requestError(error) is CancellationError)
+        }
+    }
+
+    func testHostErrorsAreActionableWithoutExposingTransportDetails() {
+        XCTAssertEqual(MarbleErrorPresenter.message(for: URLError(.timedOut)),
+                       "The host took too long to answer. Try again.")
+        XCTAssertEqual(MarbleErrorPresenter.message(for: MarbleClientError.decoding("internal schema error")),
+                       "The host sent a response Marble couldn’t read.")
     }
 }
 
@@ -453,6 +484,15 @@ final class OnboardingEvaluatorTests: XCTestCase {
 final class EmbeddedQueryTests: XCTestCase {
     private let endpoint = try! MarbleEndpoint.parse("http://100.64.0.5:4783").get()
 
+    func testShortHostKeepsAddressesAndAbbreviatesDNSWithoutChangingTheURL() throws {
+        let named = try MarbleEndpoint.parse("https://wanazhar-oci.example.org:4783/proxy").get()
+        XCTAssertEqual(named.shortHost, "wanazhar-oci")
+        XCTAssertEqual(named.displayHost, "https://wanazhar-oci.example.org:4783/proxy")
+        XCTAssertEqual(endpoint.shortHost, "100.64.0.5")
+        let ipv6 = try MarbleEndpoint.parse("http://[::1]:4783").get()
+        XCTAssertTrue(["::1", "[::1]"].contains(ipv6.shortHost))
+    }
+
     func testQuestionMarkInPathBecomesQuery() {
         let url = endpoint.url(path: "/api/state?lean=1")
         XCTAssertNotNil(url)
@@ -703,6 +743,17 @@ final class OnboardingTLSVerdictTests: XCTestCase {
             return XCTFail("expected .unreachable, got \(verdict)")
         }
         XCTAssertTrue(message.contains("TLS"), message)
+    }
+
+    func testProbeDoesNotReportCancelledStateLoadAsHostFailure() async {
+        let endpoint = MarbleEndpoint(baseURL: URL(string: "http://localhost:4783")!, token: nil)
+        let (verdict, _) = await MarbleOnboardingEvaluator.probe(
+            endpoint: endpoint,
+            health: { _ in self.health },
+            state: { _ in throw URLError(.cancelled) }
+        )
+        XCTAssertEqual(verdict, .cancelled)
+        XCTAssertTrue(verdict.message.isEmpty)
     }
 }
 
@@ -1575,6 +1626,15 @@ final class MarbleMarkdownTests: XCTestCase {
 }
 
 final class MarbleDecisionWordsTests: XCTestCase {
+    func testWritePreviewDoesNotTruncateFullReplacement() {
+        let content = String(repeating: "replacement\n", count: 24) + "// end\n"
+        let approval = MarbleApproval(requestId: "approval", callId: "call", tool: "glass.workspace.write",
+                                      arguments: .object(["content": .string(content)]), conflict: nil)
+        let summary = MarbleDecisionWords.approvalSummary(approval)
+        XCTAssertEqual(summary.preview, String(content.prefix(240)) + "…")
+        XCTAssertEqual(summary.fullChange, content)
+    }
+
     func testKnownToolsReadAsActions() {
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.write"), "Write to workspace")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.list"), "List workspace files")

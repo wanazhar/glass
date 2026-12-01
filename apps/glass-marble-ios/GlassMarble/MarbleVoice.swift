@@ -42,44 +42,84 @@ final class MarbleSpeaker {
 @MainActor
 final class MarbleDictation: ObservableObject {
     @Published private(set) var isRecording = false
+    @Published private(set) var isFinishing = false
     @Published private(set) var transcript = ""
+    @Published private(set) var levels: [CGFloat] = []
     @Published var errorMessage: String?
 
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-
-    func toggle() {
-        if isRecording {
-            stop()
-        } else {
-            begin()
-        }
-    }
+    private var recordingID: UUID?
+    private var tapInstalled = false
+    private var finishTimeout: Task<Void, Never>?
+    private var onFinished: ((String) -> Void)?
+    #if DEBUG && targetEnvironment(simulator)
+    private var fixtureTask: Task<Void, Never>?
+    #endif
 
     func begin() {
-        guard !isRecording else { return }
+        guard recordingID == nil else { return }
+        let id = UUID()
+        recordingID = id
         transcript = ""
+        levels = []
         errorMessage = nil
+        #if DEBUG && targetEnvironment(simulator)
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MarbleUITestFixture"), arguments.contains("-MarbleUITestVoiceNoInput") {
+            failForMissingInput()
+            return
+        }
+        if arguments.contains("-MarbleUITestFixture"), arguments.contains("-MarbleUITestVoiceLevels") {
+            isRecording = true
+            fixtureTask = Task { [weak self] in
+                let amplitudes: [Float] = [0.015, 0.06, 0.24, 0.12, 0.02, 0.08, 0.28, 0.18, 0.04, 0.01]
+                var index = 0
+                while !Task.isCancelled, self?.recordingID == id {
+                    let amplitude = amplitudes[index % amplitudes.count]
+                    let level = [amplitude, -amplitude].withUnsafeBufferPointer(MarbleVoiceLevel.normalized)
+                    self?.appendLevel(level)
+                    if index == amplitudes.count {
+                        self?.transcript = "Please summarize"
+                    }
+                    index += 1
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+            }
+            return
+        }
+        #endif
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             Task { @MainActor in
+                guard let self, self.recordingID == id else { return }
                 guard status == .authorized else {
-                    self?.errorMessage = "Speech recognition needs permission in Settings."
+                    self.errorMessage = "Speech recognition needs permission in Settings."
+                    self.stop()
                     return
                 }
-                self?.startEngine()
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    guard self.recordingID == id else { return }
+                    self.errorMessage = "Microphone access needs permission in Settings."
+                    self.stop()
+                    return
+                }
+                guard self.recordingID == id else { return }
+                self.startEngine(id: id)
             }
         }
     }
 
-    private func startEngine() {
+    private func startEngine(id: UUID) {
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Speech recognition is not available right now."
+            stop()
             return
         }
         guard recognizer.supportsOnDeviceRecognition else {
             errorMessage = "This device has no offline recognizer, so dictation stays off."
+            stop()
             return
         }
         do {
@@ -93,37 +133,110 @@ final class MarbleDictation: ObservableObject {
 
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
+            guard format.channelCount > 0, format.sampleRate > 0 else {
+                failForMissingInput()
+                return
             }
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                request.append(buffer)
+                guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+                let level = MarbleVoiceLevel.normalized(
+                    samples: UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))
+                )
+                Task { @MainActor [weak self] in
+                    guard let self, self.recordingID == id else { return }
+                    self.appendLevel(level)
+                }
+            }
+            tapInstalled = true
             engine.prepare()
             try engine.start()
             self.request = request
             isRecording = true
             task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
+                    guard let self, self.recordingID == id else { return }
                     if let result {
-                        self?.transcript = result.bestTranscription.formattedString
+                        self.transcript = result.bestTranscription.formattedString
                     }
                     if error != nil || (result?.isFinal ?? false) {
-                        self?.stop()
+                        self.completeRecognition()
                     }
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = MarbleErrorPresenter.message(for: error, fallback: "Couldn’t start dictation. Try again.")
             stop()
         }
     }
 
-    func stop() {
-        guard isRecording || engine.isRunning else { return }
+    private func failForMissingInput() {
+        errorMessage = "No microphone input is available."
+        stop()
+    }
+
+    private func appendLevel(_ level: CGFloat) {
+        levels = Array(levels.suffix(22)) + [level]
+    }
+
+    func finish(_ completion: @escaping (String) -> Void) {
+        guard isRecording, !isFinishing, let id = recordingID else { return }
+        isFinishing = true
+        onFinished = completion
+        finishTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, self?.recordingID == id else { return }
+            self?.completeRecognition()
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtureTask {
+            fixtureTask.cancel()
+            self.fixtureTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.recordingID == id else { return }
+                self.transcript = "Please summarize the workspace results."
+                self.completeRecognition()
+            }
+            return
+        }
+        #endif
+        endAudio()
+    }
+
+    private func completeRecognition() {
+        let completion = onFinished
+        let text = transcript
+        stop()
+        completion?(text)
+    }
+
+    private func endAudio() {
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         request?.endAudio()
-        task?.cancel()
         request = nil
+    }
+
+    func stop() {
+        guard recordingID != nil else { return }
+        recordingID = nil
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        onFinished = nil
+        isFinishing = false
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixtureTask {
+            fixtureTask.cancel()
+            self.fixtureTask = nil
+            isRecording = false
+            return
+        }
+        #endif
+        endAudio()
+        task?.cancel()
         task = nil
         isRecording = false
         try? AVAudioSession.sharedInstance().setActive(

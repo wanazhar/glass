@@ -59,6 +59,7 @@ struct ChatsHubView: View {
                                     .background(MarbleTheme.tint, in: Capsule())
                             }
                             .buttonStyle(.plain)
+                            .navigationLinkIndicatorVisibility(.hidden)
                             .padding(.top, 2)
                         }
                         .frame(maxWidth: .infinity)
@@ -69,11 +70,11 @@ struct ChatsHubView: View {
 
                 Section {
                     NavigationLink(value: ChatRoute.everyoneLive) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: ChatsRowMetrics.spacing) {
                             MarbleEveryoneBadge()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Everyone")
-                                    .font(MarbleFont.subheadlineSemibold)
+                                    .font(MarbleFont.headline)
                                     .foregroundStyle(MarbleTheme.ink)
                                 Text(everyoneSubtitle)
                                     .font(MarbleFont.footnote)
@@ -83,6 +84,7 @@ struct ChatsHubView: View {
                             Spacer(minLength: 4)
                         }
                         .padding(.vertical, 2)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
                     }
                     .accessibilityIdentifier("chats.everyone.live")
 
@@ -92,10 +94,10 @@ struct ChatsHubView: View {
                         }
                     }
 
-                    if everyoneThreads.count > 5 {
+                    if !everyoneThreads.isEmpty {
                         NavigationLink(value: ChatRoute.threadInbox(everyoneConversationId)) {
                             HStack {
-                                Text("View all (\(everyoneThreads.count))")
+                                Text(everyoneThreads.count > 5 ? "View all (\(everyoneThreads.count))" : "View all")
                                     .font(MarbleFont.footnoteMedium)
                                     .foregroundStyle(MarbleTheme.tint)
                                 Spacer()
@@ -103,50 +105,48 @@ struct ChatsHubView: View {
                         }
                         .accessibilityIdentifier("chats.everyone.viewAll")
                     }
-                } header: {
-                    HStack {
-                        Text("Everyone")
-                            .font(MarbleFont.captionSemibold)
-                            .foregroundStyle(MarbleTheme.muted)
-                            .textCase(.uppercase)
-                        Spacer()
-                        if !everyoneThreads.isEmpty && everyoneThreads.count <= 5 {
-                            NavigationLink(value: ChatRoute.threadInbox(everyoneConversationId)) {
-                                Text("View all")
-                                    .font(MarbleFont.captionMedium)
-                                    .foregroundStyle(MarbleTheme.tint)
-                                    .textCase(nil)
-                            }
-                        }
-                    }
                 }
                 .marbleRowBackground()
 
-                ForEach(store.prism.marbles) { marble in
+                let agentsWithoutChats = store.prism.marbles.filter { conversations(for: $0).isEmpty }
+                if !agentsWithoutChats.isEmpty {
+                    Section {
+                        ForEach(agentsWithoutChats) { marble in
+                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
+                                HStack(spacing: ChatsRowMetrics.spacing) {
+                                    MarbleAvatar(agent: store.avatarAgent(for: marble), mood: store.avatarMood(for: marble),
+                                                 size: .list, surface: .page, isActive: store.isPrimaryActiveAgent(marble))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(marble.name).font(MarbleFont.headline)
+                                        Text(marble.displayRole).font(MarbleFont.footnote)
+                                            .foregroundStyle(MarbleTheme.muted)
+                                    }
+                                }
+                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
+                            }
+                        }
+                    } header: {
+                        MarbleSectionHeader("Start a chat")
+                    }
+                    .marbleRowBackground()
+                }
+
+                ForEach(store.prism.marbles.filter { !conversations(for: $0).isEmpty }) { marble in
                     let chats = conversations(for: marble)
                     let recent = Array(chats.prefix(5))
                     Section {
-                        if recent.isEmpty {
-                            NavigationLink(value: ChatRoute.marbleChat(marble.id)) {
-                                Text("Message \(marble.name)")
-                                    .font(MarbleFont.subheadline)
-                                    .foregroundStyle(MarbleTheme.muted)
-                                    .padding(.vertical, 2)
+                        ForEach(recent) { chat in
+                            NavigationLink(value: ChatRoute.conversation(chat.id)) {
+                                ChatsConversationRow(chat: chat)
                             }
-                        } else {
-                            ForEach(recent) { chat in
-                                NavigationLink(value: ChatRoute.conversation(chat.id)) {
-                                    ChatsConversationRow(chat: chat)
-                                }
+                        }
+                        if chats.count > 5 {
+                            NavigationLink(value: ChatRoute.agentChats(marble.id)) {
+                                Text("View all (\(chats.count))")
+                                    .font(MarbleFont.footnoteMedium)
+                                    .foregroundStyle(MarbleTheme.tint)
                             }
-                            if chats.count > 5 {
-                                NavigationLink(value: ChatRoute.agentChats(marble.id)) {
-                                    Text("View all (\(chats.count))")
-                                        .font(MarbleFont.footnoteMedium)
-                                        .foregroundStyle(MarbleTheme.tint)
-                                }
-                                .accessibilityIdentifier("chats.agent.\(marble.id).viewAll")
-                            }
+                            .accessibilityIdentifier("chats.agent.\(marble.id).viewAll")
                         }
                     } header: {
                         agentSectionHeader(marble, count: chats.count)
@@ -155,21 +155,20 @@ struct ChatsHubView: View {
                 }
             }
         }
-        .listSectionSpacing(14)
         .marbleFormBackground()
         .marbleHostNotices()
         .navigationTitle("Chats")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 12) {
-                    NavigationLink(value: ChatRoute.find("")) {
-                        Image(systemName: "magnifyingglass")
-                            .font(MarbleFont.subheadline)
-                    }
-                    .accessibilityLabel("Search chats")
-                    MarbleNavConnection()
+                NavigationLink(value: ChatRoute.find("")) {
+                    Image(systemName: "magnifyingglass")
                 }
+                .accessibilityLabel("Search chats")
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarTrailing) {
+                MarbleNavConnection()
             }
         }
         .task {
@@ -202,10 +201,7 @@ struct ChatsHubView: View {
             .scaleEffect(24.0 / 40.0)
             .frame(width: 24, height: 24)
 
-            Text(marble.name)
-                .font(MarbleFont.footnoteSemibold)
-                .foregroundStyle(MarbleTheme.ink)
-                .textCase(nil)
+            MarbleSectionHeader(LocalizedStringKey(marble.name))
 
             if working {
                 Text("Working")
@@ -223,6 +219,7 @@ struct ChatsHubView: View {
                         .foregroundStyle(MarbleTheme.tint)
                         .textCase(nil)
                 }
+                .navigationLinkIndicatorVisibility(.hidden)
             }
 
             Button {
@@ -252,7 +249,7 @@ struct ChatsHubView: View {
                 let chat = try await store.createConversation(marbleId: marble.id)
                 navigation.openNewAgentChat(chat, agentId: marble.id)
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.presentError(error)
             }
         }
     }
@@ -263,7 +260,7 @@ private struct MarbleEveryoneBadge: View {
         ZStack {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(MarbleTheme.wash)
-                .frame(width: 34, height: 34)
+                .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MarbleTheme.tint)
@@ -272,19 +269,28 @@ private struct MarbleEveryoneBadge: View {
     }
 }
 
+private struct ChatsThreadBadge: View {
+    var body: some View {
+        Image(systemName: "text.bubble")
+            .font(MarbleFont.footnoteMedium)
+            .foregroundStyle(MarbleTheme.tint)
+            .frame(width: MarbleAvatarSize.list.points, height: MarbleAvatarSize.list.points)
+            .background(MarbleTheme.wash, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 private struct ChatsThreadRow: View {
     let thread: MarbleThread
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "text.bubble")
-                .font(MarbleFont.caption)
-                .foregroundStyle(MarbleTheme.muted)
+        HStack(spacing: ChatsRowMetrics.spacing) {
+            ChatsThreadBadge()
             VStack(alignment: .leading, spacing: 2) {
                 let rawTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = thread.parentPreview.trimmingCharacters(in: .whitespacesAndNewlines)
                 Text(rawTitle.isEmpty ? (fallback.isEmpty ? "Thread" : fallback) : rawTitle)
-                    .font(MarbleFont.subheadlineMedium)
+                    .font(MarbleFont.bodyMedium)
                     .foregroundStyle(MarbleTheme.ink)
                     .lineLimit(1)
                 Text(thread.summary.replyCount == 1 ? "1 reply" : "\(thread.summary.replyCount) replies")
@@ -292,15 +298,15 @@ private struct ChatsThreadRow: View {
                     .foregroundStyle(MarbleTheme.muted)
             }
             Spacer(minLength: 4)
-            if thread.summary.lastActivityAt > 0 {
-                Text(marbleTimestampDate(thread.summary.lastActivityAt)
-                    .formatted(.relative(presentation: .named)))
+            if let time = MarbleMessageTime.relativeLabel(thread.summary.lastActivityAt) {
+                Text(time)
                     .font(MarbleFont.caption)
                     .foregroundStyle(MarbleTheme.muted)
                     .lineLimit(1)
             }
         }
         .padding(.vertical, 1)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
     }
 }
 
@@ -308,29 +314,30 @@ private struct ChatsConversationRow: View {
     let chat: MarbleConversation
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(spacing: ChatsRowMetrics.spacing) {
+            ChatsThreadBadge()
             VStack(alignment: .leading, spacing: 2) {
                 Text(chat.displayTitle)
-                    .font(MarbleFont.subheadlineMedium)
+                    .font(MarbleFont.bodyMedium)
                     .foregroundStyle(MarbleTheme.ink)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if chat.updatedAt > 0 {
-                Text(marbleTimestampDate(chat.updatedAt)
-                    .formatted(.relative(presentation: .named)))
+            if let time = MarbleMessageTime.relativeLabel(chat.updatedAt) {
+                Text(time)
                     .font(MarbleFont.caption)
                     .foregroundStyle(MarbleTheme.muted)
                     .lineLimit(1)
             }
         }
         .padding(.vertical, 1)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + ChatsRowMetrics.textInset }
     }
 }
 
-private func marbleTimestampDate(_ raw: UInt64) -> Date {
-    let seconds = raw >= 100_000_000_000 ? Double(raw) / 1_000 : Double(raw)
-    return Date(timeIntervalSince1970: seconds)
+private enum ChatsRowMetrics {
+    static let spacing: CGFloat = 10
+    static let textInset = MarbleAvatarSize.list.points + spacing
 }
 
 /// Full list of DMs for a single agent, opened via "View all" in Chats.
@@ -397,7 +404,7 @@ struct AgentChatsListView: View {
                             let chat = try await store.createConversation(marbleId: marble.id)
                             navigation.openNewAgentChat(chat, agentId: marble.id)
                         } catch {
-                            store.errorMessage = error.localizedDescription
+                            store.presentError(error)
                         }
                     }
                 } label: {

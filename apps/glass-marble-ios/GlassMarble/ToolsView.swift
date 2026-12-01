@@ -1,5 +1,97 @@
 import SwiftUI
 
+enum MarbleAgentTools {
+    static let choices = [
+        ("List workspace", "glass.workspace.list"),
+        ("Read files", "glass.workspace.read"),
+        ("Search files", "glass.workspace.search"),
+        ("Write files", "glass.workspace.write"),
+        ("Ask another agent", "glass.marble.ask"),
+        ("List repository crates", "glass.crates.list"),
+    ]
+
+}
+
+struct ConfiguredAgentToolsView: View {
+    var agentName: String
+    var tools: MarbleAgentCard.Tools?
+
+    var body: some View {
+        List {
+            if let tools {
+                Section {
+                    ConfiguredToolStateRow(title: "Native tools", isOn: tools.native, onLabel: "Enabled")
+                } footer: {
+                    Text("Core’s native tools are enabled or disabled as a group.")
+                }
+                .marbleRowBackground()
+                Section {
+                    ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
+                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
+                            .accessibilityIdentifier("agent.tool.\(tool)")
+                    }
+                    ForEach(tools.allowed.filter { allowed in !MarbleAgentTools.choices.contains { $0.1 == allowed } }, id: \.self) { tool in
+                        ConfiguredToolStateRow(title: LocalizedStringKey(tool), isOn: true)
+                    }
+                } header: {
+                    MarbleSectionHeader("Workspace actions")
+                }
+                .marbleRowBackground()
+            } else {
+                Section {
+                    MarbleValueRow("Tool access", value: "Host defaults")
+                } footer: {
+                    Text("This agent doesn’t have a separate tool configuration.")
+                }
+                .marbleRowBackground()
+            }
+        }
+        .marbleFormBackground()
+        .navigationTitle("\(agentName)’s tools")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ConfiguredToolStateRow: View {
+    let title: LocalizedStringKey
+    let isOn: Bool
+    var onLabel: LocalizedStringKey = "On"
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                Spacer(minLength: 0)
+                state
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                state
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .font(MarbleFont.body)
+        .foregroundStyle(MarbleTheme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var state: some View {
+        HStack(spacing: 5) {
+            if isOn {
+                Image(systemName: "checkmark")
+                    .font(MarbleFont.footnoteMedium)
+                    .foregroundStyle(MarbleTheme.tint)
+                    .accessibilityHidden(true)
+                Text(onLabel)
+            } else {
+                Text("Off")
+                    .foregroundStyle(MarbleTheme.muted)
+            }
+        }
+    }
+}
+
 /// Everything this marble can reach for, split by who owns the call.
 ///
 /// Core executes its own coding tools inside the session; Marble shows what it
@@ -24,7 +116,7 @@ struct WhatMarbleCanUseView: View {
                     .marbleRowBackground()
                 }
 
-                Section(header: Text("Tools this host has used")) {
+                Section(header: MarbleSectionHeader("Tools this host has used")) {
                     if store.toolInventory.observed.isEmpty {
                         Text("No Core tool has run on this host yet.")
                             .foregroundStyle(.secondary)
@@ -41,7 +133,7 @@ struct WhatMarbleCanUseView: View {
                 }
                 .marbleRowBackground()
 
-                Section(header: Text("Workspace actions Marble manages")) {
+                Section(header: MarbleSectionHeader("Workspace actions Marble manages")) {
                     if store.toolInventory.governed.isEmpty {
                         Text("No workspace actions are registered.")
                             .foregroundStyle(.secondary)

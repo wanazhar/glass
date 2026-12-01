@@ -20,7 +20,7 @@ struct MemoryView: View {
                 }
             }
             factSection(owner: "", facts: store.memory.facts.filter { $0.owner.isEmpty })
-            Section("Skills") {
+            Section {
                 let skills = (store.memory.skills ?? []).filter { marbleId == nil || $0.owner == marbleId || $0.sharedWith.contains(marbleId ?? "") }
                 if skills.isEmpty {
                     Text("No skills saved yet.").foregroundStyle(MarbleTheme.muted)
@@ -40,13 +40,15 @@ struct MemoryView: View {
                         .frame(minHeight: 44, alignment: .leading)
                     }
                 }
+            } header: {
+                MarbleSectionHeader("Skills")
             }
             .marbleRowBackground()
             Section {
                 NavigationLink("Recently Deleted") { RecentlyDeletedView(owner: marbleId) }
             }
             .marbleRowBackground()
-            Section("Suggestions · Not saved") {
+            Section {
                 let suggestions = store.memory.suggestions.filter {
                     marbleId == nil || store.owner(of: $0) == marbleId
                 }
@@ -56,6 +58,8 @@ struct MemoryView: View {
                 ForEach(suggestions) { suggestion in
                     SuggestionCard(suggestion: suggestion)
                 }
+            } header: {
+                MarbleSectionHeader("Suggestions · Not saved")
             }
             .marbleRowBackground()
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
@@ -106,7 +110,6 @@ struct MemoryView: View {
                         Spacer()
                         Image(systemName: "pencil").foregroundStyle(MarbleTheme.tint)
                     }
-                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -196,14 +199,16 @@ struct SavedKnowledgeView: View {
             Form {
                 switch item {
                 case let .memory(fact):
-                    Section("Memory") {
+                    Section {
                         TextField("Memory", text: $text, axis: .vertical)
                             .accessibilityIdentifier("knowledge.memory.text")
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
+                    } header: {
+                        MarbleSectionHeader("Memory")
                     }
                     .marbleRowBackground()
-                    Section("Who can use this") {
+                    Section {
                         if fact.owner.isEmpty {
                             Text("Shared with all agents")
                         } else {
@@ -211,10 +216,12 @@ struct SavedKnowledgeView: View {
                             Text("Private memories still need permission before use in a group.")
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
+                    } header: {
+                        MarbleSectionHeader("Who can use this")
                     }
                     .marbleRowBackground()
                 case let .skill(skill):
-                    Section("Skill") {
+                    Section {
                         TextField("Name", text: $name)
                         if readOnly {
                             Text(MarbleMarkdownView.inline(use))
@@ -228,14 +235,17 @@ struct SavedKnowledgeView: View {
                             Text("Learned from \(store.knowledgeAgentName(teacher)), \(knowledgeDate(skill.createdAt))")
                                 .font(.caption).foregroundStyle(MarbleTheme.muted)
                         }
+                    } header: {
+                        MarbleSectionHeader("Skill")
                     }
                     .marbleRowBackground()
                     if !readOnly {
-                        Section("Sharing") {
+                        Section {
                             Button(recipients.isEmpty ? "Share with agents" : "Share with \(recipients.count) \(recipients.count == 1 ? "agent" : "agents")") {
                                 showsSharing = true
                             }
-                            .frame(minHeight: 44)
+                        } header: {
+                            MarbleSectionHeader("Sharing")
                         }
                         .marbleRowBackground()
                     }
@@ -248,7 +258,6 @@ struct SavedKnowledgeView: View {
                                 if store.errorMessage == nil { dismiss() }
                             }
                         }
-                        .frame(minHeight: 44)
                     }
                     .marbleRowBackground()
                 }
@@ -283,7 +292,6 @@ struct SavedKnowledgeView: View {
                             if selected { recipients.insert(agent.id) } else { recipients.remove(agent.id) }
                         }
                     ))
-                    .frame(minHeight: 44)
                     .marbleRowBackground()
                 }
                 .marbleFormBackground()
@@ -410,7 +418,6 @@ struct MarbleMemoryConsentPicker: View {
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
                     }
-                    .frame(minHeight: 44)
                 }
                 .marbleRowBackground()
             }
@@ -496,14 +503,16 @@ private struct MemoryDecisionView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Who can use this") { Text(scope) }
+                Section { Text(scope) } header: { MarbleSectionHeader("Who can use this") }
                     .marbleRowBackground()
-                Section("Memory") {
+                Section {
                     if editable {
                         TextField("Memory", text: $text, axis: .vertical).lineLimit(3...9)
                     } else {
                         Text(text)
                     }
+                } header: {
+                    MarbleSectionHeader("Memory")
                 }
                 .marbleRowBackground()
                 if let error = store.errorMessage {
@@ -549,7 +558,7 @@ struct SuggestionCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .marbleCard()
         .sheet(isPresented: $review) {
             MemoryDecisionView(title: "Review suggestion", scope: store.memoryScope(store.owner(of: suggestion)),
                                text: suggestion.text) { _ in await store.accept(suggestion) }

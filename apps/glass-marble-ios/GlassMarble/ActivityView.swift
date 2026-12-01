@@ -38,12 +38,12 @@ struct ActivityView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
                 statusStrip
 
                 if needsCount > 0 {
                     sectionHeader("Needs you", count: needsCount, accent: MarbleTheme.waiting)
-                    VStack(spacing: 8) {
+                    VStack(spacing: MarbleSurfaceMetrics.spacing) {
                         ForEach(store.state.approvals) { approval in
                             ApprovalCard(approval: approval) { allow, remember in
                                 Task { await store.decide(approval, allow: allow, remember: remember) }
@@ -59,56 +59,53 @@ struct ActivityView: View {
                             .font(MarbleFont.subheadline)
                             .foregroundStyle(MarbleTheme.ready)
                         Text("Nothing needs your attention")
-                            .font(MarbleFont.footnoteMedium)
+                            .font(MarbleFont.body)
                             .foregroundStyle(MarbleTheme.muted)
                         Spacer()
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(MarbleTheme.card, in: MarbleTheme.panel)
+                    .marbleCardRow()
+                    .marbleCard()
                 }
 
                 sectionHeader("Working now", count: runningTasks.count, accent: MarbleTheme.tint)
                 if runningTasks.isEmpty {
                     Text("All agents are idle.")
-                        .font(MarbleFont.footnote)
+                        .font(MarbleFont.body)
                         .foregroundStyle(MarbleTheme.muted)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MarbleTheme.card, in: MarbleTheme.panel)
+                        .marbleCardRow()
+                        .marbleCard()
                 } else {
-                    VStack(spacing: 8) {
-                        ForEach(runningTasks) { task in
+                    VStack(spacing: 0) {
+                        ForEach(Array(runningTasks.enumerated()), id: \.element.id) { index, task in
                             runningRow(task)
+                            if index < runningTasks.count - 1 {
+                                MarbleCardDivider(leading: MarbleSurfaceMetrics.rowInset + 38)
+                            }
                         }
                     }
+                    .marbleCard()
                 }
 
                 sectionHeader("Recent", count: recentTimeline.count, accent: MarbleTheme.muted)
                 if recentTimeline.isEmpty {
                     Text("No recent runs or decisions yet.")
-                        .font(MarbleFont.footnote)
+                        .font(MarbleFont.body)
                         .foregroundStyle(MarbleTheme.muted)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MarbleTheme.card, in: MarbleTheme.panel)
+                        .marbleCardRow()
+                        .marbleCard()
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(recentTimeline.enumerated()), id: \.element.id) { index, item in
                             timelineRow(item)
                             if index < recentTimeline.count - 1 {
-                                Divider()
-                                    .overlay(MarbleTheme.line)
-                                    .padding(.leading, 44)
+                                MarbleCardDivider(leading: MarbleSurfaceMetrics.rowInset + 36)
                             }
                         }
                     }
-                    .background(MarbleTheme.card, in: MarbleTheme.panel)
+                    .marbleCard()
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
             .padding(.top, 8)
             .padding(.bottom, 24)
             .frame(maxWidth: 680, alignment: .leading)
@@ -172,9 +169,8 @@ struct ActivityView: View {
             .disabled(store.changingHostPause)
             .accessibilityIdentifier("activity.pauseToggle")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .marbleCardRow()
+        .marbleCard()
     }
 
     private var statusColor: Color {
@@ -196,15 +192,12 @@ struct ActivityView: View {
     private var statusDetail: String {
         if store.control.paused { return "New messages wait until you resume." }
         if needsCount > 0 { return "\(needsCount) waiting on you" }
-        return store.endpoint?.displayHost ?? "Connected"
+        return store.endpoint?.shortHost ?? "Connected"
     }
 
-    private func sectionHeader(_ title: String, count: Int, accent: Color) -> some View {
+    private func sectionHeader(_ title: LocalizedStringKey, count: Int, accent: Color) -> some View {
         HStack(spacing: 6) {
-            Text(title)
-                .font(MarbleFont.captionSemibold)
-                .foregroundStyle(MarbleTheme.muted)
-                .textCase(.uppercase)
+            MarbleSectionHeader(title)
             if count > 0 {
                 Text("\(count)")
                     .font(MarbleFont.caption2)
@@ -215,7 +208,7 @@ struct ActivityView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, MarbleSurfaceMetrics.rowInset)
     }
 
     private func runningRow(_ task: MarbleTask) -> some View {
@@ -261,9 +254,7 @@ struct ActivityView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .marbleCardRow()
         .contentShape(Rectangle())
         .onTapGesture {
             if !task.conversationId.isEmpty {
@@ -280,8 +271,7 @@ struct ActivityView: View {
                 DecisionDetailView(entry: entry, chat: entry.conversationId.isEmpty ? nil : chatTitle(entry.conversationId))
             } label: {
                 DecisionRow(entry: entry)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .marbleCardRow()
             }
             .buttonStyle(.plain)
         case .task(let task):
@@ -291,8 +281,7 @@ struct ActivityView: View {
                 }
             } label: {
                 taskTimelineRow(task)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .marbleCardRow()
             }
             .buttonStyle(.plain)
         }
@@ -422,11 +411,13 @@ private struct DecisionDetailView: View {
             }
             .marbleRowBackground()
             if !entry.reason.isEmpty {
-                Section("Host note") {
+                Section {
                     Text(entry.reason)
                         .font(MarbleFont.footnote)
                         .foregroundStyle(MarbleTheme.muted)
                         .textSelection(.enabled)
+                } header: {
+                    MarbleSectionHeader("Host note")
                 }
                 .marbleRowBackground()
             }

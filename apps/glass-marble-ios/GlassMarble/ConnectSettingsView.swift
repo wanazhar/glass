@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Settings submenus, grouped by what they are for. Activity and Scheduled
 /// live here instead of in their own tabs.
@@ -52,7 +53,7 @@ struct SettingsView: View {
         List {
             Section {
                 NavigationLink(value: MarbleSettingsRoute.connection) {
-                    rowLabel(.connection, title: store.endpoint?.displayHost ?? "Host", detail: Text(store.statusLabel))
+                    rowLabel(.connection, title: store.endpoint?.shortHost ?? "Host", detail: Text(store.statusLabel))
                 }
                 .accessibilityIdentifier("settings.connection")
                 link(.marbles)
@@ -90,7 +91,6 @@ struct SettingsView: View {
             }
             .marbleRowBackground()
         }
-        .listSectionSpacing(18)
         .marbleFormBackground()
         .safeAreaInset(edge: .bottom, spacing: 0) {
             MarbleHostNotices()
@@ -135,20 +135,22 @@ private struct MarbleSettingsLabel: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.body)
-                .frame(width: 26)
+                .font(MarbleFont.body)
+                .frame(width: 22)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.body)
+            MarbleAdaptiveRow(spacing: 5) {
+                Text(title).font(MarbleFont.body).lineLimit(1)
                 if let detail {
-                    detail.font(.footnote).foregroundStyle(MarbleTheme.muted)
+                    detail
+                        .font(.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minHeight: 44, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
@@ -161,7 +163,7 @@ struct ConnectionSettingsView: View {
     var body: some View {
         Form {
             Section {
-                MarbleValueRow("Host", value: store.endpoint?.displayHost ?? "not connected")
+                MarbleValueRow("Host", value: store.endpoint?.shortHost ?? "Not connected")
                 MarbleValueRow("Status", value: store.statusLabel)
                 Button(store.connectionPaused ? "Connect" : "Reconnect now") { store.reconnect(force: true) }
             }
@@ -353,16 +355,14 @@ struct ChangeHostView: View {
 
     var body: some View {
         Form {
-            Section(header: Text("Host")) {
+            Section(header: MarbleSectionHeader("Host")) {
                 TextField("http://100.x.y.z:4783", text: $address)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                    .frame(minHeight: 44)
                 SecureField("Access token", text: $token)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .frame(minHeight: 44)
             }
             .marbleRowBackground()
             Section {
@@ -398,6 +398,7 @@ struct ChangeHostView: View {
         Task {
             defer { checking = false }
             let (verdict, endpoint) = await MarbleProbe.check(host: rawAddress, token: rawToken)
+            guard verdict != .cancelled, !Task.isCancelled else { return }
             if verdict.isReady, let endpoint {
                 store.apply(endpoint)
                 dismiss()
@@ -422,7 +423,7 @@ struct PermissionsView: View {
             }
             .marbleRowBackground()
 
-            Section(header: Text("Always allowed")) {
+            Section(header: MarbleSectionHeader("Always allowed")) {
                 if store.control.grants.isEmpty {
                     Text("Nothing is always allowed yet. Allow once inside a chat's approval and it lands here.")
                         .font(.footnote)
@@ -446,7 +447,7 @@ struct PermissionsView: View {
             }
             .marbleRowBackground()
 
-            Section(header: Text("Off-limits folders")) {
+            Section(header: MarbleSectionHeader("Off-limits folders")) {
                 if store.control.deniedPaths.isEmpty {
                     Text("No folders are off-limits.")
                         .font(.footnote)
@@ -504,8 +505,23 @@ struct AboutHostView: View {
 
     var body: some View {
         Form {
-            Section(header: Text("Host")) {
-                MarbleValueRow("Address", value: store.endpoint?.displayHost ?? "not connected")
+            Section(header: MarbleSectionHeader("Host")) {
+                if let address = store.endpoint?.displayHost {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Address").font(MarbleFont.body)
+                        Text(address)
+                            .font(.footnote)
+                            .foregroundStyle(MarbleTheme.muted)
+                            .textSelection(.enabled)
+                    }
+                    Button {
+                        UIPasteboard.general.string = address
+                    } label: {
+                        Label("Copy address", systemImage: "document.on.document")
+                    }
+                } else {
+                    MarbleValueRow("Address", value: "Not connected")
+                }
                 MarbleHostVersionRow()
                 MarbleValueRow("Engine", value: store.engineHealth?.health ?? "unknown")
             }
@@ -541,15 +557,16 @@ private struct ModelPickerRow: View {
             .disabled(saving)
         }
         .marbleRowBackground()
-        Section("Custom model") {
+        Section {
             TextField("Model identifier", text: $draft)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .frame(minHeight: 44)
             Button("Use custom model") {
                 choose(draft.trimmingCharacters(in: .whitespacesAndNewlines))
             }
             .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } header: {
+            MarbleSectionHeader("Custom model")
         }
         .marbleRowBackground()
     }

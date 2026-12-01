@@ -70,7 +70,6 @@ struct MarbleOnboardingView: View {
                         .keyboardType(.URL)
                         .submitLabel(.next)
                         .onSubmit { focusedField = .token }
-                        .frame(minHeight: 44)
                     pairingError(for: .host)
                 }
                 .padding(.vertical, 6)
@@ -83,7 +82,6 @@ struct MarbleOnboardingView: View {
                         .autocorrectionDisabled()
                         .submitLabel(.done)
                         .onSubmit { focusedField = nil }
-                        .frame(minHeight: 44)
                     pairingError(for: .token)
                     if expiredToken, verdict == nil, MarbleToken.normalize(token).isEmpty {
                         Label("Access token expired", systemImage: "key.slash")
@@ -110,7 +108,6 @@ struct MarbleOnboardingView: View {
                             checkTask?.cancel()
                             checkTask = nil
                         }
-                        .frame(minHeight: 44)
                     }
                     .frame(maxWidth: .infinity)
                 } else {
@@ -138,7 +135,7 @@ struct MarbleOnboardingView: View {
 
     private var errorField: Field? {
         switch verdict {
-        case nil, .ready: nil
+        case nil, .ready, .cancelled: nil
         case .badToken, .tokenRequired: .token
         default: .host
         }
@@ -202,6 +199,7 @@ enum MarbleProbe {
                         ), nil
                     )
                 } catch {
+                    if MarbleErrorPresenter.isCancellation(error) { return (.cancelled, nil) }
                     // A failed proof is not fatal — the certificate may still
                     // be system-trusted (e.g. a real ts.net cert), so fall
                     // through to the ordinary probe.

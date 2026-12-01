@@ -39,7 +39,6 @@ struct ScheduledView: View {
                                 .labelsHidden()
                                 .accessibilityLabel("Schedule enabled")
                         }
-                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

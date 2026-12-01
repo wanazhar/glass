@@ -1,5 +1,17 @@
 import Foundation
 
+enum MarbleRunReconciliation {
+    static func hasFinalEntry(for taskID: String, in entries: [MarbleEntry]) -> Bool {
+        !taskID.isEmpty && entries.contains {
+            $0.taskId == taskID && $0.serverID != nil && ["assistant", "failure", "error"].contains($0.kind)
+        }
+    }
+
+    static func isActive(_ task: MarbleTask, settled: Set<String>, entries: [MarbleEntry] = []) -> Bool {
+        task.isRunning && !settled.contains(task.id) && !hasFinalEntry(for: task.id, in: entries)
+    }
+}
+
 enum MarbleReplyReveal {
     static let interval: TimeInterval = 0.13
     static let maximumFrames = 10
@@ -346,8 +358,8 @@ struct MarbleReasoningAssociation {
         self.tools = tools
         var timestamps: [String: String] = [:]
         var previous: Date?
-        for entry in standalone where entry.at > 0 && ["user", "assistant", "failure"].contains(entry.kind) {
-            let date = Date(timeIntervalSince1970: Double(entry.at) / 1_000)
+        for entry in standalone where ["user", "assistant", "failure"].contains(entry.kind) {
+            guard let date = MarbleMessageTime.date(entry.at) else { continue }
             if previous.map({ !Calendar.current.isDate($0, inSameDayAs: date) }) ?? true {
                 timestamps[entry.id] = date.formatted(date: .abbreviated, time: .omitted)
             } else if let previous, date.timeIntervalSince(previous) > 300 {

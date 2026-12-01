@@ -301,9 +301,8 @@ private struct ChatsThreadRow: View {
                     .foregroundStyle(MarbleTheme.muted)
             }
             Spacer(minLength: 4)
-            if thread.summary.lastActivityAt > 0 {
-                Text(marbleTimestampDate(thread.summary.lastActivityAt)
-                    .formatted(.relative(presentation: .named)))
+            if let time = MarbleMessageTime.relativeLabel(thread.summary.lastActivityAt) {
+                Text(time)
                     .font(MarbleFont.caption)
                     .foregroundStyle(MarbleTheme.muted)
                     .lineLimit(1)
@@ -325,9 +324,8 @@ private struct ChatsConversationRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if chat.updatedAt > 0 {
-                Text(marbleTimestampDate(chat.updatedAt)
-                    .formatted(.relative(presentation: .named)))
+            if let time = MarbleMessageTime.relativeLabel(chat.updatedAt) {
+                Text(time)
                     .font(MarbleFont.caption)
                     .foregroundStyle(MarbleTheme.muted)
                     .lineLimit(1)
@@ -335,11 +333,6 @@ private struct ChatsConversationRow: View {
         }
         .padding(.vertical, 1)
     }
-}
-
-private func marbleTimestampDate(_ raw: UInt64) -> Date {
-    let seconds = raw >= 100_000_000_000 ? Double(raw) / 1_000 : Double(raw)
-    return Date(timeIntervalSince1970: seconds)
 }
 
 /// Full list of DMs for a single agent, opened via "View all" in Chats.

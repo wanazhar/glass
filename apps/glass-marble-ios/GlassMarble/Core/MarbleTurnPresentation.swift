@@ -358,8 +358,8 @@ struct MarbleReasoningAssociation {
         self.tools = tools
         var timestamps: [String: String] = [:]
         var previous: Date?
-        for entry in standalone where entry.at > 0 && ["user", "assistant", "failure"].contains(entry.kind) {
-            let date = Date(timeIntervalSince1970: Double(entry.at) / 1_000)
+        for entry in standalone where ["user", "assistant", "failure"].contains(entry.kind) {
+            guard let date = MarbleMessageTime.date(entry.at) else { continue }
             if previous.map({ !Calendar.current.isDate($0, inSameDayAs: date) }) ?? true {
                 timestamps[entry.id] = date.formatted(date: .abbreviated, time: .omitted)
             } else if let previous, date.timeIntervalSince(previous) > 300 {

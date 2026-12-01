@@ -237,6 +237,18 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertNotNil(labels[rows[3].id])
     }
 
+    func testTimestampNormalizationSuppressesEpochAndClampsFutureRelativeTimes() {
+        let seconds: UInt64 = 1_769_904_000
+        let now = Date(timeIntervalSince1970: Double(seconds))
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(MarbleMessageTime.date(seconds), MarbleMessageTime.date(seconds * 1_000))
+        XCTAssertEqual(MarbleMessageTime.relativeLabel(seconds + 59, now: now, locale: locale), "now")
+        XCTAssertEqual(MarbleMessageTime.relativeLabel((seconds + 1) * 1_000, now: now, locale: locale), "now")
+        XCTAssertNil(MarbleMessageTime.relativeLabel(1, now: now, locale: locale))
+        let epoch = MarbleEntry(conversationId: "chat", kind: "user", text: "Hello", taskId: "", at: 1)
+        XCTAssertNil(MarbleReasoningAssociation([epoch]).timestamps[epoch.id])
+    }
+
     func testNamelessEndUpdatesMatchingCallAndKeepsEveryoneAttribution() throws {
         var calls: [MarbleToolActivity] = []
         let start = try toolEvent("tool_start", data: #"{"callId":"call-7","tool":"bash","sender":"Ada","entry_id":"tool-7"}"#)

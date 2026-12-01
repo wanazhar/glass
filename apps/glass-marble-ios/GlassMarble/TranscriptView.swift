@@ -161,8 +161,7 @@ struct MarbleEntryView: View {
 
     private var isUser: Bool { entry.kind == "user" }
     private var exactTime: String {
-        guard entry.at > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: Double(entry.at) / 1_000)
+        guard let date = MarbleMessageTime.date(entry.at) else { return "" }
         return date.formatted(date: .abbreviated, time: .standard)
     }
     private var task: MarbleTask? {

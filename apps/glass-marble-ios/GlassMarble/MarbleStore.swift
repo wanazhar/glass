@@ -2919,7 +2919,7 @@ extension MarbleStore {
             var entry = MarbleEntry(conversationId: everyoneConversationId, kind: "assistant",
                                     text: proof ? updates[index % updates.count] : "Everyone history row \(index)",
                                     taskId: "everyone-fixture-\(index)",
-                                    at: now + UInt64(index), speaker: "m-ada", speakerName: "Ada")
+                                    at: now - UInt64(120 - index), speaker: "m-ada", speakerName: "Ada")
             entry.serverID = "everyone-fixture-entry-\(index)"
             return entry
         }
@@ -2935,7 +2935,7 @@ extension MarbleStore {
                 "id": id, "conversation_id": everyoneConversationId, "parent_entry_id": parentId,
                 "parent_preview": proof ? (count == 60 ? "Workspace release review" : "Check the failing tests and report back") : "Thread with \(count) fixture replies",
                 "reply_count": count,
-                "last_activity_at": now + UInt64(count), "created_at": now
+                "last_activity_at": now - UInt64(60 - count), "created_at": now - 120
             ]
             if let data = try? JSONSerialization.data(withJSONObject: fields),
                let thread = try? JSONDecoder().decode(MarbleThread.self, from: data) {
@@ -2943,7 +2943,7 @@ extension MarbleStore {
                     var entry = MarbleEntry(conversationId: everyoneConversationId, kind: "assistant",
                                             text: proof ? updates[index % updates.count] : "Thread \(count) history row \(index)",
                                             taskId: "\(id)-\(index)",
-                                            at: now + UInt64(index))
+                                            at: now - UInt64(60 - index))
                     entry.serverID = index == 0 ? parentId : "\(id)-entry-\(index)"
                     return entry
                 }

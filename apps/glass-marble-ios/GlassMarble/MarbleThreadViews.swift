@@ -118,9 +118,11 @@ struct EveryoneView: View {
     private func row(_ thread: MarbleThread) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(thread.displayTitle).font(.subheadline.weight(.semibold))
-            Text(marbleMessageDate(thread.summary.lastActivityAt), style: .relative)
-                .font(.footnote)
-                .foregroundStyle(MarbleTheme.muted)
+            if let time = MarbleMessageTime.relativeLabel(thread.summary.lastActivityAt) {
+                Text(time)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -286,7 +288,9 @@ private struct MarbleThreadInbox: View {
                             MarbleAdaptiveRow(spacing: 4) {
                                 if !thread.parentSender.isEmpty { Text(thread.parentSender) }
                                 Text(thread.summary.replyLabel)
-                                Text(marbleMessageDate(thread.summary.lastActivityAt), style: .relative)
+                                if let time = MarbleMessageTime.relativeLabel(thread.summary.lastActivityAt) {
+                                    Text(time)
+                                }
                             }
                             .font(.footnote)
                             .foregroundStyle(MarbleTheme.muted)
@@ -671,8 +675,10 @@ struct MarbleSearchRow: View {
                 if hit.threadId != nil {
                     Text("Thread").foregroundStyle(.secondary)
                 }
-                Text(marbleMessageDate(hit.createdAt), format: .dateTime.month().day().hour().minute())
-                    .foregroundStyle(.secondary)
+                if let date = MarbleMessageTime.date(hit.createdAt) {
+                    Text(date, format: .dateTime.month().day().hour().minute())
+                        .foregroundStyle(.secondary)
+                }
             }
             .font(.footnote)
             Text(highlightedSnippet)
@@ -846,9 +852,4 @@ private struct MarbleLatestChat: View {
             MarbleChatView(route: .conversation(conversationId))
         }
     }
-}
-
-private func marbleMessageDate(_ raw: UInt64) -> Date {
-    let seconds = raw >= 100_000_000_000 ? Double(raw) / 1_000 : Double(raw)
-    return Date(timeIntervalSince1970: seconds)
 }

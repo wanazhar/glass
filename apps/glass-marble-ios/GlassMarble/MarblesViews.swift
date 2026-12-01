@@ -400,6 +400,24 @@ struct NewMarbleView: View {
     @State private var choseAvatar = false
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.environment(\.marbleDisclosureScroll, proxy)
+        }
+        .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(creating ? "Creating…" : "Create") { create() }
+                    .buttonStyle(.glassProminent)
+                    .disabled(creating || (importing && !imported) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             if importing && !imported {
                 Section("Agent card JSON") {
@@ -442,19 +460,6 @@ struct NewMarbleView: View {
             }
         }
         .marbleFormBackground()
-        .disclosureGroupStyle(MarbleDisclosureStyle())
-        .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(creating ? "Creating…" : "Create") { create() }
-                    .buttonStyle(.glassProminent)
-                    .disabled(creating || (importing && !imported) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
         .onAppear {
             if let duplicate, name.isEmpty {
                 name = "\(duplicate.name) copy"
@@ -579,7 +584,9 @@ private struct MarbleAgentCardFields: View {
         .marbleRowBackground()
         Section {
             DisclosureGroup("Turn settings") { turnSettings }
+                .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "turn-settings-end"))
             DisclosureGroup("Allowed tools") { tools }
+                .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "allowed-tools-end"))
         } header: {
             MarbleSectionHeader("Advanced")
         }
@@ -631,6 +638,7 @@ private struct MarbleAgentCardFields: View {
                     .frame(minWidth: 88, maxWidth: 120)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .id("turn-settings-end")
         }
     }
 
@@ -652,6 +660,7 @@ private struct MarbleAgentCardFields: View {
             Text("Native tools are enabled or disabled as a group.")
                 .font(.footnote)
                 .foregroundStyle(MarbleTheme.muted)
+                .id("allowed-tools-end")
         }
     }
 }
@@ -873,6 +882,15 @@ struct MarbleInfoView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.environment(\.marbleDisclosureScroll, proxy)
+        }
+        .marbleNativeScrollEdge()
+        .navigationTitle("Profile")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var form: some View {
         Form {
             if let marble {
                 Section {
@@ -896,7 +914,9 @@ struct MarbleInfoView: View {
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
                         NavigationLink("Tools") { ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools) }
+                            .id("workspace-abilities-end")
                     }
+                    .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "workspace-abilities-end"))
                     NavigationLink("Memory") {
                         MemoryView(marbleId: marble.id)
                     }
@@ -940,9 +960,6 @@ struct MarbleInfoView: View {
             }
         }
         .marbleFormBackground()
-        .disclosureGroupStyle(MarbleDisclosureStyle())
-        .navigationTitle("Profile")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let marble {
                 ToolbarItem(placement: .topBarTrailing) {

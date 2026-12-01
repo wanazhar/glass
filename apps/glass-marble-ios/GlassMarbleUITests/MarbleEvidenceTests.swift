@@ -434,6 +434,129 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("p0-deleted")
     }
 
+    private func openNewAgentChat(_ name: String = "Engineer") {
+        tab("Chats").tap()
+        button("New chat").tap()
+        let agent = app.staticTexts[name].firstMatch
+        for _ in 0..<6 where !agent.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(agent.isHittable)
+        agent.tap()
+        check(app.textFields["composer.field"])
+    }
+
+    private func startHostedChatEvidence() throws {
+        let address = try XCTUnwrap(
+            ProcessInfo.processInfo.environment["MARBLE_PRIVATE_CHAT_EVIDENCE_URL"],
+            "Requires a local named-chat fixture"
+        )
+        try start(address: address, expectedAgent: "Everyone")
+    }
+
+    private func sendEvidencePrompt(_ prompt: String) {
+        let composer = app.textFields["composer.field"]
+        composer.tap()
+        composer.typeText(prompt)
+        button("composer.send").tap()
+        check(app.staticTexts[prompt])
+    }
+
+    func testHostedNamedChatImage() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat()
+        button("composer.attach").tap()
+        check(button("Photo Library"))
+        check(button("Choose File"))
+        check(button("Paste Text"))
+        shot("named-attachment-menu")
+        button("Photo Library").tap()
+        let photo = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info")).firstMatch
+        check(photo)
+        photo.tap()
+        button("Add").tap()
+        let chip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove ")).firstMatch
+        check(chip)
+        shot("named-photo-chip")
+        let prompt = "Named image proof \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(prompt)
+        let image = app.images["transcript.attachment-image"].firstMatch
+        check(image, timeout: 15)
+        shot("named-image-sent")
+        back()
+        let chat = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", prompt)).firstMatch
+        for _ in 0..<6 where !chat.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.isHittable)
+        chat.tap()
+        check(image, timeout: 15)
+        shot("named-image-reopened")
+    }
+
+    func testHostedNamedChatSwipeDeletionAndSearch() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat()
+        let prompt = "Named deletion proof \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(prompt)
+        if button("Allow").waitForExistence(timeout: 3) { button("Allow").tap() }
+        back()
+        let chat = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", prompt)).firstMatch
+        for _ in 0..<6 where !chat.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.isHittable)
+        chat.swipeLeft(velocity: .slow)
+        check(button("Delete"))
+        shot("named-chat-swipe-delete")
+        button("Delete").tap()
+        let confirmation = app.alerts["Delete chat?"]
+        check(confirmation)
+        shot("named-chat-confirm-delete")
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 15))
+        app.terminate()
+        app.launch()
+        check(button("Search chats"), timeout: 18)
+        button("Search chats").tap()
+        let search = app.searchFields["Search all chats"]
+        check(search)
+        search.tap()
+        search.typeText(prompt)
+        check(app.staticTexts["No messages found."])
+        shot("named-chat-deleted-search-after-relaunch")
+    }
+
+    func testHostedNewMarbleChatSeparatesArchivedHistory() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat("Marble")
+        let archivePrompt = "Archived Marble history \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(archivePrompt)
+        if button("Allow").waitForExistence(timeout: 3) { button("Allow").tap() }
+        button("Chat actions").tap()
+        button("Archive").tap()
+        back()
+        openNewAgentChat("Marble")
+        check(app.staticTexts["No messages yet"])
+        XCTAssertFalse(app.staticTexts[archivePrompt].exists)
+        shot("marble-new-after-archive")
+        back()
+        tab("Agents").tap()
+        let marble = app.staticTexts["Marble"].firstMatch
+        check(marble)
+        marble.press(forDuration: 1)
+        button("Open chat").tap()
+        if button("Archived").exists == false {
+            app.swipeUp(velocity: .slow)
+        }
+        check(button("Archived"))
+        button("Archived").tap()
+        let archived = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", archivePrompt)).firstMatch
+        check(archived)
+        archived.tap()
+        check(app.staticTexts[archivePrompt])
+        shot("marble-original-archived-history")
+    }
+
     func testHostedPrivateChatLifecycle() throws {
         guard let address = ProcessInfo.processInfo.environment["MARBLE_PRIVATE_CHAT_EVIDENCE_URL"] else {
             throw XCTSkip("Requires a local private-chat fixture")

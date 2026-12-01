@@ -460,6 +460,33 @@ final class GlassMarbleUITests: XCTestCase {
         shot("scrolled-profile")
     }
 
+    func testProfileDisclosureRevealsTurnSettings() {
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        let header = app.buttons["Turn settings"]
+        for _ in 0..<4 where !header.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(header.isHittable)
+        header.tap()
+        let limit = app.textFields["Time limit in seconds"]
+        XCTAssertTrue(limit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("profile-auto-reveal")
+    }
+
+    func testActivityExpansionRevealsRunDetails() {
+        selectTab("Activity")
+        let run = app.buttons.containing(.staticText, identifier: "a cancelled fixture turn").firstMatch
+        for _ in 0..<4 where !run.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(run.isHittable)
+        run.tap()
+        let details = app.buttons["Open chat"].firstMatch
+        XCTAssertTrue(details.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("activity-auto-reveal")
+    }
+
     func testProfileSaveOnlyEnablesForEdits() {
         selectTab("Agents")
         app.staticTexts["Ada"].tap()

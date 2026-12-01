@@ -8,6 +8,7 @@ import SwiftUI
 struct ActivityView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter: MarbleActivityFilter = .all
     @State private var expandedRunIDs: Set<String> = []
     @State private var confirmStop = false
@@ -321,17 +322,15 @@ struct ActivityView: View {
         let marble = store.prism.marbles.first(where: { $0.id == run.agentId })
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     if isExpanded {
                         expandedRunIDs.remove(run.id)
                     } else {
                         expandedRunIDs.insert(run.id)
                     }
-                }
-                // A11: auto-reveal expanded tool list without jumping header on collapse
-                if !isExpanded {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        withAnimation(.easeOut(duration: 0.22)) {
+                } completion: {
+                    if !isExpanded && expandedRunIDs.contains(run.id) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                             proxy.scrollTo("run-\(run.id)", anchor: .bottom)
                         }
                     }

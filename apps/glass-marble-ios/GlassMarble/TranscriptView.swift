@@ -1705,6 +1705,7 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
                     .frame(maxWidth: 220, maxHeight: 160)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .accessibilityLabel(attachment.name)
+                    .accessibilityIdentifier("transcript.attachment-image")
             } else {
                 fallback()
             }

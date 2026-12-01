@@ -134,7 +134,8 @@ extension View {
     func marbleNativeScrollEdge() -> some View {
         self
             .scrollBounceBehavior(.basedOnSize)
-            .toolbarBackground(.automatic, for: .navigationBar)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackgroundVisibility(.automatic, for: .navigationBar)
     }
 }
 
@@ -176,13 +177,28 @@ struct MarbleAdaptiveRow<Content: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var marbleDisclosureScroll: ScrollViewProxy? = nil
+}
+
 struct MarbleDisclosureStyle: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.marbleDisclosureScroll) private var scroll
+    let revealAnchor: String
 
     func makeBody(configuration: Configuration) -> some View {
         Group {
             Button {
-                withAnimation(reduceMotion ? nil : .default) { configuration.isExpanded.toggle() }
+                let expanding = !configuration.isExpanded
+                withAnimation(reduceMotion ? nil : .default) {
+                    configuration.isExpanded = expanding
+                } completion: {
+                    if expanding && configuration.isExpanded {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            scroll?.scrollTo(revealAnchor, anchor: .bottom)
+                        }
+                    }
+                }
             } label: {
                 HStack {
                     configuration.label
@@ -327,7 +343,7 @@ extension View {
     }
 
     func marbleScrollEdges() -> some View {
-        scrollEdgeEffectStyle(.hard, for: .all)
+        scrollEdgeEffectStyle(.soft, for: .all)
     }
 
     func marbleFormBackground() -> some View {

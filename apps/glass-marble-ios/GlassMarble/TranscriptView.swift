@@ -725,13 +725,27 @@ struct ComposerBar: View {
                 if dictation.isRecording {
                     Label("Swipe up to send", systemImage: "chevron.up")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, 12)
-                        .transition(.identity)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(MarbleTheme.card, in: Capsule())
+                        .padding(.trailing, 6)
+                        .transition(.offset(y: 9).combined(with: .opacity))
                 }
                 ZStack {
-                    if dictation.isRecording { recordingBar.transition(.identity) }
-                    else { field.transition(.identity) }
+                    field
+                        .opacity(dictation.isRecording ? 0 : 1)
+                        .accessibilityHidden(dictation.isRecording)
+                        .allowsHitTesting(!dictation.isRecording)
+                    if dictation.isRecording {
+                        recordingBar
+                            .background(MarbleTheme.wash, in: Capsule())
+                            .transition(.modifier(
+                                active: MarbleVoiceMorph(progress: 0),
+                                identity: MarbleVoiceMorph(progress: 1)
+                            ))
+                    }
                 }
                 .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: expanded && !dictation.isRecording ? 24 : 28))
                 .overlay {
@@ -742,7 +756,7 @@ struct ComposerBar: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: dictation.isRecording)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: dictation.isRecording)
         }
         .onChange(of: dictation.isRecording) { _, recording in
             if recording {

@@ -860,7 +860,7 @@ struct ComposerBar: View {
             focused = false
             dictation.begin()
         } label: {
-            composerIcon("mic")
+            composerIcon("mic", filled: true)
         }
         .accessibilityLabel("Dictate")
     }
@@ -877,18 +877,21 @@ struct ComposerBar: View {
 
     private var recordingBar: some View {
             HStack(spacing: 6) {
-                Button { finishVoice(send: false) } label: { composerIcon("stop.fill", size: 40) }
+                Button { finishVoice(send: false) } label: { composerIcon("stop.fill", size: 40, filled: true) }
                     .accessibilityLabel("Stop dictation")
                 Button {
                     finishVoice(send: false, discard: true)
                 } label: {
                     Label("Swipe left to cancel", systemImage: "chevron.left")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(MarbleTheme.wash, in: Capsule())
                 }
+                .layoutPriority(1)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel dictation")
                 HStack(spacing: 2) {
@@ -964,7 +967,7 @@ struct ComposerBar: View {
             Button(action: onStop) {
                 Image(systemName: "stop.circle.fill")
                     .font(.system(size: 28))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(MarbleTheme.problem)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -990,6 +993,27 @@ struct ComposerBar: View {
 
     private var trimmed: String {
         draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private struct MarbleVoiceMorph: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.mask {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                let height = geometry.size.height
+                Capsule()
+                    .frame(width: 34 + (width - 34) * progress, height: 34 + (height - 34) * progress)
+                    .position(x: (width - 72) * (1 - progress) + width / 2 * progress, y: height / 2)
+            }
+        }
     }
 }
 

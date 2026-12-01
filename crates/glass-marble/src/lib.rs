@@ -8,6 +8,8 @@
 //! own tools, and only `glass.*` integrations come back to this process for an
 //! explicit decision.
 
+pub mod activity;
+pub mod attachments;
 pub mod build_info;
 pub mod control;
 pub mod conversation;

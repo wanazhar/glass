@@ -201,51 +201,168 @@ fn explicitly_asks_everyone(text: &str) -> bool {
         || text.starts_with("could everyone ")
 }
 
-// Built-in expertise has explicit domain terms. A custom agent can qualify
-// for the same domain through its role, or through a direct role-term match.
+// Built-in expertise has explicit domain terms and phrase intents. A custom
+// agent can qualify for the same domain through its role, or through a direct
+// role-term match.
 struct Expertise {
     agent: &'static str,
     role_terms: &'static str,
     signals: &'static str,
+    phrases: &'static [&'static str],
 }
 
 const EXPERTISE: &[Expertise] = &[
     Expertise {
         agent: "engineer",
         role_terms: "engineer developer programmer programming software devops code",
-        signals: "code coding bug debug compiler compile refactor function stacktrace repository repo rust swift swiftui python javascript typescript sql api test kubectl kubernetes docker deploy implementation implement",
+        signals: "code coding bug debug compiler compile refactor function stacktrace repository repo rust swift swiftui python javascript typescript sql api test kubectl kubernetes docker deploy implementation implement endpoint database schema crash exception regex git",
+        phrases: &[
+            "pull request",
+            "unit test",
+            "build failed",
+            "compile error",
+            "stack trace",
+            "memory leak",
+            "write a script",
+            "fix the bug",
+            "how to implement",
+        ],
     },
     Expertise {
         agent: "reviewer",
         role_terms: "reviewer review quality qa auditor",
-        signals: "review regression audit verify verification validate",
+        signals: "review regression audit verify verification validate critique checklist lint",
+        phrases: &[
+            "code review",
+            "sanity check",
+            "double check",
+            "review this",
+            "check for bugs",
+        ],
     },
     Expertise {
         agent: "designer",
         role_terms: "designer design ux visual typography",
-        signals: "design layout visual typography contrast wireframe mockup ux icon palette",
+        signals: "design layout visual typography contrast wireframe mockup ux ui icon palette spacing alignment hierarchy",
+        phrases: &[
+            "color palette",
+            "user flow",
+            "font size",
+            "dark mode",
+            "visual hierarchy",
+            "looks off",
+        ],
     },
     Expertise {
         agent: "researcher",
-        role_terms: "researcher research source",
-        signals: "research citation source literature study studies evidence",
+        role_terms: "researcher research source analyst",
+        signals: "research citation source literature study studies evidence paper papers theorem conjecture proof algorithm complexity history science physics math mathematics biology chemistry economics philosophy wikipedia summarize overview background",
+        phrases: &[
+            "p=np",
+            "p vs np",
+            "p versus np",
+            "millennium prize",
+            "how does",
+            "why does",
+            "why is",
+            "what is",
+            "what's",
+            "whats ",
+            "who invented",
+            "who discovered",
+            "explain ",
+            "tell me about",
+            "current state of",
+            "latest on",
+            "difference between",
+            "deep dive",
+            "look up",
+            "find out",
+        ],
     },
     Expertise {
         agent: "finance",
-        role_terms: "finance financial accounting bookkeeper budget",
-        signals: "budget invoice tax cashflow revenue expense finance profit cost pricing accounting",
+        role_terms: "finance financial accounting bookkeeper budget investor",
+        signals: "budget invoice tax taxes cashflow revenue expense finance financial profit cost pricing accounting dividend dividends yield stock stocks share shares equity equities etf bond bonds portfolio valuation earnings ticker market cap inflation interest mortgage loan apr 401k ira brokerage",
+        phrases: &[
+            "dividend yield",
+            "pay a dividend",
+            "pays a dividend",
+            "stock price",
+            "share price",
+            "market cap",
+            "interest rate",
+            "balance sheet",
+            "income statement",
+            "cash flow",
+            "price to earnings",
+            "p/e ratio",
+            "return on",
+            "net worth",
+            "savings rate",
+            "quarterly earnings",
+        ],
     },
     Expertise {
         agent: "shopper",
         role_terms: "shopper shopping retail purchasing buyer",
-        signals: "shopping shop buy purchase retailer product deal warranty",
+        signals: "shopping shop buy purchase retailer product deal deals warranty store amazon price compare gift gifts laptop headphones camera monitor keyboard",
+        phrases: &[
+            "where to buy",
+            "should i buy",
+            "best laptop",
+            "best headphones",
+            "best phone",
+            "gift idea",
+            "price check",
+            "worth buying",
+            "recommend a",
+        ],
     },
     Expertise {
         agent: "lead",
         role_terms: "lead coordinator manager planning",
-        signals: "roadmap milestone coordinate prioritize planning schedule checklist",
+        signals: "roadmap milestone coordinate prioritize planning schedule checklist timeline kickoff",
+        phrases: &[
+            "project plan",
+            "next steps",
+            "break this down",
+            "action items",
+            "who should do",
+        ],
     },
 ];
+
+fn is_small_talk(lowered: &str) -> bool {
+    let trimmed = lowered.trim().trim_end_matches(['!', '?', '.', ',', ' ']);
+    matches!(
+        trimmed,
+        "" | "hi"
+            | "hey"
+            | "hello"
+            | "yo"
+            | "sup"
+            | "thanks"
+            | "thank you"
+            | "thx"
+            | "ok"
+            | "okay"
+            | "cool"
+            | "nice"
+            | "good morning"
+            | "good afternoon"
+            | "good evening"
+            | "good night"
+            | "how are you"
+            | "whats up"
+            | "what's up"
+            | "what is up"
+            | "how's it going"
+            | "hows it going"
+            | "ping"
+            | "test"
+    )
+}
 
 fn terms(text: &str) -> HashSet<&str> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -259,8 +376,11 @@ fn terms(text: &str) -> HashSet<&str> {
         .collect()
 }
 
-fn automatic_targets(roster: &[&PrismMarble], message: &str) -> Vec<String> {
-    let message = terms(message);
+fn automatic_targets(roster: &[&PrismMarble], raw_message: &str) -> Vec<String> {
+    if is_small_talk(raw_message) {
+        return vec![DEFAULT_SPEAKER.into()];
+    }
+    let message = terms(raw_message);
     let mut ranked = Vec::new();
     for agent in roster.iter().filter(|agent| {
         agent.id != DEFAULT_SPEAKER
@@ -288,11 +408,40 @@ fn automatic_targets(roster: &[&PrismMarble], message: &str) -> Vec<String> {
                 )
             })
             .map(|expertise| {
-                expertise
+                let word_hits = expertise
                     .signals
                     .split_whitespace()
                     .filter(|term| message.contains(*term))
-                    .count()
+                    .count();
+                let phrase_hits = expertise
+                    .phrases
+                    .iter()
+                    .filter(|phrase| raw_message.contains(**phrase))
+                    .count();
+                // General question-opener phrases ("what is", "whats ", "how does")
+                // give Researcher a light intent signal (weight 1) so any specific
+                // domain (Finance, Engineer, Designer, Shopper) still outranks it.
+                if expertise.agent == "researcher" {
+                    let specific_phrases = expertise
+                        .phrases
+                        .iter()
+                        .filter(|phrase| {
+                            !matches!(
+                                **phrase,
+                                "what is"
+                                    | "what's"
+                                    | "whats "
+                                    | "how does"
+                                    | "why is"
+                                    | "why does"
+                            ) && raw_message.contains(**phrase)
+                        })
+                        .count();
+                    let generic_question = usize::from(phrase_hits > specific_phrases);
+                    word_hits * 2 + specific_phrases * 2 + generic_question
+                } else {
+                    word_hits * 2 + phrase_hits * 3
+                }
             })
             .max()
             .unwrap_or(0);
@@ -320,9 +469,9 @@ fn automatic_targets(roster: &[&PrismMarble], message: &str) -> Vec<String> {
             })
             .count();
         let score = if built_in.is_some() {
-            2 * domain
+            domain
         } else {
-            (2 * domain).max(3 * shared)
+            domain.max(3 * shared)
         };
         if score > 0 {
             ranked.push((score, &agent.id));
@@ -909,6 +1058,66 @@ mod claim_tests {
             assert!(claim(&mut state, "queued-1", "task-1"));
             assert_eq!(state.transcript[0].task_id, "task-1");
             assert!(state.transcript[1].task_id.is_empty());
+        }
+    }
+
+    #[test]
+    fn intent_routing_paired_phrasings_reach_researcher_and_finance() {
+        let mut state = ProductState::default();
+        for (name, role) in [
+            ("Researcher", "Research and literature synthesis"),
+            ("Finance", "Financial analysis and investing"),
+            ("Engineer", "Software engineering"),
+            ("Shopper", "Product comparisons and buying"),
+        ] {
+            let added = state.prism.add(name, role, "circle", 180, "", "").unwrap();
+            let id = added.id.clone();
+            if let Some(m) = state.prism.find_mut(&id) {
+                m.id = name.to_lowercase();
+                m.card = Some(crate::prism::AgentCard {
+                    in_everyone: true,
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Paired phrasing 1: casual vs explicit P=NP questions both route to Researcher.
+        for prompt in ["whats p=np?", "research p=np", "what is p vs np?"] {
+            let route = plan(&state, prompt);
+            assert_eq!(route.mode, RoutingMode::Automatic, "prompt: {prompt}");
+            assert_eq!(
+                route.ids,
+                vec!["researcher"],
+                "expected Researcher for {prompt:?}, got {:?}",
+                route.ids
+            );
+        }
+
+        // Paired phrasing 2: casual vs explicit dividend/stock questions both route to Finance.
+        for prompt in [
+            "does apple pay a dividend?",
+            "what's AAPL's dividend yield?",
+            "check apple stock dividend payout",
+        ] {
+            let route = plan(&state, prompt);
+            assert_eq!(route.mode, RoutingMode::Automatic, "prompt: {prompt}");
+            assert_eq!(
+                route.ids,
+                vec!["finance"],
+                "expected Finance for {prompt:?}, got {:?}",
+                route.ids
+            );
+        }
+
+        // Small talk stays on default Marble rather than over-routing to Researcher.
+        for prompt in ["hi", "hello!", "thanks", "how are you?"] {
+            let route = plan(&state, prompt);
+            assert_eq!(
+                route.ids,
+                vec![DEFAULT_SPEAKER],
+                "expected default Marble for small talk {prompt:?}, got {:?}",
+                route.ids
+            );
         }
     }
 }

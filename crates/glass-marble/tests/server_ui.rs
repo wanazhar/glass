@@ -5127,6 +5127,7 @@ fn everyone_reasoning_survives_paging_and_server_restart_with_stable_ids() {
     let rows = entries.as_array().unwrap();
     assert_eq!(
         rows.iter()
+            .filter(|entry| entry["kind"] != "tool")
             .take(7)
             .map(|entry| entry["kind"].as_str().unwrap())
             .collect::<Vec<_>>(),
@@ -9585,5 +9586,311 @@ fn removing_a_marble_deletes_its_chat_and_everyone_lines() {
         guard.transcript.iter().all(|e| e.task_id != "t-ada"),
         "everyone echoes survived: {:?}",
         guard.transcript
+    );
+}
+
+#[test]
+fn attachments_upload_fetch_turn_and_full_deletion_cleanup() {
+    use base64::Engine;
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // Create a conversation to scope attachments to.
+    let (status, body) = server.handle("POST", "/api/conversations", "{}");
+    assert_eq!(status, 201, "{body}");
+    let conv_id = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Upload a valid 1x1 PNG image.
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let upload_body = json!({
+        "scopeId": conv_id,
+        "name": "photo.png",
+        "mediaType": "image/png",
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(png_bytes),
+    })
+    .to_string();
+    let (status, body) = server.handle("POST", "/api/attachments", &upload_body);
+    assert_eq!(status, 201, "{body}");
+    let uploaded: Value = serde_json::from_str(&body).unwrap();
+    let att_id = uploaded["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(uploaded["attachment"]["isImage"], true);
+
+    // Fetch raw bytes back and confirm lossless round-trip.
+    let get_resp = server.handle_request(
+        &glass_marble::server::RequestHead::new(
+            "GET",
+            &format!("/api/attachments/{conv_id}/{att_id}"),
+        ),
+        "",
+    );
+    assert_eq!(get_resp.status, 200);
+    assert_eq!(get_resp.raw_body.as_deref(), Some(png_bytes));
+
+    // Seed per-thread memory, control ledger, and transcript so A10 deletion proves full cleanup.
+    {
+        let mut guard = state.lock().unwrap();
+        guard.memory.facts.push(glass_marble::memory::MemoryFact {
+            id: "mem-1".into(),
+            text: "secret thread fact".into(),
+            kind: "fact".into(),
+            owner: "marble".into(),
+            conversation_id: conv_id.clone(),
+            created_at: 100,
+            updated_at: 100,
+            uses: 1,
+            explicit: true,
+            thread_id: None,
+            source_entry_id: None,
+            permitted_threads: Vec::new(),
+            shared: false,
+        });
+        guard
+            .control
+            .ledger
+            .push(glass_marble::control::ControlEntry {
+                at: 200,
+                conversation_id: conv_id.clone(),
+                task_id: "t-del-1".into(),
+                tool: "glass.fs.read".into(),
+                path: "README.md".into(),
+                decision: "allowed".into(),
+                reason: "workspace".into(),
+            });
+        guard.push_transcript(TranscriptEntry {
+            id: "e-del-1".into(),
+            conversation_id: conv_id.clone(),
+            kind: "user".into(),
+            text: "unique deletion needle".into(),
+            at: 300,
+            ..Default::default()
+        });
+    }
+
+    // Default Everyone cannot be deleted (A10).
+    let (status, body) = server.handle("POST", "/api/conversations/everyone/delete", "");
+    assert_eq!(status, 409, "{body}");
+
+    // Delete the conversation: transcript, attachments, tool ledger, and per-thread memory all purge.
+    let (status, body) = server.handle("POST", &format!("/api/conversations/{conv_id}/delete"), "");
+    assert_eq!(status, 200, "{body}");
+
+    // Attachment is now 404, search hits are empty, ledger and memory are purged.
+    let (status, _) = server.handle("GET", &format!("/api/attachments/{conv_id}/{att_id}"), "");
+    assert_eq!(status, 404);
+    let (status, search_body) = server.handle(
+        "GET",
+        "/api/transcript/search?q=unique%20deletion%20needle",
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&search_body).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let guard = state.lock().unwrap();
+    assert!(guard.attachments.iter().all(|a| a.scope_id != conv_id));
+    assert!(
+        guard
+            .control
+            .ledger
+            .iter()
+            .all(|e| e.conversation_id != conv_id)
+    );
+    assert!(
+        guard
+            .memory
+            .facts
+            .iter()
+            .all(|f| f.conversation_id != conv_id)
+    );
+}
+
+#[test]
+fn default_marble_first_send_and_named_agent_followup_preserve_owner() {
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        let added = guard
+            .prism
+            .add("Researcher", "Research specialist", "circle", 200, "", "")
+            .unwrap();
+        let rid = added.id.clone();
+        if let Some(m) = guard.prism.find_mut(&rid) {
+            m.id = "researcher".into();
+        }
+    }
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // R4: creating a default Marble chat and sending the first message with marbleId="marble"
+    // must NOT fail with conversation_owner_mismatch or unknown_marble.
+    let (status, body) = server.handle("POST", "/api/conversations", r#"{"marbleId":"marble"}"#);
+    assert_eq!(status, 201, "{body}");
+    let default_conv = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns",
+        &json!({"conversationId": default_conv, "marbleId": "marble", "text": "hello marble"})
+            .to_string(),
+    );
+    assert_ne!(status, 400, "R4 regression: {body}");
+    assert_ne!(status, 404, "R4 regression: {body}");
+
+    // A5: creating a Researcher chat and sending a follow-up with marbleId="marble" is rejected
+    // as owner mismatch, while omitting marbleId resolves to Researcher (never falls back to Marble).
+    let (status, body) =
+        server.handle("POST", "/api/conversations", r#"{"marbleId":"researcher"}"#);
+    assert_eq!(status, 201, "{body}");
+    let res_conv = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns",
+        &json!({"conversationId": res_conv, "marbleId": "marble", "text": "wrong owner"})
+            .to_string(),
+    );
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn activity_and_core_capability_endpoints_respond_with_structured_state() {
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        let conv = guard.conversation_mut("conv-b1");
+        conv.title = "Core capabilities".into();
+        for i in 1..=8 {
+            guard.push_transcript(TranscriptEntry {
+                id: format!("entry-{i}"),
+                conversation_id: "conv-b1".into(),
+                kind: if i % 2 == 1 { "user" } else { "assistant" }.into(),
+                text: format!("message {i}"),
+                task_id: format!("task-b1-{}", (i + 1) / 2),
+                at: i as u64 * 1000,
+                ..Default::default()
+            });
+        }
+        guard.tasks.push(glass_marble::state::TaskRecord {
+            id: "task-b1".into(),
+            conversation_id: "conv-b1".into(),
+            marble_id: "marble".into(),
+            status: "completed".into(),
+            owner: "agent".into(),
+            prompt: "Run checks".into(),
+            at: 1000,
+            routine_id: String::new(),
+        });
+        guard
+            .control
+            .ledger
+            .push(glass_marble::control::ControlEntry {
+                at: 1500,
+                conversation_id: "conv-b1".into(),
+                task_id: "task-b1".into(),
+                tool: "glass.fs.write".into(),
+                path: "src/main.rs".into(),
+                decision: "approved".into(),
+                reason: "approved once".into(),
+            });
+    }
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // A13: GET /api/activity returns run-grouped snapshot + filter support.
+    let (status, body) = server.handle("GET", "/api/activity", "");
+    assert_eq!(status, 200, "{body}");
+    let act: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(act["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(act["runs"][0]["toolCount"], 1);
+    assert_eq!(act["counts"]["approvals"], 1);
+
+    // B1: stats, fork, rewind, compact, models, auth/status, commands.
+    let (status, body) = server.handle("GET", "/api/conversations/conv-b1/stats", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["messages"], 8);
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/conv-b1/fork",
+        r#"{"entryId":"entry-4"}"#,
+    );
+    assert_eq!(status, 201, "{body}");
+    let fork_id = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, fork_stats) =
+        server.handle("GET", &format!("/api/conversations/{fork_id}/stats"), "");
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&fork_stats).unwrap()["messages"],
+        4
+    );
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/conv-b1/rewind",
+        r#"{"entryId":"entry-6"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["removed"], 2);
+
+    let (status, body) = server.handle("POST", "/api/conversations/conv-b1/compact", "");
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = server.handle("GET", "/api/models", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.handle("GET", "/api/auth/status", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.handle("GET", "/api/commands", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        !serde_json::from_str::<Value>(&body).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }

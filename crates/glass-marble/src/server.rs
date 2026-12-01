@@ -30,6 +30,8 @@ const STATIC_JS: &str = include_str!("static/app.js");
 const STATIC_LOGIC: &str = include_str!("static/logic.js");
 /// Largest accepted JSON request body.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
+/// Largest accepted attachment upload body (16 MiB raw file base64-encoded + JSON).
+pub const MAX_ATTACHMENT_BODY_BYTES: usize = 24 * 1024 * 1024;
 /// Largest accepted request head.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const SESSION_COOKIE: &str = "marble_token";
@@ -51,6 +53,7 @@ const LOGIN_BLOCK: Duration = Duration::from_secs(60);
 pub struct Response {
     pub status: u16,
     pub body: String,
+    pub raw_body: Option<Vec<u8>>,
     pub headers: Vec<(String, String)>,
 }
 
@@ -59,6 +62,7 @@ impl Response {
         Self {
             status,
             body: value.to_string(),
+            raw_body: None,
             headers: vec![(
                 "Content-Type".into(),
                 "application/json; charset=utf-8".into(),
@@ -70,7 +74,20 @@ impl Response {
         Self {
             status: 200,
             body: body.into(),
+            raw_body: None,
             headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+        }
+    }
+
+    pub fn bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Self {
+        Self {
+            status,
+            body: String::new(),
+            raw_body: Some(bytes),
+            headers: vec![
+                ("Content-Type".into(), content_type.into()),
+                ("Cache-Control".into(), "private, max-age=3600".into()),
+            ],
         }
     }
 
@@ -88,6 +105,7 @@ impl Response {
         Self {
             status: 304,
             body: String::new(),
+            raw_body: None,
             headers: vec![
                 ("ETag".into(), etag.to_string()),
                 ("Cache-Control".into(), "no-cache".into()),
@@ -606,6 +624,7 @@ impl MarbleServer {
                 return Response {
                     status: 200,
                     body: body.into(),
+                    raw_body: None,
                     headers: vec![("Content-Type".into(), content_type.into())],
                 }
                 .with_header("Cache-Control", "no-cache")
@@ -738,6 +757,50 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/transcript" {
             return self.transcript_response(head);
         }
+        if head.method == "GET" && path == "/api/activity" {
+            return self.activity_response(head);
+        }
+        if head.method == "POST" && path == "/api/attachments" {
+            return self.upload_attachment(body);
+        }
+        if let Some(rest) = path.strip_prefix("/api/attachments/") {
+            if head.method == "GET"
+                && let Some((scope, id)) = rest.split_once('/')
+            {
+                return self.get_attachment(&decode_path_segment(scope), &decode_path_segment(id));
+            }
+            if head.method == "DELETE"
+                && let Some((scope, id)) = rest.split_once('/')
+            {
+                return self
+                    .delete_attachment(&decode_path_segment(scope), &decode_path_segment(id));
+            }
+            if head.method == "POST"
+                && let Some(trimmed) = rest.strip_suffix("/delete")
+                && let Some((scope, id)) = trimmed.split_once('/')
+            {
+                return self
+                    .delete_attachment(&decode_path_segment(scope), &decode_path_segment(id));
+            }
+        }
+        if head.method == "GET" && path == "/api/models" {
+            return self.models_response();
+        }
+        if head.method == "GET" && path == "/api/auth/status" {
+            return self.auth_status_response();
+        }
+        if head.method == "GET" && path == "/api/commands" {
+            return self.commands_response();
+        }
+        if head.method == "POST" && path == "/api/commands/execute" {
+            return self.execute_command(body);
+        }
+        if head.method == "GET"
+            && let Some(rest) = path.strip_prefix("/api/conversations/")
+            && let Some(id) = rest.strip_suffix("/stats")
+        {
+            return self.conversation_stats(&decode_path_segment(id));
+        }
         if head.method == "POST" && path == "/api/conversations" {
             return self.create_conversation(body);
         }
@@ -756,6 +819,15 @@ impl MarbleServer {
             if let Some(id) = rest.strip_suffix("/restore") {
                 return self.restore_deleted_chat(&decode_path_segment(id));
             }
+            if let Some(id) = rest.strip_suffix("/compact") {
+                return self.compact_conversation(&decode_path_segment(id));
+            }
+            if let Some(id) = rest.strip_suffix("/fork") {
+                return self.fork_conversation(&decode_path_segment(id), body);
+            }
+            if let Some(id) = rest.strip_suffix("/rewind") {
+                return self.rewind_conversation(&decode_path_segment(id), body);
+            }
         }
         if head.method == "GET" && path == "/api/events" {
             return Response::error(400, "stream_requires_socket");
@@ -765,6 +837,9 @@ impl MarbleServer {
         }
         if head.method == "POST" && path == "/api/turns" {
             return self.client_send(path, body, device_time_zone);
+        }
+        if head.method == "POST" && path == "/api/turns/follow-up" {
+            return self.client_send("/api/turns", body, device_time_zone);
         }
         if head.method == "POST" && path == "/api/turns/steer" {
             return self.steer_turn(body);
@@ -2188,6 +2263,409 @@ impl MarbleServer {
         Response::json(200, json!({"query": query, "hits": hits}))
     }
 
+    fn attachment_store(&self) -> Option<crate::attachments::AttachmentStore> {
+        let data_dir = self
+            .store
+            .as_ref()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| std::env::temp_dir().join("glass-marble-attachments"));
+        let workspace = std::env::current_dir().ok();
+        Some(crate::attachments::AttachmentStore::new(
+            data_dir, workspace,
+        ))
+    }
+
+    fn activity_response(&self, head: &RequestHead) -> Response {
+        let filter = crate::activity::ActivityFilter::parse(head.query_param("filter").as_deref());
+        let snapshot = crate::activity::build_snapshot(&self.lock_state(), filter);
+        Response::json(200, json!(snapshot))
+    }
+
+    fn upload_attachment(&self, body: &str) -> Response {
+        use base64::Engine;
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let scope_id = parsed
+            .get("scopeId")
+            .or_else(|| parsed.get("conversationId"))
+            .or_else(|| parsed.get("threadId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("draft");
+        let name = parsed
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("attachment");
+        let declared_media = parsed.get("mediaType").and_then(Value::as_str);
+        let data_b64 = match parsed.get("dataBase64").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => raw.trim(),
+            _ => return Response::error(400, "missing_attachment_data"),
+        };
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(data_b64) {
+            Ok(bytes) => bytes,
+            Err(_) => return Response::error(400, "invalid_base64"),
+        };
+        let Some(store) = self.attachment_store() else {
+            return Response::error(503, "attachment_storage_unavailable");
+        };
+        let record = match store.save(scope_id, name, declared_media, &bytes, now_millis()) {
+            Ok(record) => record,
+            Err(error) => {
+                return Response::json(
+                    error.status,
+                    json!({"error": error.code, "message": error.message}),
+                );
+            }
+        };
+        {
+            let mut state = self.lock_state();
+            state.attachments.push(record.clone());
+            state.bump();
+        }
+        self.save_state();
+        Response::json(
+            201,
+            json!({
+                "ok": true,
+                "attachment": record,
+                "url": format!("/api/attachments/{}/{}", record.scope_id, record.id),
+            }),
+        )
+    }
+
+    fn get_attachment(&self, scope: &str, id: &str) -> Response {
+        let record = {
+            let state = self.lock_state();
+            state
+                .attachments
+                .iter()
+                .find(|a| a.scope_id == scope && a.id == id)
+                .cloned()
+        };
+        let Some(record) = record else {
+            return Response::error(404, "unknown_attachment");
+        };
+        let Some(store) = self.attachment_store() else {
+            return Response::error(503, "attachment_storage_unavailable");
+        };
+        match store.read_bytes(&record.scope_id, &record.id) {
+            Ok(bytes) => Response::bytes(200, &record.media_type, bytes),
+            Err(_) => Response::error(404, "attachment_missing"),
+        }
+    }
+
+    fn delete_attachment(&self, scope: &str, id: &str) -> Response {
+        let removed = {
+            let mut state = self.lock_state();
+            let before = state.attachments.len();
+            let found = state
+                .attachments
+                .iter()
+                .find(|a| a.scope_id == scope && a.id == id)
+                .cloned();
+            state
+                .attachments
+                .retain(|a| !(a.scope_id == scope && a.id == id));
+            if state.attachments.len() != before {
+                state.bump();
+            }
+            found
+        };
+        let Some(record) = removed else {
+            return Response::error(404, "unknown_attachment");
+        };
+        if let Some(store) = self.attachment_store() {
+            store.delete_one(&record);
+        }
+        self.save_state();
+        Response::json(200, json!({"ok": true, "deleted": id}))
+    }
+
+    fn conversation_stats(&self, id: &str) -> Response {
+        let state = self.lock_state();
+        let Some(conv) = state.conversations.iter().find(|c| c.id == id) else {
+            return Response::error(404, "unknown_conversation");
+        };
+        let messages = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == id)
+            .count();
+        let tool_calls = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == id && e.kind == "tool")
+            .count();
+        let attachments = state
+            .attachments
+            .iter()
+            .filter(|a| a.scope_id == id)
+            .count();
+        let (mut input_tokens, mut output_tokens, mut cache_read_tokens) = (0u64, 0u64, 0u64);
+        let mut turns = 0usize;
+        for task in state.tasks.iter().filter(|t| t.conversation_id == id) {
+            turns += 1;
+            if let Some(usage) = state.task_usage.get(&task.id) {
+                input_tokens += usage.input_tokens;
+                output_tokens += usage.output_tokens;
+                cache_read_tokens += usage.cache_read_tokens;
+            }
+        }
+        Response::json(
+            200,
+            json!({
+                "conversationId": conv.id,
+                "marbleId": conv.marble_id.as_deref().unwrap_or("marble"),
+                "model": state.model.as_str(),
+                "turns": turns,
+                "messages": messages,
+                "toolCalls": tool_calls,
+                "attachments": attachments,
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "cacheReadTokens": cache_read_tokens,
+            }),
+        )
+    }
+
+    fn compact_conversation(&self, id: &str) -> Response {
+        let compacted = {
+            let mut state = self.lock_state();
+            if !state.conversations.iter().any(|c| c.id == id) {
+                return Response::error(404, "unknown_conversation");
+            }
+            let matching_indices: Vec<usize> = state
+                .transcript
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.conversation_id == id)
+                .map(|(i, _)| i)
+                .collect();
+            if matching_indices.len() <= 6 {
+                return Response::json(
+                    200,
+                    json!({"ok": true, "compacted": 0, "remaining": matching_indices.len()}),
+                );
+            }
+            let drop_count = matching_indices.len() - 4;
+            let drop_set: std::collections::HashSet<usize> =
+                matching_indices[..drop_count].iter().copied().collect();
+            let mut idx = 0usize;
+            state.transcript.retain(|_| {
+                let keep = !drop_set.contains(&idx);
+                idx += 1;
+                keep
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                id: format!("compact-{}", crate::next_request_id()),
+                conversation_id: id.to_string(),
+                kind: "system".into(),
+                text: format!("Compacted {drop_count} earlier entries."),
+                at: now_millis(),
+                ..Default::default()
+            });
+            state.bump();
+            drop_count
+        };
+        self.save_state();
+        self.events
+            .publish(id, "", "conversation", json!({"compacted": compacted}));
+        Response::json(200, json!({"ok": true, "compacted": compacted}))
+    }
+
+    fn fork_conversation(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = if body.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(body).unwrap_or(Value::Null)
+        };
+        let up_to_entry = parsed.get("entryId").and_then(Value::as_str);
+        let new_id = format!("chat-{}", crate::next_request_id());
+        let created = {
+            let mut state = self.lock_state();
+            let Some(source) = state.conversations.iter().find(|c| c.id == id).cloned() else {
+                return Response::error(404, "unknown_conversation");
+            };
+            let mut copied: Vec<crate::state::TranscriptEntry> = Vec::new();
+            for entry in state.transcript.iter().filter(|e| e.conversation_id == id) {
+                let mut cloned = entry.clone();
+                cloned.conversation_id = new_id.clone();
+                cloned.id = format!("fork-{}", crate::next_request_id());
+                copied.push(cloned);
+                if up_to_entry.is_some_and(|target| entry.id == target) {
+                    break;
+                }
+            }
+            let now = now_millis();
+            let record = state.conversation_mut(&new_id);
+            record.title = if source.title.is_empty() {
+                "Forked chat".into()
+            } else {
+                format!("{} (fork)", source.title)
+            };
+            record.marble_id = source.marble_id.clone();
+            record.updated_at = now;
+            record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
+            record.needs_engine_session = true;
+            let snapshot = record.clone();
+            for entry in copied {
+                state.push_transcript(entry);
+            }
+            state.bump();
+            snapshot
+        };
+        self.save_state();
+        self.events.publish(
+            &new_id,
+            "",
+            "conversation",
+            json!({"forkedFrom": id, "created": new_id}),
+        );
+        Response::json(201, json!({"ok": true, "conversation": created}))
+    }
+
+    fn rewind_conversation(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(entry_id) = parsed.get("entryId").and_then(Value::as_str) else {
+            return Response::error(400, "missing_entry_id");
+        };
+        let removed = {
+            let mut state = self.lock_state();
+            if !state.conversations.iter().any(|c| c.id == id) {
+                return Response::error(404, "unknown_conversation");
+            }
+            let Some(pos) = state
+                .transcript
+                .iter()
+                .position(|e| e.conversation_id == id && e.id == entry_id)
+            else {
+                return Response::error(404, "unknown_entry");
+            };
+            let mut idx = 0usize;
+            let mut dropped = 0usize;
+            state.transcript.retain(|e| {
+                let keep = !(e.conversation_id == id && idx > pos);
+                if !keep {
+                    dropped += 1;
+                }
+                idx += 1;
+                keep
+            });
+            state.bump();
+            dropped
+        };
+        self.save_state();
+        self.events.publish(
+            id,
+            "",
+            "conversation",
+            json!({"rewound": removed, "entryId": entry_id}),
+        );
+        Response::json(
+            200,
+            json!({"ok": true, "removed": removed, "entryId": entry_id}),
+        )
+    }
+
+    fn models_response(&self) -> Response {
+        let state = self.lock_state();
+        let active = if !state.model.trim().is_empty() {
+            state.model.trim().to_string()
+        } else {
+            std::env::var("MARBLE_OPENAI_COMPAT_MODEL")
+                .or_else(|_| std::env::var("GLASS_MODEL"))
+                .unwrap_or_default()
+        };
+        let mut models = Vec::new();
+        if !active.is_empty() {
+            models.push(json!({"id": active, "active": true, "imageInput": true}));
+        }
+        for marble in &state.prism.marbles {
+            if let Some(card) = &marble.card
+                && !card.model.trim().is_empty()
+                && !models.iter().any(|m| m["id"] == card.model.trim())
+            {
+                models.push(json!({
+                    "id": card.model.trim(),
+                    "active": false,
+                    "imageInput": card.image_input.unwrap_or(true),
+                }));
+            }
+        }
+        Response::json(200, json!({"activeModel": active, "models": models}))
+    }
+
+    fn auth_status_response(&self) -> Response {
+        let openai_compat = std::env::var("MARBLE_OPENAI_COMPAT_API_KEY")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        let anthropic = std::env::var("ANTHROPIC_API_KEY")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        let openai = std::env::var("OPENAI_API_KEY")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+        let ready = openai_compat || anthropic || openai;
+        Response::json(
+            200,
+            json!({
+                "ready": ready,
+                "providers": {
+                    "openaiCompatible": openai_compat,
+                    "anthropic": anthropic,
+                    "openai": openai,
+                }
+            }),
+        )
+    }
+
+    fn commands_response(&self) -> Response {
+        Response::json(
+            200,
+            json!({
+                "commands": [
+                    {"name": "compact", "description": "Compact older messages in this conversation"},
+                    {"name": "fork", "description": "Fork this conversation into a new chat"},
+                    {"name": "rewind", "description": "Rewind conversation context to an earlier message"},
+                    {"name": "stats", "description": "Show token and tool usage for this conversation"},
+                    {"name": "clear", "description": "Clear the Everyone timeline"},
+                    {"name": "models", "description": "List configured models"},
+                ]
+            }),
+        )
+    }
+
+    fn execute_command(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let name = parsed
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().trim_start_matches('/'))
+            .unwrap_or_default();
+        let conversation_id = parsed
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match name {
+            "compact" => self.compact_conversation(conversation_id),
+            "fork" => self.fork_conversation(conversation_id, body),
+            "rewind" => self.rewind_conversation(conversation_id, body),
+            "stats" => self.conversation_stats(conversation_id),
+            "clear" => self.clear_everyone(),
+            "models" => self.models_response(),
+            _ => Response::json(404, json!({"error": "unknown_command", "name": name})),
+        }
+    }
+
     fn create_conversation(&self, body: &str) -> Response {
         let parsed: Value = if body.trim().is_empty() {
             Value::Null
@@ -2272,6 +2750,9 @@ impl MarbleServer {
     }
 
     fn delete_conversation(&self, id: &str) -> Response {
+        if id == crate::everyone::EVERYONE_CONVERSATION {
+            return Response::error(409, "default_everyone_protected");
+        }
         if crate::everyone::is_session(id) || id == crate::threads::GROUP_CONVERSATION {
             return Response::error(409, "thread_owned_conversation");
         }
@@ -2282,6 +2763,23 @@ impl MarbleServer {
                 updated.thread_events = Default::default();
                 updated.retain_deleted_chat(id, &[id.into()], None);
                 updated.delete_conversation(id)?;
+                updated.attachments.retain(|att| att.scope_id != id);
+                updated
+                    .control
+                    .ledger
+                    .retain(|entry| entry.conversation_id != id);
+                updated
+                    .memory
+                    .facts
+                    .retain(|item| item.conversation_id != id);
+                updated
+                    .memory
+                    .suggestions
+                    .retain(|item| item.conversation_id != id);
+                updated
+                    .memory
+                    .skills
+                    .retain(|item| item.conversation_id != id);
                 updated.bump();
                 if let Some(store) = &self.store {
                     store
@@ -2294,6 +2792,9 @@ impl MarbleServer {
         };
         match outcome {
             Ok(()) => {
+                if let Some(att_store) = self.attachment_store() {
+                    att_store.delete_scope(id);
+                }
                 // Its live journal goes too — a deleted chat must not replay
                 // a recovered turn into the transcript on the next boot.
                 if let Some(store) = &self.store {
@@ -2587,6 +3088,25 @@ impl MarbleServer {
         deleted
             .transcript
             .retain(|entry| entry.thread_id.as_deref() != Some(id));
+        deleted
+            .attachments
+            .retain(|att| att.scope_id != id && !records.iter().any(|r| r == &att.scope_id));
+        deleted
+            .control
+            .ledger
+            .retain(|entry| !records.iter().any(|r| r == &entry.conversation_id));
+        deleted
+            .memory
+            .facts
+            .retain(|item| !records.iter().any(|r| r == &item.conversation_id));
+        deleted
+            .memory
+            .suggestions
+            .retain(|item| !records.iter().any(|r| r == &item.conversation_id));
+        deleted
+            .memory
+            .skills
+            .retain(|item| !records.iter().any(|r| r == &item.conversation_id));
         deleted.prune_threads();
         deleted.bump();
         if let Some(store) = &self.store
@@ -2594,6 +3114,18 @@ impl MarbleServer {
         {
             tracing::warn!(%error, thread = %id, "could not persist thread deletion");
             return Response::error(503, "state_save_failed");
+        }
+        if let Some(att_store) = self.attachment_store() {
+            att_store.delete_scope(id);
+            for record in records {
+                att_store.delete_scope(record);
+            }
+        }
+        if let Some(store) = &self.store {
+            let live = crate::live::LiveStore::for_store(store);
+            for record in records {
+                let _ = live.remove_conversation(record);
+            }
         }
         self.commit_removed_chat(state, deleted);
         self.events.publish(
@@ -3933,13 +4465,53 @@ impl MarbleServer {
             Ok(value) => value,
             Err(_) => return Response::error(400, "invalid_json"),
         };
+        let attachment_ids: Vec<String> = parsed
+            .get("attachmentIds")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if attachment_ids.len() > crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
+            return Response::json(
+                400,
+                json!({
+                    "error": "too_many_attachments",
+                    "message": format!("at most {} attachments per message", crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE)
+                }),
+            );
+        }
+        let attachments: Vec<crate::attachments::AttachmentRecord> = if attachment_ids.is_empty() {
+            Vec::new()
+        } else {
+            let state = self.lock_state();
+            let mut resolved = Vec::with_capacity(attachment_ids.len());
+            for att_id in &attachment_ids {
+                let Some(record) = state.attachments.iter().find(|a| &a.id == att_id).cloned()
+                else {
+                    return Response::json(
+                        404,
+                        json!({"error": "unknown_attachment", "id": att_id}),
+                    );
+                };
+                resolved.push(record);
+            }
+            resolved
+        };
+        let client_render = parsed.get("client").cloned();
         let text = parsed
             .get("text")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default()
             .to_string();
-        if text.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             return Response::error(400, "empty_message");
         }
         if text.len() > 64 * 1024 {
@@ -3992,23 +4564,40 @@ impl MarbleServer {
         if conversation_id.as_deref() == Some(crate::threads::GROUP_CONVERSATION) {
             return Response::error(409, "group_thread_required");
         }
+        let requested_default_marble = matches!(
+            parsed.get("marbleId"),
+            Some(Value::String(id)) if id == "marble"
+        );
         let marble = match parsed.get("marbleId") {
             None | Some(Value::Null) => None,
+            Some(Value::String(id)) if id == "marble" => None,
             Some(Value::String(id)) => match self.lock_state().prism.get(id).cloned() {
                 Some(marble) => Some(marble),
                 None => return Response::error(404, "unknown_marble"),
             },
             Some(_) => return Response::error(400, "invalid_marble_id"),
         };
-        if let (Some(marble), Some(conversation)) = (&marble, &conversation_id)
-            && self
-                .lock_state()
-                .conversation_agent(conversation)
-                .map(|owner| &owner.id)
-                != Some(&marble.id)
-        {
-            return Response::error(400, "conversation_owner_mismatch");
-        }
+        // A5 + R4: resolve thread-owned agent IDs cleanly.
+        let marble = if let Some(conversation) = &conversation_id {
+            let owner = self.lock_state().conversation_agent(conversation).cloned();
+            if let Some(requested) = marble {
+                if owner.as_ref().map(|o| &o.id) != Some(&requested.id) {
+                    return Response::error(400, "conversation_owner_mismatch");
+                }
+                Some(requested)
+            } else if requested_default_marble {
+                if let Some(owner) = owner
+                    && owner.id != "marble"
+                {
+                    return Response::error(400, "conversation_owner_mismatch");
+                }
+                None
+            } else {
+                owner.filter(|o| o.id != "marble")
+            }
+        } else {
+            marble
+        };
         let conversation_id = conversation_id.or_else(|| {
             marble
                 .as_ref()
@@ -4049,13 +4638,15 @@ impl MarbleServer {
                     .map(|t| t.conversation_id.clone())
             })
         });
-        self.submit_text_for_thread(
+        self.submit_text_for_thread_with_media(
             conversation_id,
             text,
             marble.map(|marble| marble.id),
             thread,
             client,
             device_time_zone,
+            attachments,
+            client_render,
         )
     }
 
@@ -4067,6 +4658,30 @@ impl MarbleServer {
         thread: Option<String>,
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
+    ) -> Response {
+        self.submit_text_for_thread_with_media(
+            conversation_id,
+            text,
+            marble_id,
+            thread,
+            client,
+            device_time_zone,
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_text_for_thread_with_media(
+        &self,
+        conversation_id: Option<String>,
+        text: String,
+        marble_id: Option<String>,
+        thread: Option<String>,
+        client: Option<crate::state::ClientMessage>,
+        device_time_zone: Option<&str>,
+        attachments: Vec<crate::attachments::AttachmentRecord>,
+        client_render: Option<Value>,
     ) -> Response {
         let marble_id = marble_id.or_else(|| {
             let state = self.lock_state();
@@ -4180,6 +4795,8 @@ impl MarbleServer {
         request.client_message = client;
         request.thread_id = thread;
         request.device_time_zone = device_time_zone.map(str::to_owned);
+        request.attachments = attachments;
+        request.client_render = client_render;
         self.submit_request(request)
     }
 
@@ -4906,7 +5523,12 @@ impl MarbleServer {
             served += 1;
             let head_text = String::from_utf8_lossy(&head_bytes).to_string();
             let head = parse_head(&head_text);
-            let body = match read_body(&mut conn, &head)? {
+            let max_body = if head.method == "POST" && head.path() == "/api/attachments" {
+                MAX_ATTACHMENT_BODY_BYTES
+            } else {
+                MAX_BODY_BYTES
+            };
+            let body = match read_body(&mut conn, &head, max_body)? {
                 BodyRead::Bytes(body) => String::from_utf8_lossy(&body).to_string(),
                 BodyRead::TooLarge => {
                     self.log_request(peer, head_bytes.len(), &head, 413, started, tls);
@@ -5159,6 +5781,10 @@ fn write_response(
     response: Response,
     keep_alive: bool,
 ) -> std::io::Result<()> {
+    let payload: &[u8] = match &response.raw_body {
+        Some(bytes) => bytes.as_slice(),
+        None => response.body.as_bytes(),
+    };
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nConnection: {}\r\n",
         response.status,
@@ -5167,7 +5793,7 @@ fn write_response(
     );
     // A 304 carries no body, so it must not claim a length for one.
     if response.status != 304 {
-        head.push_str(&format!("Content-Length: {}\r\n", response.body.len()));
+        head.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
     for (name, value) in &response.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -5175,7 +5801,7 @@ fn write_response(
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     if response.status != 304 {
-        stream.write_all(response.body.as_bytes())?;
+        stream.write_all(payload)?;
     }
     stream.flush()
 }
@@ -5189,9 +5815,13 @@ enum BodyRead {
 
 /// Read one request body. A reverse proxy may forward an upload with
 /// `Transfer-Encoding: chunked` even when the client sent a length, so both
-/// framings are accepted; both are bounded by `MAX_BODY_BYTES` before the body
+/// framings are accepted; both are bounded by `max_bytes` before the body
 /// is buffered.
-fn read_body(reader: &mut impl BufRead, head: &RequestHead) -> std::io::Result<BodyRead> {
+fn read_body(
+    reader: &mut impl BufRead,
+    head: &RequestHead,
+    max_bytes: usize,
+) -> std::io::Result<BodyRead> {
     let chunked = head
         .header("transfer-encoding")
         .map(|value| {
@@ -5201,13 +5831,13 @@ fn read_body(reader: &mut impl BufRead, head: &RequestHead) -> std::io::Result<B
         })
         .unwrap_or(false);
     if chunked {
-        return read_chunked_body(reader);
+        return read_chunked_body(reader, max_bytes);
     }
     let content_length = head
         .header("content-length")
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
+    if content_length > max_bytes {
         return Ok(BodyRead::TooLarge);
     }
     let mut body = vec![0u8; content_length];
@@ -5217,7 +5847,7 @@ fn read_body(reader: &mut impl BufRead, head: &RequestHead) -> std::io::Result<B
     Ok(BodyRead::Bytes(body))
 }
 
-fn read_chunked_body(reader: &mut impl BufRead) -> std::io::Result<BodyRead> {
+fn read_chunked_body(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Result<BodyRead> {
     let mut body = Vec::new();
     loop {
         let mut line = String::new();
@@ -5242,7 +5872,7 @@ fn read_chunked_body(reader: &mut impl BufRead) -> std::io::Result<BodyRead> {
             }
             return Ok(BodyRead::Bytes(body));
         }
-        if body.len() + size > MAX_BODY_BYTES {
+        if body.len() + size > max_bytes {
             return Ok(BodyRead::TooLarge);
         }
         let start = body.len();

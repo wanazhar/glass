@@ -6428,6 +6428,11 @@
         },
         {
           "level": "2",
+          "title": "Glass Core capability matrix (multi-agent)",
+          "anchor": "glass-core-capability-matrix-multi-agent"
+        },
+        {
+          "level": "2",
           "title": "Prism protocol: several marbles at once",
           "anchor": "prism-protocol-several-marbles-at-once"
         },

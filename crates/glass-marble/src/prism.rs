@@ -134,6 +134,9 @@ pub struct AgentCard {
     pub in_everyone: bool,
     pub tool_call_limit: Option<usize>,
     pub turn_timeout_secs: Option<u64>,
+    pub max_tokens: Option<u32>,
+    pub reasoning_budget: Option<u32>,
+    pub image_input: Option<bool>,
 }
 
 fn role_prompt(name: &str, focus: &str) -> String {
@@ -2418,6 +2421,15 @@ impl PrismPool {
         conversation.set_tool_limit(tool_limit);
         conversation.set_knowledge_owner(&marble.id);
         conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
+        if let Some(card) = marble.card.as_ref() {
+            conversation.set_session_limits(
+                card.max_tokens,
+                card.reasoning_budget,
+                card.image_input,
+            );
+        } else {
+            conversation.set_session_limits(None, None, Some(true));
+        }
         let host_model = self.lock_state().model.trim().to_owned();
         conversation.set_model((!host_model.is_empty()).then_some(host_model));
         conversation.set_card_model(marble.model(""));

@@ -136,6 +136,20 @@ pub(crate) struct DeletedChat {
 
 const CHAT_TRASH_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
+/// Reported token and tool usage for one settled task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub tool_calls: u32,
+}
+
 /// One durable generation task admitted for a conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,6 +251,8 @@ pub struct TranscriptEntry {
     pub failure: Option<crate::failure::FailureInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_details: Option<ToolDetails>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +366,12 @@ pub struct ProductState {
     /// Core-native tools this host has seen the engine use.
     #[serde(default)]
     pub engine_tools: Vec<ObservedTool>,
+    /// Uploaded attachments indexed by id and scope, purged on chat/thread deletion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// Reported token/tool usage keyed by task id.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub task_usage: std::collections::HashMap<String, TaskUsage>,
 }
 
 impl ProductState {

@@ -458,6 +458,9 @@ pub struct Conversation {
     events: EventBus,
     model: Option<String>,
     card_model: Option<String>,
+    max_tokens: Option<u32>,
+    reasoning_budget: Option<u32>,
+    image_input: bool,
     approval_timeout: Duration,
     active_conversation: String,
     active_task: String,
@@ -852,6 +855,9 @@ impl Conversation {
             events,
             model: None,
             card_model: None,
+            max_tokens: None,
+            reasoning_budget: None,
+            image_input: true,
             approval_timeout: Duration::from_secs(300),
             active_conversation: String::new(),
             active_task: String::new(),
@@ -1050,22 +1056,45 @@ impl Conversation {
         self.tool_limit = limit;
     }
 
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     pub(crate) fn set_agent_tools(&mut self, tools: Option<AgentTools>) {
         self.agent_tools = tools;
     }
 
+    pub(crate) fn set_session_limits(
+        &mut self,
+        max_tokens: Option<u32>,
+        reasoning_budget: Option<u32>,
+        image_input: Option<bool>,
+    ) {
+        self.max_tokens = max_tokens;
+        self.reasoning_budget = reasoning_budget;
+        self.image_input = image_input.unwrap_or(true);
+    }
+
     fn tool_options(&self, suppress: bool) -> SessionOptions {
-        if suppress {
-            return SessionOptions::host(self.cwd.clone(), Vec::new());
-        }
-        let mut catalog = ToolRouter::catalog();
-        if let Some(policy) = &self.agent_tools {
-            catalog.retain(|tool| policy.allows(&tool.name));
-            if !policy.native {
-                return SessionOptions::host(self.cwd.clone(), catalog);
+        let mut options = if suppress {
+            SessionOptions::host(self.cwd.clone(), Vec::new())
+        } else {
+            let mut catalog = ToolRouter::catalog();
+            if let Some(policy) = &self.agent_tools {
+                catalog.retain(|tool| policy.allows(&tool.name));
+                if !policy.native {
+                    SessionOptions::host(self.cwd.clone(), catalog)
+                } else {
+                    SessionOptions::mixed(self.cwd.clone(), catalog)
+                }
+            } else {
+                SessionOptions::mixed(self.cwd.clone(), catalog)
             }
-        }
-        SessionOptions::mixed(self.cwd.clone(), catalog)
+        };
+        options.image_input = Some(self.image_input);
+        options.max_tokens = self.max_tokens;
+        options.reasoning_budget = self.reasoning_budget;
+        options
     }
 
     pub(crate) fn tool_limit(&self) -> usize {

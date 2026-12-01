@@ -50,6 +50,10 @@ pub struct TurnRequest {
     /// Set when a person ran the routine by hand while it was disabled. The
     /// schedule is paused, but this firing was asked for, so it still runs.
     pub routine_override: bool,
+    /// Uploaded attachments included with this user message (A14).
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// Optional sending client render capabilities (`glass-ui` schema v1).
+    pub client_render: Option<serde_json::Value>,
 }
 
 /// Durable identity of an admitted turn.
@@ -1028,6 +1032,11 @@ fn run_command(
         agent
     };
     conversation.set_agent_tools(agent.card.as_ref().map(|card| card.tools.clone()));
+    if let Some(card) = agent.card.as_ref() {
+        conversation.set_session_limits(card.max_tokens, card.reasoning_budget, card.image_input);
+    } else {
+        conversation.set_session_limits(None, None, Some(true));
+    }
     let (tool_limit, turn_timeout) = agent.turn_budget();
     conversation.set_tool_limit(tool_limit);
     let conversation_id = request.conversation_id.clone();
@@ -1042,6 +1051,35 @@ fn run_command(
             &prompt,
         ),
     };
+    if !request.attachments.is_empty()
+        && let Some(data_dir) = store.as_ref().and_then(|s| s.data_dir())
+    {
+        let allow_images = agent
+            .card
+            .as_ref()
+            .and_then(|card| card.image_input)
+            .unwrap_or(true);
+        let att_store = crate::attachments::AttachmentStore::new(
+            data_dir.to_path_buf(),
+            Some(conversation.cwd().to_path_buf()),
+        );
+        let (images, ctx_blocks, note) =
+            att_store.project_for_turn(&request.attachments, allow_images);
+        turn.input.images.extend(images);
+        turn.input.context.extend(ctx_blocks);
+        if let Some(note) = note {
+            turn.input.text = format!("{note}\n\n{}", turn.input.text);
+        }
+    }
+    if let Some(render_note) = request
+        .client_render
+        .as_ref()
+        .and_then(crate::normalize::client_render_context)
+    {
+        turn.input
+            .context
+            .push(glass_runtime_client::protocol::ContextBlock::Text { text: render_note });
+    }
     if let Some(context) = request
         .thread_id
         .as_deref()
@@ -1074,6 +1112,13 @@ fn run_command(
             // back to the same engine instead of a second one that has never
             // heard of this conversation.
             record.lane = lane;
+            if record.marble_id.is_none()
+                && !crate::everyone::is_session(conversation_id)
+                && conversation_id != crate::everyone::EVERYONE_CONVERSATION
+                && conversation_id != crate::threads::GROUP_CONVERSATION
+            {
+                record.marble_id = Some("marble".into());
+            }
             if record.title.is_empty() {
                 record.title = title;
             }
@@ -1109,6 +1154,7 @@ fn run_command(
                 text: prompt.clone(),
                 task_id: task_id.to_string(),
                 at: now,
+                attachments: request.attachments.clone(),
                 ..Default::default()
             });
             if let Some(routine_id) = &routine_id {
@@ -1382,6 +1428,8 @@ impl TurnRequest {
             routine_id: None,
             routine_counted: false,
             routine_override: false,
+            attachments: Vec::new(),
+            client_render: None,
         }
     }
 

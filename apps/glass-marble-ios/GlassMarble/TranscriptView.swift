@@ -827,7 +827,6 @@ struct ComposerBar: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
         .padding(.horizontal, 6)
         .padding(.bottom, expanded ? 4 : 0)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: expanded)
     }
 
     private var addMenu: some View {
@@ -1069,6 +1068,14 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                         .fill(.regularMaterial)
                         .overlay(MarbleTheme.paper.opacity(0.9))
                         .ignoresSafeArea(.container, edges: .bottom)
+                        .mask {
+                            VStack(spacing: 0) {
+                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 16)
+                                Rectangle()
+                            }
+                        }
+                        .padding(.top, -16)
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {

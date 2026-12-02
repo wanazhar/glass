@@ -461,7 +461,7 @@ struct MarbleChatView: View {
         return await store.queueFollowUp(
             text,
             conversationId: store.selectedConversationId ?? conversationId,
-            marbleId: chatMarble?.id
+            marbleId: agent?.id
         )
     }
 }

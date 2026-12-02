@@ -1336,7 +1336,7 @@ final class MarbleStore: ObservableObject {
     func queuedFollowUps(forConversation conversationId: String?, marbleId: String? = nil) -> [MarbleQueuedFollowUp] {
         var result: [MarbleQueuedFollowUp] = []
         var seen: Set<String> = []
-        for (idx, item) in state.control.queue.enumerated() {
+        for (idx, item) in (state.control?.queue ?? []).enumerated() {
             let matchesConversation = conversationId.map { !$0.isEmpty && item.conversationId == $0 } ?? false
             let matchesMarble = marbleId.map { !$0.isEmpty && item.marbleId == $0 && (item.conversationId == nil || item.conversationId == conversationId) } ?? false
             guard matchesConversation || matchesMarble else { continue }

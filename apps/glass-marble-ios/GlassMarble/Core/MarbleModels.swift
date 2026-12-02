@@ -221,12 +221,19 @@ struct MarbleControlEntry: Decodable, Identifiable, Equatable {
 
 /// A message the host is holding while admission is paused or an agent is busy.
 struct MarbleQueuedTurn: Decodable, Identifiable, Equatable {
+    struct ClientMessage: Decodable, Equatable {
+        var id: String
+        var entry_id: String
+    }
+
     var id: String
     var marbleId: String? = nil
     var conversationId: String?
     var threadId: String? = nil
     var text: String
     var at: UInt64
+    var clientMessage: ClientMessage? = nil
+    var attachments: [MarbleAttachment]? = nil
 }
 
 /// Display model for a follow-up waiting to run once the active turn finishes.
@@ -234,6 +241,40 @@ struct MarbleQueuedFollowUp: Identifiable, Equatable {
     var id: String
     var text: String
     var position: Int?
+}
+
+struct MarbleFollowUpPresentation {
+    var entries: [MarbleEntry]
+    var queuedRowIDs: Set<String> = []
+    var unmatched: [MarbleQueuedFollowUp] = []
+
+    init(entries: [MarbleEntry], queue: [MarbleQueuedTurn], conversationId: String?) {
+        self.entries = entries
+        for (index, item) in queue.enumerated() {
+            guard let client = item.clientMessage else {
+                unmatched.append(.init(id: item.id, text: item.text, position: index + 1))
+                continue
+            }
+            if let match = self.entries.firstIndex(where: {
+                $0.kind == "user" && ($0.serverID == client.entry_id || $0.clientMessageID == client.id)
+            }) {
+                self.entries[match].clientMessageID = client.id
+                if self.entries[match].attachments.isEmpty {
+                    self.entries[match].attachments = item.attachments ?? []
+                }
+                queuedRowIDs.insert(self.entries[match].rowID)
+            } else {
+                var entry = MarbleEntry(conversationId: item.conversationId ?? conversationId ?? "",
+                                        kind: "user", text: item.text, taskId: "", at: item.at)
+                entry.serverID = client.entry_id
+                entry.clientMessageID = client.id
+                entry.attachments = item.attachments ?? []
+                let insertion = self.entries.firstIndex { $0.at > item.at } ?? self.entries.endIndex
+                self.entries.insert(entry, at: insertion)
+                queuedRowIDs.insert(entry.rowID)
+            }
+        }
+    }
 }
 
 /// One executable a crate ships, and whether the host can run it.

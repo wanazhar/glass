@@ -784,6 +784,7 @@ struct MarbleChatScreen: View {
         let durable = store.marbleTranscript(marble)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: marble.conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: marble.conversationId)
+        let followUps = store.followUpPresentation(entries, conversationId: marble.conversationId, marbleId: marble.id)
         let working = store.isAgentWorking(marble)
         let active = store.latestTurn(in: marble.conversationId)
         let thinking = !presentation.responders.isEmpty || working
@@ -799,11 +800,12 @@ struct MarbleChatScreen: View {
                         MarbleEmptyState("Nothing yet",
                                          description: Text("Say hello — \(marble.name) answers in its own voice."))
                     }
-                    let transcript = MarbleReasoningAssociation(entries)
+                    let transcript = MarbleReasoningAssociation(followUps.entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending" || entry.kind == "reasoning"
                                         ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let reasoning = active.map { store.reasoning(for: $0.id) } ?? ""
@@ -819,7 +821,7 @@ struct MarbleChatScreen: View {
                     }) {
                         MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] })
                     }
-                    ForEach(store.queuedFollowUps(forConversation: marble.conversationId, marbleId: marble.id)) { item in
+                    ForEach(followUps.unmatched) { item in
                         MarbleQueuedFollowUpRow(item: item)
                     }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)

@@ -1336,28 +1336,25 @@ final class MarbleStore: ObservableObject {
     }
 
     /// Follow-ups waiting on the host for this chat (control queue or queued default-worker tasks).
-    func queuedFollowUps(forConversation conversationId: String?, marbleId: String? = nil) -> [MarbleQueuedFollowUp] {
-        var result: [MarbleQueuedFollowUp] = []
+    func followUpPresentation(_ entries: [MarbleEntry], conversationId: String?, marbleId: String? = nil) -> MarbleFollowUpPresentation {
         var seen: Set<String> = []
-        for (idx, item) in (state.control?.queue ?? []).enumerated() {
+        let queue = (state.control?.queue ?? []).filter { item in
             let matchesConversation = conversationId.map { !$0.isEmpty && item.conversationId == $0 } ?? false
             let matchesMarble = marbleId.map { !$0.isEmpty && item.marbleId == $0 && (item.conversationId == nil || item.conversationId == conversationId) } ?? false
-            guard matchesConversation || matchesMarble else { continue }
-            if seen.insert(item.id).inserted {
-                result.append(MarbleQueuedFollowUp(id: item.id, text: item.text, position: idx + 1))
-            }
+            return (matchesConversation || matchesMarble) && seen.insert(item.id).inserted
         }
+        var presentation = MarbleFollowUpPresentation(entries: entries, queue: queue, conversationId: conversationId)
         if let conversationId, !conversationId.isEmpty {
             let transcriptTexts = Set(transcript(for: conversationId).filter { $0.kind == "user" }.map(\.text))
             for task in state.tasks where task.status == "queued" && task.conversationId == conversationId {
                 guard !task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 guard !transcriptTexts.contains(task.prompt) else { continue }
                 if seen.insert(task.id).inserted {
-                    result.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: result.count + 1))
+                    presentation.unmatched.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: nil))
                 }
             }
         }
-        return result
+        return presentation
     }
 
     /// Send a correction into the turn that is running now.

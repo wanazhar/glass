@@ -480,6 +480,34 @@ final class MarbleEvidenceTests: XCTestCase {
         check(app.staticTexts[prompt])
     }
 
+    func testR9BusyQueuedFollowUp() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a real-model host")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Engineer")
+        let marker = "Lighthouse checklist finished."
+        let prompt = "Write 500 words about lighthouses. Finish with a line: \(marker)"
+        sendEvidencePrompt(prompt)
+        let composer = app.textFields["composer.field"]
+        XCTAssertTrue((composer.placeholderValue ?? "").contains("Add a follow-up"))
+        let followUp = "Reply with just FOLLOWUP-641."
+        composer.typeText(followUp)
+        button("composer.send").tap()
+        let queued = app.descendants(matching: .any)["transcript.queuedFollowUp"].firstMatch
+        check(queued, timeout: 12)
+        XCTAssertTrue(queued.isHittable)
+        let sent = app.staticTexts.matching(NSPredicate(format: "label == %@", followUp))
+        XCTAssertEqual(sent.count, 1)
+        shot("queued-with-clock-during-first-turn")
+        let firstReply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label != %@", marker, prompt))
+        check(firstReply.firstMatch, timeout: 120)
+        checkReplyAboveKeyboard(app.staticTexts["FOLLOWUP-641"].firstMatch)
+        XCTAssertFalse(queued.exists)
+        XCTAssertEqual(sent.count, 1)
+        shot("queued-follow-up-answered")
+    }
+
     func testRealModelFirstDefaultReply() throws {
         guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_FIRST_URL"] else {
             throw XCTSkip("Requires a fresh host configured for a real model")

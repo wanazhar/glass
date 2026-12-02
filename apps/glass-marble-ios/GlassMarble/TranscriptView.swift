@@ -12,6 +12,7 @@ struct TranscriptView: View {
         let durable = store.transcript(for: conversationId)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
+        let followUps = store.followUpPresentation(entries, conversationId: conversationId)
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                     if entries.isEmpty && (!store.loaded || store.transcriptHistoryLoading(conversationId)) {
@@ -38,10 +39,11 @@ struct TranscriptView: View {
                             systemImage: "text.bubble"
                         )
                     }
-                    let transcript = MarbleReasoningAssociation(entries)
+                    let transcript = MarbleReasoningAssociation(followUps.entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let workingAgent = store.activeAgentName(
@@ -78,7 +80,7 @@ struct TranscriptView: View {
                         ))
                     }
                     MarbleTurnTail(task: store.latestTurn(in: conversationId), entries: entries)
-                    ForEach(store.queuedFollowUps(forConversation: conversationId)) { item in
+                    ForEach(followUps.unmatched) { item in
                         MarbleQueuedFollowUpRow(item: item)
                     }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
@@ -206,6 +208,7 @@ struct MarbleEntryView: View {
     var reasoning: String? = nil
     var toolRows: [MarbleEntry] = []
     var timestamp: String? = nil
+    var queued = false
     var allowsThreads = true
     var usesThreadActionsDialog = false
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
@@ -397,6 +400,13 @@ struct MarbleEntryView: View {
                         )
                         .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if queued {
+                    Label("Queued", systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityIdentifier("transcript.queuedFollowUp")
                 }
             }
         } else if entry.kind == "pending" {

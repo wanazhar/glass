@@ -14,6 +14,7 @@ mod command;
 mod core_conversation;
 mod editor;
 mod file_view;
+mod git_history;
 mod overlay;
 mod parse;
 mod playbooks;
@@ -783,6 +784,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::GitHistory) {
+                        handle_git_history_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::ThreadGitReview) {
                         if key.code == KeyCode::Esc {
                             state.close_thread_git_review();
@@ -820,6 +823,17 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     {
                         state.open_thread_git_review(&worker);
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
+                        && matches!(key.code, KeyCode::Char('l' | 'L'))
+                        && key
+                            .modifiers
+                            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    {
+                        state.open_git_history(&worker, true);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeSearch) {
                         handle_code_search_key(&mut state, &worker, key.code, key.modifiers);
                     } else if state.surface == DevSurface::Code
@@ -1403,6 +1417,18 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.apply_selected_git_hunk();
                             }
+                            (KeyCode::Char(key @ ('l' | 'L')), modifiers)
+                                if state.surface == DevSurface::Git
+                                    && matches!(
+                                        modifiers,
+                                        KeyModifiers::NONE | KeyModifiers::SHIFT
+                                    ) =>
+                            {
+                                state.open_git_history(
+                                    &worker,
+                                    key == 'L' || modifiers.contains(KeyModifiers::SHIFT),
+                                );
+                            }
                             (KeyCode::Char('d'), _) if state.surface == DevSurface::Git => {
                                 state.queue_git_diff(&mut worker);
                             }
@@ -1754,6 +1780,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
+        render_requested |= state.poll_git_history();
         render_requested |= state.poll_project_search();
         render_requested |= state.poll_code_search();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
@@ -1950,6 +1977,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::TranscriptSearch => 6,
                 overlay::ActiveOverlay::ThreadGitReview => 5,
                 overlay::ActiveOverlay::CodeSearch => 4,
+                overlay::ActiveOverlay::GitHistory => 3,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.
@@ -2226,6 +2254,38 @@ fn handle_code_search_key(
     }
 }
 
+fn handle_git_history_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let history = &mut state.git_history;
+    match code {
+        KeyCode::Esc => state.close_git_history(),
+        KeyCode::Tab => history.branch_pane = !history.branch_pane,
+        KeyCode::Up => history.move_selection(-1),
+        KeyCode::Down => history.move_selection(1),
+        KeyCode::PageUp => history.move_selection(-10),
+        KeyCode::PageDown => history.move_selection(10),
+        KeyCode::F(5) => state.refresh_git_history(worker),
+        KeyCode::Enter => state.select_git_history(worker),
+        KeyCode::Char('c') if history.branch_pane => state.compare_git_history_branch(worker),
+        KeyCode::Backspace if !history.branch_pane => {
+            history.filter.pop();
+            history.selection = 0;
+        }
+        KeyCode::Char(ch)
+            if !history.branch_pane
+                && matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+        {
+            append_filter_text(&mut history.filter, ch.encode_utf8(&mut [0; 4]));
+            history.selection = 0;
+        }
+        _ => {}
+    }
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
     let overlay = overlay::active_overlay(state);
     if let Some(picker) = active_conversation_picker(overlay) {
@@ -2233,6 +2293,11 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::GitHistory) if !state.git_history.branch_pane => {
+            append_filter_text(&mut state.git_history.filter, text);
+            state.git_history.selection = 0;
+        }
+        Some(overlay::ActiveOverlay::GitHistory) => {}
         Some(overlay::ActiveOverlay::CodeSearch) => {
             if state.code_search.pending.is_none() {
                 state

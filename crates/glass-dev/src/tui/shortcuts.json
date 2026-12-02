@@ -14,6 +14,10 @@
       "text": "Ctrl-Shift-T  open project conversations on Agent"
     },
     {
+      "keys": ["l", "Shift-L", "Ctrl-Shift-L"],
+      "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history"
+    },
+    {
       "keys": ["Ctrl-Shift-F"],
       "text": "Ctrl-Shift-F  source search in Code · transcript search in Agent"
     },

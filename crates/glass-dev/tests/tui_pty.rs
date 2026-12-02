@@ -5791,6 +5791,69 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let run_git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run_git(&["branch", "00-review-base"]);
+    std::fs::write(root.join("a-first.txt"), "COMMITTED_HISTORY_LINE\n").unwrap();
+    run_git(&["add", "a-first.txt"]);
+    run_git(&["commit", "-qm", "history fixture change"]);
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("GIT HISTORY", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("history fixture change", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"fixture");
+    assert!(session.wait_for_screen("1 commits", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("COMMIT DIFF", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("+COMMITTED_HISTORY_LINE", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("Filter fixture", Duration::from_secs(5)));
+    session.send(b"\t");
+    assert!(session.wait_for_screen("GIT BRANCHES", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("00-review-base", Duration::from_secs(5)));
+    session.send(b"\x1b[Bc");
+    assert!(
+        session.wait_for_screen("BRANCH DIFF", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("-COMMITTED_HISTORY_LINE", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("GIT BRANCHES", Duration::from_secs(5)));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn code_search_jumps_to_the_exact_source_line_and_keeps_results_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

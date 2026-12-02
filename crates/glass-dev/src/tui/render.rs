@@ -694,6 +694,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::AttentionInbox) => render_attention_inbox(frame, state, area),
         Some(ActiveOverlay::TranscriptSearch) => render_transcript_search(frame, state, area),
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
+        Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
         _ => {}
     }
 }
@@ -5021,24 +5022,180 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     );
 }
 
+fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let history = &state.git_history;
+    let width = area.width.saturating_sub(4).min(110);
+    let height = area.height.saturating_sub(4);
+    let modal = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    let title = if history.branch_pane {
+        " GIT BRANCHES · Enter history · c compare with HEAD · Tab commits "
+    } else {
+        " GIT HISTORY · Enter diff · Tab branches · F5 refresh "
+    };
+    let block = surface_block(title, ACCENT_BRIGHT);
+    let inner = block.inner(modal);
+    let mut lines = Vec::new();
+    let scope = history.tip.as_deref().unwrap_or("HEAD");
+    let heading = if history.branch_pane {
+        history
+            .path
+            .as_deref()
+            .unwrap_or("Local branches")
+            .to_owned()
+    } else {
+        let path = history.path.as_deref().unwrap_or("Repository");
+        format!("{scope} · {path} · Filter {}", history.filter)
+    };
+    lines.push(palette_fixed_line(
+        heading,
+        inner.width,
+        Style::default().fg(ACCENT_BRIGHT),
+    ));
+    let push_row = |lines: &mut Vec<Line<'static>>, row: String, selected: bool| {
+        let style = if selected {
+            Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+        } else {
+            Style::default().fg(TEXT)
+        };
+        lines.push(palette_fixed_line(
+            format!("{}{row}", if selected { "▸ " } else { "  " }),
+            inner.width,
+            style,
+        ));
+    };
+    if let Some(error) = &history.error {
+        lines.push(palette_fixed_line(
+            error.lines().next().unwrap_or("History unavailable"),
+            inner.width,
+            Style::default().fg(ERROR),
+        ));
+    } else if history.pending.is_some() {
+        lines.push(Line::from("Loading Git history…"));
+    } else if let Some(data) = &history.data {
+        let visible = usize::from(inner.height.saturating_sub(2));
+        if history.branch_pane {
+            let start = history.branch.saturating_sub(visible.saturating_sub(1));
+            if start == 0 && visible > 0 {
+                push_row(
+                    &mut lines,
+                    "HEAD · current checkout".into(),
+                    history.branch == 0,
+                );
+            }
+            for (index, branch) in data
+                .branches
+                .iter()
+                .enumerate()
+                .skip(start.saturating_sub(1))
+                .take(visible.saturating_sub(usize::from(start == 0)))
+            {
+                let current = if branch.current { " · current" } else { "" };
+                let upstream = branch
+                    .upstream
+                    .as_ref()
+                    .map_or_else(String::new, |name| format!(" · {name}"));
+                push_row(
+                    &mut lines,
+                    format!(
+                        "{}  {}{current}{upstream}",
+                        &branch.commit[..12],
+                        branch.name
+                    ),
+                    history.branch == index + 1,
+                );
+            }
+        } else {
+            let indices = history.commit_indices();
+            let limit = if data.truncated { " · latest 200" } else { "" };
+            lines.push(Line::from(format!("{} commits{limit}", indices.len())));
+            if indices.is_empty() {
+                lines.push(Line::from("No matching commits"));
+            }
+            let show_graph = history.filter.is_empty();
+            let mut rows = Vec::new();
+            let mut selected_row = 0;
+            for (row, index) in indices.iter().enumerate() {
+                let commit = &data.commits[*index];
+                let graph = if show_graph {
+                    for lane in commit
+                        .graph
+                        .iter()
+                        .take(commit.graph.len().saturating_sub(1))
+                        .take(4)
+                    {
+                        rows.push(palette_fixed_line(
+                            format!("  {lane}"),
+                            inner.width,
+                            Style::default().fg(MUTED),
+                        ));
+                    }
+                    commit.graph.last().map_or("", String::as_str)
+                } else {
+                    ""
+                };
+                if history.selection == row {
+                    selected_row = rows.len();
+                }
+                push_row(
+                    &mut rows,
+                    format!("{graph} {:12}  {}", &commit.id[..12], commit.subject),
+                    history.selection == row,
+                );
+            }
+            let start = selected_row
+                .saturating_sub(visible / 2)
+                .min(rows.len().saturating_sub(visible));
+            lines.extend(rows.into_iter().skip(start).take(visible));
+        }
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        modal,
+    );
+}
+
 fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if let Some(review) = &state.thread_git_review {
         let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
         let head = &review.head[..12];
+        let title = if review.comparison {
+            " BRANCH DIFF · Esc return "
+        } else if state.git_history.open {
+            " COMMIT DIFF · Esc return "
+        } else {
+            " THREAD DIFF · Esc return "
+        };
         let (base, diff) = match &review.result {
             Some(Ok(result)) => (
                 result.base.as_deref().map_or("empty tree", |id| &id[..12]),
                 if result.diff.is_empty() {
-                    Text::from("This commit has no changes")
+                    Text::from(if review.comparison {
+                        "Branch tips have identical trees"
+                    } else {
+                        "This commit has no changes"
+                    })
                 } else {
-                    file_view::render_diff("Commit changes", &result.diff)
+                    let label = if review.comparison {
+                        "Branch changes"
+                    } else {
+                        "Commit changes"
+                    };
+                    file_view::render_diff(label, &result.diff)
                 },
             ),
             Some(Err(error)) => (
                 "unavailable",
                 Text::from(format!("Could not load commit: {error}")),
             ),
-            None => ("…", Text::from("Loading recorded commit…")),
+            None => ("…", Text::from("Loading Git diff…")),
         };
         frame.render_widget(
             Paragraph::new(format!("Base {base} · Head {head}"))
@@ -5052,7 +5209,7 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             Paragraph::new(diff)
                 .style(Style::default().bg(PANEL_INSET))
                 .scroll((scroll, 0))
-                .block(surface_block(" THREAD DIFF · Esc return ", ACCENT_BRIGHT))
+                .block(surface_block(title, ACCENT_BRIGHT))
                 .wrap(Wrap { trim: false }),
             rows[1],
         );
@@ -5221,7 +5378,7 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         )
     } else if state.snapshot_ready {
         format!(
-            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · {} conflicts\n↑/↓ select · Enter diff · Space stage/unstage · c commit · o Code",
+            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · {} conflicts\n↑/↓ files · Enter diff · Space stage/unstage · c commit · l history",
             state.git_conflicts.len(),
         )
     } else {

@@ -126,6 +126,22 @@ pub(crate) struct GitCommitReview {
     pub diff: String,
 }
 
+pub(crate) const HISTORY_LIMIT: usize = 200;
+
+pub(crate) struct GitHistory {
+    pub branches: Vec<GitBranch>,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub commits: Vec<GitHistoryCommit>,
+    pub truncated: bool,
+}
+
+pub(crate) struct GitHistoryCommit {
+    pub id: String,
+    pub graph: Vec<String>,
+    pub subject: String,
+}
+
 pub(crate) fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -527,6 +543,118 @@ impl GitService {
             });
         }
         Ok(branches)
+    }
+
+    pub(crate) fn history(
+        &self,
+        branch: Option<&str>,
+        path: Option<&str>,
+    ) -> GitResult<GitHistory> {
+        let mut branches = self.branches()?;
+        branches.retain(|branch| is_commit_id(&branch.commit));
+        let head = match self.run(
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            "resolve history HEAD",
+        ) {
+            Ok(result) => Some(result.stdout.trim().to_owned()),
+            Err(GitError::Command { detail, .. }) if detail.is_empty() => None,
+            Err(error) => return Err(error),
+        };
+        let selected = branch.and_then(|branch| branches.iter().find(|entry| entry.name == branch));
+        let tip = selected
+            .map(|entry| entry.commit.clone())
+            .or_else(|| head.clone());
+        let active_branch = selected.map(|entry| entry.name.clone());
+        let mut history = GitHistory {
+            branches,
+            head,
+            branch: active_branch,
+            commits: Vec::new(),
+            truncated: false,
+        };
+        let Some(tip) = tip.as_deref() else {
+            return Ok(history);
+        };
+        if !is_commit_id(tip) {
+            return Err(GitError::InvalidInput("invalid history commit ID".into()));
+        }
+        let limit = format!("--max-count={}", HISTORY_LIMIT + 1);
+        let path = path
+            .map(validate_relative_path)
+            .transpose()?
+            .map(|path| format!(":(literal){path}"));
+        let mut args = vec![
+            "log",
+            "--graph",
+            "--no-color",
+            "--no-decorate",
+            "--no-notes",
+            "--no-show-signature",
+            "--format=%x1f%H%x1f%s",
+            &limit,
+        ];
+        args.extend([tip, "--"]);
+        if let Some(path) = path.as_deref() {
+            args.push(path);
+        }
+        let output = self.run(&args, "load Git history")?;
+        let mut graph = Vec::new();
+        for line in output.stdout.lines() {
+            if let Some((prefix, commit)) = line.split_once('\u{1f}')
+                && let Some((id, subject)) = commit.split_once('\u{1f}')
+                && is_commit_id(id)
+            {
+                graph.push(prefix.trim_end().to_owned());
+                history.commits.push(GitHistoryCommit {
+                    id: id.into(),
+                    graph: std::mem::take(&mut graph),
+                    subject: subject
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(300)
+                        .collect(),
+                });
+            } else if line
+                .chars()
+                .all(|ch| matches!(ch, ' ' | '|' | '/' | '\\' | '_' | '.' | '*'))
+            {
+                graph.push(line.trim_end().to_owned());
+            }
+        }
+        history.truncated = history.commits.len() > HISTORY_LIMIT;
+        history.commits.truncate(HISTORY_LIMIT);
+        Ok(history)
+    }
+
+    pub(crate) fn compare_history_tips(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> GitResult<GitCommitReview> {
+        if !is_commit_id(base) || !is_commit_id(head) {
+            return Err(GitError::InvalidInput(
+                "invalid branch comparison commit ID".into(),
+            ));
+        }
+        let diff = self
+            .run(
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--binary",
+                    base,
+                    head,
+                    "--",
+                ],
+                "compare branch tips",
+            )?
+            .stdout;
+        Ok(GitCommitReview {
+            base: Some(base.into()),
+            diff,
+        })
     }
 
     pub(crate) fn create_branch(&self, name: &str, start_point: Option<&str>) -> GitResult<()> {
@@ -1380,6 +1508,50 @@ mod tests {
         assert!(staged.contains("+already staged"));
         assert!(!staged.contains("+selected work"));
         assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), edited);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn history_scopes_commits_to_the_selected_branch_and_literal_file() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        assert!(git.history(None, None).unwrap().commits.is_empty());
+        let path = "source[x].txt";
+        std::fs::write(root.join(path), "original\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let original = git.commit("original").unwrap();
+        git.create_branch("topic", None).unwrap();
+        std::fs::write(root.join("other.txt"), "elsewhere\n").unwrap();
+        git.stage(&["other.txt".into()]).unwrap();
+        let head = git.commit("other file").unwrap();
+        git.switch_branch("topic", false).unwrap();
+        std::fs::write(root.join(path), "topic addition\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let topic = git.commit("topic work").unwrap();
+        git.run(&["switch", "--detach", &head.id], "detach at test head")
+            .unwrap();
+
+        let history = git.history(None, Some(path)).unwrap();
+        assert_eq!(history.head.as_deref(), Some(head.id.as_str()));
+        assert_eq!(history.commits.len(), 1);
+        assert_eq!(history.commits[0].id, original.id);
+        let history = git.history(Some("topic"), Some(path)).unwrap();
+        assert_eq!(history.branch.as_deref(), Some("topic"));
+        assert_eq!(history.commits[0].id, topic.id);
+        assert_eq!(history.commits[0].subject, "topic work");
+        assert_eq!(
+            history.commits[0].graph.last().map(String::as_str),
+            Some("*")
+        );
+
+        std::fs::write(root.join(path), "unsaved-on-disk\n").unwrap();
+        let review = git.compare_history_tips(&head.id, &topic.id).unwrap();
+        assert_eq!(review.base.as_deref(), Some(head.id.as_str()));
+        assert!(review.diff.contains("+topic addition"));
+        assert!(!review.diff.contains("unsaved-on-disk"));
+        let fallback = git.history(Some("no-such-branch"), None).unwrap();
+        assert_eq!(fallback.branch, None);
+        assert_eq!(fallback.commits[0].id, head.id);
         std::fs::remove_dir_all(root).unwrap();
     }
 

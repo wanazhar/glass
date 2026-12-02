@@ -49,8 +49,14 @@ pub enum ActorRequest {
         regex: bool,
         reply: Sender<Result<super::code_search::SearchResults, String>>,
     },
+    GitHistory {
+        tip: Option<String>,
+        path: Option<String>,
+        reply: Sender<Result<crate::git::GitHistory, String>>,
+    },
     CommitReview {
         head: String,
+        base: Option<String>,
         reply: Sender<Result<crate::git::GitCommitReview, String>>,
     },
     Screenshot {
@@ -644,13 +650,26 @@ impl SnapshotWorker {
         Ok(receiver)
     }
 
+    pub(super) fn submit_git_history(
+        &self,
+        tip: Option<String>,
+        path: Option<String>,
+    ) -> Result<Receiver<Result<crate::git::GitHistory, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitHistory { tip, path, reply })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
     pub(super) fn submit_commit_review(
         &self,
         head: String,
+        base: Option<String>,
     ) -> Result<Receiver<Result<crate::git::GitCommitReview, String>>, String> {
         let (reply, result) = channel();
         self.requests
-            .send(ActorRequest::CommitReview { head, reply })
+            .send(ActorRequest::CommitReview { head, base, reply })
             .map_err(|_| "snapshot worker stopped".to_string())?;
         Ok(result)
     }
@@ -830,13 +849,31 @@ fn worker_loop(
                     });
                 let _ = reply.send(result);
             }
-            ActorRequest::CommitReview { head, reply } => {
+            ActorRequest::GitHistory { tip, path, reply } => {
                 let result = workspace
                     .lock()
                     .map(|locked| locked.git().cloned())
                     .map_err(|error| error.to_string())
                     .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
-                    .and_then(|git| git.commit_review(&head).map_err(|error| error.to_string()));
+                    .and_then(|git| {
+                        git.history(tip.as_deref(), path.as_deref())
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::CommitReview { head, base, reply } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        match base {
+                            Some(base) => git.compare_history_tips(&base, &head),
+                            None => git.commit_review(&head),
+                        }
+                        .map_err(|error| error.to_string())
+                    });
                 let _ = reply.send(result);
             }
             ActorRequest::RefreshConversation => {

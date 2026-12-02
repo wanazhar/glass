@@ -726,6 +726,7 @@ pub struct ThreadPickerItem {
 
 pub(super) struct ThreadGitReview {
     pub(super) head: String,
+    pub(super) comparison: bool,
     pub(super) scroll: u16,
     pending: Option<std::sync::mpsc::Receiver<Result<crate::git::GitCommitReview, String>>>,
     pub(super) result: Option<Result<crate::git::GitCommitReview, String>>,
@@ -2170,6 +2171,7 @@ pub struct DevTuiState {
     pub git_diff: String,
     pub git_diff_open: bool,
     pub git_diff_requested: bool,
+    pub(super) git_history: super::git_history::HistoryBrowser,
     pub(super) thread_git_review: Option<ThreadGitReview>,
     pub tests: String,
     pub kernels: String,
@@ -2734,6 +2736,7 @@ impl DevTuiState {
             git_diff: String::new(),
             git_diff_open: false,
             git_diff_requested: false,
+            git_history: super::git_history::HistoryBrowser::default(),
             thread_git_review: None,
             tests: String::new(),
             kernels: String::new(),
@@ -11863,6 +11866,134 @@ impl DevTuiState {
         }
     }
 
+    pub(super) fn open_git_history(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        file: bool,
+    ) {
+        let path = if file {
+            let candidate = if self.surface == DevSurface::Code {
+                (!self.focused_editor_path.is_empty()).then_some(self.focused_editor_path.as_str())
+            } else {
+                self.selected_git_entry().map(|entry| entry.path.as_str())
+            };
+            let Some(candidate) = candidate else {
+                self.status = "Select a file to view its Git history".into();
+                return;
+            };
+            Some(candidate.to_owned())
+        } else {
+            None
+        };
+        let history = &mut self.git_history;
+        history.path = path;
+        history.origin = Some(self.surface);
+        history.open = true;
+        self.refresh_git_history(worker);
+    }
+
+    pub(super) fn close_git_history(&mut self) {
+        let history = &mut self.git_history;
+        history.open = false;
+        history.pending = None;
+        if let Some(origin) = history.origin.take() {
+            self.surface = origin;
+        }
+    }
+
+    pub(super) fn refresh_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        history.error = None;
+        history.selection = 0;
+        match worker.submit_git_history(history.tip.clone(), history.path.clone()) {
+            Ok(pending) => history.pending = Some(pending),
+            Err(error) => history.error = Some(error),
+        }
+    }
+
+    pub(super) fn poll_git_history(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let history = &mut self.git_history;
+        let Some(pending) = &history.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git history worker stopped".into()),
+        };
+        history.pending = None;
+        match result {
+            Ok(data) => {
+                history.branch = history
+                    .branch
+                    .checked_sub(1)
+                    .and_then(|index| history.data.as_ref()?.branches.get(index))
+                    .and_then(|previous| {
+                        data.branches
+                            .iter()
+                            .position(|branch| branch.name == previous.name)
+                    })
+                    .map_or(0, |index| index + 1);
+                if history.tip.is_some() && data.branch.is_none() {
+                    self.status = "Branch no longer exists · showing HEAD history".into();
+                }
+                history.tip.clone_from(&data.branch);
+                history.data = Some(data);
+            }
+            Err(error) => {
+                history.data = None;
+                history.error = Some(error);
+            }
+        }
+        true
+    }
+
+    pub(super) fn select_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else {
+            return;
+        };
+        if history.branch_pane {
+            history.tip = history
+                .branch
+                .checked_sub(1)
+                .and_then(|index| data.branches.get(index))
+                .map(|branch| branch.name.clone());
+            history.branch_pane = false;
+            self.refresh_git_history(worker);
+        } else if let Some(index) = history.commit_indices().get(history.selection) {
+            let head = data.commits[*index].id.clone();
+            self.open_git_commit_review(worker, head, None);
+        }
+    }
+
+    pub(super) fn compare_git_history_branch(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else {
+            return;
+        };
+        let pair = data.head.clone().zip(
+            history
+                .branch
+                .checked_sub(1)
+                .and_then(|index| data.branches.get(index))
+                .map(|branch| branch.commit.clone()),
+        );
+        if let Some((base, head)) = pair {
+            self.open_git_commit_review(worker, head, Some(base));
+        }
+    }
+
     /// Load the current Git diff without blocking key handling.
     pub(super) fn open_thread_git_review(&mut self, worker: &super::snapshot::SnapshotWorker) {
         let Some(head) = self
@@ -11874,12 +12005,23 @@ impl DevTuiState {
             self.status = "This thread has no recorded Git commit".into();
             return;
         };
-        let (pending, result) = match worker.submit_commit_review(head.clone()) {
+        self.open_git_commit_review(worker, head, None);
+    }
+
+    fn open_git_commit_review(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        head: String,
+        base: Option<String>,
+    ) {
+        let comparison = base.is_some();
+        let (pending, result) = match worker.submit_commit_review(head.clone(), base) {
             Ok(pending) => (Some(pending), None),
             Err(error) => (None, Some(Err(error))),
         };
         self.thread_git_review = Some(ThreadGitReview {
             head,
+            comparison,
             scroll: 0,
             pending,
             result,
@@ -11907,7 +12049,9 @@ impl DevTuiState {
 
     pub(super) fn close_thread_git_review(&mut self) {
         self.thread_git_review = None;
-        self.surface = DevSurface::Agent;
+        if !self.git_history.open {
+            self.surface = DevSurface::Agent;
+        }
     }
 
     pub(super) fn git_diff_is_staged(&self) -> bool {

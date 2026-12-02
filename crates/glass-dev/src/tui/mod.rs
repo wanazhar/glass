@@ -805,6 +805,14 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         && key.code == KeyCode::F(5)
                     {
                         state.open_run_menu();
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
+                        && key.code == KeyCode::F(9)
+                    {
+                        state.toggle_editor_breakpoint();
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
                         match key.code {
                             KeyCode::Esc => state.problems.open = false,
@@ -1855,6 +1863,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
             last_editor_reconcile = Instant::now();
         }
         state.flush_pending_open_file();
+        render_requested |= state.flush_pending_editor_breakpoint();
         if state.git_diff_requested && state.thread_git_review.is_none() {
             state.git_diff_requested = false;
             state.queue_git_diff(&mut worker);

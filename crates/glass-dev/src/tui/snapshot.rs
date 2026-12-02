@@ -197,6 +197,9 @@ pub struct DisplaySnapshot {
     pub debugger: String,
     pub debug_sessions: Vec<DebugSessionRow>,
     pub(super) debug_profile_frames: Vec<(String, crate::debugger::ProfileFrame)>,
+    pub(super) saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    pub(super) verified_breakpoints:
+        std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
     pub replay: String,
     pub workflow: String,
     pub workspace_status: String,
@@ -1369,12 +1372,17 @@ fn compute_snapshot(
         .map(str::to_string)
         .collect::<Vec<_>>();
     snapshot.debug_profile_frames.clear();
+    snapshot.saved_breakpoints = locked.project().saved_breakpoints().unwrap_or_default();
     let debug_rows = debugger_names
         .iter()
         .filter_map(|name| {
             let debugger = locked.debugger_mut(name).ok()?;
             if let Ok(Some(frame)) = debugger.profile_frame() {
                 snapshot.debug_profile_frames.push((name.clone(), frame));
+            }
+            let verified = debugger.verified_breakpoints();
+            if !verified.is_empty() {
+                snapshot.verified_breakpoints.insert(name.clone(), verified);
             }
             debugger.snapshot().ok().map(|value| (name.clone(), value))
         })

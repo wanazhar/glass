@@ -187,6 +187,7 @@ pub struct ProjectWorkspace {
     proposals: BTreeMap<String, super::EditorProposal>,
     checkpoints: BTreeMap<String, super::EditorCheckpoint>,
     checkpoints_path: PathBuf,
+    breakpoints: crate::debug_breakpoints::BreakpointStore,
     next_editor_id: u64,
 }
 
@@ -244,6 +245,9 @@ impl ProjectWorkspace {
         let timeline = Timeline::for_project(&root)?;
         let graph_path = timeline.path().with_file_name("graph.json");
         let checkpoints_path = timeline.path().with_file_name("editor-checkpoints.json");
+        let breakpoints = crate::debug_breakpoints::BreakpointStore::new(
+            timeline.path().parent().expect("project state directory"),
+        );
         let graph = DevelopmentGraph::load(&graph_path)?;
         let checkpoints = load_editor_checkpoints(&checkpoints_path)?;
         let comments = comments_from_timeline(&timeline);
@@ -280,6 +284,7 @@ impl ProjectWorkspace {
             proposals,
             checkpoints,
             checkpoints_path,
+            breakpoints,
             next_editor_id,
         };
         let _ = workspace.record(
@@ -1154,6 +1159,36 @@ impl ProjectWorkspace {
 
     pub(crate) fn normalize_existing_file_path(&self, path: &str) -> DevelopmentResult<String> {
         self.resolve_path(path, false).map(|(_, relative)| relative)
+    }
+
+    pub(crate) fn saved_breakpoints(
+        &self,
+    ) -> DevelopmentResult<crate::debug_breakpoints::SavedBreakpoints> {
+        self.breakpoints.load()
+    }
+
+    pub(crate) fn toggle_saved_breakpoint(
+        &self,
+        path: &str,
+        expected_line: Option<u32>,
+    ) -> DevelopmentResult<(crate::debug_breakpoints::SavedBreakpoints, bool, u32)> {
+        let path = self.normalize_existing_file_path(path)?;
+        let buffer = self
+            .buffer(&path)
+            .filter(|buffer| !buffer.dirty)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "open a saved source file to toggle a breakpoint".into(),
+                )
+            })?;
+        let line = buffer.cursor_line;
+        if expected_line.is_some_and(|expected| expected != line) {
+            return Err(DevelopmentError::Conflict(
+                "cursor moved while waiting to toggle the breakpoint".into(),
+            ));
+        }
+        let (saved, added) = self.breakpoints.toggle(path, line)?;
+        Ok((saved, added, line))
     }
 
     pub(crate) fn edit_buffer(

@@ -26,6 +26,10 @@
       "text": "Code F5  run and debug"
     },
     {
+      "keys": ["F9"],
+      "text": "Code F9  toggle a saved breakpoint"
+    },
+    {
       "keys": ["Ctrl-Shift-M"],
       "text": "Code Ctrl-Shift-M  problems and failing checks"
     },

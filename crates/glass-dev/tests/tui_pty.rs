@@ -5866,6 +5866,162 @@ fn run_menu_runs_the_cargo_test_at_the_editor_cursor_in_real_pty() {
 }
 
 #[test]
+fn editor_breakpoints_survive_restart_and_are_verified_on_f5_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(
+        root.join("00-breakpoint.rs"),
+        "// first line\nfn breakpoint_fixture() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("glass.toml"),
+        r#"
+[dap.fixture]
+command = "python3"
+args = ["adapter.py"]
+follow_source = true
+
+[dap.fixture.launch]
+program = "fixture"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        r#"
+import json
+import sys
+
+def send(message):
+    raw = json.dumps(message).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    sys.stdout.buffer.flush()
+
+def reply(request, body=None):
+    send({"type": "response", "request_seq": request["seq"], "command": request["command"],
+          "success": True, "body": body or {}})
+
+launch = None
+configured = False
+while header := sys.stdin.buffer.readline():
+    length = int(header.split(b":")[1].strip())
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    request = json.loads(sys.stdin.buffer.read(length))
+    command = request["command"]
+    if command == "initialize":
+        reply(request, {"supportsConfigurationDoneRequest": True})
+    elif command == "launch":
+        launch = request
+        send({"type": "event", "event": "initialized"})
+    elif command == "setBreakpoints":
+        arguments = request["arguments"]
+        assert arguments["source"]["path"].endswith("/00-breakpoint.rs")
+        assert [item["line"] for item in arguments["breakpoints"]] == [1, 2]
+        configured = True
+        reply(request, {"breakpoints": [{"id": 1, "verified": False}, {"id": 2, "verified": True}]})
+    elif command == "configurationDone":
+        assert configured and launch
+        reply(request)
+        reply(launch)
+        send({"type": "event", "event": "stopped", "body": {"threadId": 1}})
+    elif command == "stackTrace":
+        reply(request, {"stackFrames": [{"source": {"path": "00-breakpoint.rs"}, "line": 2}]})
+    elif command == "disconnect":
+        reply(request)
+        break
+"#,
+    )
+    .unwrap();
+    let fake_core = fake_core_binary(&root);
+    let data_home = root.with_extension("breakpoint-test-data");
+    let _data_cleanup = TemporaryProjectGuard(data_home.clone());
+    let start_code = || {
+        let mut session = Session::start_with_data_home_options(
+            &binary(),
+            &root,
+            100,
+            28,
+            Some(&fake_core),
+            Some(&data_home),
+        );
+        assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(
+            session.wait_for_screen("fn breakpoint_fixture()", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session
+    };
+    let mut session = start_code();
+    session.send(b"\x1b[20~");
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"j", Duration::from_millis(50));
+    assert!(
+        session.wait_for_screen("Ln 2 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[20~");
+    assert!(
+        session.wait_for_screen("○  2", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+
+    let mut session = start_code();
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("○  2", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[15~");
+    assert!(
+        session.wait_for_screen("Debug fixture", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[B\r");
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("●  2", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
 fn problems_opens_build_error_source_and_can_rerun_its_suite_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

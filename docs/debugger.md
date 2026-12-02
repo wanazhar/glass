@@ -47,6 +47,12 @@ configured test suites, saved commands, and DAP launch profiles. It can
 rerun an unresolved failed check or filter the detected Cargo suite by the
 name of the saved Rust `#[test]` at the cursor.
 
+Press **F9** in a saved Code buffer to toggle a breakpoint at the cursor.
+Glass keeps the breakpoint by file and line across workspace restarts and
+sends all saved breakpoints when a launch profile starts. An open circle
+marks a saved breakpoint. A filled circle means the selected adapter
+verified it. Edit breakpoints before launching to use the updated set.
+
 Add a `launch` table to an adapter to list it in the menu. Glass passes the
 table to the adapter as DAP launch arguments. With `follow_source = true`,
 Glass opens the top stopped frame when its source is in the workspace and

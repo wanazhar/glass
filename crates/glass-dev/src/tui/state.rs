@@ -1957,6 +1957,9 @@ pub struct DevTuiState {
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
     followed_debug_frame: Option<(u32, u64)>,
+    saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    pending_editor_breakpoint: Option<(String, u32)>,
+    verified_breakpoints: std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
     run_targets: Vec<super::run_menu::RunTarget>,
     pub(super) run_menu: super::run_menu::RunMenu,
     pub(super) problems: super::problems::ProblemsView,
@@ -2548,6 +2551,9 @@ impl DevTuiState {
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
             followed_debug_frame: None,
+            saved_breakpoints: Default::default(),
+            pending_editor_breakpoint: None,
+            verified_breakpoints: Default::default(),
             run_targets: Vec::new(),
             run_menu: super::run_menu::RunMenu::default(),
             problems: super::problems::ProblemsView::default(),
@@ -13882,9 +13888,78 @@ impl DevTuiState {
         true
     }
 
+    pub(super) fn toggle_editor_breakpoint(&mut self) {
+        let path = self.focused_editor_path.clone();
+        if path.is_empty() {
+            self.status = "Open a saved source file to toggle a breakpoint".into();
+            return;
+        }
+        self.pending_editor_breakpoint = None;
+        if !self.try_toggle_editor_breakpoint(&path, None) {
+            self.pending_editor_breakpoint = Some((path, self.focused_editor_line));
+            self.status = "Breakpoint waiting for the workspace".into();
+        }
+    }
+
+    pub(super) fn flush_pending_editor_breakpoint(&mut self) -> bool {
+        let Some((path, line)) = self.pending_editor_breakpoint.take() else {
+            return false;
+        };
+        if self.surface != DevSurface::Code || self.focused_editor_path != path {
+            self.status = "Breakpoint canceled · source focus changed".into();
+            return true;
+        }
+        if self.try_toggle_editor_breakpoint(&path, Some(line)) {
+            return true;
+        }
+        self.pending_editor_breakpoint = Some((path, line));
+        false
+    }
+
+    fn try_toggle_editor_breakpoint(&mut self, path: &str, expected_line: Option<u32>) -> bool {
+        let result = match self.workspace.try_lock() {
+            Ok(workspace) => workspace
+                .project()
+                .toggle_saved_breakpoint(path, expected_line),
+            Err(error) if Self::is_workspace_busy(&error) => return false,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok((saved, added, line)) => {
+                self.saved_breakpoints = saved;
+                let action = if added { "saved" } else { "removed" };
+                self.status =
+                    format!("Breakpoint {action} · {path}:{line} · applies on next launch");
+            }
+            Err(error) => self.status = format!("Could not toggle breakpoint: {error}"),
+        }
+        true
+    }
+
     pub fn editor_gutter_marks(&self) -> Vec<(u32, native::GutterMark)> {
         let mut marks = Vec::new();
         let path = &self.focused_editor_path;
+        if let Some(lines) = self.saved_breakpoints.get(path) {
+            let verified = self
+                .selected_debug_session()
+                .filter(|session| {
+                    matches!(
+                        session.state,
+                        crate::debugger::DebugSessionState::Running
+                            | crate::debugger::DebugSessionState::Stopped
+                    )
+                })
+                .and_then(|session| self.verified_breakpoints.get(&session.name))
+                .and_then(|files| files.get(&Path::new(&self.snapshot_root).join(path)));
+            marks.extend(lines.iter().map(|line| {
+                let mark = if verified.is_some_and(|lines| lines.contains(line)) {
+                    native::GutterMark::VerifiedBreakpoint
+                } else {
+                    native::GutterMark::Breakpoint
+                };
+                (*line, mark)
+            }));
+        }
         for diagnostic in &self.editor_diagnostics {
             if diagnostic_matches_path(diagnostic, path) {
                 marks.push((
@@ -15296,6 +15371,10 @@ impl DevTuiState {
         self.tests = snapshot.tests.clone();
         self.problems.update(&snapshot.problems);
         self.run_targets.clone_from(&snapshot.run_targets);
+        self.saved_breakpoints
+            .clone_from(&snapshot.saved_breakpoints);
+        self.verified_breakpoints
+            .clone_from(&snapshot.verified_breakpoints);
         self.kernels = snapshot.kernels.clone();
         self.debugger = snapshot.debugger.clone();
         let previous_debug = self

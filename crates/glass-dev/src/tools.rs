@@ -1140,12 +1140,21 @@ impl DevelopmentToolRouter {
                     ))?;
                     adapter = adapter.with_tcp(address, Duration::from_millis(profile.connect_timeout_ms));
                 }
+                let project = workspace.project();
+                let breakpoints = project.saved_breakpoints()?.into_iter().filter_map(|(path, lines)| {
+                    let path = project.normalize_existing_file_path(&path).ok()?;
+                    let path = project.root().join(path);
+                    path.is_file().then(|| {
+                        let lines = lines.into_iter().map(|line| SourceBreakpoint::line(u64::from(line))).collect();
+                        (path, lines)
+                    })
+                }).collect();
                 map_debug(workspace.start_debugger(session, &adapter, Duration::from_secs(30)))?;
-                let result = map_debug(debugger(workspace, session)?.launch_profile(profile.launch.unwrap_or(Value::Null)));
+                let result = map_debug(debugger(workspace, session)?.launch_profile(
+                    profile.launch.unwrap_or(Value::Null), breakpoints, profile.follow_source,
+                ));
                 if result.is_err() {
                     let _ = workspace.stop_debugger(session);
-                } else if profile.follow_source {
-                    debugger(workspace, session)?.enable_profile_follow();
                 }
                 result.map(|_| serde_json::json!({"launchedProfile":session}))
             }

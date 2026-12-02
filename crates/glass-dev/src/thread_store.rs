@@ -768,13 +768,21 @@ impl ThreadStore {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(config("thread registry exceeds its size limit"));
         }
-        let (temporary, mut file) = create_temporary(&self.path)?;
-        let _cleanup = TemporaryFile(temporary.clone());
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        replace_then_sync(&temporary, &self.path, parent, sync_directory)?;
-        Ok(())
+        write_private_document(&self.path, parent, &bytes)
     }
+}
+
+pub(crate) fn write_private_document(
+    path: &Path,
+    parent: &Path,
+    bytes: &[u8],
+) -> DevelopmentResult<()> {
+    let (temporary, mut file) = create_temporary(path)?;
+    let _cleanup = TemporaryFile(temporary.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    replace_then_sync(&temporary, path, parent, sync_directory)
 }
 
 fn acquire_registry_lock(lock: &File) -> std::io::Result<()> {
@@ -820,9 +828,7 @@ fn create_temporary(path: &Path) -> DevelopmentResult<(PathBuf, fs::File)> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(config(
-        "could not allocate a unique temporary thread-registry file",
-    ))
+    Err(config("could not allocate a unique temporary state file"))
 }
 
 fn validate_store_directories(root: &Path) -> DevelopmentResult<()> {

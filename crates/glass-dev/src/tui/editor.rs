@@ -168,6 +168,8 @@ pub enum GutterMark {
     Page,
     Proof,
     Comment,
+    Breakpoint,
+    VerifiedBreakpoint,
 }
 
 impl GutterMark {
@@ -179,6 +181,8 @@ impl GutterMark {
             Self::Page => '◎',
             Self::Proof => '✓',
             Self::Comment => '#',
+            Self::Breakpoint => '○',
+            Self::VerifiedBreakpoint => '●',
         }
     }
 }

@@ -1224,7 +1224,7 @@ fn render_send_attempt_retry_confirmation(frame: &mut Frame<'_>, state: &DevTuiS
 
 fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let width = area.width.saturating_sub(4).min(96);
-    let height = area.height.saturating_sub(4).clamp(7, 20);
+    let height = area.height.saturating_sub(4).clamp(7, 20).min(area.height);
     let modal = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -1244,15 +1244,41 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         .bg(PANEL_BACKGROUND)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
-    let mut lines = Vec::new();
-    if state.attention_items.is_empty() {
+    let matches = state.attention_matches();
+    let summary = match &state.attention_query {
+        Some(query) => format!(
+            "Filter {}/{} · {query}▏",
+            matches.len(),
+            state.attention_items.len()
+        ),
+        None => format!("{} items · / filter", state.attention_items.len()),
+    };
+    let mut lines = vec![palette_fixed_line(
+        summary,
+        inner.width,
+        Style::default().fg(ACCENT_BRIGHT),
+    )];
+    if matches.is_empty() {
+        let message = if state.attention_items.is_empty() {
+            "Nothing needs review"
+        } else {
+            "No matching attention items"
+        };
         lines.push(palette_fixed_line(
-            "No proposals or unresolved follow-ups need review.",
+            message,
             inner.width,
             Style::default().fg(MUTED),
         ));
     } else {
-        for (index, item) in state.attention_items.iter().enumerate() {
+        let visible = usize::from(inner.height.saturating_sub(2)) / 2;
+        let selected_row = matches
+            .iter()
+            .position(|index| *index == state.attention_selection);
+        let start = selected_row
+            .unwrap_or(0)
+            .saturating_sub(visible.saturating_sub(1));
+        for index in matches.into_iter().skip(start).take(visible) {
+            let item = &state.attention_items[index];
             let style = if index == state.attention_selection {
                 Style::default().fg(PANEL_BACKGROUND).bg(ACCENT_BRIGHT)
             } else {
@@ -1266,8 +1292,13 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
             ));
         }
     }
+    let hint = if state.attention_query.is_some() {
+        "↑/↓ select · Enter inspect · Esc clear"
+    } else {
+        "↑/↓ select · n next · Enter inspect · Esc"
+    };
     lines.push(palette_fixed_line(
-        "↑/↓ select · Enter inspect · Esc close · Ctrl-Shift-A open",
+        hint,
         inner.width,
         Style::default().fg(MUTED),
     ));

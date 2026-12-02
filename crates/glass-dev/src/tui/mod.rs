@@ -772,13 +772,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             state.show_surface(*surface);
                         }
                     } else if active_overlay == Some(overlay::ActiveOverlay::AttentionInbox) {
-                        match key.code {
-                            KeyCode::Esc => state.close_attention_inbox(),
-                            KeyCode::Enter => state.activate_attention_selection(),
-                            KeyCode::Up | KeyCode::Char('k') => state.move_attention_selection(-1),
-                            KeyCode::Down | KeyCode::Char('j') => state.move_attention_selection(1),
-                            _ => {}
-                        }
+                        handle_attention_key(&mut state, key.code, key.modifiers);
                     } else if let Some(picker) = active_conversation_picker(active_overlay) {
                         handle_conversation_picker_key(
                             &mut state,
@@ -830,10 +824,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     } else if matches!(
                         active_overlay,
                         None | Some(overlay::ActiveOverlay::Composer)
-                    ) && matches!(key.code, KeyCode::Char('a' | 'A'))
-                        && key
-                            .modifiers
-                            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    ) && attention_shortcut(key.code, key.modifiers)
                     {
                         state.open_attention_inbox();
                     } else if matches!(
@@ -934,6 +925,9 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                 }
                                 _ => {}
                             }
+                        } else if attention_shortcut(key.code, key.modifiers) {
+                            state.close_follow_up_queue();
+                            state.open_attention_inbox();
                         } else {
                             match key.code {
                                 KeyCode::Esc => state.close_follow_up_queue(),
@@ -1954,21 +1948,63 @@ fn append_conversation_picker_query(
     text: &str,
 ) {
     state.edit_conversation_picker_query(picker, |query| {
-        let query = query.get_or_insert_with(String::new);
-        let remaining = 256usize.saturating_sub(query.chars().count());
-        query.extend(
-            text.chars()
-                .map(|character| {
-                    if character.is_whitespace() {
-                        ' '
-                    } else {
-                        character
-                    }
-                })
-                .filter(|character| !character.is_control())
-                .take(remaining),
-        );
+        append_filter_text(query.get_or_insert_with(String::new), text);
     });
+}
+
+fn append_filter_text(query: &mut String, text: &str) {
+    let remaining = 256usize.saturating_sub(query.chars().count());
+    query.extend(
+        text.chars()
+            .map(|character| {
+                if character.is_whitespace() {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .filter(|character| !character.is_control())
+            .take(remaining),
+    );
+}
+
+fn attention_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(code, KeyCode::Char('a' | 'A'))
+        && modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+}
+
+fn handle_attention_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyModifiers) {
+    if attention_shortcut(code, modifiers) {
+        state.next_attention_item();
+        return;
+    }
+    let filtering = state.attention_query.is_some();
+    let plain = matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+    match code {
+        KeyCode::Esc if filtering => state.edit_attention_query(|query| *query = None),
+        KeyCode::Esc => state.close_attention_inbox(),
+        KeyCode::Enter => state.activate_attention_selection(),
+        KeyCode::Up => state.move_attention_selection(-1),
+        KeyCode::Down => state.move_attention_selection(1),
+        KeyCode::Char('/') if !filtering && plain => {
+            state.edit_attention_query(|query| *query = Some(String::new()));
+        }
+        KeyCode::Backspace if filtering => state.edit_attention_query(|query| {
+            if let Some(query) = query {
+                query.pop();
+            }
+        }),
+        KeyCode::Char(character) if filtering && plain => state.edit_attention_query(|query| {
+            append_filter_text(
+                query.get_or_insert_with(String::new),
+                character.encode_utf8(&mut [0; 4]),
+            );
+        }),
+        KeyCode::Char('k') if plain => state.move_attention_selection(-1),
+        KeyCode::Char('j') if plain => state.move_attention_selection(1),
+        KeyCode::Char('n') if plain => state.next_attention_item(),
+        _ => {}
+    }
 }
 
 fn route_paste(state: &mut DevTuiState, text: &str) {
@@ -1978,6 +2014,9 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::AttentionInbox) => state.edit_attention_query(|query| {
+            append_filter_text(query.get_or_insert_with(String::new), text);
+        }),
         Some(overlay::ActiveOverlay::SecretPrompt) => state.secret_prompt_insert(text),
         Some(overlay::ActiveOverlay::NativeGcUiPanel) => {
             for character in text.chars() {

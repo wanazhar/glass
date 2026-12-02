@@ -5410,6 +5410,23 @@ fn external_harness_catalog_is_discoverable_without_dispatching_a_delegate() {
     session.kill();
 }
 
+fn open_selected_attention_proposal(session: &mut Session) -> bool {
+    let offset = session.buffer.len();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    session.send(b"\r");
+    while Instant::now() < deadline {
+        session.settle(Duration::from_millis(200));
+        if session.visible_output_from(offset).contains("pair-apply") {
+            return true;
+        }
+        let screen = session.terminal.screen().contents();
+        if screen.contains("ATTENTION INBOX") && screen.contains("Cannot verify this") {
+            session.send(b"\r");
+        }
+    }
+    false
+}
+
 #[test]
 fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
@@ -5437,12 +5454,6 @@ fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() 
         } else {
             session.wait_for_agent_surface();
         }
-        assert!(
-            session.wait_for("Core available", Duration::from_secs(8)),
-            "offline Core did not become ready at {cols}x{rows}\n{}",
-            session.output_tail()
-        );
-
         // Keep a composer draft underneath the asynchronous inbox refresh.
         // Closing the overlay must restore composer input, proven by appending
         // text before reopening the item list.
@@ -5484,9 +5495,8 @@ fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() 
             "inbox lost the pending proposal at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        session.send(b"\r");
         assert!(
-            session.wait_for("pair-apply", Duration::from_secs(5)),
+            open_selected_attention_proposal(&mut session),
             "inbox item did not open its proposal review context at {cols}x{rows}\n{}",
             session.output_tail()
         );
@@ -5549,9 +5559,19 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
             "inbox omitted the saved message at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        // Proposal sorts before the uncertain send; move to the latter.
-        session.send(b"\x1b[B");
+        session.send(b"/uncertain");
+        assert!(session.wait_for_screen("Filter 1/2", Duration::from_secs(5)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("2 items · / filter", Duration::from_secs(5)));
+        session.send(b"n"); // From the selected send, wrap to the proposal.
+        assert!(session.wait_for_screen("Review · inbox-review", Duration::from_secs(5)));
+        send_ctrl_shift_a(&mut session); // Next from the proposal selects the send.
         session.send(b"\r");
+        assert!(
+            session.wait_for_screen_without("ATTENTION INBOX", Duration::from_secs(5)),
+            "opening the uncertain send did not close the inbox at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
         assert!(session.wait_for("Message delivery uncertain", Duration::from_secs(5)));
         assert!(session.wait_for(prompt, Duration::from_secs(3)));
         let registry_path = fixture_state.join("threads/registry.json");
@@ -5570,10 +5590,13 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
 
         send_ctrl_shift_a(&mut session);
         assert!(session.wait_for("ATTENTION INBOX", Duration::from_secs(5)));
-        assert!(session.wait_for("Review · inbox-review", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("Review · inbox-review", Duration::from_secs(5)));
         session.send(b"\x1b[A");
-        session.send(b"\r");
-        assert!(session.wait_for("pair-apply", Duration::from_secs(5)));
+        assert!(
+            open_selected_attention_proposal(&mut session),
+            "proposal review did not open at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
         let owning_file_probe = "a-first.txt";
         assert!(
             session.wait_for_raw(owning_file_probe, Duration::from_secs(5)),

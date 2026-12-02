@@ -1903,6 +1903,7 @@ pub struct DevTuiState {
     thread_picker_previous_status: Option<String>,
     pub attention_inbox_open: bool,
     pub attention_selection: usize,
+    pub(super) attention_query: Option<String>,
     pub(crate) attention_items: Vec<AttentionItem>,
     send_attempt_retry_candidate: Option<SendAttemptRetryTarget>,
     pub(super) send_attempt_retry_confirmation: Option<SendAttemptRetryTarget>,
@@ -2476,6 +2477,7 @@ impl DevTuiState {
             thread_picker_previous_status: None,
             attention_inbox_open: false,
             attention_selection: 0,
+            attention_query: None,
             attention_items: Vec::new(),
             send_attempt_retry_candidate: None,
             send_attempt_retry_confirmation: None,
@@ -6235,8 +6237,11 @@ impl DevTuiState {
     }
 
     pub fn open_attention_inbox(&mut self) {
-        self.attention_inbox_open = true;
         self.refresh_attention_items();
+        if !self.attention_items.is_empty() {
+            self.move_attention_selection(0);
+        }
+        self.attention_inbox_open = true;
         #[cfg(unix)]
         if self.attention_queue_load.is_none() {
             let writer = self
@@ -6451,18 +6456,74 @@ impl DevTuiState {
         }
     }
 
+    pub(super) fn attention_matches(&self) -> Vec<usize> {
+        let query = self
+            .attention_query
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        self.attention_items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                if terms.is_empty() {
+                    return Some(index);
+                }
+                let owner = item.owner_agent_id.as_ref().and_then(|id| {
+                    self.thread_picker_items
+                        .iter()
+                        .find(|thread| &thread.agent_id == id)
+                });
+                let text = format!(
+                    "{} {} {}",
+                    item.title,
+                    item.detail,
+                    owner.map_or("", |thread| thread.title.as_str())
+                )
+                .to_lowercase();
+                terms
+                    .iter()
+                    .all(|term| text.contains(term))
+                    .then_some(index)
+            })
+            .collect()
+    }
+
+    pub(super) fn edit_attention_query(&mut self, edit: impl FnOnce(&mut Option<String>)) {
+        edit(&mut self.attention_query);
+        self.move_attention_selection(0);
+    }
+
     pub fn move_attention_selection(&mut self, delta: i32) {
-        if self.attention_items.is_empty() {
-            self.attention_selection = 0;
-            return;
-        }
-        let next = self.attention_selection as i32 + delta;
-        self.attention_selection = next.clamp(0, self.attention_items.len() as i32 - 1) as usize;
+        let matches = self.attention_matches();
+        let next = matches
+            .iter()
+            .position(|index| *index == self.attention_selection)
+            .map_or(0, |row| row.saturating_add_signed(delta as isize));
+        self.attention_selection = matches
+            .get(next.min(matches.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(usize::MAX);
+    }
+
+    pub(super) fn next_attention_item(&mut self) {
+        let matches = self.attention_matches();
+        self.attention_selection = matches
+            .iter()
+            .copied()
+            .find(|index| *index > self.attention_selection)
+            .or_else(|| matches.first().copied())
+            .unwrap_or(usize::MAX);
     }
 
     pub fn activate_attention_selection(&mut self) {
-        let Some(item) = self.attention_items.get(self.attention_selection).cloned() else {
-            self.status = "No attention items need review".into();
+        let Some(item) = self
+            .attention_matches()
+            .contains(&self.attention_selection)
+            .then(|| self.attention_items[self.attention_selection].clone())
+        else {
+            self.status = "Select an attention item before opening it".into();
             return;
         };
         match item.key {
@@ -6693,12 +6754,28 @@ impl DevTuiState {
             }
         }
         self.attention_items = items.into_values().collect();
-        self.attention_selection = selected_key
-            .and_then(|key| self.attention_items.iter().position(|item| item.key == key))
-            .unwrap_or_else(|| {
-                self.attention_selection
-                    .min(self.attention_items.len().saturating_sub(1))
-            });
+        let previous_selection = self.attention_selection;
+        self.attention_selection = match selected_key {
+            Some(key) => self
+                .attention_items
+                .iter()
+                .position(|item| item.key == key)
+                .unwrap_or_else(|| {
+                    if self.attention_inbox_open {
+                        usize::MAX
+                    } else {
+                        previous_selection.min(self.attention_items.len().saturating_sub(1))
+                    }
+                }),
+            None if self.attention_inbox_open && previous_selection == usize::MAX => usize::MAX,
+            None => self.attention_matches().first().copied().unwrap_or(0),
+        };
+        if self.attention_query.is_some()
+            && !self.attention_matches().contains(&self.attention_selection)
+            && !self.attention_items.is_empty()
+        {
+            self.attention_selection = usize::MAX;
+        }
     }
 
     pub(crate) fn follow_up_queue_view(
@@ -17835,6 +17912,16 @@ mod tests {
             state.attention_items[state.attention_selection].key,
             selected
         );
+        state.edit_attention_query(|query| *query = Some("DELIVERY uncertain".into()));
+        assert_eq!(state.attention_matches(), vec![3]);
+        state.next_attention_item();
+        assert_eq!(state.attention_selection, 3);
+        state.edit_attention_query(|query| *query = Some("continue review".into()));
+        assert!(matches!(
+            state.attention_items[state.attention_selection].key,
+            AttentionItemKey::FollowUp { .. }
+        ));
+        state.attention_inbox_open = true;
         state.selected_editor_proposal_id = Some("proposal-2".into());
         assert_eq!(
             state.selected_editor_proposal("README.md").unwrap().id,
@@ -17848,6 +17935,10 @@ mod tests {
             .state = crate::thread_store::FollowUpQueueState::Accepted;
         state.refresh_attention_items();
         assert_eq!(state.attention_items.len(), 4);
+        assert_eq!(state.attention_selection, usize::MAX);
+        state.activate_attention_selection();
+        assert!(state.attention_inbox_open);
+        state.edit_attention_query(|query| *query = None);
         assert!(
             !state
                 .attention_items

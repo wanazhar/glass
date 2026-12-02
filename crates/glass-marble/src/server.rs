@@ -2592,38 +2592,18 @@ impl MarbleServer {
             if messages < 2 {
                 return Response::json(200, json!({"ok": true, "compacted": 0, "queued": false}));
             }
-            let core = !record.engine_conversation_id.is_empty() || record.engine_fork.is_some();
-            if core {
-                // Core summarises the context at the start of the next turn;
-                // the chat keeps every row.
-                state.conversation_mut(id).compact_next = true;
+            if record.engine_conversation_id.is_empty() && record.engine_fork.is_none() {
+                return Response::json(200, json!({"ok": true, "compacted": 0, "queued": false}));
             }
-            state.push_transcript(crate::state::TranscriptEntry {
-                id: format!("compact-{}", crate::next_request_id()),
-                conversation_id: id.to_string(),
-                kind: "system".into(),
-                text: if core {
-                    format!("Compacted {messages} earlier messages. They stay here, and Core keeps a summary of them in context.")
-                } else {
-                    "Nothing to compact yet.".into()
-                },
-                at: now_millis(),
-                ..Default::default()
-            });
+            // Core runs its tiered compaction (trim, summary, eviction) on this
+            // same conversation before the next turn, keeping state notes and
+            // the todo. It is backend-only: no transcript row and no event.
+            state.conversation_mut(id).compact_next = true;
             state.bump();
-            core.then_some(messages)
+            messages
         };
         self.save_state();
-        self.events.publish(
-            id,
-            "",
-            "conversation",
-            json!({"compacted": core.unwrap_or(0), "core": core.is_some()}),
-        );
-        Response::json(
-            200,
-            json!({"ok": true, "compacted": core.unwrap_or(0), "queued": core.is_some()}),
-        )
+        Response::json(200, json!({"ok": true, "compacted": core, "queued": true}))
     }
 
     fn fork_conversation(&self, id: &str, body: &str) -> Response {

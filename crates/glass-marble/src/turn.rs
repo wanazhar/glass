@@ -236,7 +236,8 @@ fn run_with_retry(
     let product = conversation.product_state();
     let mut next = turn.clone();
     let mut logical_task: Option<String> = None;
-    for attempt in 0..=1 {
+    let mut attempt: u32 = 0;
+    loop {
         let mut accepted = None;
         let mut on_accepted = |conversation_id: &str, task_id: &str| {
             accepted = Some((conversation_id.to_string(), task_id.to_string()));
@@ -259,14 +260,17 @@ fn run_with_retry(
         let Err(error) = &result else {
             return result;
         };
-        if attempt == 1
-            || !crate::failure::transient(&error.to_string())
-            || error.to_string().contains("waiting for runtime response")
-            || options
+        let cancelled = || {
+            options
                 .cancel
                 .into_iter()
                 .chain(options.round_cancel)
                 .any(|cancel| cancel.load(Ordering::Relaxed))
+        };
+        let error = error.to_string();
+        if !crate::failure::transient(&error)
+            || error.contains("waiting for runtime response")
+            || cancelled()
         {
             return result;
         }
@@ -276,28 +280,75 @@ fn run_with_retry(
         {
             let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
             if !state
-                .everyone_pending
-                .contains_key(&format!("task:{task_id}"))
-                || state
-                    .transcript
-                    .iter()
-                    .any(|e| e.task_id == task_id && e.kind == "tool")
-                || !state
-                    .conversation_mut(&conversation_id)
-                    .checkpoints
-                    .contains_key(&task_id)
+                .conversation_mut(&conversation_id)
+                .checkpoints
+                .contains_key(&task_id)
             {
                 return result;
             }
             state.conversation_mut(&conversation_id).retry_task_id = task_id.clone();
         }
-        conversation.publish("task_retry", serde_json::json!({"attempt":1,"phase":"generation","reason":"transient_failure","taskId":task_id}));
+        attempt += 1;
+        let delay = provider_backoff(attempt);
+        let limited = error.contains("HTTP 429");
+        conversation.publish(
+            "task_retry",
+            serde_json::json!({
+                "attempt": attempt,
+                "phase": "generation",
+                "reason": if limited { "provider_limit" } else { "transient_failure" },
+                "delaySeconds": delay.as_secs(),
+                "taskId": task_id,
+            }),
+        );
+        conversation.events().publish(
+            &conversation_id,
+            &task_id,
+            "working",
+            serde_json::json!({"text": format!(
+                "{} Resuming in {} s.",
+                if limited {
+                    "Paused by the model provider's rate limit."
+                } else {
+                    "The model provider is not responding."
+                },
+                delay.as_secs()
+            )}),
+        );
+        let resume_at = Instant::now() + delay;
+        while Instant::now() < resume_at {
+            if cancelled() {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
         conversation.ensure_runtime()?;
         next.conversation_id = Some(conversation_id);
-        next.request_id = format!("{}-retry-1", turn.request_id);
+        next.request_id = format!("{}-retry-{attempt}", turn.request_id);
         logical_task = Some(task_id);
     }
-    unreachable!()
+}
+
+/// How long a provider pause waits before the same task resumes. Core has
+/// already backed off inside the request, so the first resume is immediate;
+/// later ones wait 15 s, doubling to at most five minutes. Pauses never end
+/// the task.
+fn provider_backoff(attempt: u32) -> Duration {
+    match attempt {
+        0 | 1 => Duration::ZERO,
+        n => Duration::from_secs((15u64 << (n - 2).min(5)).min(300)),
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    #[test]
+    fn provider_pauses_back_off_without_a_final_attempt() {
+        let waits: Vec<u64> = (1..=9)
+            .map(|n| super::provider_backoff(n).as_secs())
+            .collect();
+        assert_eq!(waits, [0, 15, 30, 60, 120, 240, 300, 300, 300]);
+    }
 }
 
 fn run_attempt(

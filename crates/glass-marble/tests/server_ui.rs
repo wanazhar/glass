@@ -6970,7 +6970,6 @@ fn everyone_retries_transient_generation_once_with_stable_entries_and_tasks() {
             2,
             "completed",
         ),
-        ("always", vec!["--transient-error-always"], 2, "failed"),
         ("permanent", vec!["--permanent-error"], 1, "failed"),
         ("empty", vec!["--empty-reply"], 1, "failed"),
     ] {

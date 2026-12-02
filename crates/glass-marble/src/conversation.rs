@@ -2099,7 +2099,7 @@ impl Conversation {
                     self.note_engine_tool(&event);
                     if !matches!(
                         event.kind.as_str(),
-                        "text" | "reasoning" | "text_block_start"
+                        "text" | "reasoning" | "text_block_start" | "compacted"
                     ) {
                         self.publish(&event.kind, event.data.clone());
                     }

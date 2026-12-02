@@ -121,6 +121,9 @@ enum MarbleMentions {
 /// One plain sentence for a handoff row, as it reads in chat.
 enum MarbleHandoffLine {
     static func render(_ handoff: MarbleHandoff) -> String {
+        if handoff.status == "asked", !handoff.note.isEmpty {
+            return "\(handoff.note) \(handoff.instruction)"
+        }
         switch handoff.status {
         case "asked":
             "\(handoff.fromName) asked \(handoff.toName) to \(handoff.instruction)."
@@ -136,6 +139,9 @@ enum MarbleHandoffLine {
     /// The quiet row's two parts: who did what, then the instruction or
     /// the reply it brought back.
     static func title(_ handoff: MarbleHandoff) -> String {
+        if handoff.status == "asked" || handoff.status == "refused", !handoff.note.isEmpty {
+            return handoff.note
+        }
         switch handoff.status {
         case "asked": "\(handoff.fromName) asked \(handoff.toName)"
         case "finished": "\(handoff.toName) replied to \(handoff.fromName)"

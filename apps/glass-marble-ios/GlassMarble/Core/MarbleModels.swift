@@ -793,9 +793,13 @@ struct MarbleHandoff: Codable, Equatable {
     /// `asked`, `finished`, `refused`, or `failed`.
     var status: String
     var summary: String
+    /// `ask`, `handoff`, `delegate` or `followUp`; empty on older rows.
+    var mode: String = ""
+    /// The host's plain sentence for the route, such as "Lead handed this to Researcher."
+    var note: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case from, fromName, to, toName, instruction, status, summary
+        case from, fromName, to, toName, instruction, status, summary, mode, note
     }
 
     init(from decoder: Decoder) throws {
@@ -807,6 +811,8 @@ struct MarbleHandoff: Codable, Equatable {
         instruction = try container.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 
     init(

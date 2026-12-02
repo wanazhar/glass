@@ -376,11 +376,7 @@ impl PrismPool {
                 asker.name,
                 names(&target_names),
                 asker.name,
-                if target_names.len() == 1 {
-                    "it"
-                } else {
-                    "they"
-                },
+                names(&target_names),
                 if target_names.len() == 1 { "es" } else { "" }
             ),
             _ => format!("{} asked {}.", asker.name, target_names[0]),

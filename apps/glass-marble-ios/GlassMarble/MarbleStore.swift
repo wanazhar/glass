@@ -1339,6 +1339,7 @@ final class MarbleStore: ObservableObject {
     func followUpPresentation(_ entries: [MarbleEntry], conversationId: String?, marbleId: String? = nil) -> MarbleFollowUpPresentation {
         var seen: Set<String> = []
         let queue = (state.control?.queue ?? []).filter { item in
+            guard item.threadId?.isEmpty != false else { return false }
             let matchesConversation = conversationId.map { !$0.isEmpty && item.conversationId == $0 } ?? false
             let matchesMarble = marbleId.map { !$0.isEmpty && item.marbleId == $0 && (item.conversationId == nil || item.conversationId == conversationId) } ?? false
             return (matchesConversation || matchesMarble) && seen.insert(item.id).inserted

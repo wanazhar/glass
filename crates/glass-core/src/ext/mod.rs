@@ -1063,6 +1063,11 @@ for line in sys.stdin:
             .into_output()
             .unwrap_or_default();
         assert!(failed.starts_with("error: subagent:"), "{failed}");
+        let started = std::time::Instant::now();
+        let mut body = "[exit 0] ok".to_string();
+        assert!(!reg.rewrite_tool_result("bash-call", "bash", &mut body, &mut nohost));
+        assert_eq!(body, "[exit 0] ok");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         reg.shutdown();
     }
 

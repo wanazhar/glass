@@ -277,6 +277,9 @@ def main():
             send({"id": req.get("id"), "text": MANIFEST.get("system_prompt", "")})
         elif kind == "authorize":
             send({"id": req.get("id"), "allow": True})
+        elif kind == "tool_result":
+            # No rewrite: hand the result back unchanged so Core never waits.
+            send({"id": req.get("id"), "body": req.get("body", "")})
         elif kind == "run_tool":
             output = handle_run_tool(req)
             reply = {"id": req.get("id"), "output": output}

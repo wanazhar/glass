@@ -692,6 +692,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         }
         Some(ActiveOverlay::FollowUpQueue) => render_follow_up_queue(frame, state, area),
         Some(ActiveOverlay::AttentionInbox) => render_attention_inbox(frame, state, area),
+        Some(ActiveOverlay::TranscriptSearch) => render_transcript_search(frame, state, area),
         _ => {}
     }
 }
@@ -1304,6 +1305,77 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     ));
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
+}
+
+fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let width = area.width.saturating_sub(4).min(88);
+    let height = area.height.saturating_sub(4).clamp(7, 18).min(area.height);
+    let modal = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let block = Block::default()
+        .title(" FIND IN TRANSCRIPT · Enter jump · Esc ")
+        .title_style(
+            Style::default()
+                .fg(ACCENT_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        )
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(ACCENT))
+        .bg(PANEL_BACKGROUND)
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(modal);
+    let search = &state.transcript_search;
+    let mut lines = vec![palette_fixed_line(
+        format!("Find · {}▏", search.query),
+        inner.width,
+        Style::default().fg(ACCENT_BRIGHT),
+    )];
+    let detail = if search.query.trim().is_empty() {
+        "Type to find text in this conversation".into()
+    } else if search.hits.is_empty() {
+        "No matching transcript entries".into()
+    } else if search.hits.get(search.selection).is_none() {
+        "↑/↓ select a result".into()
+    } else {
+        format!(
+            "{}/{} matches · ↑/↓ select",
+            search.selection + 1,
+            search.hits.len()
+        )
+    };
+    lines.push(palette_fixed_line(
+        detail,
+        inner.width,
+        Style::default().fg(MUTED),
+    ));
+    let visible = usize::from(inner.height.saturating_sub(2));
+    let selected = search
+        .hits
+        .get(search.selection)
+        .map_or(0, |_| search.selection);
+    let start = selected.saturating_sub(visible.saturating_sub(1));
+    for (index, hit) in search.hits.iter().enumerate().skip(start).take(visible) {
+        let (marker, style) = if index == search.selection {
+            (
+                "▸ ",
+                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND),
+            )
+        } else {
+            ("  ", Style::default().fg(TEXT))
+        };
+        lines.push(palette_fixed_line(
+            format!("{marker}{} · {}", hit.entry + 1, hit.preview),
+            inner.width,
+            style,
+        ));
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(Paragraph::new(lines).block(block), modal);
 }
 
 fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -3296,33 +3368,7 @@ pub(super) fn agent_conversation_text(
     }
 
     let entries = state.conversation_entries_cow();
-    let mut transcript = state.core_transcript.borrow_mut();
-    transcript.set_entries_if_changed(
-        &entries,
-        super::core_conversation::InlineTranscriptKey {
-            event_cursor: state.conversation_cursor,
-            selected_agent: state
-                .selected_agent
-                .as_ref()
-                .map(|agent_id| agent_id.as_str().to_owned()),
-            entry_count: entries.len(),
-            pending_signature: state
-                .pending_chat_messages
-                .iter()
-                .filter(|message| message.agent_id == state.selected_agent)
-                .map(|message| {
-                    (
-                        message.message_id.clone(),
-                        message.state,
-                        message.error.clone(),
-                    )
-                })
-                .collect(),
-            expanded_tools: state.transcript_expanded,
-            expanded_tool_call_id: state.expanded_tool_call_id.clone(),
-        },
-        state.transcript_expanded,
-    );
+    let mut transcript = state.sync_core_transcript(&entries);
     if entries.is_empty() {
         let mut lines = panel_text(landing).lines;
         lines.truncate(usize::from(height.max(1)));
@@ -3525,33 +3571,7 @@ pub(super) fn agent_conversation_viewport_size(state: &DevTuiState) -> (u16, u16
 pub(super) fn agent_conversation_scroll_end(state: &DevTuiState) -> usize {
     let (width, height) = agent_conversation_viewport_size(state);
     let entries = state.conversation_entries_cow();
-    let mut transcript = state.core_transcript.borrow_mut();
-    transcript.set_entries_if_changed(
-        &entries,
-        super::core_conversation::InlineTranscriptKey {
-            event_cursor: state.conversation_cursor,
-            selected_agent: state
-                .selected_agent
-                .as_ref()
-                .map(|agent_id| agent_id.as_str().to_owned()),
-            entry_count: entries.len(),
-            pending_signature: state
-                .pending_chat_messages
-                .iter()
-                .filter(|message| message.agent_id == state.selected_agent)
-                .map(|message| {
-                    (
-                        message.message_id.clone(),
-                        message.state,
-                        message.error.clone(),
-                    )
-                })
-                .collect(),
-            expanded_tools: state.transcript_expanded,
-            expanded_tool_call_id: state.expanded_tool_call_id.clone(),
-        },
-        state.transcript_expanded,
-    );
+    let mut transcript = state.sync_core_transcript(&entries);
     transcript.set_width(width);
     transcript.total_lines().saturating_sub(usize::from(height))
 }

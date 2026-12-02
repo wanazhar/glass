@@ -781,6 +781,16 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::TranscriptSearch) {
+                        handle_transcript_search_key(&mut state, key.code, key.modifiers);
+                    } else if state.surface == DevSurface::Agent
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::Composer)
+                        )
+                        && transcript_search_shortcut(key.code, key.modifiers)
+                    {
+                        state.open_transcript_search();
                     } else if state.surface == DevSurface::Agent
                         && state.reasoning_view_open
                         && matches!(
@@ -1856,6 +1866,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::ThreadPicker => 29,
                 overlay::ActiveOverlay::SendAttemptRetryConfirmation => 28,
                 overlay::ActiveOverlay::SubagentsViewer => 31,
+                overlay::ActiveOverlay::TranscriptSearch => 6,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.
@@ -2007,6 +2018,39 @@ fn handle_attention_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyMo
     }
 }
 
+fn transcript_search_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(code, KeyCode::Char('f' | 'F'))
+        && modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+}
+
+fn handle_transcript_search_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyModifiers) {
+    if transcript_search_shortcut(code, modifiers) || code == KeyCode::Esc {
+        state.transcript_search.open = false;
+        return;
+    }
+    match code {
+        KeyCode::Enter => state.jump_to_transcript_result(),
+        KeyCode::Up => state.move_transcript_search(-1),
+        KeyCode::Down => state.move_transcript_search(1),
+        KeyCode::PageUp => state.move_transcript_search(-8),
+        KeyCode::PageDown => state.move_transcript_search(8),
+        KeyCode::Backspace => state.edit_transcript_query(|query| {
+            query.pop();
+        }),
+        KeyCode::Char('u' | 'U') if modifiers.contains(KeyModifiers::CONTROL) => {
+            state.edit_transcript_query(String::clear);
+        }
+        KeyCode::Char(character)
+            if matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+        {
+            state.edit_transcript_query(|query| {
+                append_filter_text(query, character.encode_utf8(&mut [0; 4]));
+            });
+        }
+        _ => {}
+    }
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
     let overlay = overlay::active_overlay(state);
     if let Some(picker) = active_conversation_picker(overlay) {
@@ -2014,6 +2058,9 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::TranscriptSearch) => {
+            state.edit_transcript_query(|query| append_filter_text(query, text));
+        }
         Some(overlay::ActiveOverlay::AttentionInbox) => state.edit_attention_query(|query| {
             append_filter_text(query.get_or_insert_with(String::new), text);
         }),

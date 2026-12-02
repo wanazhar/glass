@@ -28,6 +28,7 @@ pub(super) enum ActiveOverlay {
     GcCommandMenu = 19,
     NativeGcUiPanel = 20,
     SubagentsViewer = 21,
+    TranscriptSearch = 22,
 }
 
 impl ActiveOverlay {
@@ -76,6 +77,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::FollowUpQueue)
     } else if state.pending_confirmation.is_some() {
         Some(ActiveOverlay::MutationConfirmation)
+    } else if state.transcript_search.open {
+        Some(ActiveOverlay::TranscriptSearch)
     } else if state.code_edit_mode && !state.composer_mode {
         Some(ActiveOverlay::FullscreenEditor)
     } else if state.command_mode {

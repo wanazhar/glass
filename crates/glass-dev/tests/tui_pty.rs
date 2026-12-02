@@ -1943,6 +1943,20 @@ fn agent_scrollback_navigates_transcript_in_compact_and_desktop_pty() {
             session.output_tail()
         );
 
+        session.send(b"saved draft");
+        assert!(session.wait_for_composer_text("saved draft", Duration::from_secs(5)));
+        session.send(b"\x1b[70;6u"); // Ctrl-Shift-F
+        assert!(session.wait_for_screen("FIND IN TRANSCRIPT", Duration::from_secs(5)));
+        session.send(b"\x1b[200~HANDLED scroll fixture 1\x1b[201~");
+        assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen_without("FIND IN TRANSCRIPT", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("handled scroll fixture 1", Duration::from_secs(5)));
+        assert!(session.wait_for_composer_text("saved draft", Duration::from_secs(5)));
+        session.send(b"\x1b[70;6u");
+        assert!(session.wait_for_screen("HANDLED scroll fixture 1", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+
         session.kill();
         let _ = std::fs::remove_dir_all(root);
     }

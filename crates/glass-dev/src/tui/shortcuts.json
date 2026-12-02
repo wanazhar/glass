@@ -14,6 +14,10 @@
       "text": "Ctrl-Shift-T  open project conversations on Agent"
     },
     {
+      "keys": ["Ctrl-Shift-F"],
+      "text": "Ctrl-Shift-F  find in the Agent transcript"
+    },
+    {
       "keys": ["/", "Ctrl-K"],
       "text": "/  Core commands and Glass workspace actions · Ctrl-K Glass action palette"
     },

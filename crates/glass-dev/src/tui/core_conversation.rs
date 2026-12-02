@@ -6,6 +6,75 @@
 
 use super::projection::{ConversationEntry, ConversationKind};
 
+#[derive(Default)]
+pub(super) struct TranscriptSearch {
+    pub(super) open: bool,
+    pub(super) query: String,
+    pub(super) selection: usize,
+    pub(super) hits: Vec<TranscriptHit>,
+}
+
+pub(super) struct TranscriptHit {
+    pub(super) entry: usize,
+    pub(super) preview: String,
+    identity: Option<String>,
+}
+
+impl TranscriptHit {
+    pub(super) fn same_entry(&self, other: &Self) -> bool {
+        match (&self.identity, &other.identity) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => self.entry == other.entry && self.preview == other.preview,
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn transcript_hits(entries: &[ConversationEntry], query: &str) -> Vec<TranscriptHit> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let preview = entry.text.lines().find_map(|line| {
+                let folded = line.to_lowercase();
+                let offset = folded[..folded.find(&query)?]
+                    .chars()
+                    .count()
+                    .saturating_sub(8);
+                let excerpt: String = line
+                    .chars()
+                    .skip(offset)
+                    .take(100)
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                Some(if offset > 0 {
+                    format!("…{excerpt}")
+                } else {
+                    excerpt
+                })
+            })?;
+            Some(TranscriptHit {
+                entry: index,
+                preview,
+                identity: entry
+                    .entry_id
+                    .clone()
+                    .or_else(|| entry.client_message_id.clone()),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn edit_draft(
     text: &str,
     cursor: usize,

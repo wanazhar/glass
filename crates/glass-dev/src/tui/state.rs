@@ -1862,6 +1862,7 @@ pub struct DevTuiState {
     pub file_picker_cursor: usize,
     pub file_picker_selection: usize,
     pub transcript_selection: usize,
+    pub(super) transcript_search: super::core_conversation::TranscriptSearch,
     pub transcript_navigation_focus: bool,
     pub transcript_expanded: bool,
     pub expanded_tool_call_id: Option<String>,
@@ -2438,6 +2439,7 @@ impl DevTuiState {
             file_picker_cursor: 0,
             file_picker_selection: 0,
             transcript_selection: 0,
+            transcript_search: super::core_conversation::TranscriptSearch::default(),
             transcript_navigation_focus: false,
             transcript_expanded: false,
             expanded_tool_call_id: None,
@@ -5197,6 +5199,40 @@ impl DevTuiState {
         conversation
     }
 
+    pub(super) fn sync_core_transcript(
+        &self,
+        entries: &[super::projection::ConversationEntry],
+    ) -> std::cell::RefMut<'_, super::core_conversation::InlineTranscript> {
+        let mut transcript = self.core_transcript.borrow_mut();
+        transcript.set_entries_if_changed(
+            entries,
+            super::core_conversation::InlineTranscriptKey {
+                event_cursor: self.conversation_cursor,
+                selected_agent: self
+                    .selected_agent
+                    .as_ref()
+                    .map(|agent_id| agent_id.as_str().to_owned()),
+                entry_count: entries.len(),
+                pending_signature: self
+                    .pending_chat_messages
+                    .iter()
+                    .filter(|message| message.agent_id == self.selected_agent)
+                    .map(|message| {
+                        (
+                            message.message_id.clone(),
+                            message.state,
+                            message.error.clone(),
+                        )
+                    })
+                    .collect(),
+                expanded_tools: self.transcript_expanded,
+                expanded_tool_call_id: self.expanded_tool_call_id.clone(),
+            },
+            self.transcript_expanded,
+        );
+        transcript
+    }
+
     pub fn conversation_entries_cow(&self) -> Cow<'_, [super::projection::ConversationEntry]> {
         let has_selected_pending = self
             .pending_chat_messages
@@ -5683,6 +5719,75 @@ impl DevTuiState {
             parts.push(format!("queued {queued}"));
         }
         parts.join(" · ")
+    }
+
+    pub(super) fn open_transcript_search(&mut self) {
+        self.transcript_search.open = true;
+        self.refresh_transcript_search();
+    }
+
+    pub(super) fn edit_transcript_query(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.transcript_search.query);
+        self.transcript_search.hits.clear();
+        self.transcript_search.selection = 0;
+        self.refresh_transcript_search();
+    }
+
+    fn refresh_transcript_search(&mut self) {
+        let search = &self.transcript_search;
+        if !search.open {
+            return;
+        }
+        let hits = super::core_conversation::transcript_hits(
+            &self.conversation_entries_cow(),
+            &search.query,
+        );
+        let selected = search.hits.get(search.selection);
+        let selection = match selected {
+            Some(previous) => hits
+                .iter()
+                .position(|hit| previous.same_entry(hit))
+                .unwrap_or(NO_CONVERSATION_SELECTION),
+            None if search.selection == NO_CONVERSATION_SELECTION => NO_CONVERSATION_SELECTION,
+            None => 0,
+        };
+        self.transcript_search.hits = hits;
+        self.transcript_search.selection = selection;
+    }
+
+    pub(super) fn move_transcript_search(&mut self, delta: isize) {
+        let search = &mut self.transcript_search;
+        search.selection = if search.selection == NO_CONVERSATION_SELECTION {
+            0
+        } else {
+            search
+                .selection
+                .saturating_add_signed(delta)
+                .min(search.hits.len().saturating_sub(1))
+        };
+    }
+
+    pub(super) fn jump_to_transcript_result(&mut self) {
+        self.refresh_transcript_search();
+        let search = &self.transcript_search;
+        let Some(hit) = search.hits.get(search.selection) else {
+            return;
+        };
+        self.transcript_selection = hit.entry;
+        self.transcript_navigation_focus = true;
+        self.reasoning_view_open = false;
+        self.transcript_search.open = false;
+        let (width, height) = super::render::agent_conversation_viewport_size(self);
+        let entries = self.conversation_entries_cow();
+        let mut transcript = self.sync_core_transcript(&entries);
+        transcript.set_width(width);
+        transcript.focus_entry(self.transcript_selection, height);
+        drop(transcript);
+        drop(entries);
+        self.status = format!(
+            "Transcript entry {} · Ctrl-Shift-F results",
+            self.transcript_selection + 1
+        );
     }
 
     pub fn move_transcript_selection(&mut self, delta: i32) {
@@ -7562,6 +7667,8 @@ impl DevTuiState {
             },
         );
         self.selected_agent = selected.clone();
+        self.transcript_search = super::core_conversation::TranscriptSearch::default();
+        self.transcript_navigation_focus = false;
         self.reasoning_view_open = false;
         if let Some(conversation) = selected
             .as_ref()
@@ -14377,6 +14484,7 @@ impl DevTuiState {
             self.status = status;
         }
         self.refresh_attention_items();
+        self.refresh_transcript_search();
     }
 
     fn remember_row_selection_identity(&mut self) {
@@ -22349,6 +22457,49 @@ mod tests {
                 .any(|descriptor| descriptor.name == "glass.file.write" && descriptor.available)
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn transcript_search_keeps_result_identity_and_preserves_the_draft() {
+        let (mut state, root) = routed_state("transcript-search");
+        let entry = |id: &str, text: &str| super::super::projection::ConversationEntry {
+            kind: super::super::projection::ConversationKind::Assistant,
+            text: text.into(),
+            streaming: false,
+            entry_id: Some(id.into()),
+            client_message_id: None,
+            tool_name: None,
+            tool_card: None,
+            core_ui: None,
+            subagent_activity: None,
+        };
+        state.conversation_items = vec![
+            entry("first", "Jökull one"),
+            entry("second", "Unrelated line\nJökull two"),
+        ];
+        state.composer_input = "keep this draft".into();
+        state.composer_cursor = 4;
+        state.open_transcript_search();
+        state.edit_transcript_query(|query| *query = "JÖKULL".into());
+        assert_eq!(state.transcript_search.hits.len(), 2);
+        state.move_transcript_search(1);
+        state.conversation_items.reverse();
+        state.conversation_cursor += 1;
+        state.jump_to_transcript_result();
+        assert_eq!(state.transcript_selection, 0);
+        assert!(state.transcript_navigation_focus);
+        assert!(!state.transcript_search.open);
+        assert_eq!(state.composer_input, "keep this draft");
+        assert_eq!(state.composer_cursor, 4);
+        state.open_transcript_search();
+        assert_eq!(state.transcript_search.query, "JÖKULL");
+        assert_eq!(state.transcript_search.hits[0].preview, "Jökull two");
+        state.conversation_items.remove(0);
+        state.jump_to_transcript_result();
+        assert!(state.transcript_search.open);
+        assert_eq!(state.transcript_search.selection, NO_CONVERSATION_SELECTION);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

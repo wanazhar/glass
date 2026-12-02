@@ -49,7 +49,8 @@ fn documented_shortcut_help() -> &'static str {
 pub fn curriculum_help(surface: DevSurface) -> String {
     let surface_lines = match surface {
         DevSurface::Agent => {
-            "AGENT\n  Type a message · Enter sends · PgUp/PgDn reads history\n  Ctrl-Shift-T threads · Ctrl-F fork · Ctrl-R rewind · Ctrl-E edit last\n  Ctrl-O expand selected tool · Ctrl-Shift-O inspect full output"
+            "AGENT\n  Type a message · Enter sends · PgUp/PgDn reads history\n  Ctrl-Shift-T threads · Ctrl-Shift-F find in transcript
+  Ctrl-F fork · Ctrl-R rewind · Ctrl-E edit last\n  Ctrl-O expand selected tool · Ctrl-Shift-O inspect full output"
         }
         DevSurface::Code => {
             "CODE\n  ↑/↓ preview · Enter opens · Ctrl-O symbols · Ctrl-L ask with this buffer\n  Ctrl-Shift-A attach a range · Ctrl-Shift-X toggle file context"

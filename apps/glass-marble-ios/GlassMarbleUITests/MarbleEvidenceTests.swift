@@ -496,7 +496,8 @@ final class MarbleEvidenceTests: XCTestCase {
         button("composer.send").tap()
         let queued = app.descendants(matching: .any)["transcript.queuedFollowUp"].firstMatch
         check(queued, timeout: 12)
-        XCTAssertTrue(queued.isHittable)
+        XCTAssertGreaterThanOrEqual(queued.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(queued.frame.maxY, composer.frame.minY)
         let sent = app.staticTexts.matching(NSPredicate(format: "label == %@", followUp))
         XCTAssertEqual(sent.count, 1)
         shot("queued-with-clock-during-first-turn")

@@ -434,16 +434,7 @@ impl PrismPool {
                 chain: upstream.clone(),
                 device_time_zone: scope.device_time_zone.clone(),
             };
-            self.spawn_routed(
-                target,
-                prompt,
-                if mode == RouteMode::Handoff {
-                    None
-                } else {
-                    thread
-                },
-                ticket,
-            );
+            self.spawn_routed(target, prompt, thread, ticket);
         }
         ToolOutcome::ok(match mode {
             RouteMode::Handoff => format!(

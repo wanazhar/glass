@@ -2091,6 +2091,11 @@ impl<'a> Agent<'a> {
                 for record in std::mem::take(&mut self.host_attachments) {
                     self.session.append(record);
                 }
+                // After the whole batch, so the nudge never splits a call
+                // from its result.
+                if let Some(check) = crate::guidance::goal_check(&self.session.records) {
+                    self.session.append(Record::System(check.into()));
+                }
             }
             if let Some(steer) = self.steer.take() {
                 // Still-running extension tools (and bash workers) stop
@@ -3793,9 +3798,6 @@ impl<'a> Agent<'a> {
                 crate::guidance::progress_reminder(&self.session.records, &self.state.todo)
         {
             self.session.append(Record::System(reminder.into()));
-        }
-        if let Some(check) = crate::guidance::goal_check(&self.session.records) {
-            self.session.append(Record::System(check.into()));
         }
     }
 

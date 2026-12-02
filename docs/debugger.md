@@ -58,7 +58,9 @@ SSH. Use **b** to toggle a breakpoint, **r** to choose a run target, **c** to
 continue, **n** to step over, **i** to step into, **o** to step out, and **v**
 to inspect the stopped thread. The inspector shows the call stack and
 locals for the selected frame. Use **j/k** to select a frame, **u/d** to
-scroll locals, **Enter** to jump to its source, and **q** or **Esc** to close.
+select a value, **l** to open fields or elements marked with **+**, and
+**h** to return to the parent value. **Enter** jumps to the selected frame's
+source. **q** or **Esc** closes the inspector.
 The same actions are available through **Ctrl-K** in Code.
 
 With a stopped profile selected, **F5** continues execution, **F10** steps

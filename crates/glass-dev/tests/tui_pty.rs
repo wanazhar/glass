@@ -5938,7 +5938,14 @@ while header := sys.stdin.buffer.readline():
         reply(request, {"scopes": [{"name": "Locals", "variablesReference": request["arguments"]["frameId"]}]})
     elif command == "variables":
         reference = request["arguments"]["variablesReference"]
-        reply(request, {"variables": [{"name": "count" if reference == 10 else "caller_value", "value": str(stopped_line)}]})
+        variables = {
+            10: [{"name": "count", "value": str(stopped_line)},
+                 {"name": "payload", "value": "Payload", "variablesReference": 30}],
+            20: [{"name": "caller_value", "value": str(stopped_line)}],
+            30: [{"name": "items", "value": "[1 item]", "variablesReference": 31}],
+            31: [{"name": "[0]", "value": "ready"}],
+        }
+        reply(request, {"variables": variables[reference]})
     elif command in ("next", "stepIn", "stepOut", "continue"):
         assert request["arguments"]["threadId"] == 1
         reply(request)
@@ -6039,6 +6046,24 @@ while header := sys.stdin.buffer.readline():
     session.send_slowly(b" dv", Duration::from_millis(70));
     assert!(
         session.wait_for_screen("count = 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"dl", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("items = [1 item]", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("[0] = ready", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"hh", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("payload = Payload", Duration::from_secs(5)),
         "{}",
         session.output_tail()
     );

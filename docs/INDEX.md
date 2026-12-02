@@ -232,7 +232,7 @@ current user instructions.
   governed Glass bindings, attribution, bounds, cancellation, and security.
 - [Resident debugger](debugger.md) — stdio and loopback TCP DAP, reverse
   requests, owned debuggee PTYs, Code launch profiles, saved breakpoints,
-  and keyboard controls for stepping and inspecting locals over SSH.
+  and keyboard controls for stepping and inspecting nested locals over SSH.
 - [Development Graph and replay](development-graph.md) — typed observable
   resources, explicit evidence links, causal paths, replay bounds, and privacy.
 - [Actions and revisions](actions.md) and [action contract](action-contract.md) —

@@ -833,10 +833,14 @@ impl DebuggerSession {
         else {
             return Ok(json!({"variables":[]}));
         };
+        self.editor_variables(reference)
+    }
+
+    pub(crate) fn editor_variables(&mut self, reference: i64) -> DebugResult<Value> {
         self.client.request(
             "variables",
             json!({"variablesReference": reference, "start": 0, "count": 64}),
-            timeout,
+            self.timeout.min(Duration::from_secs(2)),
         )
     }
 

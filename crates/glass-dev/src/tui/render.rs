@@ -5082,7 +5082,16 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             };
             lines.push(palette_fixed_line(label, inner.width, style));
         }
-        lines.push(Line::from("LOCALS · u/d scroll"));
+        lines.push(Line::from("u/d value · l open · h parent"));
+        let heading = debug
+            .variable_levels
+            .last()
+            .map_or("LOCALS", |level| &level.name);
+        lines.push(palette_fixed_line(
+            heading,
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
         if let Some(notice) = &debug.notice {
             lines.push(palette_fixed_line(
                 notice,
@@ -5090,30 +5099,38 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 Style::default().fg(MUTED),
             ));
         } else if debug.locals.is_empty() {
-            lines.push(Line::from("No locals reported for this frame"));
-        } else {
-            for local in debug
-                .locals
-                .iter()
-                .skip(debug.locals_offset)
-                .take(usize::from(inner.height).saturating_sub(lines.len()))
-            {
-                let label: String = format!("{} = {}", local.name, local.value)
-                    .chars()
-                    .map(|character| {
-                        if character.is_control() {
-                            ' '
-                        } else {
-                            character
-                        }
-                    })
-                    .collect();
-                lines.push(palette_fixed_line(
-                    label,
-                    inner.width,
-                    Style::default().fg(TEXT),
-                ));
-            }
+            lines.push(Line::from(if debug.variable_levels.is_empty() {
+                "No locals reported for this frame"
+            } else {
+                "No children reported"
+            }));
+        }
+        let visible = usize::from(inner.height).saturating_sub(lines.len());
+        let start = debug
+            .locals_offset
+            .saturating_sub(visible.saturating_sub(1));
+        for (index, local) in debug.locals.iter().enumerate().skip(start).take(visible) {
+            let selected = index == debug.locals_offset;
+            let marker = if local.reference.is_some() { "+" } else { " " };
+            let label: String = format!("{marker} {} = {}", local.name, local.value)
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect();
+            lines.push(palette_fixed_line(
+                label,
+                inner.width,
+                if selected {
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ));
         }
     }
     frame.render_widget(Clear, area);

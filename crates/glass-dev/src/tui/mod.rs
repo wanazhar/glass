@@ -801,7 +801,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             _ => {}
                         }
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeDebug) {
-                        handle_code_debug_panel_key(&mut state, key);
+                        handle_code_debug_panel_key(&mut state, &worker, key);
                     } else if state.surface == DevSurface::Code
                         && matches!(
                             active_overlay,
@@ -2120,7 +2120,11 @@ fn handle_code_debug_shortcut(state: &mut DevTuiState, key: KeyEvent) -> bool {
     true
 }
 
-fn handle_code_debug_panel_key(state: &mut DevTuiState, key: KeyEvent) {
+fn handle_code_debug_panel_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    key: KeyEvent,
+) {
     use code_debug::Panel;
     if !key.modifiers.is_empty() {
         return;
@@ -2147,6 +2151,8 @@ fn handle_code_debug_panel_key(state: &mut DevTuiState, key: KeyEvent) {
             KeyCode::Down | KeyCode::Char('j') => state.select_code_debug_frame(1),
             KeyCode::Up | KeyCode::Char('k') => state.select_code_debug_frame(-1),
             KeyCode::Enter => state.jump_code_debug_frame(),
+            KeyCode::Char('l') => state.open_code_debug_variable(worker),
+            KeyCode::Char('h') => state.leave_code_debug_variable(),
             KeyCode::Char('u') => {
                 state.code_debug.locals_offset = state.code_debug.locals_offset.saturating_sub(1)
             }

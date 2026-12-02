@@ -834,6 +834,7 @@ pub struct DebugScopeRow {
 pub struct DebugVariableRow {
     pub name: String,
     pub value: String,
+    pub reference: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6046,9 +6047,8 @@ impl DevTuiState {
                 self.code_debug.inspected = None;
                 self.code_debug.frame_changed = false;
                 self.code_debug.frames.clear();
-                self.code_debug.locals.clear();
+                self.code_debug.reset_variables();
                 self.code_debug.selection = 0;
-                self.code_debug.locals_offset = 0;
                 self.code_debug.notice = Some("Loading call stack and locals…".into());
             }
             "inspect" => self.status = "Inspect requires a stopped debug profile".into(),
@@ -6092,10 +6092,50 @@ impl DevTuiState {
             .min(debug.frames.len().saturating_sub(1));
         if next != debug.selection {
             debug.selection = next;
-            debug.locals_offset = 0;
-            debug.locals.clear();
+            debug.reset_variables();
             debug.notice = Some("Loading locals…".into());
             debug.frame_changed = true;
+        }
+    }
+
+    pub(super) fn open_code_debug_variable(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            return;
+        };
+        let debug = &mut self.code_debug;
+        if debug.inspected.as_ref() != Some(&stop) || debug.request.is_some() || debug.frame_changed
+        {
+            return;
+        }
+        let Some(variable) = debug.locals.get(debug.locals_offset) else {
+            return;
+        };
+        let Some(reference) = variable.reference else {
+            debug.notice = Some("Selected value has no children".into());
+            return;
+        };
+        if debug.variable_levels.len() >= 16 {
+            debug.notice = Some("Reached the variable nesting limit".into());
+            return;
+        }
+        match worker.inspect_code_debug(stop, super::code_debug::Query::Children(reference)) {
+            Ok(request) => {
+                debug.request = Some(request);
+                debug.opening_variable = Some(variable.name.clone());
+                debug.notice = Some("Loading children…".into());
+            }
+            Err(error) => debug.notice = Some(error),
+        }
+    }
+
+    pub(super) fn leave_code_debug_variable(&mut self) {
+        let debug = &mut self.code_debug;
+        if debug.request.is_none()
+            && let Some(level) = debug.variable_levels.pop()
+        {
+            debug.locals = level.parent;
+            debug.locals_offset = level.selection;
+            debug.notice = None;
         }
     }
 
@@ -6153,13 +6193,13 @@ impl DevTuiState {
             }
             if stop_changed {
                 debug.frames.clear();
-                debug.locals.clear();
+                debug.reset_variables();
                 debug.selection = 0;
-                debug.locals_offset = 0;
                 debug.notice = Some("Loading call stack and locals…".into());
             }
             let frame = debug.frames.get(debug.selection).map(|frame| frame.id);
-            let request = worker.inspect_code_debug(stop.clone(), frame);
+            let request =
+                worker.inspect_code_debug(stop.clone(), super::code_debug::Query::Stack(frame));
             debug.inspected = Some(stop);
             debug.frame_changed = false;
             debug.request = match request {
@@ -6180,13 +6220,26 @@ impl DevTuiState {
             Err(TryRecvError::Disconnected) => Err("Workspace worker stopped".into()),
         };
         debug.request = None;
+        let opening_variable = debug.opening_variable.take();
         match result {
             Ok(result) => {
-                debug.frames = parse_debug_frames(&result.stack);
-                debug.frames.truncate(32);
-                debug.selection = debug.selection.min(debug.frames.len().saturating_sub(1));
+                if let Some(stack) = result.stack {
+                    debug.frames = parse_debug_frames(&stack);
+                    debug.frames.truncate(32);
+                    debug.selection = debug.selection.min(debug.frames.len().saturating_sub(1));
+                }
                 match result.locals {
                     Ok(locals) => {
+                        if let Some(name) = opening_variable {
+                            debug
+                                .variable_levels
+                                .push(super::code_debug::VariableLevel {
+                                    name,
+                                    parent: std::mem::take(&mut debug.locals),
+                                    selection: debug.locals_offset,
+                                });
+                            debug.locals_offset = 0;
+                        }
                         debug.locals = parse_debug_variables(&locals);
                         debug.notice = None;
                     }
@@ -17834,6 +17887,9 @@ fn parse_debug_variables(value: &serde_json::Value) -> Vec<DebugVariableRow> {
         .flatten()
         .filter_map(|variable| {
             Some(DebugVariableRow {
+                reference: variable["variablesReference"]
+                    .as_i64()
+                    .filter(|reference| *reference > 0),
                 name: variable
                     .get("name")
                     .and_then(serde_json::Value::as_str)?

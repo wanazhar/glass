@@ -45,7 +45,7 @@ enum ActorRequest {
     Tool(Box<ToolJob>),
     InspectCodeDebug {
         stop: super::code_debug::Stop,
-        frame: Option<i64>,
+        query: super::code_debug::Query,
         reply: Sender<Result<super::code_debug::Inspection, String>>,
     },
     ProjectSearch(Sender<Result<super::project_search::Archives, String>>),
@@ -553,11 +553,11 @@ impl SnapshotWorker {
     pub(super) fn inspect_code_debug(
         &self,
         stop: super::code_debug::Stop,
-        frame: Option<i64>,
+        query: super::code_debug::Query,
     ) -> Result<Receiver<Result<super::code_debug::Inspection, String>>, String> {
         let (reply, response) = channel();
         self.requests
-            .send(ActorRequest::InspectCodeDebug { stop, frame, reply })
+            .send(ActorRequest::InspectCodeDebug { stop, query, reply })
             .map_err(|_| "Workspace worker stopped".to_owned())?;
         Ok(response)
     }
@@ -866,22 +866,34 @@ fn worker_loop(
                     result,
                 });
             }
-            ActorRequest::InspectCodeDebug { stop, frame, reply } => {
+            ActorRequest::InspectCodeDebug { stop, query, reply } => {
                 let result = (|| {
                     let mut locked = workspace.lock().map_err(|error| error.to_string())?;
                     let debugger = stopped_profile(&mut locked, &stop)?;
-                    let stack = debugger
-                        .editor_stack(stop.event.thread_id)
-                        .map_err(|error| error.to_string())?;
-                    let frame = frame.or_else(|| stack["stackFrames"].get(0)?["id"].as_i64());
-                    let locals = frame.map_or_else(
-                        || Ok(serde_json::json!({"variables":[]})),
-                        |frame| {
+                    let (stack, locals) = match query {
+                        super::code_debug::Query::Stack(frame) => {
+                            let stack = debugger
+                                .editor_stack(stop.event.thread_id)
+                                .map_err(|error| error.to_string())?;
+                            let frame =
+                                frame.or_else(|| stack["stackFrames"].get(0)?["id"].as_i64());
+                            let locals = frame.map_or_else(
+                                || Ok(serde_json::json!({"variables":[]})),
+                                |frame| {
+                                    debugger
+                                        .editor_locals(frame)
+                                        .map_err(|error| error.to_string())
+                                },
+                            );
+                            (Some(stack), locals)
+                        }
+                        super::code_debug::Query::Children(reference) => (
+                            None,
                             debugger
-                                .editor_locals(frame)
-                                .map_err(|error| error.to_string())
-                        },
-                    );
+                                .editor_variables(reference)
+                                .map_err(|error| error.to_string()),
+                        ),
+                    };
                     stopped_profile(&mut locked, &stop)?;
                     Ok(super::code_debug::Inspection { stack, locals })
                 })();

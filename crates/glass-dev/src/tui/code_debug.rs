@@ -16,8 +16,19 @@ pub(super) enum Panel {
 }
 
 pub(super) struct Inspection {
-    pub stack: serde_json::Value,
+    pub stack: Option<serde_json::Value>,
     pub locals: Result<serde_json::Value, String>,
+}
+
+pub(super) enum Query {
+    Stack(Option<i64>),
+    Children(i64),
+}
+
+pub(super) struct VariableLevel {
+    pub name: String,
+    pub parent: Vec<DebugVariableRow>,
+    pub selection: usize,
 }
 
 #[derive(Default)]
@@ -32,6 +43,17 @@ pub(super) struct CodeDebug {
     pub locals: Vec<DebugVariableRow>,
     pub selection: usize,
     pub locals_offset: usize,
+    pub variable_levels: Vec<VariableLevel>,
+    pub opening_variable: Option<String>,
     pub notice: Option<String>,
     pub pending_confirmation: Option<Stop>,
+}
+
+impl CodeDebug {
+    pub fn reset_variables(&mut self) {
+        self.locals.clear();
+        self.locals_offset = 0;
+        self.variable_levels.clear();
+        self.opening_variable = None;
+    }
 }

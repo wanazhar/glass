@@ -124,7 +124,7 @@ enum MarbleHandoffLine {
         if handoff.status == "asked", !handoff.note.isEmpty {
             return "\(handoff.note) \(handoff.instruction)"
         }
-        switch handoff.status {
+        return switch handoff.status {
         case "asked":
             "\(handoff.fromName) asked \(handoff.toName) to \(handoff.instruction)."
         case "finished":
@@ -142,7 +142,7 @@ enum MarbleHandoffLine {
         if handoff.status == "asked" || handoff.status == "refused", !handoff.note.isEmpty {
             return handoff.note
         }
-        switch handoff.status {
+        return switch handoff.status {
         case "asked": "\(handoff.fromName) asked \(handoff.toName)"
         case "finished": "\(handoff.toName) replied to \(handoff.fromName)"
         case "refused": "\(handoff.toName) couldn't take it"

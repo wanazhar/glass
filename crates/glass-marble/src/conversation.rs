@@ -273,6 +273,8 @@ pub(crate) struct RunBudget {
     last_call: Option<(String, usize)>,
     /// Failed calls in a row since the last success.
     failures: usize,
+    /// Calls started and not yet ended; a parallel batch is judged whole.
+    running: HashSet<String>,
     /// Text the turn streamed before it stopped, so a capped reply keeps it.
     findings: String,
     /// The turn handed off or delegated, so it ends without a reply.
@@ -288,6 +290,7 @@ impl RunBudget {
             stop: None,
             last_call: None,
             failures: 0,
+            running: HashSet::new(),
             findings: String::new(),
             routed: false,
         }
@@ -307,6 +310,7 @@ impl RunBudget {
                 .unwrap_or_default();
             if event.kind == "tool_start" {
                 self.tools.insert(id.to_owned());
+                self.running.insert(id.to_owned());
                 // Core reports native calls with a `title` instead of raw
                 // arguments, and a host call can be announced before its
                 // arguments arrive; each call is compared once it has either.
@@ -324,6 +328,7 @@ impl RunBudget {
                     });
                 }
             } else if event.kind == "tool_end" && self.tools.contains(id) {
+                self.running.remove(id);
                 if event.data["isError"].as_bool() == Some(true) {
                     self.failures += 1;
                 } else {
@@ -347,7 +352,8 @@ impl RunBudget {
         {
             return Some("the same tool call repeated without new results".into());
         }
-        (self.failures >= crate::turn::NO_PROGRESS_LIMIT).then(|| {
+        // A call still running in the same batch may be the one that works.
+        (self.running.is_empty() && self.failures >= crate::turn::NO_PROGRESS_LIMIT).then(|| {
             format!(
                 "{} tool calls in a row failed without progress",
                 crate::turn::NO_PROGRESS_LIMIT
@@ -3030,6 +3036,38 @@ mod tests {
         let denied = write(&outside);
         std::fs::remove_dir_all(dir).unwrap();
         assert!(!denied.status.success(), "shell wrote outside its chat");
+    }
+
+    #[test]
+    fn failures_only_pause_the_turn_once_their_parallel_batch_has_ended() {
+        let event = |kind: &str, id: usize, error: bool| RuntimeEvent {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            kind: kind.into(),
+            data: value!({"callId": format!("c{id}"), "name": "web_fetch", "title": format!("https://example.com/{id}"), "isError": error}),
+        };
+        let mut budget = RunBudget::new();
+        for id in 0..=crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_start", id, false));
+        }
+        for id in 0..crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(
+            budget.exceeded().is_none(),
+            "a call in the batch is still running"
+        );
+        budget.observe(&event("tool_end", crate::turn::NO_PROGRESS_LIMIT, false));
+        assert!(
+            budget.exceeded().is_none(),
+            "the batch ended with a success"
+        );
+        let next = crate::turn::NO_PROGRESS_LIMIT + 1;
+        for id in next..next + crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_start", id, false));
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(budget.exceeded().unwrap().contains("in a row failed"));
     }
 
     #[test]

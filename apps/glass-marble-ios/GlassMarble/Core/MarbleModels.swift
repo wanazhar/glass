@@ -397,8 +397,36 @@ struct MarbleAgentCard: Codable, Equatable {
     }
 
     struct Tools: Codable, Equatable {
-        var native = false
+        /// Core tools by name, plus `browser` for the browser catalog.
+        var native: [String] = []
         var allowed: [String] = []
+        /// Pebbles this agent may run at once; nil uses the host default.
+        var pebbles: Int?
+
+        static let defaultPebbles = 3
+        static let maxPebbles = 4
+
+        init(native: [String] = [], allowed: [String] = [], pebbles: Int? = nil) {
+            self.native = native
+            self.allowed = allowed
+            self.pebbles = pebbles
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let list = try? container.decodeIfPresent([String].self, forKey: .native) {
+                native = list
+            } else if let all = try? container.decodeIfPresent(Bool.self, forKey: .native) {
+                // Cards saved before per-tool access stored one switch.
+                native = all ? MarbleAgentTools.nativeChoices.map(\.1) : []
+            }
+            allowed = try container.decodeIfPresent([String].self, forKey: .allowed) ?? []
+            pebbles = try container.decodeIfPresent(Int.self, forKey: .pebbles)
+        }
+
+        var pebbleLimit: Int {
+            native.contains("subagent") ? min(pebbles ?? Self.defaultPebbles, Self.maxPebbles) : 0
+        }
     }
 
     var voice = ""
@@ -518,6 +546,8 @@ struct MarblePrism: Codable, Equatable {
     var dispatched: UInt64?
     var working: Int?
     var engine: Bool?
+    /// Lessons each agent saved about using its tools, by agent id.
+    var toolTips: [String: [MarbleToolTip]]? = nil
 
     static let empty = MarblePrism(
         marbles: [],
@@ -527,6 +557,13 @@ struct MarblePrism: Codable, Equatable {
         working: nil,
         engine: nil
     )
+}
+
+/// One lesson an agent saved about using a tool, fed into its later chats.
+struct MarbleToolTip: Codable, Equatable, Hashable {
+    var tool: String
+    var tip: String
+    var at: UInt64?
 }
 
 /// A Core-native tool the host has seen the engine use.
@@ -692,6 +729,8 @@ struct MarbleEventData: Decodable, Equatable {
     var cancelled: Bool?
     var requestId: String?
     var approved: Bool?
+    /// A stop request or budget ended the call; it was not denied.
+    var stopped: Bool? = nil
     var failure: MarbleFailureInfo? = nil
     /// On an `everyone` event, how many entries a clear removed.
     var cleared: Int? = nil
@@ -701,7 +740,7 @@ struct MarbleEventData: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case thread, text, tool, name, title, callId, arguments, isError, message, status, revision
-        case taskId, reason, cancelled, requestId, approved, cleared, deleted, restored, sender, failure
+        case taskId, reason, cancelled, requestId, approved, stopped, cleared, deleted, restored, sender, failure
         case threadId = "thread_id"
         case entryId = "id"
         case toolEntryId = "entry_id"

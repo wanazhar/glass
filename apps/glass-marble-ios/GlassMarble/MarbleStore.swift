@@ -1789,6 +1789,18 @@ final class MarbleStore: ObservableObject {
         await refresh()
     }
 
+    /// Forget the tool tips one agent saved; later chats start without them.
+    func clearToolTips(_ id: String) async {
+        guard let client else { return }
+        do {
+            try await client.clearToolTips(id: id)
+            errorMessage = nil
+        } catch {
+            presentError(error)
+        }
+        await refresh()
+    }
+
     /// Default-Marble turns this iPhone started from Everyone.
     @Published private(set) var everyoneTaskIds: Set<String> = []
 
@@ -3058,7 +3070,7 @@ extension MarbleStore {
         )
         state.prism?.marbles[1].card = .init(
             voice: "Warm", model: "Fixture model",
-            tools: .init(native: true, allowed: ["glass.workspace.read", "glass.workspace.search"])
+            tools: .init(native: ["web_search", "web_fetch"], allowed: ["glass.workspace.read", "glass.workspace.search"])
         )
         state.tasks.append(MarbleTask(
             id: "task-ben-1", conversationId: "fixture-ben", status: "running",

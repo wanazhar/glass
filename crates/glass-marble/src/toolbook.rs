@@ -1,0 +1,531 @@
+//! Tool manuals generated from the tools a Marble actually holds.
+//!
+//! Nothing here lists a Marble's tools by hand: [`effective_tools`] reads the
+//! card, and every manual, `glass.tools.list` answer and misuse hint is built
+//! from that list, so a settings or roster edit reaches the next turn.
+
+use crate::tools::{
+    AgentTools, CHART_CREATE, CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF,
+    MARBLE_LIST, MARBLE_TOOLS, REPLY_ATTACH, SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP,
+    ToolRouter,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// One tool as the model should understand it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInfo {
+    pub name: String,
+    /// Short readable label for people, never a provider alias.
+    pub label: String,
+    pub purpose: String,
+    pub when: String,
+    pub example: Value,
+    /// How the result reaches the person in chat.
+    pub output: String,
+}
+
+const IN_REPLY: &str = "Text comes back to you; summarise it in your reply.";
+const VISUAL: &str = "Your reply shows the image inline in the chat. Do not paste paths or base64, and do not just say you took it.";
+
+fn info(
+    name: &str,
+    label: &str,
+    purpose: &str,
+    when: &str,
+    example: Value,
+    output: &str,
+) -> ToolInfo {
+    ToolInfo {
+        name: name.into(),
+        label: label.into(),
+        purpose: purpose.into(),
+        when: when.into(),
+        example,
+        output: output.into(),
+    }
+}
+
+/// The manual entry for one known tool.
+pub fn describe(name: &str) -> Option<ToolInfo> {
+    Some(match name {
+        "web_search" => info(
+            name,
+            "Web search",
+            "Search the web for current pages.",
+            "Anything current, factual or that you are not sure of: news, prices, schedules, dates.",
+            json!({"query": "reverse stock split ex-date today NASDAQ NYSE"}),
+            "Results come back to you; cite the URLs you used in your reply.",
+        ),
+        "web_fetch" => info(
+            name,
+            "Read a web page",
+            "Fetch one URL and read its text.",
+            "After a search, to read the pages you will cite.",
+            json!({"url": "https://www.nasdaq.com/market-activity/stock-splits"}),
+            "Text comes back to you; quote or cite it in your reply.",
+        ),
+        "bash" => info(
+            name,
+            "Run a command",
+            "Run a shell command in the workspace.",
+            "Building, testing, converting files, or generating a file such as a PNG chart or PDF.",
+            json!({"command": "python3 make_chart.py && ls out/"}),
+            "Output comes back to you. To show a file it made, call glass.reply.attach with its path.",
+        ),
+        "state" => info(
+            name,
+            "Task list",
+            "Keep a short checklist for multi-step work.",
+            "Work with three or more steps you need to track.",
+            json!({"items": [{"text": "Find sources", "done": false}]}),
+            "Private to you; the person sees your reply.",
+        ),
+        "checkpoint" => info(
+            name,
+            "Save a checkpoint",
+            "Snapshot workspace files before risky edits.",
+            "Before a large change you may need to undo.",
+            json!({"label": "before refactor"}),
+            IN_REPLY,
+        ),
+        "rewind" => info(
+            name,
+            "Restore a checkpoint",
+            "Restore files from a checkpoint.",
+            "When an edit went wrong and you saved a checkpoint first.",
+            json!({"label": "before refactor"}),
+            IN_REPLY,
+        ),
+        "wait" => info(
+            name,
+            "Wait",
+            "Pause briefly for something already running.",
+            "Only for a process you started. Never to wait for another Marble: you are resumed automatically.",
+            json!({"seconds": 5}),
+            IN_REPLY,
+        ),
+        "subagent" => info(
+            name,
+            "Run pebbles",
+            "Run up to your pebble limit of focused helpers in parallel; each has your tools and no more.",
+            "Independent lookups or comparing several sources at once. Not for one quick lookup or a step that needs the previous one.",
+            json!({"tasks": [{"task": "Read source A and list its ex-dates"}, {"task": "Read source B and list its ex-dates"}]}),
+            "Each pebble's report comes back to you; combine them in your reply.",
+        ),
+        "desktop_status" => info(
+            name,
+            "Desktop status",
+            "Check whether a managed desktop is attached.",
+            "Before any other desktop tool.",
+            json!({}),
+            IN_REPLY,
+        ),
+        "desktop_screenshot" => info(
+            name,
+            "Desktop screenshot",
+            "Capture the managed desktop; the image is saved under .gc-artifacts/desktop.",
+            "When the person wants to see the managed desktop.",
+            json!({}),
+            "Then call glass.reply.attach with the saved path so it shows inline. Never paste the path.",
+        ),
+        "desktop_observe" => info(
+            name,
+            "Read the desktop",
+            "Read the managed desktop's accessibility tree.",
+            "To find on-screen text or controls.",
+            json!({}),
+            IN_REPLY,
+        ),
+        SCREEN_CAPTURE => info(
+            name,
+            "Screenshot",
+            "Take a screenshot of the computer Marble runs on.",
+            "\"Take a screenshot\", \"show me my screen\", or when seeing the screen answers the question.",
+            json!({"caption": "Your desktop right now"}),
+            VISUAL,
+        ),
+        REPLY_ATTACH => info(
+            name,
+            "Attach to reply",
+            "Show a workspace image or file in your reply.",
+            "Whenever a tool made a screenshot, image, chart image, PDF or other file the person should see.",
+            json!({"path": "out/chart.png", "caption": "Monthly spend"}),
+            "Images show inline; other files show as a file card the person can open.",
+        ),
+        CHART_CREATE => info(
+            name,
+            "Chart",
+            "Draw a bar, line or pie chart from numbers.",
+            "\"Make a chart\", or when numbers compare better visually.",
+            json!({"kind": "bar", "title": "Spend by month", "series": [{"name": "Spend", "points": [{"x": "Jan", "y": 120}, {"x": "Feb", "y": 95}]}]}),
+            "The chart renders natively in your reply; describe its takeaway in one line.",
+        ),
+        TOOLS_LIST => info(
+            name,
+            "My tools",
+            "List your current tools.",
+            "Before saying you cannot do something.",
+            json!({}),
+            "Private to you.",
+        ),
+        TOOLS_DESCRIBE => info(
+            name,
+            "Tool manual",
+            "Read one tool's full manual entry.",
+            "When unsure how to call a tool or show its result.",
+            json!({"name": SCREEN_CAPTURE}),
+            "Private to you.",
+        ),
+        TOOLS_TIP => info(
+            name,
+            "Save a tool tip",
+            "Remember a lesson about a tool for later sessions.",
+            "After you recover from a tool mistake.",
+            json!({"tool": SCREEN_CAPTURE, "tip": "Capture, then describe what is on screen in one line."}),
+            "Saved to your profile; the person can view and clear it.",
+        ),
+        MARBLE_LIST => info(
+            name,
+            "Roster",
+            "List the other Marbles, their roles, tools and whether they are free.",
+            "Before asking or delegating, when you are unsure who fits.",
+            json!({}),
+            "Private to you.",
+        ),
+        MARBLE_ASK => info(
+            name,
+            "Ask a Marble",
+            "Ask another Marble one question in its area.",
+            "Only when its expertise or tools are needed, for example Researcher asking Finance about a cost. Never yourself, never back and forth.",
+            json!({"to": "Finance", "question": "Is a 1-for-10 reverse split taxable for a US holder?"}),
+            "Returns a ticket at once. End your turn; you resume in a new step with the answer, then fold it into your reply.",
+        ),
+        MARBLE_HANDOFF => info(
+            name,
+            "Hand off",
+            "Give the whole request to one Marble, which replies to the person directly.",
+            "One specialist clearly owns the request.",
+            json!({"to": "Researcher", "brief": "Find today's US reverse-split ex-dates and cite sources."}),
+            "The chat shows that you handed it off; that Marble answers. Your turn ends; write nothing more.",
+        ),
+        MARBLE_DELEGATE => info(
+            name,
+            "Orchestrate",
+            "Send parts of a request to several Marbles, then combine their replies.",
+            "The answer needs more than one Marble's work.",
+            json!({"tasks": [{"to": "Researcher", "brief": "List today's reverse-split ex-dates with sources."}, {"to": "Finance", "brief": "Explain what a reverse split means for holders."}], "plan": "Combine into one briefing."}),
+            "End your turn right after. You resume in a new step with every reply and write the combined answer.",
+        ),
+        crate::tools::WORKSPACE_LIST => info(
+            name,
+            "List files",
+            "List one workspace directory.",
+            "Finding files before reading them.",
+            json!({"path": "docs"}),
+            IN_REPLY,
+        ),
+        crate::tools::WORKSPACE_READ => info(
+            name,
+            "Read a file",
+            "Read a UTF-8 workspace file.",
+            "Checking what a file says before answering about it.",
+            json!({"path": "README.md"}),
+            IN_REPLY,
+        ),
+        crate::tools::WORKSPACE_SEARCH => info(
+            name,
+            "Search files",
+            "Find text across workspace files.",
+            "Locating where something is defined or mentioned.",
+            json!({"query": "reverse split"}),
+            IN_REPLY,
+        ),
+        crate::tools::WORKSPACE_WRITE => info(
+            name,
+            "Write a file",
+            "Write a whole UTF-8 workspace file, creating folders.",
+            "Saving work the person asked for. Read the file first if it exists.",
+            json!({"path": "notes/summary.md", "content": "# Summary\n"}),
+            "To show the file, call glass.reply.attach with its path.",
+        ),
+        crate::crates::CRATES_TOOL => info(
+            name,
+            "Rust crates",
+            "Map this workspace's Rust crates.",
+            "Questions about which crate owns what.",
+            json!({"name": "glass-marble"}),
+            IN_REPLY,
+        ),
+        _ if name.starts_with("browser_") => {
+            let screenshot = name.contains("screenshot");
+            info(
+                name,
+                &readable(name),
+                "Control or read the managed browser.",
+                "Reading or acting on a web page that needs a real browser.",
+                json!({}),
+                if screenshot {
+                    "Then call glass.reply.attach with the saved image path so it shows inline."
+                } else {
+                    IN_REPLY
+                },
+            )
+        }
+        _ => return None,
+    })
+}
+
+fn readable(name: &str) -> String {
+    let words = name.replace(['_', '.'], " ");
+    let mut chars = words.trim().chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A readable label for a tool name, for people and transcripts.
+pub fn label(name: &str) -> String {
+    describe(name)
+        .map(|tool| tool.label)
+        .unwrap_or_else(|| readable(name))
+}
+
+/// The tools one Marble holds right now, in manual order.
+pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) -> Vec<ToolInfo> {
+    let mut names: Vec<String> = Vec::new();
+    for name in CORE_TOOLS {
+        if tools.has_native(name) && (*name != "subagent" || tools.pebble_limit() > 0) {
+            names.push((*name).to_string());
+        }
+    }
+    if tools.browser() {
+        names.extend(browser.iter().cloned());
+    }
+    for tool in ToolRouter::catalog() {
+        let lead_only = LEAD_TOOLS.contains(&tool.name.as_str());
+        let held = if MARBLE_TOOLS.contains(&tool.name.as_str()) {
+            always_held(&tool.name) || tools.allows(&tool.name)
+        } else {
+            tools.allows(&tool.name)
+        };
+        if held && (!lead_only || is_lead) {
+            names.push(tool.name);
+        }
+    }
+    names
+        .iter()
+        .map(|name| {
+            describe(name).unwrap_or_else(|| {
+                info(
+                    name,
+                    &readable(name),
+                    "See the tool schema.",
+                    "When its schema fits the task.",
+                    json!({}),
+                    IN_REPLY,
+                )
+            })
+        })
+        .collect()
+}
+
+/// Tools every Marble holds whatever its card says: discovery and showing
+/// results are what make the rest usable.
+pub fn always_held(name: &str) -> bool {
+    matches!(
+        name,
+        TOOLS_LIST | TOOLS_DESCRIBE | TOOLS_TIP | MARBLE_LIST | REPLY_ATTACH
+    )
+}
+
+/// Inputs to one Marble's per-turn manual.
+pub struct ManualInput<'a> {
+    pub name: &'a str,
+    pub is_lead: bool,
+    pub tools: &'a [ToolInfo],
+    /// Other Marbles: (name, role).
+    pub others: &'a [(String, String)],
+    pub tips: &'a [String],
+    pub budget: &'a str,
+    pub group_round: bool,
+    pub pebbles: u8,
+}
+
+/// The short manual added to every turn.
+pub fn manual(input: &ManualInput<'_>) -> String {
+    let mut out = format!("[Your tools right now, {}]\n", input.name);
+    out.push_str("This list is generated from your real tools. Call glass.tools.list or glass.tools.describe before ever saying you cannot do something; if no tool fits, say which Marble can.\n");
+    for tool in input.tools {
+        out.push_str(&format!(
+            "- {} ({}): {} When: {} Example: {} Output: {}\n",
+            tool.name, tool.label, tool.purpose, tool.when, tool.example, tool.output
+        ));
+    }
+    out.push_str("Showing results: screenshots, captures, images, generated files, charts and PDFs must reach the chat as an inline image or file card: use glass.screen.capture or glass.chart.create directly, or call glass.reply.attach with the file's workspace path. Never paste a path or base64 and never claim you took a screenshot without the tool.\n");
+    let held = |name: &str| input.tools.iter().any(|tool| tool.name == name);
+    let missing: Vec<&str> = [
+        "web_search",
+        "bash",
+        crate::tools::WORKSPACE_WRITE,
+        SCREEN_CAPTURE,
+        CHART_CREATE,
+    ]
+    .into_iter()
+    .filter(|name| !held(name))
+    .collect();
+    if !missing.is_empty() {
+        out.push_str(&format!("You do not have: {}. ", missing.join(", ")));
+        out.push_str(if held(MARBLE_ASK) {
+            "Ask a Marble that has it.\n"
+        } else {
+            "Say so plainly.\n"
+        });
+    }
+    if held(MARBLE_ASK) && !input.others.is_empty() {
+        let others: Vec<String> = input
+            .others
+            .iter()
+            .map(|(name, role)| format!("{name} ({role})"))
+            .collect();
+        out.push_str(&format!(
+            "Other Marbles you can ask: {}.\n",
+            others.join("; ")
+        ));
+        if input.group_round {
+            out.push_str("This is a group round: asking, handing off and delegating are refused here; @mention a Marble in your reply instead.\n");
+        }
+    }
+    if input.is_lead {
+        out.push_str("Routing, pick one mode per request: hand off (glass.marble.handoff) when one Marble owns it, e.g. \"find today's reverse-split ex-dates\" goes to Researcher, which replies directly; orchestrate (glass.marble.delegate) when you need several Marbles' results, then end your turn and combine when you resume; answer directly when you can. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n");
+    } else if held(MARBLE_ASK) {
+        out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
+    }
+    if input.pebbles > 0 {
+        out.push_str(&format!("You can run up to {} pebbles (helpers with your tools) at once with the subagent tool; pebbles cannot run pebbles. Use them for independent lookups or comparing sources, not for a single quick step.\n", input.pebbles));
+    }
+    if !input.tips.is_empty() {
+        out.push_str("Tool tips you learned earlier:\n");
+        for tip in input.tips {
+            out.push_str(&format!("- {tip}\n"));
+        }
+    }
+    out.push_str(input.budget);
+    out
+}
+
+/// What the model is told when it misused a host tool: the error plus how to
+/// call it correctly.
+pub fn misuse(name: &str, error: &str) -> String {
+    match describe(name) {
+        Some(tool) => format!(
+            "{error}. Use {name} like this: {}. {}",
+            tool.example, tool.output
+        ),
+        None => format!("{error}. Call glass.tools.list to see the tools you hold."),
+    }
+}
+
+/// `glass.tools.list` and `glass.tools.describe` answers.
+pub fn list_answer(tools: &[ToolInfo]) -> String {
+    serde_json::to_string(&json!({ "tools": tools })).unwrap_or_default()
+}
+
+pub fn describe_answer(tools: &[ToolInfo], name: &str) -> Result<String, String> {
+    tools
+        .iter()
+        .find(|tool| tool.name == name || tool.label.eq_ignore_ascii_case(name))
+        .map(|tool| serde_json::to_string(tool).unwrap_or_default())
+        .ok_or_else(|| {
+            let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+            format!(
+                "you do not hold a tool named {name}; your tools are: {}",
+                names.join(", ")
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(native: &[&str], allowed: &[&str]) -> AgentTools {
+        AgentTools {
+            native: native.iter().map(|name| (*name).into()).collect(),
+            allowed: allowed.iter().map(|name| (*name).into()).collect(),
+            pebbles: None,
+        }
+    }
+
+    #[test]
+    fn manual_lists_exactly_the_tools_a_card_holds() {
+        let tools = effective_tools(&card(&["web_search"], &[MARBLE_ASK]), false, &[]);
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert!(names.contains(&"web_search"));
+        assert!(!names.contains(&"web_fetch"));
+        assert!(!names.contains(&"bash"));
+        assert!(names.contains(&TOOLS_LIST));
+        assert!(names.contains(&REPLY_ATTACH));
+        assert!(!names.contains(&MARBLE_HANDOFF), "only Lead hands off");
+        let text = manual(&ManualInput {
+            name: "Researcher",
+            is_lead: false,
+            tools: &tools,
+            others: &[("Finance".into(), "Costs".into())],
+            tips: &[],
+            budget: "",
+            group_round: false,
+            pebbles: 0,
+        });
+        assert!(text.contains("web_search (Web search)"));
+        assert!(!text.contains("web_fetch (Read a web page)"));
+        assert!(text.contains("Other Marbles you can ask: Finance"));
+        assert!(text.contains("cannot hand off"));
+        assert!(!text.contains("glass_tool_"));
+    }
+
+    #[test]
+    fn every_known_tool_has_one_worked_example() {
+        for tool in effective_tools(
+            &card(
+                CORE_TOOLS,
+                &MARBLE_TOOLS
+                    .iter()
+                    .copied()
+                    .chain([crate::tools::WORKSPACE_READ])
+                    .collect::<Vec<_>>(),
+            ),
+            true,
+            &[],
+        ) {
+            assert!(!tool.when.is_empty(), "{}", tool.name);
+            assert!(tool.example.is_object(), "{}", tool.name);
+            assert!(!tool.output.is_empty(), "{}", tool.name);
+        }
+    }
+
+    #[test]
+    fn misuse_errors_say_how_to_call_the_tool() {
+        let text = misuse(REPLY_ATTACH, "path is required");
+        assert!(text.contains("\"path\""));
+        assert!(text.contains("inline"));
+    }
+
+    #[test]
+    fn lead_without_ask_sees_no_roster_line() {
+        let tools = effective_tools(&card(&[], &[]), false, &[]);
+        let text = manual(&ManualInput {
+            name: "Solo",
+            is_lead: false,
+            tools: &tools,
+            others: &[("Finance".into(), "Costs".into())],
+            tips: &[],
+            budget: "",
+            group_round: false,
+            pebbles: 0,
+        });
+        assert!(!text.contains("Other Marbles you can ask"));
+    }
+}

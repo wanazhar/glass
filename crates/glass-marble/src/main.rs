@@ -61,7 +61,7 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         token_file: Option<PathBuf>,
         /// Per-turn wall clock budget in seconds.
-        #[arg(long, default_value_t = 900)]
+        #[arg(long, default_value_t = 1800)]
         timeout_secs: u64,
         /// Marble's control posture: observe, workspace, or unattended.
         #[arg(long, default_value = "workspace")]
@@ -445,13 +445,14 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             &sessions,
             HostPolicy::asking(),
             lane_approvals.clone(),
-            ToolRouter::new(&lane_cwd)?.with_ask({
+            ToolRouter::new(&lane_cwd)?.with_marble({
                 let pool = lane_prism.clone();
-                move |scope, arguments| {
+                let root = lane_cwd.clone();
+                move |scope, name, arguments| {
                     let Some(pool) = pool.upgrade() else {
                         return glass_marble::tools::ToolOutcome::error("the marble pool is gone");
                     };
-                    pool.ask(scope, arguments)
+                    pool.marble_tool("marble", &root, scope, name, arguments)
                 }
             }),
             lane_events.clone(),

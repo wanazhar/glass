@@ -43,6 +43,17 @@ pub struct SessionOptions {
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget: Option<u32>,
+    /// Mixed sessions only: the Core tools this session may use; `None`
+    /// keeps all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_tools: Option<Vec<String>>,
+    /// Mixed sessions only: whether Core also offers the browser tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_tools: Option<bool>,
+    /// Mixed sessions only: pebbles (Core subagents) running at once; zero
+    /// turns them off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_limit: Option<u8>,
 }
 impl SessionOptions {
     pub fn host(cwd: impl Into<PathBuf>, tools: Vec<ToolDefinition>) -> Self {
@@ -58,6 +69,9 @@ impl SessionOptions {
             image_input: None,
             max_tokens: None,
             reasoning_budget: None,
+            native_tools: None,
+            browser_tools: None,
+            subagent_limit: None,
         }
     }
 

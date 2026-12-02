@@ -201,6 +201,61 @@ fn validate_tool_mode(protocol_version: Option<u64>, mode: ToolMode) -> Result<(
         Ok(())
     }
 }
+/// Host-selected subset of Core's native tools, when the session names one.
+fn native_allow(manifest: &Value) -> Option<std::collections::HashSet<String>> {
+    manifest["nativeTools"].as_array().map(|names| {
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn validate_native_selection(p: &Value, mode: ToolMode) -> Result<(), String> {
+    if let Some(names) = p.get("nativeTools") {
+        if mode != ToolMode::Mixed {
+            return Err("nativeTools requires mixed tool mode".into());
+        }
+        let names = names.as_array().ok_or("nativeTools must be an array")?;
+        if names.len() > 256
+            || names.iter().any(|name| {
+                !name
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty() && name.len() <= 128)
+            })
+        {
+            return Err("nativeTools must list up to 256 nonempty tool names".into());
+        }
+    }
+    if let Some(browser) = p.get("browserTools") {
+        browser.as_bool().ok_or("browserTools must be boolean")?;
+        if mode != ToolMode::Mixed {
+            return Err("browserTools requires mixed tool mode".into());
+        }
+    }
+    if let Some(limit) = p.get("subagentLimit") {
+        limit
+            .as_u64()
+            .filter(|limit| *limit <= crate::subagent::MAX_CONCURRENT as u64)
+            .ok_or("subagentLimit must be 0..4")?;
+        if mode != ToolMode::Mixed {
+            return Err("subagentLimit requires mixed tool mode".into());
+        }
+    }
+    Ok(())
+}
+
+/// How many subagents one session may run at once; a host-set limit of zero
+/// turns them off for the session.
+pub(crate) fn subagent_limit(manifest: &Value) -> usize {
+    manifest["subagentLimit"]
+        .as_u64()
+        .map_or(crate::subagent::MAX_CONCURRENT, |limit| {
+            (limit as usize).min(crate::subagent::MAX_CONCURRENT)
+        })
+}
+
 fn tool_owners(mode: ToolMode, tools: Option<&Schemas>) -> Value {
     json!({
         "core": {"nativeTools": mode != ToolMode::Host},
@@ -1175,6 +1230,9 @@ struct Conversation {
     extensions: ext::Registry,
     tools: Option<Schemas>,
     tool_mode: ToolMode,
+    native_allow: Option<std::collections::HashSet<String>>,
+    browser_tools: bool,
+    subagent_limit: usize,
     instructions: String,
     stats_cache: Option<(u64, Value)>,
     durable: Option<durable_host::Context>,
@@ -1238,6 +1296,15 @@ fn metadata(
         "mixed" => ToolMode::Mixed,
         _ => return Err("toolMode must be host, local, or mixed".into()),
     };
+    validate_native_selection(p, mode)?;
+    if p["subagentLimit"].as_u64().is_some_and(|limit| limit > 0)
+        && native_allow(p).is_none_or(|allow| allow.contains("subagent"))
+    {
+        let command = crate::addons::bundled_command("subagent")?;
+        if !cfg.extensions.contains(&command) {
+            cfg.extensions.push(command);
+        }
+    }
     let empty_catalog = json!([]);
     let catalog = p.get("tools").unwrap_or(&empty_catalog);
     let host_tools = if mode == ToolMode::Local {
@@ -1851,6 +1918,9 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                         extensions,
                         tools: host_tools,
                         tool_mode,
+                        native_allow: native_allow(&manifest),
+                        browser_tools: manifest["browserTools"].as_bool() == Some(true),
+                        subagent_limit: subagent_limit(&manifest),
                         instructions,
                         stats_cache: None,
                         durable: None,
@@ -2352,6 +2422,7 @@ fn run(
     let event_parent_secrets = parent_secrets.clone();
     let child_workspace = c.cfg.workspace.clone();
     let child_budget = budget.clone();
+    let subagent_cap = c.subagent_limit;
     let child_parent_factory = factory.clone();
     let child_model_factory = child_factory.clone();
     c.extensions.set_subagent_with_events(move || {
@@ -2386,56 +2457,64 @@ fn run(
                 Some(model) => model_factory(model)(),
                 None => parent_factory(),
             };
-            crate::subagent::run_batch_with_index(
-                tasks,
-                crate::subagent::MAX_CONCURRENT,
-                |task_index, task| {
-                    let link = crate::subagent::ChildLink {
-                        task_id: crate::subagent::new_task_id(),
-                        parent_session_id: parent_session.clone(),
-                        parent_turn_id: parent_turn.clone(),
-                        parent_call_id: call_id.clone(),
-                        task_index,
-                        task_count: tasks.len(),
-                        read_only: task.read_only,
-                    };
-                    if let Err(error) = crate::budget::reserve_child(
-                        &budget.ledger(),
-                        &budget.path(),
-                        &link.task_id,
-                    ) {
-                        return format!("subagent not admitted: {error}");
+            if subagent_cap == 0 {
+                return tasks
+                    .iter()
+                    .map(|_| "subagent not admitted: this session runs no subagents".to_string())
+                    .collect();
+            }
+            if tasks.len() > subagent_cap {
+                return tasks
+                    .iter()
+                    .map(|_| {
+                        format!("subagent not admitted: send at most {subagent_cap} tasks per call")
+                    })
+                    .collect();
+            }
+            crate::subagent::run_batch_with_index(tasks, subagent_cap, |task_index, task| {
+                let link = crate::subagent::ChildLink {
+                    task_id: crate::subagent::new_task_id(),
+                    parent_session_id: parent_session.clone(),
+                    parent_turn_id: parent_turn.clone(),
+                    parent_call_id: call_id.clone(),
+                    task_index,
+                    task_count: tasks.len(),
+                    read_only: task.read_only,
+                };
+                if let Err(error) =
+                    crate::budget::reserve_child(&budget.ledger(), &budget.path(), &link.task_id)
+                {
+                    return format!("subagent not admitted: {error}");
+                }
+                let _active = ActiveSubagentGuard::new(
+                    std::sync::Arc::clone(&active_children),
+                    link.task_id.clone(),
+                );
+                let sink_session = parent_session.clone();
+                let sink_turn = parent_turn.clone();
+                let sink_active = std::sync::Arc::clone(&active_children);
+                let sink = |child: crate::subagent::ChildEvent| {
+                    if let (Some(task_id), Some(seq)) =
+                        (child.data["taskId"].as_str(), child.data["seq"].as_u64())
+                        && let Ok(mut active) = sink_active.lock()
+                    {
+                        active.insert(task_id.to_string(), seq);
                     }
-                    let _active = ActiveSubagentGuard::new(
-                        std::sync::Arc::clone(&active_children),
-                        link.task_id.clone(),
-                    );
-                    let sink_session = parent_session.clone();
-                    let sink_turn = parent_turn.clone();
-                    let sink_active = std::sync::Arc::clone(&active_children);
-                    let sink = |child: crate::subagent::ChildEvent| {
-                        if let (Some(task_id), Some(seq)) =
-                            (child.data["taskId"].as_str(), child.data["seq"].as_u64())
-                            && let Ok(mut active) = sink_active.lock()
-                        {
-                            active.insert(task_id.to_string(), seq);
-                        }
-                        event(&sink_session, &sink_turn, "subagent", child.data);
-                    };
-                    crate::subagent::run_task_observed(
-                        task,
-                        &workspace,
-                        &scratch,
-                        &make,
-                        crate::subagent::ParentContext {
-                            prompt: Some(&prompt),
-                            secrets: &parent_secrets,
-                        },
-                        link,
-                        &sink,
-                    )
-                },
-            )
+                    event(&sink_session, &sink_turn, "subagent", child.data);
+                };
+                crate::subagent::run_task_observed(
+                    task,
+                    &workspace,
+                    &scratch,
+                    &make,
+                    crate::subagent::ParentContext {
+                        prompt: Some(&prompt),
+                        secrets: &parent_secrets,
+                    },
+                    link,
+                    &sink,
+                )
+            })
         })
     });
     let statuses = Rc::new(RefCell::new(BTreeMap::<String, bool>::new()));
@@ -2446,6 +2525,7 @@ fn run(
         .map(|context| context.task_id().to_string());
     let mut agent=Agent::new(provider.as_ref(),&mut c.session,&mut c.state,&[],&mut c.extensions,&c.cfg.workspace)
         .with_image_input(c.cfg.image_input)
+        .with_native_tools(c.native_allow.clone(),c.browser_tools)
         .with_prompt(c.instructions.clone(),None,None)
         .with_stream_factory(factory)
         .with_runtime_turn(turn)

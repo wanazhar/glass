@@ -316,6 +316,47 @@ pub struct TranscriptEntry {
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
 }
 
+/// Most tips kept per Marble; the oldest go first.
+pub const TOOL_TIP_LIMIT: usize = 20;
+
+/// One lesson a Marble learned about using a tool, shown in its profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolTip {
+    pub tool: String,
+    pub tip: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+impl ProductState {
+    /// Keep a tool tip for one Marble, dropping a duplicate and the oldest.
+    pub fn add_tool_tip(&mut self, marble: &str, tool: &str, tip: &str, at: u64) -> bool {
+        let tip = tip.trim();
+        if tip.is_empty() || marble.is_empty() {
+            return false;
+        }
+        let tip: String = tip.chars().take(200).collect();
+        let tips = self.tool_tips.entry(marble.to_string()).or_default();
+        if tips
+            .iter()
+            .any(|known| known.tool == tool && known.tip == tip)
+        {
+            return false;
+        }
+        tips.push(ToolTip {
+            tool: tool.to_string(),
+            tip,
+            at,
+        });
+        if tips.len() > TOOL_TIP_LIMIT {
+            let extra = tips.len() - TOOL_TIP_LIMIT;
+            tips.drain(..extra);
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDetails {
@@ -345,6 +386,12 @@ pub struct HandoffEntry {
     /// The reply the ask brought back, once it has one.
     #[serde(default)]
     pub summary: String,
+    /// `ask`, `handoff` or `delegate`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    /// What happened, in plain words for the transcript.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +412,9 @@ pub struct ClientSend {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductState {
+    /// Lessons each Marble learned about its tools, by Marble id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_tips: std::collections::BTreeMap<String, Vec<ToolTip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_sends: Vec<ClientSend>,
     #[serde(default)]
@@ -971,6 +1021,23 @@ impl ProductState {
     }
 
     /// Append one transcript entry.
+    /// Keep a settled turn's reasoning where it happened: before the tool
+    /// rows, asks and replies that came after it, not below them.
+    pub fn push_reasoning_in_order(&mut self, entry: TranscriptEntry) {
+        let first_later = self.transcript.iter().position(|previous| {
+            previous.conversation_id == entry.conversation_id
+                && previous.task_id == entry.task_id
+                && previous.kind != "user"
+        });
+        self.push_transcript(entry);
+        if let Some(index) = first_later
+            && index + 1 < self.transcript.len()
+        {
+            let entry = self.transcript.pop().expect("just pushed");
+            self.transcript.insert(index, entry);
+        }
+    }
+
     pub fn push_transcript(&mut self, mut entry: TranscriptEntry) {
         let pending = matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
             .then(|| {
@@ -1043,6 +1110,16 @@ impl ProductState {
             && !send.scopes.contains(&entry.conversation_id)
         {
             send.scopes.push(entry.conversation_id.clone());
+        }
+        if entry.kind == "user"
+            && !entry.task_id.is_empty()
+            && let Some(queued) = self.transcript.iter().position(|existing| {
+                existing.id == entry.id && existing.kind == "user" && existing.task_id.is_empty()
+            })
+        {
+            // A follow-up recorded while queued moves down to sit directly
+            // before its own answer once its turn starts.
+            self.transcript.remove(queued);
         }
         if let Some(index) = self
             .transcript
@@ -1475,6 +1552,48 @@ impl ProductState {
 
 #[cfg(test)]
 mod tests {
+    fn row(id: &str, kind: &str, task: &str) -> super::TranscriptEntry {
+        super::TranscriptEntry {
+            id: id.into(),
+            conversation_id: "c".into(),
+            kind: kind.into(),
+            text: id.into(),
+            task_id: task.into(),
+            ..Default::default()
+        }
+    }
+
+    fn order(state: &super::ProductState) -> Vec<String> {
+        state
+            .transcript
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn queued_follow_up_moves_before_its_own_answer_when_it_starts() {
+        let mut state = super::ProductState::default();
+        state.push_transcript(row("q1", "user", "t1"));
+        state.push_transcript(row("p1", "pending", "t1"));
+        state.push_transcript(row("q2", "user", ""));
+        state.push_transcript(row("a1", "assistant", "t1"));
+        state.push_transcript(row("q2", "user", "t2"));
+        state.push_transcript(row("a2", "assistant", "t2"));
+        assert_eq!(order(&state), ["q1", "a1", "q2", "a2"]);
+    }
+
+    #[test]
+    fn settled_reasoning_stays_above_the_rows_that_followed_it() {
+        let mut state = super::ProductState::default();
+        state.push_transcript(row("q", "user", "t"));
+        state.push_transcript(row("p", "pending", "t"));
+        state.push_transcript(row("ask", "tool", "t"));
+        state.push_reasoning_in_order(row("thought", "reasoning", "t"));
+        state.push_transcript(row("answer", "assistant", "t"));
+        assert_eq!(order(&state), ["q", "thought", "ask", "answer"]);
+    }
+
     #[test]
     fn review_teaching_matches_roster_before_parsing_the_request() {
         let mut state = super::ProductState::default();

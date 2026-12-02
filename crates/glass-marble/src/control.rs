@@ -298,9 +298,9 @@ impl ControlState {
         }
         // Asking another Marble for help is governed internally — refusal,
         // depth, and count live in the pool, not on an approval card.
-        if tool == crate::tools::MARBLE_ASK {
+        if crate::tools::MARBLE_TOOLS.contains(&tool) {
             return Verdict::Allow {
-                reason: "asking another Marble needs no approval".into(),
+                reason: "Marble answers its own tools without an approval card".into(),
             };
         }
         let path = path.trim().trim_start_matches("./");

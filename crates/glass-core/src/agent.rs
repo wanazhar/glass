@@ -359,6 +359,11 @@ pub struct Agent<'a> {
     runtime_turn_hash: Option<String>,
     recovering: bool,
     read_only: bool,
+    /// Host-selected subset of Core's native tools for a mixed session;
+    /// `None` keeps every native tool.
+    native_allow: Option<std::collections::HashSet<String>>,
+    /// Whether a mixed session also offers Core's browser tools.
+    mixed_browser: bool,
     automatic_memory: bool,
     /// Pre-tool-use shell hook (wave E); None = no hook configured.
     pre_tool_hook: Option<crate::hooks_shell::PreToolUse>,
@@ -605,6 +610,8 @@ impl<'a> Agent<'a> {
             runtime_turn_hash: None,
             recovering: false,
             read_only: false,
+            native_allow: None,
+            mixed_browser: false,
             automatic_memory: true,
             checkpoint_tools: false,
             pre_tool_hook: None,
@@ -743,12 +750,15 @@ impl<'a> Agent<'a> {
             }
             tools
         };
-        if !self.read_only && self.mixed_hosted.is_none() {
+        if !self.read_only && (self.mixed_hosted.is_none() || self.mixed_browser) {
             tools.extend(crate::browser_tools::schemas());
         }
         tools.extend(desktop_schemas_for_state(desktop_state, self.read_only));
         if crate::team::actor_context(&self.session.id).is_some() {
             tools.push(crate::team::schema());
+        }
+        if let Some(allow) = &self.native_allow {
+            tools.retain(|(name, _, _)| allow.contains(name));
         }
         if let Some((host_tools, _)) = &self.mixed_hosted {
             tools.extend(host_tools.iter().cloned());
@@ -1014,6 +1024,18 @@ impl<'a> Agent<'a> {
     /// components, adds their catalog to this turn's system prompt only.
     pub fn with_client_render(mut self, render: Option<&crate::components::ClientRender>) -> Self {
         self.client_context = crate::components::prompt_context(render);
+        self
+    }
+
+    /// Restrict a mixed session to the named Core tools and choose whether
+    /// it also gets the browser tools. Host-registered tools are unaffected.
+    pub fn with_native_tools(
+        mut self,
+        allow: Option<std::collections::HashSet<String>>,
+        browser: bool,
+    ) -> Self {
+        self.native_allow = allow;
+        self.mixed_browser = browser;
         self
     }
 
@@ -4098,13 +4120,30 @@ fn provider_tool_aliases(
             continue;
         }
         let original = name.clone();
-        let alias = loop {
-            let candidate = format!("glass_tool_{next}");
-            next = next.saturating_add(1);
-            if occupied.insert(candidate.clone()) {
-                break candidate;
-            }
-        };
+        // A readable alias keeps the route legible to the model and anything
+        // that shows the name; the numbered form only breaks a collision.
+        let readable = original
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let alias =
+            if !readable.is_empty() && readable.len() <= 64 && occupied.insert(readable.clone()) {
+                readable
+            } else {
+                loop {
+                    let candidate = format!("glass_tool_{next}");
+                    next = next.saturating_add(1);
+                    if occupied.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            };
         *name = alias.clone();
         // Provider wire names must use the restricted identifier alphabet,
         // but removing the canonical name from the advertised catalogue made
@@ -4362,9 +4401,9 @@ mod warm_integration {
 
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[1].0, "glass_tool_0");
-        assert_eq!(tools[2].0, "glass_tool_1");
+        assert_eq!(tools[2].0, "glass_workspace_list");
         assert_eq!(
-            aliases.get("glass_tool_1").map(String::as_str),
+            aliases.get("glass_workspace_list").map(String::as_str),
             Some("glass.workspace.list")
         );
         assert!(tools.iter().all(|(name, _, _)| {

@@ -1,0 +1,774 @@
+//! Marble-owned tools: discovery, asking, hand-offs, orchestration and
+//! putting images, files and charts into a reply.
+//!
+//! Nothing here waits on another Marble. An ask or delegation returns a
+//! ticket at once; when the target settles, the asker resumes in a new turn
+//! with the answer. A hand-off ends Lead's turn and the target replies in
+//! Lead's chat.
+
+use super::{PrismMarble, PrismPool};
+use crate::attachments::{AttachmentRecord, AttachmentStore};
+use crate::state::{HandoffEntry, TranscriptEntry};
+use crate::toolbook;
+use crate::tools::{
+    CHART_CREATE, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, REPLY_ATTACH,
+    SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolOutcome, ToolScope,
+};
+use crate::worker::now_millis;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Ask chains stop here: A may ask B and B may ask C, but C answers.
+pub(crate) const MAX_ASK_DEPTH: usize = 2;
+/// Asks one turn may start.
+const MAX_ASKS: usize = 3;
+/// Marbles one delegation may brief.
+const MAX_DELEGATES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteMode {
+    Ask,
+    Handoff,
+    Delegate,
+    /// The asker resuming with answers; carries the chain, delivers nothing.
+    FollowUp,
+}
+
+impl RouteMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Handoff => "handoff",
+            Self::Delegate => "delegate",
+            Self::FollowUp => "followUp",
+        }
+    }
+}
+
+/// One routed turn: who asked, where the answer goes, and the ask chain.
+#[derive(Debug, Clone)]
+pub(crate) struct Ticket {
+    pub mode: RouteMode,
+    pub asker_id: String,
+    pub asker_task: String,
+    pub asker_conversation: String,
+    pub entry: HandoffEntry,
+    /// Marble ids upstream of the routed turn, asker last.
+    pub chain: Vec<String>,
+    pub device_time_zone: Option<String>,
+}
+
+/// Answers an asker is waiting for before it resumes.
+#[derive(Debug, Default)]
+pub(crate) struct Batch {
+    pub expected: usize,
+    pub results: Vec<(String, String)>,
+    pub mode: Option<RouteMode>,
+    pub asker_id: String,
+    pub asker_conversation: String,
+    pub chain: Vec<String>,
+    pub device_time_zone: Option<String>,
+}
+
+fn names(list: &[String]) -> String {
+    match list {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+impl PrismPool {
+    fn marble_by_id(&self, id: &str) -> Option<PrismMarble> {
+        let state = self.lock_state();
+        if id == "marble" {
+            Some(state.prism.default_marble())
+        } else {
+            state.prism.get(id).cloned()
+        }
+    }
+
+    fn marble_by_name(&self, name: &str) -> Option<PrismMarble> {
+        let name = name.trim().trim_start_matches('@');
+        self.lock_state()
+            .prism
+            .marbles
+            .iter()
+            .find(|marble| marble.name.eq_ignore_ascii_case(name) || marble.id == name)
+            .cloned()
+    }
+
+    /// The tools `marble` holds right now, as its manual lists them.
+    pub(crate) fn held_tools(&self, marble: &PrismMarble) -> Vec<toolbook::ToolInfo> {
+        let all = crate::tools::AgentTools {
+            native: crate::tools::all_native_tools(),
+            allowed: crate::tools::ToolRouter::catalog()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect(),
+            pebbles: None,
+        };
+        let policy = marble.card.as_ref().map_or(&all, |card| &card.tools);
+        let read_only = !self.lock_state().control.profile.allows_writes();
+        let mut tools = toolbook::effective_tools(policy, marble.id == "lead", &[]);
+        if read_only {
+            tools.retain(|tool| {
+                !crate::tools::CORE_WRITE_TOOLS.contains(&tool.name.as_str())
+                    && !crate::tools::is_write_tool(&tool.name)
+            });
+        }
+        tools
+    }
+
+    /// One Marble-owned tool call from `owner`'s engine rooted at `root`.
+    pub fn marble_tool(
+        self: &Arc<Self>,
+        owner: &str,
+        root: &Path,
+        scope: &ToolScope,
+        name: &str,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let Some(marble) = self.marble_by_id(owner) else {
+            return ToolOutcome::error("this Marble was removed from the roster");
+        };
+        let held = self.held_tools(&marble);
+        if !held.iter().any(|tool| tool.name == name) {
+            return ToolOutcome::error(format!(
+                "you do not hold {name}. Call glass.tools.list to see your tools{}",
+                if matches!(name, MARBLE_HANDOFF | MARBLE_DELEGATE) {
+                    "; only Lead hands off and orchestrates, so ask with glass.marble.ask or answer yourself"
+                } else {
+                    ""
+                }
+            ));
+        }
+        let outcome = match name {
+            TOOLS_LIST => ToolOutcome::ok(toolbook::list_answer(&held)),
+            TOOLS_DESCRIBE => {
+                let wanted = arguments["name"].as_str().unwrap_or_default();
+                match toolbook::describe_answer(&held, wanted) {
+                    Ok(text) => ToolOutcome::ok(text),
+                    Err(error) => ToolOutcome::error(error),
+                }
+            }
+            TOOLS_TIP => self.save_tip(&marble, arguments),
+            MARBLE_LIST => self.roster(&marble),
+            MARBLE_ASK => self.route(&marble, scope, RouteMode::Ask, arguments),
+            MARBLE_HANDOFF => self.route(&marble, scope, RouteMode::Handoff, arguments),
+            MARBLE_DELEGATE => self.route(&marble, scope, RouteMode::Delegate, arguments),
+            REPLY_ATTACH => self.attach_path(&marble, root, scope, arguments),
+            CHART_CREATE => self.chart(scope, arguments),
+            SCREEN_CAPTURE => self.capture(scope, arguments),
+            _ => ToolOutcome::error(format!("{name} is not a Marble tool")),
+        };
+        if outcome.is_error && !outcome.text.contains("Use ") {
+            return ToolOutcome::error(toolbook::misuse(name, &outcome.text));
+        }
+        outcome
+    }
+
+    fn save_tip(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let tool = arguments["tool"].as_str().unwrap_or_default().trim();
+        let tip = arguments["tip"].as_str().unwrap_or_default().trim();
+        if tool.is_empty() || tip.is_empty() {
+            return ToolOutcome::error("tool and tip are required");
+        }
+        let snapshot = {
+            let mut state = self.lock_state();
+            if !state.add_tool_tip(&marble.id, tool, tip, now_millis()) {
+                return ToolOutcome::ok("You already have that tip.");
+            }
+            state.bump();
+            state.clone()
+        };
+        self.persist(&snapshot);
+        ToolOutcome::ok("Saved. You will see this tip in later sessions.")
+    }
+
+    fn roster(&self, asker: &PrismMarble) -> ToolOutcome {
+        let marbles: Vec<PrismMarble> = self.lock_state().prism.marbles.clone();
+        let rows: Vec<Value> = marbles
+            .iter()
+            .filter(|marble| marble.id != asker.id)
+            .map(|marble| {
+                let tools: Vec<String> = self
+                    .held_tools(marble)
+                    .into_iter()
+                    .filter(|tool| !toolbook::always_held(&tool.name))
+                    .map(|tool| tool.label)
+                    .collect();
+                json!({
+                    "name": marble.name,
+                    "role": marble.role,
+                    "busy": marble.is_working(),
+                    "tools": tools,
+                })
+            })
+            .collect();
+        ToolOutcome::ok(
+            json!({ "marbles": rows, "note": "A busy Marble answers after its current turn." })
+                .to_string(),
+        )
+    }
+
+    /// The upstream chain for one task: the Marbles waiting on it.
+    fn chain_of(&self, task: &str) -> Vec<String> {
+        self.task_chains
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(task)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn route(
+        self: &Arc<Self>,
+        asker: &PrismMarble,
+        scope: &ToolScope,
+        mode: RouteMode,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        if crate::everyone::is_group_session(&scope.conversation_id) {
+            return ToolOutcome::error(
+                "asking, handing off and delegating are refused in a group round; @mention the Marble in your reply instead",
+            );
+        }
+        if matches!(mode, RouteMode::Handoff | RouteMode::Delegate) && asker.id != "lead" {
+            return ToolOutcome::error(
+                "only Lead hands off and orchestrates; use glass.marble.ask for one question",
+            );
+        }
+        let tasks: Vec<(String, String)> = match mode {
+            RouteMode::Delegate => arguments["tasks"]
+                .as_array()
+                .map(|tasks| {
+                    tasks
+                        .iter()
+                        .map(|task| {
+                            (
+                                task["to"].as_str().unwrap_or_default().to_string(),
+                                task["brief"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => {
+                let text = arguments["question"]
+                    .as_str()
+                    .or_else(|| arguments["brief"].as_str())
+                    .or_else(|| arguments["instruction"].as_str())
+                    .unwrap_or_default();
+                vec![(
+                    arguments["to"].as_str().unwrap_or_default().to_string(),
+                    text.trim().to_string(),
+                )]
+            }
+        };
+        if tasks.is_empty()
+            || tasks
+                .iter()
+                .any(|(to, text)| to.is_empty() || text.is_empty())
+        {
+            return ToolOutcome::error(match mode {
+                RouteMode::Delegate => "tasks must list each Marble (to) with its brief",
+                RouteMode::Handoff => "to and brief are required",
+                _ => "to and question are required",
+            });
+        }
+        if tasks.len() > MAX_DELEGATES {
+            return ToolOutcome::error(format!("brief at most {MAX_DELEGATES} Marbles at once"));
+        }
+        let chain = self.chain_of(&scope.task_id);
+        let mut targets = Vec::new();
+        for (to, text) in &tasks {
+            let Some(target) = self.marble_by_name(to) else {
+                let roster: Vec<String> = self
+                    .lock_state()
+                    .prism
+                    .marbles
+                    .iter()
+                    .filter(|marble| marble.id != asker.id)
+                    .map(|marble| marble.name.clone())
+                    .collect();
+                return self.refuse(
+                    asker,
+                    scope,
+                    mode,
+                    to,
+                    text,
+                    format!(
+                        "there is no Marble named {to}; choose one of: {}",
+                        roster.join(", ")
+                    ),
+                );
+            };
+            if target.id == asker.id {
+                return self.refuse(
+                    asker,
+                    scope,
+                    mode,
+                    &target.name,
+                    text,
+                    "you cannot ask yourself; answer directly".into(),
+                );
+            }
+            if chain.iter().any(|id| *id == target.id) {
+                let path: Vec<String> = chain
+                    .iter()
+                    .filter_map(|id| self.marble_by_id(id).map(|marble| marble.name))
+                    .chain([asker.name.clone()])
+                    .collect();
+                return self.refuse(
+                    asker,
+                    scope,
+                    mode,
+                    &target.name,
+                    text,
+                    format!(
+                        "{} is already waiting on this chain ({}); asking back would loop, so answer with what you have",
+                        target.name,
+                        path.join(" → ")
+                    ),
+                );
+            }
+            if mode == RouteMode::Ask && chain.len() + 1 > MAX_ASK_DEPTH {
+                return self.refuse(asker, scope, mode, &target.name, text, "this question has already been passed along twice; answer directly with what you know".into());
+            }
+            targets.push((target, text.clone()));
+        }
+        if mode == RouteMode::Ask {
+            let mut counts = self
+                .ask_counts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let asks = counts.entry(scope.task_id.clone()).or_insert(0);
+            if *asks >= MAX_ASKS {
+                drop(counts);
+                let (target, text) = &targets[0];
+                return self.refuse(
+                    asker,
+                    scope,
+                    mode,
+                    &target.name,
+                    text,
+                    format!(
+                        "this turn already asked {MAX_ASKS} Marbles; answer with what you have"
+                    ),
+                );
+            }
+            *asks += 1;
+        }
+        let target_names: Vec<String> = targets
+            .iter()
+            .map(|(target, _)| target.name.clone())
+            .collect();
+        let note = match mode {
+            RouteMode::Handoff => format!("{} handed this to {}.", asker.name, target_names[0]),
+            RouteMode::Delegate => format!(
+                "{} sent work to {}. {} will combine the replies when {} finish{}.",
+                asker.name,
+                names(&target_names),
+                asker.name,
+                if target_names.len() == 1 {
+                    "it"
+                } else {
+                    "they"
+                },
+                if target_names.len() == 1 { "es" } else { "" }
+            ),
+            _ => format!("{} asked {}.", asker.name, target_names[0]),
+        };
+        let mut upstream = chain.clone();
+        upstream.push(asker.id.clone());
+        if matches!(mode, RouteMode::Ask | RouteMode::Delegate) {
+            let mut batches = self
+                .batches
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let batch = batches.entry(scope.task_id.clone()).or_default();
+            batch.expected += targets.len();
+            batch.mode = Some(mode);
+            batch.asker_id = asker.id.clone();
+            batch.asker_conversation = scope.conversation_id.clone();
+            batch.chain = chain.clone();
+            batch.device_time_zone = scope.device_time_zone.clone();
+        }
+        for (target, text) in targets {
+            let entry = HandoffEntry {
+                from: asker.id.clone(),
+                from_name: asker.name.clone(),
+                to: target.id.clone(),
+                to_name: target.name.clone(),
+                instruction: text.clone(),
+                status: "asked".into(),
+                summary: String::new(),
+                mode: mode.name().into(),
+                note: note.clone(),
+            };
+            let thread = self.record_ask(
+                &asker.id,
+                &scope.task_id,
+                &scope.conversation_id,
+                entry.clone(),
+            );
+            let prompt = match mode {
+                RouteMode::Handoff => format!(
+                    "{} handed you this request from the person. Reply to them directly.\n\n{text}",
+                    asker.name
+                ),
+                RouteMode::Delegate => format!(
+                    "{} needs this part of a larger request; reply with your findings for {} to combine.\n\n{text}",
+                    asker.name, asker.name
+                ),
+                _ => format!("{} asks: {text}", asker.name),
+            };
+            let ticket = Ticket {
+                mode,
+                asker_id: asker.id.clone(),
+                asker_task: scope.task_id.clone(),
+                asker_conversation: scope.conversation_id.clone(),
+                entry,
+                chain: upstream.clone(),
+                device_time_zone: scope.device_time_zone.clone(),
+            };
+            self.spawn_routed(
+                target,
+                prompt,
+                if mode == RouteMode::Handoff {
+                    None
+                } else {
+                    thread
+                },
+                ticket,
+            );
+        }
+        ToolOutcome::ok(match mode {
+            RouteMode::Handoff => format!(
+                "Handed to {}. {} replies to the person directly. Your turn ends now; write nothing more.",
+                target_names[0], target_names[0]
+            ),
+            RouteMode::Delegate => format!(
+                "Sent to {}. Your turn ends now; you resume with every reply and then write the combined answer.",
+                names(&target_names)
+            ),
+            _ => format!(
+                "Ticket open: {} is answering. End this turn with one short line saying you asked; you resume with the answer in a new step. Do not ask again or wait.",
+                target_names[0]
+            ),
+        })
+    }
+
+    fn refuse(
+        &self,
+        asker: &PrismMarble,
+        scope: &ToolScope,
+        mode: RouteMode,
+        to: &str,
+        text: &str,
+        reason: String,
+    ) -> ToolOutcome {
+        let entry = HandoffEntry {
+            from: asker.id.clone(),
+            from_name: asker.name.clone(),
+            to: String::new(),
+            to_name: to.to_string(),
+            instruction: text.to_string(),
+            status: "refused".into(),
+            summary: reason.clone(),
+            mode: mode.name().into(),
+            note: format!("{} could not ask {to}: {reason}.", asker.name),
+        };
+        self.record_ask(&asker.id, &scope.task_id, &scope.conversation_id, entry);
+        ToolOutcome::error(reason)
+    }
+
+    /// Start a routed turn on its own thread; the target's engine lock queues
+    /// it behind any turn already running there.
+    pub(crate) fn spawn_routed(
+        self: &Arc<Self>,
+        target: PrismMarble,
+        prompt: String,
+        thread: Option<String>,
+        ticket: Ticket,
+    ) {
+        let pool = Arc::clone(self);
+        let root = self.workspace_root(&target).unwrap_or_default();
+        let spawned = std::thread::Builder::new()
+            .name(format!("glass-marble-route-{}", target.id))
+            .spawn(move || {
+                pool.thread_tickets
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(std::thread::current().id(), ticket.clone());
+                let mut target = target;
+                if ticket.mode == RouteMode::FollowUp {
+                    target
+                        .conversation_id
+                        .clone_from(&ticket.asker_conversation);
+                }
+                pool.run_marble(
+                    &target,
+                    root,
+                    &prompt,
+                    thread,
+                    None,
+                    ticket.device_time_zone.clone(),
+                    None,
+                    &[],
+                );
+                pool.thread_tickets
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&std::thread::current().id());
+            });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "could not start a routed turn");
+        }
+    }
+
+    /// Deliver one routed turn's outcome: a hand-off reply lands in the
+    /// asker's chat, and asks and delegations resume the asker once every
+    /// answer is in.
+    pub(crate) fn deliver(
+        self: &Arc<Self>,
+        ticket: &Ticket,
+        target: &PrismMarble,
+        task_id: &str,
+        outcome: Result<(String, Vec<AttachmentRecord>), String>,
+    ) {
+        if ticket.mode == RouteMode::FollowUp {
+            return;
+        }
+        let mut entry = ticket.entry.clone();
+        let text = match &outcome {
+            Ok((text, _)) => {
+                entry.status = "finished".into();
+                entry.summary = text.clone();
+                text.clone()
+            }
+            Err(reason) => {
+                entry.status = "failed".into();
+                entry.summary = reason.clone();
+                format!("({} could not answer: {reason})", target.name)
+            }
+        };
+        if ticket.mode == RouteMode::Handoff {
+            entry.note = format!("{} handed this to {}.", entry.from_name, target.name);
+        }
+        self.record_ask(
+            &ticket.asker_id,
+            &ticket.asker_task,
+            &ticket.asker_conversation,
+            entry,
+        );
+        if ticket.mode == RouteMode::Handoff {
+            if let Ok((text, attachments)) = outcome
+                && (!text.trim().is_empty() || !attachments.is_empty())
+            {
+                let snapshot = {
+                    let mut state = self.lock_state();
+                    state.push_transcript(TranscriptEntry {
+                        conversation_id: ticket.asker_conversation.clone(),
+                        kind: "assistant".into(),
+                        text,
+                        task_id: task_id.to_string(),
+                        at: now_millis(),
+                        speaker: target.id.clone(),
+                        speaker_name: target.name.clone(),
+                        attachments,
+                        ..Default::default()
+                    });
+                    state.bump();
+                    state.clone()
+                };
+                self.persist(&snapshot);
+                if let Some(entry) = snapshot.transcript.last() {
+                    self.events.publish(
+                        &ticket.asker_conversation,
+                        task_id,
+                        "entry",
+                        serde_json::to_value(entry).unwrap_or_default(),
+                    );
+                }
+            }
+            return;
+        }
+        let ready = {
+            let mut batches = self
+                .batches
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(batch) = batches.get_mut(&ticket.asker_task) else {
+                return;
+            };
+            batch.results.push((target.name.clone(), text));
+            if batch.results.len() < batch.expected {
+                return;
+            }
+            batches.remove(&ticket.asker_task)
+        };
+        let Some(batch) = ready else { return };
+        let Some(asker) = self.marble_by_id(&batch.asker_id) else {
+            return;
+        };
+        let replies: String = batch
+            .results
+            .iter()
+            .map(|(name, text)| format!("### {name}\n{text}\n"))
+            .collect();
+        let prompt = if batch.mode == Some(RouteMode::Delegate) {
+            format!(
+                "[Marble follow-up] Every Marble you sent work to has replied:\n\n{replies}\nCombine these into one answer for the person now. Credit each Marble briefly. Do not send the work out again."
+            )
+        } else {
+            format!(
+                "[Marble follow-up] The Marbles you asked replied:\n\n{replies}\nFinish your answer to the person's last message, folding these replies in. Do not ask the same question again."
+            )
+        };
+        let follow = Ticket {
+            mode: RouteMode::FollowUp,
+            asker_id: asker.id.clone(),
+            asker_task: ticket.asker_task.clone(),
+            asker_conversation: batch.asker_conversation.clone(),
+            entry: HandoffEntry::default(),
+            chain: batch.chain.clone(),
+            device_time_zone: batch.device_time_zone.clone(),
+        };
+        self.spawn_routed(asker, prompt, None, follow);
+    }
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        self.store
+            .as_ref()
+            .and_then(|store| store.data_dir())
+            .map(Path::to_path_buf)
+    }
+
+    fn keep_attachment(
+        &self,
+        scope: &ToolScope,
+        name: &str,
+        media: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<AttachmentRecord, String> {
+        let data = self.data_dir().ok_or("this host keeps no attachments")?;
+        let scope_id = if crate::attachments::valid_scope_id(&scope.conversation_id) {
+            scope.conversation_id.clone()
+        } else {
+            "replies".to_string()
+        };
+        let record = AttachmentStore::new(data, None)
+            .save(&scope_id, name, media, bytes, now_millis())
+            .map_err(|error| error.message)?;
+        self.reply_attachments
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(scope.task_id.clone())
+            .or_default()
+            .push(record.clone());
+        self.events.publish(
+            &scope.conversation_id,
+            &scope.task_id,
+            "attachment",
+            serde_json::to_value(&record).unwrap_or_default(),
+        );
+        Ok(record)
+    }
+
+    fn attach_path(
+        &self,
+        marble: &PrismMarble,
+        root: &Path,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let Some(path) = arguments["path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+        else {
+            return ToolOutcome::error("path is required");
+        };
+        let candidate = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            root.join(path)
+        };
+        let (Ok(file), Ok(base)) = (candidate.canonicalize(), root.canonicalize()) else {
+            return ToolOutcome::error(format!(
+                "{path} does not exist in {}'s workspace",
+                marble.name
+            ));
+        };
+        let artifacts = self.data_dir().and_then(|dir| dir.canonicalize().ok());
+        if !file.starts_with(&base) && !artifacts.is_some_and(|dir| file.starts_with(dir)) {
+            return ToolOutcome::error(format!("{path} is outside {}'s workspace", marble.name));
+        }
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) => return ToolOutcome::error(format!("cannot read {path}: {error}")),
+        };
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        match self.keep_attachment(scope, &name, None, &bytes) {
+            Ok(record) => ToolOutcome::ok(format!(
+                "Attached {} to your reply; it shows as {} in the chat. Do not repeat the path.",
+                record.name,
+                if record.is_image {
+                    "an inline image"
+                } else {
+                    "a file card"
+                }
+            )),
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn chart(&self, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
+        let spec = match crate::chart::validate(arguments) {
+            Ok(spec) => spec,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let name = format!(
+            "{}.glass-chart.json",
+            crate::attachments::sanitize_filename(spec["title"].as_str().unwrap_or("chart"))
+        );
+        match self.keep_attachment(
+            scope,
+            &name,
+            Some("application/json"),
+            spec.to_string().as_bytes(),
+        ) {
+            Ok(_) => ToolOutcome::ok(
+                "The chart is in your reply and renders natively. Say its main takeaway in one line; do not describe it as an attachment.",
+            ),
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn capture(&self, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
+        let Some(dir) = self.data_dir().map(|dir| dir.join("captures")) else {
+            return ToolOutcome::error("this host keeps no attachments");
+        };
+        let bytes = match crate::capture::screenshot(&dir) {
+            Ok(bytes) => bytes,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let caption = arguments["caption"].as_str().unwrap_or("Screenshot");
+        let name = format!("{}.png", crate::attachments::sanitize_filename(caption));
+        match self.keep_attachment(scope, &name, Some("image/png"), &bytes) {
+            Ok(_) => ToolOutcome::ok(
+                "Captured the screen; the image shows inline in your reply. Describe what it shows in a line or two.",
+            ),
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+}

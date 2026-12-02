@@ -910,6 +910,9 @@ impl MarbleServer {
             if let Some(id) = rest.strip_suffix("/remove") {
                 return self.remove_marble(&decode_path_segment(id));
             }
+            if let Some(id) = rest.strip_suffix("/tips/clear") {
+                return self.clear_tool_tips(&decode_path_segment(id));
+            }
         }
         if head.method == "GET" && path == "/api/memory" {
             return self.memory_response();
@@ -1110,11 +1113,33 @@ impl MarbleServer {
 
     /// `GET /api/prism` — the marble roster and what it has done.
     fn prism_response(&self) -> Response {
-        let mut document = { self.lock_state().prism_document() };
+        let (mut document, tips) = {
+            let state = self.lock_state();
+            (state.prism_document(), json!(state.tool_tips))
+        };
         if let Value::Object(map) = &mut document {
             map.insert("engine".into(), json!(self.prism.is_some()));
+            map.insert("toolTips".into(), tips);
         }
         Response::json(200, document)
+    }
+
+    /// `POST /api/prism/marbles/{id}/tips/clear` — forget one Marble's tool tips.
+    fn clear_tool_tips(&self, id: &str) -> Response {
+        let cleared = {
+            let mut guard = self.lock_state();
+            let cleared = guard.tool_tips.remove(id).is_some();
+            if cleared {
+                guard.bump();
+            }
+            cleared
+        };
+        if cleared {
+            self.save_state();
+            self.events
+                .publish("", "", "prism", json!({"toolTipsCleared": id}));
+        }
+        Response::json(200, json!({"ok": true}))
     }
 
     /// `POST /api/prism/marbles` — add one named marble to the roster.

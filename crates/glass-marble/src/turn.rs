@@ -10,9 +10,23 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long one durable turn may run before it is reported as timed out.
-pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(120);
-pub(crate) const DEFAULT_TOOL_LIMIT: usize = 8;
+/// Safety ceiling on one turn's wall-clock time. Turns normally end long
+/// before this; it only catches a runaway that still makes progress.
+pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Safety ceiling on tool calls in one turn, well above deep research use.
+pub(crate) const DEFAULT_TOOL_LIMIT: usize = 150;
+/// The same tool with the same arguments this many times in a row is a loop.
+pub(crate) const REPEAT_LIMIT: usize = 3;
+/// This many failed tool calls in a row, with none succeeding, is no progress.
+pub(crate) const NO_PROGRESS_LIMIT: usize = 6;
+
+/// What the model is told about its budget every turn.
+pub fn budget_note() -> String {
+    format!(
+        "Budget: keep working while each step makes progress. The turn stops only if you repeat the same call {REPEAT_LIMIT} times in a row, {NO_PROGRESS_LIMIT} tool calls in a row fail, the person stops it, or a safety ceiling of {DEFAULT_TOOL_LIMIT} tool calls or {} minutes is reached. Asking, handing off and delegating return at once and never wait.\n",
+        DEFAULT_TURN_TIMEOUT.as_secs() / 60
+    )
+}
 
 /// Durable turn submitted to a Glass conversation.
 #[derive(Debug, Clone)]
@@ -451,8 +465,10 @@ fn run_attempt(
             },
         );
     let limit_reply = budget.reply();
+    let routed = conversation.take_routed();
     if let Err(error) = outcome
         && limit_reply.is_none()
+        && !routed
         && !cancel.is_requested()
     {
         if let Some(turn) = live.as_deref_mut() {
@@ -487,7 +503,7 @@ fn run_attempt(
     } else {
         (None, text)
     };
-    let (knowledge_action, text) = crate::memory::extract_action(text);
+    let (knowledge_action, mut text) = crate::memory::extract_action(text);
     if matches!(group_action, Some(crate::threads::GroupAction::Pass)) {
         reasoning.clear();
     }
@@ -498,7 +514,10 @@ fn run_attempt(
         conversation.publish("text", serde_json::json!({"text": text}));
     }
     let cancelled = cancel.is_requested();
-    if !cancelled && text.trim().is_empty() && group_action.is_none() {
+    if routed {
+        text.clear();
+    }
+    if !cancelled && !routed && text.trim().is_empty() && group_action.is_none() {
         return Err(MarbleError::Protocol(
             "provider returned an empty reply".into(),
         ));

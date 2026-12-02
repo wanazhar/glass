@@ -11,6 +11,8 @@
 pub mod activity;
 pub mod attachments;
 pub mod build_info;
+pub mod capture;
+pub mod chart;
 pub mod control;
 pub mod conversation;
 pub mod crates;
@@ -33,6 +35,7 @@ pub mod state;
 pub mod store;
 pub mod threads;
 pub mod tls;
+pub mod toolbook;
 pub mod tools;
 pub mod turn;
 pub mod voice;

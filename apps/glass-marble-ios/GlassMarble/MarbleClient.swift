@@ -656,6 +656,13 @@ final class MarbleClient: @unchecked Sendable {
         ))
     }
 
+    func clearToolTips(id: String) async throws {
+        let _: OkReply = try await postJSON(
+            "/api/prism/marbles/\(encoded(id))/tips/clear",
+            body: Optional<String>.none
+        )
+    }
+
     func removeMarble(id: String) async throws {
         let _: OkReply = try await postJSON(
             "/api/prism/marbles/\(encoded(id))/remove",

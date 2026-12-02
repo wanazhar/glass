@@ -150,6 +150,14 @@ fn save_preferences(path: &std::path::Path, p: &Preferences) -> Result<(), Strin
 fn save(p: &Preferences) -> Result<(), String> {
     save_preferences(&config::config_dir().join("addons.json"), p)
 }
+/// The launch command for one bundled extension, writing its source first.
+pub fn bundled_command(name: &str) -> Result<String, String> {
+    let bundle = BUNDLES
+        .iter()
+        .find(|bundle| bundle.name == name)
+        .ok_or("unknown bundled extension")?;
+    command(bundle)
+}
 fn command(bundle: &Bundle) -> Result<String, String> {
     let path = config::config_dir()
         .join("extensions/bundled")

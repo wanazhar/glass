@@ -34,13 +34,13 @@ const CANCELLED_APPROVAL: &str = "cancelled before this tool call ran";
 
 /// Product instructions for a marble conversation.
 pub const SESSION_INSTRUCTIONS: &str = "You are a durable collaborator working inside the \
-     user's workspace. Core executes your file and shell tools; the `glass.workspace.*` tools are \
-     governed integrations that Marble's own control layer classifies before they run, and the human \
-     answers anything that layer leaves open. A refusal names the rule behind it, so adapt instead of \
-     retrying the same call. Keep changes legible and reversible, say what you changed, and surface \
-     attribution when you act on the human's behalf.";
+     user's workspace. Your tools are exactly the ones in the generated tool list below; Marble's \
+     own control layer classifies the `glass.*` ones before they run, and the human answers anything \
+     that layer leaves open. A refusal names the rule behind it, so adapt instead of retrying the same \
+     call. Keep changes legible and reversible, say what you changed, and surface attribution when you \
+     act on the human's behalf.";
 
-const TOOL_GUIDANCE: &str = "Use your tools (web_search/web_fetch) whenever the user asks for current or factual information you cannot be sure of. Never say you searched or checked without actually calling the tool.";
+const TOOL_GUIDANCE: &str = "Use a tool whenever the request needs current or factual information you cannot be sure of, and only the tools listed for you. Never say you searched, checked, captured or made something without actually calling the tool.";
 const CONVERSATIONAL_GUIDANCE: &str = "Match the length of the message: greetings and small talk get one or two sentences, with no unsolicited speeches or monologues. Expand only when asked or when the task needs it.";
 pub(crate) const REPLY_PRIVACY_GUIDANCE: &str =
     "Keep reasoning and planning private; put only the final answer in your reply.";
@@ -267,6 +267,14 @@ pub(crate) struct RunBudget {
     tools: HashSet<String>,
     completed: Vec<String>,
     stop: Option<(String, Instant)>,
+    /// Last call signature and how many times in a row it repeated.
+    last_call: Option<(String, usize)>,
+    /// Failed calls in a row since the last success.
+    failures: usize,
+    /// Text the turn streamed before it stopped, so a capped reply keeps it.
+    findings: String,
+    /// The turn handed off or delegated, so it ends without a reply.
+    routed: bool,
 }
 
 impl RunBudget {
@@ -276,34 +284,84 @@ impl RunBudget {
             tools: HashSet::new(),
             completed: Vec::new(),
             stop: None,
+            last_call: None,
+            failures: 0,
+            findings: String::new(),
+            routed: false,
         }
     }
 
     fn observe(&mut self, event: &RuntimeEvent) {
+        if event.kind == "text"
+            && let Some(text) = event.data["text"].as_str()
+            && self.findings.len() < 16 * 1024
+        {
+            self.findings.push_str(text);
+        }
         if let Some(id) = event.data["callId"].as_str() {
-            if event.kind == "tool_start" {
-                self.tools.insert(id.to_owned());
-            } else if event.kind == "tool_end"
-                && self.tools.contains(id)
-                && event.data["isError"].as_bool() != Some(true)
-                && let Some(label) = event.data["tool"].as_str()
-                && !self.completed.iter().any(|known| known == label)
-            {
-                self.completed.push(label.to_owned());
+            let tool = event.data["tool"]
+                .as_str()
+                .or_else(|| event.data["name"].as_str())
+                .unwrap_or_default();
+            if event.kind == "tool_start" && self.tools.insert(id.to_owned()) {
+                let signature = format!("{tool}:{}", event.data["arguments"]);
+                self.last_call = Some(match self.last_call.take() {
+                    Some((last, count)) if last == signature => (last, count + 1),
+                    _ => (signature, 1),
+                });
+            } else if event.kind == "tool_end" && self.tools.contains(id) {
+                if event.data["isError"].as_bool() == Some(true) {
+                    self.failures += 1;
+                } else {
+                    self.failures = 0;
+                    let label = crate::toolbook::label(tool);
+                    if !tool.is_empty() && !self.completed.iter().any(|known| *known == label) {
+                        self.completed.push(label);
+                    }
+                }
             }
         }
     }
 
+    /// Why the turn should stop now, if it should: a loop, no progress, or a
+    /// safety ceiling. Progress alone never ends a turn.
+    fn exceeded(&self, now: Instant, deadline: Instant) -> Option<String> {
+        if self
+            .last_call
+            .as_ref()
+            .is_some_and(|(_, count)| *count >= crate::turn::REPEAT_LIMIT)
+        {
+            return Some("the same tool call repeated without new results".into());
+        }
+        if self.failures >= crate::turn::NO_PROGRESS_LIMIT {
+            return Some(format!(
+                "{} tool calls in a row failed",
+                crate::turn::NO_PROGRESS_LIMIT
+            ));
+        }
+        if self.tools.len() >= self.limit {
+            return Some(format!("safety ceiling of {} tool calls", self.limit));
+        }
+        (now >= deadline).then(|| "safety time ceiling".to_string())
+    }
+
     pub(crate) fn reply(&self) -> Option<String> {
+        if self.routed {
+            return None;
+        }
         let (reason, _) = self.stop.as_ref()?;
-        Some(if self.completed.is_empty() {
-            format!("Stopped at my {reason}. No tool calls completed successfully.")
-        } else {
-            format!(
-                "Stopped at my {reason}. Completed tools: {}.",
-                self.completed.join(", ")
-            )
-        })
+        let mut reply = String::new();
+        let findings = self.findings.trim();
+        if !findings.is_empty() {
+            reply.push_str(findings);
+            reply.push_str("\n\n");
+        }
+        reply.push_str(&format!("I paused here: {reason}."));
+        if !self.completed.is_empty() {
+            reply.push_str(&format!(" So far I used {}.", self.completed.join(", ")));
+        }
+        reply.push_str(" Say \"continue\" and I'll pick up from what I found.");
+        Some(reply)
     }
 }
 
@@ -454,6 +512,15 @@ pub struct Conversation {
     router: ToolRouter,
     suppress_tools: bool,
     agent_tools: Option<AgentTools>,
+    /// A budget stop left the engine busy; replace it before the next turn.
+    stale_runtime: bool,
+    /// The current turn handed off or delegated and ends without a reply.
+    routed: bool,
+    /// Marble names this conversation's owner may ask, for the ask enum.
+    roster: Vec<String>,
+    is_lead: bool,
+    /// The posture is read-only, so Core's write-capable tools are withheld.
+    read_only_posture: bool,
     tool_limit: usize,
     events: EventBus,
     model: Option<String>,
@@ -851,6 +918,11 @@ impl Conversation {
             router,
             suppress_tools: false,
             agent_tools: None,
+            stale_runtime: false,
+            routed: false,
+            roster: Vec::new(),
+            is_lead: false,
+            read_only_posture: false,
             tool_limit: crate::turn::DEFAULT_TOOL_LIMIT,
             events,
             model: None,
@@ -1027,6 +1099,9 @@ impl Conversation {
         scoped.knowledge_owner.clone_from(&self.knowledge_owner);
         scoped.tool_limit = self.tool_limit;
         scoped.agent_tools.clone_from(&self.agent_tools);
+        scoped.roster.clone_from(&self.roster);
+        scoped.is_lead = self.is_lead;
+        scoped.read_only_posture = self.read_only_posture;
         scoped.steering = self.steering.take();
         #[cfg(target_os = "macos")]
         {
@@ -1064,6 +1139,21 @@ impl Conversation {
         self.agent_tools = tools;
     }
 
+    /// Who this Marble can ask and whether it leads; both shape its catalog.
+    pub(crate) fn set_roster(&mut self, roster: Vec<String>, is_lead: bool) {
+        self.roster = roster;
+        self.is_lead = is_lead;
+    }
+
+    /// Whether the turn that just ran handed off or delegated; clears it.
+    pub(crate) fn take_routed(&mut self) -> bool {
+        std::mem::take(&mut self.routed)
+    }
+
+    pub(crate) fn set_read_only_posture(&mut self, read_only: bool) {
+        self.read_only_posture = read_only;
+    }
+
     pub(crate) fn set_session_limits(
         &mut self,
         max_tokens: Option<u32>,
@@ -1079,14 +1169,36 @@ impl Conversation {
         let mut options = if suppress {
             SessionOptions::host(self.cwd.clone(), Vec::new())
         } else {
-            let mut catalog = ToolRouter::catalog();
+            let mut catalog = ToolRouter::catalog_for(&self.roster);
             if let Some(policy) = &self.agent_tools {
-                catalog.retain(|tool| policy.allows(&tool.name));
-                if !policy.native {
-                    SessionOptions::host(self.cwd.clone(), catalog)
-                } else {
-                    SessionOptions::mixed(self.cwd.clone(), catalog)
+                let lead = self.is_lead;
+                catalog.retain(|tool| {
+                    let name = tool.name.as_str();
+                    let lead_only = crate::tools::LEAD_TOOLS.contains(&name);
+                    (policy.allows(name) || crate::toolbook::always_held(name))
+                        && (!lead_only || lead)
+                        && (!matches!(
+                            name,
+                            crate::tools::MARBLE_ASK
+                                | crate::tools::MARBLE_HANDOFF
+                                | crate::tools::MARBLE_DELEGATE
+                        ) || !self.roster.is_empty())
+                });
+                let mut native: Vec<String> = policy
+                    .native
+                    .iter()
+                    .filter(|name| name.as_str() != crate::tools::BROWSER_TOOLS)
+                    .filter(|name| name.as_str() != "subagent" || policy.pebble_limit() > 0)
+                    .cloned()
+                    .collect();
+                if self.read_only_posture {
+                    native.retain(|name| !crate::tools::CORE_WRITE_TOOLS.contains(&name.as_str()));
                 }
+                let mut options = SessionOptions::mixed(self.cwd.clone(), catalog);
+                options.native_tools = Some(native);
+                options.browser_tools = Some(policy.browser() && !self.read_only_posture);
+                options.subagent_limit = Some(policy.pebble_limit());
+                options
             } else {
                 SessionOptions::mixed(self.cwd.clone(), catalog)
             }
@@ -1117,9 +1229,10 @@ impl Conversation {
     /// turn that lost its transport is already unanswerable, and pretending
     /// otherwise would hand a person a reply that was never delivered.
     pub fn ensure_runtime(&mut self) -> Result<bool, MarbleError> {
-        if !self.transport_failed {
+        if !self.transport_failed && !self.stale_runtime {
             return Ok(false);
         }
+        self.stale_runtime = false;
         self.restart()?;
         Ok(true)
     }
@@ -1249,6 +1362,69 @@ impl Conversation {
 
     pub(crate) fn set_knowledge_owner(&mut self, owner: &str) {
         self.knowledge_owner = owner.into();
+    }
+
+    /// The manual generated from this Marble's real tools, rebuilt every turn
+    /// so a roster or settings edit reaches an existing chat.
+    fn tool_manual(
+        &self,
+        state: &crate::state::ProductState,
+        card: Option<&crate::prism::AgentCard>,
+        conversation_id: &str,
+    ) -> String {
+        let all = AgentTools {
+            native: crate::tools::all_native_tools(),
+            allowed: ToolRouter::catalog()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect(),
+            pebbles: None,
+        };
+        let policy = card.map(|card| &card.tools).unwrap_or(&all);
+        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &[]);
+        let group_round = crate::everyone::is_group_session(conversation_id);
+        if self.roster.is_empty() {
+            tools.retain(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    crate::tools::MARBLE_ASK
+                        | crate::tools::MARBLE_HANDOFF
+                        | crate::tools::MARBLE_DELEGATE
+                )
+            });
+        }
+        if self.read_only_posture {
+            tools.retain(|tool| {
+                !crate::tools::CORE_WRITE_TOOLS.contains(&tool.name.as_str())
+                    && !crate::tools::is_write_tool(&tool.name)
+            });
+        }
+        let others: Vec<(String, String)> = state
+            .prism
+            .marbles
+            .iter()
+            .filter(|marble| self.roster.iter().any(|name| *name == marble.name))
+            .map(|marble| (marble.name.clone(), marble.role.clone()))
+            .collect();
+        let tips: Vec<String> = state
+            .tool_tips
+            .get(&self.knowledge_owner)
+            .map(|tips| {
+                tips.iter()
+                    .map(|tip| format!("{}: {}", tip.tool, tip.tip))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::toolbook::manual(&crate::toolbook::ManualInput {
+            name: &self.speaker,
+            is_lead: self.is_lead,
+            tools: &tools,
+            others: &others,
+            tips: &tips,
+            budget: &crate::turn::budget_note(),
+            group_round,
+            pebbles: policy.pebble_limit(),
+        })
     }
 
     fn base_instructions(&self) -> String {
@@ -1459,6 +1635,15 @@ impl Conversation {
         self.suppress_tools = suppress_tools;
         let options = self.tool_options(suppress_tools);
         let mut agent = value!({"toolMode":options.tool_mode, "tools":options.tools});
+        if let Some(native) = &options.native_tools {
+            agent["nativeTools"] = value!(native);
+        }
+        if let Some(browser) = options.browser_tools {
+            agent["browserTools"] = value!(browser);
+        }
+        if let Some(limit) = options.subagent_limit {
+            agent["subagentLimit"] = value!(limit);
+        }
         if self.can_scope_runtime() && crate::everyone::is_group_session(conversation_id) {
             agent["cwd"] = value!(self.cwd);
         }
@@ -1515,6 +1700,8 @@ impl Conversation {
             instructions.push_str(&format!(
                 "\nCasual voice: {voice}. Stay professional for serious work.\n"
             ));
+            instructions.push_str(&self.tool_manual(&state, card.as_ref(), conversation_id));
+            instructions.push('\n');
             let shared_chat = crate::everyone::is_session(conversation_id);
             let thread = state
                 .threads
@@ -1760,19 +1947,18 @@ impl Conversation {
             if let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel) {
                 if let Some((_, grace)) = budget.stop {
                     if now >= grace {
-                        self.transport_failed = true;
+                        // The engine did not settle the stopped task in time.
+                        // The reply is still the budget's honest one; the
+                        // engine is replaced before the next turn without
+                        // calling this a transport failure.
+                        self.stale_runtime = true;
                         return Ok(Value::Null);
                     }
                 } else if !cancelled
                     && !token.is_requested()
-                    && (now >= deadline || budget.tools.len() >= budget.limit)
+                    && let Some(reason) = budget.exceeded(now, deadline)
                 {
-                    let reason = if now >= deadline {
-                        "time limit".into()
-                    } else {
-                        format!("limit of {} tools", budget.limit)
-                    };
-                    budget.stop = Some((reason, now + Duration::from_secs(2)));
+                    budget.stop = Some((reason, now + Duration::from_secs(15)));
                     if let Ok(id) = self.abort(token.task_id) {
                         auxiliary.push(id);
                     }
@@ -1878,10 +2064,9 @@ impl Conversation {
                 Incoming::Tool { request_id, call } => {
                     if self.suppress_tools
                         || budget.as_ref().is_some_and(|budget| budget.stop.is_some())
-                        || self
-                            .agent_tools
-                            .as_ref()
-                            .is_some_and(|policy| !policy.allows(&call.name))
+                        || self.agent_tools.as_ref().is_some_and(|policy| {
+                            !policy.allows(&call.name) && !crate::toolbook::always_held(&call.name)
+                        })
                     {
                         self.client
                             .tool_result(
@@ -1892,7 +2077,7 @@ impl Conversation {
                                     .as_ref()
                                     .is_some_and(|budget| budget.stop.is_some())
                                 {
-                                    "This turn reached its limit."
+                                    "This turn paused at its budget; stop calling tools and summarise what you found."
                                 } else {
                                     "This tool is not on the agent's allowed tools list."
                                 },
@@ -1915,6 +2100,22 @@ impl Conversation {
                     self.publish(&start.kind, start.data.clone());
                     sink(&start);
                     let data = self.handle_tool(request_id, &call, cancel)?;
+                    if matches!(
+                        call.name.as_str(),
+                        crate::tools::MARBLE_HANDOFF | crate::tools::MARBLE_DELEGATE
+                    ) && data["isError"].as_bool() != Some(true)
+                        && let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel)
+                        && budget.stop.is_none()
+                    {
+                        // The routed Marbles answer from here; Lead stops at once.
+                        self.routed = true;
+                        budget.routed = true;
+                        budget.stop =
+                            Some((String::new(), Instant::now() + Duration::from_secs(15)));
+                        if let Ok(id) = self.abort(token.task_id) {
+                            auxiliary.push(id);
+                        }
+                    }
                     let end = RuntimeEvent {
                         kind: "tool_end".into(),
                         data,
@@ -2111,6 +2312,7 @@ impl Conversation {
             (!reason.is_empty()).then_some(reason.as_str()),
             cancel,
         )?;
+        let mut stopped = false;
         let (approved, outcome) = match answer {
             crate::host::ToolAnswer::Answered(outcome) => (approval == Approval::Approve, outcome),
             crate::host::ToolAnswer::Stopped(outcome) => {
@@ -2119,19 +2321,39 @@ impl Conversation {
                 self.record(
                     &call.name,
                     &call_path(call),
-                    "denied",
+                    "stopped",
                     crate::host::STOPPED_TOOL,
                 );
-                (false, outcome)
+                stopped = true;
+                (approval == Approval::Approve, outcome)
             }
         };
+        let mut text = outcome.text;
+        if outcome.is_error && approved && !stopped && crate::tools::is_misuse(&text) {
+            text = crate::toolbook::misuse(&call.name, &text);
+            if let Some(product) = &self.product {
+                let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                let first = text.split(". Use ").next().unwrap_or_default();
+                let tip = format!("{first}; call it like the manual example");
+                if state.add_tool_tip(
+                    &self.knowledge_owner,
+                    &call.name,
+                    &tip,
+                    crate::worker::now_millis(),
+                ) {
+                    state.bump();
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+            }
+        }
         let data = value!({
             "requestId": key,
             "callId": call.call_id,
             "tool": call.name,
             "approved": approved,
+            "stopped": stopped,
             "isError": outcome.is_error,
-            "text": outcome.text,
+            "text": text,
         });
         Ok(data)
     }

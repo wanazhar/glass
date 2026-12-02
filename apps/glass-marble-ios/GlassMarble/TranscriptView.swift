@@ -1301,7 +1301,7 @@ struct MarbleTranscriptEnd: View {
     var rowSpacing: CGFloat
     var bottomPadding: CGFloat
     @Environment(\.marbleComposerTop) private var composerTop
-    @Environment(\.marbleEndVisibilityChanged) private var endVisibilityChanged
+    @Environment(\.marbleEndVisibility) private var endVisibility
 
     var body: some View {
         Color.clear
@@ -1309,8 +1309,8 @@ struct MarbleTranscriptEnd: View {
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let composerTop else { return false }
                 return geometry.frame(in: .global).minY - rowSpacing <= composerTop
-            } action: { endVisibilityChanged($0) }
-            .onDisappear { endVisibilityChanged(false) }
+            } action: { endVisibility?.wrappedValue = $0 }
+            .onDisappear { endVisibility?.wrappedValue = false }
             .padding(.bottom, bottomPadding - 1)
             .accessibilityHidden(true)
             .id(Self.rowID)
@@ -1331,7 +1331,7 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
     @Entry var marbleComposerTop: CGFloat? = nil
-    @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
+    @Entry var marbleEndVisibility: Binding<Bool>? = nil
 }
 
 extension View {
@@ -1458,7 +1458,7 @@ private struct MarbleFollowLatest: ViewModifier {
         content
             .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
-            .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
+            .environment(\.marbleEndVisibility, $endMarkerIsVisible)
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)

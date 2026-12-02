@@ -1855,3 +1855,42 @@ final class MarbleDraftTests: XCTestCase {
         XCTAssertEqual(MarbleDraft.draft(after: "fix it", current: "fix it now", accepted: true), "fix it now")
     }
 }
+
+final class MarbleQueuedFollowUpTests: XCTestCase {
+    func testDecodesQueuedFollowUpAcceptanceAndControlQueueItem() throws {
+        let acceptedJSON = """
+        {
+          "ok": true,
+          "accepted": true,
+          "queued": true,
+          "queueId": "queued-42",
+          "position": 1,
+          "conversationId": "conv-eng",
+          "requestId": "",
+          "taskId": "",
+          "marbleName": "Engineer"
+        }
+        """
+        let accepted = try JSONDecoder().decode(MarbleAccepted.self, from: Data(acceptedJSON.utf8))
+        XCTAssertTrue(accepted.accepted)
+        XCTAssertEqual(accepted.queued, true)
+        XCTAssertEqual(accepted.queueId, "queued-42")
+        XCTAssertEqual(accepted.position, 1)
+        XCTAssertEqual(accepted.marbleName, "Engineer")
+
+        let queuedJSON = """
+        {
+          "id": "queued-42",
+          "marbleId": "engineer",
+          "conversationId": "conv-eng",
+          "text": "Follow up right after",
+          "at": 1730000000000
+        }
+        """
+        let queued = try JSONDecoder().decode(MarbleQueuedTurn.self, from: Data(queuedJSON.utf8))
+        XCTAssertEqual(queued.id, "queued-42")
+        XCTAssertEqual(queued.marbleId, "engineer")
+        XCTAssertEqual(queued.conversationId, "conv-eng")
+        XCTAssertEqual(queued.text, "Follow up right after")
+    }
+}

@@ -1205,7 +1205,9 @@ final class MarbleStore: ObservableObject {
                             clientMessageId: message.id,
                             attachmentIds: message.attachments.map(\.id)
                         )
-                        guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
+                        guard reply.accepted || reply.queued == true else {
+                            throw MarbleClientError.conflict("The message wasn’t accepted.")
+                        }
                         conversationID = reply.conversationId
                         taskID = reply.taskId
                         entryID = reply.entry_id
@@ -1231,7 +1233,9 @@ final class MarbleStore: ObservableObject {
                                 clientMessageId: message.id,
                                 attachmentIds: message.attachments.map(\.id)
                             )
-                            guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
+                            guard reply.accepted || reply.queued == true else {
+                                throw MarbleClientError.conflict("The message wasn’t accepted.")
+                            }
                             conversationID = reply.conversationId
                             taskID = reply.taskId
                             entryID = reply.entry_id
@@ -1295,6 +1299,62 @@ final class MarbleStore: ObservableObject {
             messages[index].confirm(match)
         }
         if messages != outgoing { outgoing = messages }
+    }
+
+    /// Queue a follow-up behind a busy agent so it runs right after the active turn finishes.
+    @discardableResult
+    func queueFollowUp(
+        _ text: String,
+        conversationId: String?,
+        marbleId: String? = nil,
+        threadId: String? = nil
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else { return false }
+        do {
+            let reply = try await client.sendFollowUp(
+                text: trimmed,
+                conversationId: conversationId,
+                marbleId: marbleId,
+                threadId: threadId,
+                clientMessageId: UUID()
+            )
+            guard reply.accepted || reply.queued == true else {
+                errorMessage = "The follow-up wasn’t accepted."
+                return false
+            }
+            errorMessage = nil
+            await refresh()
+            return true
+        } catch {
+            presentError(error)
+            return false
+        }
+    }
+
+    /// Follow-ups waiting on the host for this chat (control queue or queued default-worker tasks).
+    func queuedFollowUps(forConversation conversationId: String?, marbleId: String? = nil) -> [MarbleQueuedFollowUp] {
+        var result: [MarbleQueuedFollowUp] = []
+        var seen: Set<String> = []
+        for (idx, item) in state.control.queue.enumerated() {
+            let matchesConversation = conversationId.map { !$0.isEmpty && item.conversationId == $0 } ?? false
+            let matchesMarble = marbleId.map { !$0.isEmpty && item.marbleId == $0 && (item.conversationId == nil || item.conversationId == conversationId) } ?? false
+            guard matchesConversation || matchesMarble else { continue }
+            if seen.insert(item.id).inserted {
+                result.append(MarbleQueuedFollowUp(id: item.id, text: item.text, position: idx + 1))
+            }
+        }
+        if let conversationId, !conversationId.isEmpty {
+            let transcriptTexts = Set(transcript(for: conversationId).filter { $0.kind == "user" }.map(\.text))
+            for task in state.tasks where task.status == "queued" && task.conversationId == conversationId {
+                guard !task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                guard !transcriptTexts.contains(task.prompt) else { continue }
+                if seen.insert(task.id).inserted {
+                    result.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: result.count + 1))
+                }
+            }
+        }
+        return result
     }
 
     /// Send a correction into the turn that is running now.

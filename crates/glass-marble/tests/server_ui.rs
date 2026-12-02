@@ -9934,3 +9934,481 @@ fn activity_and_core_capability_endpoints_respond_with_structured_state() {
             .is_empty()
     );
 }
+
+#[test]
+fn shared_everyone_and_group_chats_persist_and_mirror_attachments_for_all_responders() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("shared-attachments", vec![], true);
+    let ben = fixture
+        .state
+        .lock()
+        .unwrap()
+        .prism
+        .add("Ben", "", "hex", 12, "", "")
+        .unwrap()
+        .id
+        .clone();
+    let upload = |scope: &str, name: &str, media: &str, b64: &str| -> (String, String) {
+        let (status, body) = fixture.post(
+            "/api/attachments",
+            json!({
+                "scopeId": scope,
+                "name": name,
+                "mediaType": media,
+                "dataBase64": b64,
+            }),
+        );
+        assert_eq!(status, 201, "{body}");
+        (
+            body["attachment"]["id"].as_str().unwrap().to_owned(),
+            body["attachment"]["workspacePath"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=";
+    let pdf_b64 = "JVBERi0xLjQKJVBERiB0ZXN0IHBheWxvYWQK";
+    let (img_id, img_ws) = upload("everyone", "photo.png", "image/png", png_b64);
+    let (pdf_id, pdf_ws) = upload("everyone", "Field_Note.pdf", "application/pdf", pdf_b64);
+
+    // 1. Everyone round with explicit mentions of both Ada and Ben + photo & PDF.
+    let (status, created_thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id": "everyone", "title": "Shared media"}),
+    );
+    assert_eq!(status, 201, "{created_thread}");
+    let everyone_thread = created_thread["thread"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = fixture.post(
+        "/api/everyone",
+        json!({
+            "threadId": everyone_thread,
+            "text": "@Ada @Ben inspect both attached files",
+            "attachmentIds": [img_id, pdf_id],
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let replies: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|e| {
+                e.conversation_id == "everyone"
+                    && e.thread_id.as_deref() == Some(everyone_thread.as_str())
+                    && e.kind == "assistant"
+            })
+            .collect();
+        if replies.len() >= 2 {
+            let user_entry = state
+                .transcript
+                .iter()
+                .find(|e| {
+                    e.conversation_id == "everyone"
+                        && e.thread_id.as_deref() == Some(everyone_thread.as_str())
+                        && e.kind == "user"
+                })
+                .expect("everyone user entry exists");
+            assert_eq!(user_entry.attachments.len(), 2);
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for Everyone replies"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // Verify mirrored files exist in both Ada's and Ben's Everyone workspaces,
+    // and both Core runtimes received both attachment workspace paths in their prompt.
+    let sessions_root = fixture
+        .store
+        .as_ref()
+        .unwrap()
+        .data_dir()
+        .unwrap()
+        .join("conversation-sessions");
+    for agent_id in [&fixture.marble_id, &ben] {
+        let session = format!("everyone-session-{everyone_thread}__{agent_id}");
+        let conv_dir = sessions_root.join(&session);
+        let ws = conv_dir.join("workspace");
+        assert!(
+            ws.join(&img_ws).is_file(),
+            "missing mirrored image for {agent_id} at {}",
+            ws.join(&img_ws).display()
+        );
+        assert!(
+            ws.join(&pdf_ws).is_file(),
+            "missing mirrored pdf for {agent_id} at {}",
+            ws.join(&pdf_ws).display()
+        );
+        let history = std::fs::read_to_string(
+            fixture
+                .session_root(&session, agent_id)
+                .join("fixture-history.json"),
+        )
+        .expect("fixture-history.json exists for Everyone responder");
+        assert!(
+            history.contains(&img_ws) && history.contains(&pdf_ws),
+            "expected responder {agent_id} prompt history to include both attachment paths, got: {history}"
+        );
+    }
+
+    // 2. Group chat via POST /api/turns with group threadId + photo & PDF.
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, group_body) = fixture.post(
+        "/api/threads",
+        json!({
+            "conversation_id": "group-chats",
+            "title": "Field review",
+            "group": {"members": ["engineer"]},
+        }),
+    );
+    assert_eq!(status, 201, "{group_body}");
+    let group_thread = group_body["thread"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({
+            "threadId": group_thread,
+            "text": "Inspect the group files",
+            "attachmentIds": [img_id, pdf_id],
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let replies: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|e| {
+                e.thread_id.as_deref() == Some(group_thread.as_str()) && e.kind == "assistant"
+            })
+            .collect();
+        if replies.len() >= 2 {
+            let user_entry = state
+                .transcript
+                .iter()
+                .find(|e| {
+                    e.conversation_id == "group-chats"
+                        && e.thread_id.as_deref() == Some(group_thread.as_str())
+                        && e.kind == "user"
+                })
+                .expect("group user entry exists");
+            assert_eq!(user_entry.attachments.len(), 2);
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for group reply; transcript: {:?}",
+            fixture
+                .state
+                .lock()
+                .unwrap()
+                .transcript
+                .iter()
+                .filter(|e| e.thread_id.as_deref() == Some(group_thread.as_str()))
+                .map(|e| (&e.conversation_id, &e.kind, &e.speaker_name, &e.text))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    let group_ws = sessions_root.join(&group_thread).join("workspace");
+    assert!(group_ws.join(&img_ws).is_file());
+    assert!(group_ws.join(&pdf_ws).is_file());
+    for member in ["lead", "engineer"] {
+        let group_session = format!("everyone-session-{group_thread}__{member}");
+        let group_history = std::fs::read_to_string(
+            fixture
+                .session_root(&group_session, member)
+                .join("fixture-history.json"),
+        )
+        .expect("group responder fixture-history.json exists");
+        assert!(
+            group_history.contains(&img_ws) && group_history.contains(&pdf_ws),
+            "expected group responder {member} prompt to include both attachment paths, got: {group_history}"
+        );
+    }
+}
+
+#[test]
+fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("rewind-compact-seed", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let conv_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    // Turn 1: establish an early fact.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Remember codeword COBALT-914"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Remember codeword COBALT-914");
+
+    // Capture the assistant entry after turn 1 as our rewind target.
+    let rewind_target = {
+        let state = fixture.state.lock().unwrap();
+        state
+            .transcript
+            .iter()
+            .rev()
+            .find(|e| e.conversation_id == conv_id && e.kind == "assistant")
+            .unwrap()
+            .id
+            .clone()
+    };
+
+    // Turn 2: add a later fact that will be rewound away.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Temporary note DISCARD-555"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Temporary note DISCARD-555");
+
+    // Rewind to turn 1.
+    let (status, body) = fixture.post(
+        &format!("/api/conversations/{conv_id}/rewind"),
+        json!({"entryId": rewind_target}),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    // Next turn after rewind must receive COBALT-914 in its seeded prompt, and NOT DISCARD-555.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "What was the codeword?"}),
+    );
+    assert_eq!(status, 202);
+    let _after_rewind = fixture.completed("What was the codeword?");
+    let history_path = fixture
+        .session_root(&conv_id, &fixture.marble_id)
+        .join("fixture-history.json");
+    {
+        let history: Value =
+            serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+        let all_prompts: Vec<&str> = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap().iter())
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        let rewind_prompt = all_prompts
+            .iter()
+            .copied()
+            .find(|p| p.contains("What was the codeword?"))
+            .expect("post-rewind prompt recorded");
+        assert!(
+            rewind_prompt.contains("COBALT-914"),
+            "expected post-rewind turn to see retained context COBALT-914, got: {rewind_prompt}"
+        );
+        assert!(
+            !rewind_prompt.contains("DISCARD-555"),
+            "expected rewound entry DISCARD-555 to be excluded, got: {rewind_prompt}"
+        );
+    }
+
+    // Add more turns so total entries > 6 for compaction.
+    for n in 1..=3 {
+        let prompt = format!("Extra turn {n}");
+        let (status, _) = fixture.post(
+            "/api/turns",
+            json!({"conversationId": conv_id, "text": prompt}),
+        );
+        assert_eq!(status, 202);
+        fixture.completed(&prompt);
+    }
+
+    let (status, body) = fixture.post(&format!("/api/conversations/{conv_id}/compact"), json!({}));
+    assert_eq!(status, 200, "{body}");
+    assert!(body["compacted"].as_u64().unwrap() > 0, "{body}");
+
+    // Next turn after compaction must still see COBALT-914 via the compacted summary + retained context.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Repeat the codeword after compact"}),
+    );
+    assert_eq!(status, 202);
+    let _after_compact = fixture.completed("Repeat the codeword after compact");
+    {
+        let history: Value =
+            serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+        let all_prompts: Vec<&str> = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap().iter())
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        let compact_prompt = all_prompts
+            .iter()
+            .copied()
+            .find(|p| p.contains("Repeat the codeword after compact"))
+            .expect("post-compaction prompt recorded");
+        assert!(
+            compact_prompt.contains("COBALT-914"),
+            "expected post-compaction turn to see compacted earlier context COBALT-914, got: {compact_prompt}"
+        );
+        assert!(
+            compact_prompt.contains("Extra turn 3"),
+            "expected post-compaction turn to see retained recent context, got: {compact_prompt}"
+        );
+    }
+}
+
+#[test]
+fn forked_conversation_seeds_copied_transcript_into_first_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("fork-seed", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": "Pre-fork secret LANTERN-408"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Pre-fork secret LANTERN-408");
+
+    let (status, fork_body) =
+        fixture.post(&format!("/api/conversations/{source_id}/fork"), json!({}));
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": "What was the pre-fork secret?"}),
+    );
+    assert_eq!(status, 202);
+    let fork_task = fixture.completed("What was the pre-fork secret?");
+    assert_eq!(fork_task.conversation_id, fork_id);
+    let fork_history = std::fs::read_to_string(
+        fixture
+            .session_root(&fork_id, &fixture.marble_id)
+            .join("fixture-history.json"),
+    )
+    .expect("fork fixture-history.json exists");
+    assert!(
+        fork_history.contains("LANTERN-408"),
+        "expected fork's first turn to receive pre-fork context LANTERN-408, got: {fork_history}"
+    );
+}
+
+#[test]
+fn follow_up_queues_behind_busy_agent_and_runs_after_active_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args("busy-followup", vec!["--wait-for-steer".into()]);
+    let events = fixture.events.subscribe();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": "First long turn"}),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    // Wait until the first turn is actively running.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("first turn starts");
+        if event.kind == "turn_start" {
+            break event;
+        }
+    };
+
+    // Regular /api/turns still refuses with marble_busy.
+    let (busy_status, busy_body) = fixture.post(
+        "/api/turns",
+        json!({
+            "conversationId": started.conversation_id,
+            "text": "Should reject as busy"
+        }),
+    );
+    assert_eq!(busy_status, 409, "{busy_body}");
+    assert_eq!(busy_body["error"], "marble_busy");
+
+    // /api/turns/follow-up queues instead of rejecting!
+    let (q_status, q_body) = fixture.post(
+        "/api/turns/follow-up",
+        json!({
+            "conversationId": started.conversation_id,
+            "text": "Queued follow-up question"
+        }),
+    );
+    assert_eq!(q_status, 202, "{q_body}");
+    assert_eq!(q_body["queued"], true);
+    let queue_id = q_body["queueId"].as_str().unwrap().to_owned();
+    assert!(!queue_id.is_empty());
+    assert!(
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .control
+            .queue
+            .iter()
+            .any(|q| q.id == queue_id && q.text == "Queued follow-up question")
+    );
+
+    // Release the first turn by steering it to completion.
+    let (steer_status, steer_body) = fixture.post(
+        "/api/turns/steer",
+        json!({
+            "conversationId": started.conversation_id,
+            "taskId": started.task_id,
+            "text": "Finish first turn"
+        }),
+    );
+    assert_eq!(steer_status, 202, "{steer_body}");
+
+    let first_done = fixture.completed("First long turn");
+    assert_eq!(first_done.id, started.task_id);
+
+    // The queued follow-up starts automatically and waits for steer (since fixture has --wait-for-steer).
+    let second_started = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queued follow-up starts automatically");
+        if event.kind == "turn_start" && event.task_id != started.task_id {
+            break event;
+        }
+    };
+    let (steer2_status, _) = fixture.post(
+        "/api/turns/steer",
+        json!({
+            "conversationId": second_started.conversation_id,
+            "taskId": second_started.task_id,
+            "text": "Finish queued follow-up"
+        }),
+    );
+    assert_eq!(steer2_status, 202);
+    let second_done = fixture.completed("Queued follow-up question");
+    assert_eq!(second_done.conversation_id, started.conversation_id);
+    assert!(
+        !fixture
+            .state
+            .lock()
+            .unwrap()
+            .control
+            .queue
+            .iter()
+            .any(|q| q.id == queue_id)
+    );
+}

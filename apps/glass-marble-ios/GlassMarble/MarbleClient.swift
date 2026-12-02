@@ -210,6 +210,36 @@ final class MarbleClient: @unchecked Sendable {
         return try await fetch(try makeRequest(path: "/api/activity", query: query))
     }
 
+    /// Queue a follow-up message that runs immediately after the active turn finishes.
+    func sendFollowUp(
+        text: String,
+        conversationId: String?,
+        marbleId: String? = nil,
+        threadId: String? = nil,
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> MarbleAccepted {
+        struct Body: Encodable {
+            var text: String
+            var conversationId: String?
+            var marbleId: String?
+            var threadId: String?
+            var clientMessageId: String?
+            var attachmentIds: [String]?
+        }
+        let data = try JSONEncoder().encode(
+            Body(
+                text: text,
+                conversationId: conversationId,
+                marbleId: marbleId,
+                threadId: threadId,
+                clientMessageId: clientMessageId?.uuidString.lowercased(),
+                attachmentIds: attachmentIds?.isEmpty == false ? attachmentIds : nil
+            )
+        )
+        return try await fetch(try makeRequest(path: "/api/turns/follow-up", method: "POST", body: data))
+    }
+
     /// Correct the running turn without stopping and restarting it.
     func steer(text: String, conversationId: String?, taskId: String?) async throws {
         struct Body: Encodable {

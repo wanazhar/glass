@@ -78,6 +78,9 @@ struct TranscriptView: View {
                         ))
                     }
                     MarbleTurnTail(task: store.latestTurn(in: conversationId), entries: entries)
+                    ForEach(store.queuedFollowUps(forConversation: conversationId)) { item in
+                        MarbleQueuedFollowUpRow(item: item)
+                    }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
                     ForEach(store.state.approvals) { approval in
                         ApprovalCard(approval: approval) { allow, remember in
@@ -150,6 +153,35 @@ struct MarbleHistoryUnavailable: View {
         MarbleEmptyState(title: Text("Couldn’t load messages"), systemImage: "network.slash") {
             MarbleInlineButton(title: "Retry") { Task { await retry() } }
         }
+    }
+}
+
+/// Right-aligned follow-up message queued behind an active turn.
+struct MarbleQueuedFollowUpRow: View {
+    let item: MarbleQueuedFollowUp
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(item.text)
+                .font(.body)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    MarbleTheme.tint.opacity(0.75),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                Text("Queued")
+            }
+            .font(.caption)
+            .foregroundStyle(MarbleTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("transcript.queuedFollowUp")
     }
 }
 

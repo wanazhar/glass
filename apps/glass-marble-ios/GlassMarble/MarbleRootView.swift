@@ -456,9 +456,13 @@ struct MarbleChatView: View {
         }
     }
 
-    /// Send the draft into the running turn, keeping its context.
+    /// Queue a follow-up to run right after the active turn finishes.
     private func steer(_ text: String) async -> Bool {
-        return await store.steer(text, conversationId: store.selectedConversationId, taskId: store.activeTaskId)
+        return await store.queueFollowUp(
+            text,
+            conversationId: store.selectedConversationId ?? conversationId,
+            marbleId: chatMarble?.id
+        )
     }
 }
 

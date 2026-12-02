@@ -1212,6 +1212,7 @@ impl PrismPool {
         text: String,
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<(), (u16, &'static str)> {
         self.start_round(
             RoundScope::Group(thread),
@@ -1219,6 +1220,7 @@ impl PrismPool {
             client,
             zone,
             RoundSource::New,
+            attachments,
         )
         .map(|_| ())
     }
@@ -1229,6 +1231,7 @@ impl PrismPool {
         text: String,
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<StartedRound, (u16, &'static str)> {
         self.start_round(
             RoundScope::Everyone(thread),
@@ -1236,6 +1239,7 @@ impl PrismPool {
             client,
             zone,
             RoundSource::New,
+            attachments,
         )
     }
 
@@ -1251,6 +1255,7 @@ impl PrismPool {
             None,
             zone,
             RoundSource::Retry(Box::new(task)),
+            Vec::new(),
         )
         .map(|_| ())
     }
@@ -1262,6 +1267,7 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
         source: RoundSource<'_>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<StartedRound, (u16, &'static str)> {
         let lane = self
             .groups
@@ -1298,6 +1304,7 @@ impl PrismPool {
                 entry.thread_id = Some(scope.thread().into());
                 entry.client_message = client.clone();
                 entry.device_time_zone = zone.clone();
+                entry.attachments = attachments;
                 state.bump();
                 let snapshot = state.clone();
                 drop(state);
@@ -1363,6 +1370,7 @@ impl PrismPool {
                 &text,
                 client,
                 routing,
+                &attachments,
             );
             state.bump();
             (state.clone(), route, answering)
@@ -1397,6 +1405,7 @@ impl PrismPool {
                 zone.as_deref(),
                 &cancel,
                 everyone_round.as_ref(),
+                &attachments,
             );
             pool.cancels.forget(&round_id);
             let mut latest = lane.latest.lock().unwrap_or_else(|e| e.into_inner());
@@ -1425,6 +1434,7 @@ impl PrismPool {
         text: &str,
         client: Option<crate::state::ClientMessage>,
         routing: Option<crate::everyone::RoutingNote>,
+        attachments: &[AttachmentRecord],
     ) {
         state.push_transcript(TranscriptEntry {
             id: entry_id,
@@ -1437,11 +1447,13 @@ impl PrismPool {
             speaker_name: "You".into(),
             at: now_millis(),
             routing,
+            attachments: attachments.to_vec(),
             ..Default::default()
         });
         state.refresh_thread(scope.thread());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_group_round(
         self: &Arc<Self>,
         scope: &RoundScope,
@@ -1450,6 +1462,7 @@ impl PrismPool {
         zone: Option<&str>,
         cancel: &Arc<AtomicBool>,
         everyone_round: Option<&EveryoneRound>,
+        attachments: &[AttachmentRecord],
     ) {
         let thread = scope.thread();
         let everyone = everyone_round.is_some();
@@ -1633,7 +1646,7 @@ impl PrismPool {
                     everyone_entry: everyone.then_some(entry_id),
                     retry_task_id: retry.map(|task| task.id.as_str()),
                 }),
-                &[],
+                attachments,
             ) else {
                 continue;
             };
@@ -1771,6 +1784,7 @@ impl PrismPool {
                 entry.client_message,
                 entry.device_time_zone,
                 RoundSource::Held(&entry.id),
+                entry.attachments,
             )
             .is_ok()
         })
@@ -1814,7 +1828,7 @@ impl PrismPool {
                 entry.client_message.clone(),
                 entry.device_time_zone.as_deref(),
                 entry.conversation_id.as_deref(),
-                &[],
+                &entry.attachments,
             ) {
                 Ok(_) => dispatched += 1,
                 Err(error)
@@ -3049,7 +3063,7 @@ mod tests {
         }));
         pool.lock_state().control.paused = true;
         let hold = |text: &str| {
-            pool.start_everyone_round(thread.clone(), text.into(), None, None)
+            pool.start_everyone_round(thread.clone(), text.into(), None, None, Vec::new())
                 .unwrap()
                 .held
                 .unwrap()
@@ -3066,6 +3080,7 @@ mod tests {
             None,
             None,
             RoundSource::Held(&second),
+            Vec::new(),
         );
         if let Some(cancel) = lane.latest.lock().unwrap().as_ref() {
             cancel.store(true, Ordering::Relaxed);

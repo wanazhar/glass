@@ -839,7 +839,7 @@ impl MarbleServer {
             return self.client_send(path, body, device_time_zone);
         }
         if head.method == "POST" && path == "/api/turns/follow-up" {
-            return self.client_send("/api/turns", body, device_time_zone);
+            return self.client_send("/api/turns/follow-up", body, device_time_zone);
         }
         if head.method == "POST" && path == "/api/turns/steer" {
             return self.steer_turn(body);
@@ -1452,7 +1452,10 @@ impl MarbleServer {
         let send = |client| match path {
             "/api/everyone" => self.post_everyone(body, client, device_time_zone),
             "/api/prism/dispatch" => self.dispatch_swarm(body, client, device_time_zone),
-            _ => self.handle_turn(body, client, device_time_zone),
+            "/api/turns/follow-up" => {
+                self.handle_turn_with_options(body, client, device_time_zone, true)
+            }
+            _ => self.handle_turn_with_options(body, client, device_time_zone, false),
         };
         let parsed: Value = match serde_json::from_str(body) {
             Ok(value) => value,
@@ -1688,13 +1691,17 @@ impl MarbleServer {
             Ok(value) => value,
             Err(_) => return Response::error(400, "invalid_json"),
         };
+        let attachments = match self.resolve_turn_attachments(&parsed) {
+            Ok(records) => records,
+            Err(response) => return response,
+        };
         let text = parsed
             .get("text")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default()
             .to_string();
-        if text.is_empty() {
+        if text.is_empty() && attachments.is_empty() {
             return Response::error(400, "empty_message");
         }
         if text.len() > 64 * 1024 {
@@ -1711,6 +1718,7 @@ impl MarbleServer {
                 text,
                 client,
                 device_time_zone.map(str::to_owned),
+                attachments,
             ) {
                 Ok(round) => {
                     let mut response = json!({
@@ -1774,6 +1782,7 @@ impl MarbleServer {
                 .expect("the user entry was just mirrored");
             entry.thread_id = thread.clone();
             entry.routing = Some(routing);
+            entry.attachments = attachments;
             if let Some(client) = &client {
                 entry.id = client.entry_id.clone();
                 entry.client_message_id = Some(client.id.clone());
@@ -2506,6 +2515,17 @@ impl MarbleServer {
                 );
             }
             let drop_count = matching_indices.len() - 4;
+            let dropped_entries: Vec<crate::state::TranscriptEntry> = matching_indices
+                [..drop_count]
+                .iter()
+                .map(|&i| state.transcript[i].clone())
+                .collect();
+            let retained_entries: Vec<crate::state::TranscriptEntry> = matching_indices
+                [drop_count..]
+                .iter()
+                .map(|&i| state.transcript[i].clone())
+                .collect();
+            let summary = summarize_compacted_entries(&dropped_entries);
             let drop_set: std::collections::HashSet<usize> =
                 matching_indices[..drop_count].iter().copied().collect();
             let mut idx = 0usize;
@@ -2525,6 +2545,8 @@ impl MarbleServer {
             let record = state.conversation_mut(id);
             record.engine_conversation_id.clear();
             record.needs_engine_session = true;
+            record.seed_context =
+                crate::state::format_seed_context(&retained_entries, Some(&summary));
             state.bump();
             drop_count
         };
@@ -2568,6 +2590,7 @@ impl MarbleServer {
             record.updated_at = now;
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
+            record.seed_context = crate::state::format_seed_context(&copied, None);
             let snapshot = record.clone();
             for entry in copied {
                 state.push_transcript(entry);
@@ -2615,9 +2638,16 @@ impl MarbleServer {
                 idx += 1;
                 keep
             });
+            let retained_entries: Vec<crate::state::TranscriptEntry> = state
+                .transcript
+                .iter()
+                .filter(|e| e.conversation_id == id)
+                .cloned()
+                .collect();
             let record = state.conversation_mut(id);
             record.engine_conversation_id.clear();
             record.needs_engine_session = true;
+            record.seed_context = crate::state::format_seed_context(&retained_entries, None);
             state.bump();
             dropped
         };
@@ -4518,18 +4548,13 @@ impl MarbleServer {
         )
     }
 
-    fn handle_turn(
+    fn resolve_turn_attachments(
         &self,
-        body: &str,
-        client: Option<crate::state::ClientMessage>,
-        device_time_zone: Option<&str>,
-    ) -> Response {
-        let parsed: Value = match serde_json::from_str(body) {
-            Ok(value) => value,
-            Err(_) => return Response::error(400, "invalid_json"),
-        };
+        parsed: &Value,
+    ) -> Result<Vec<crate::attachments::AttachmentRecord>, Response> {
         let attachment_ids: Vec<String> = parsed
             .get("attachmentIds")
+            .or_else(|| parsed.get("attachment_ids"))
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -4542,30 +4567,48 @@ impl MarbleServer {
             })
             .unwrap_or_default();
         if attachment_ids.len() > crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
-            return Response::json(
+            return Err(Response::json(
                 400,
                 json!({
                     "error": "too_many_attachments",
-                    "message": format!("at most {} attachments per message", crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE)
+                    "message": format!(
+                        "at most {} attachments per message",
+                        crate::attachments::MAX_ATTACHMENTS_PER_MESSAGE
+                    )
                 }),
-            );
+            ));
         }
-        let attachments: Vec<crate::attachments::AttachmentRecord> = if attachment_ids.is_empty() {
-            Vec::new()
-        } else {
-            let state = self.lock_state();
-            let mut resolved = Vec::with_capacity(attachment_ids.len());
-            for att_id in &attachment_ids {
-                let Some(record) = state.attachments.iter().find(|a| &a.id == att_id).cloned()
-                else {
-                    return Response::json(
-                        404,
-                        json!({"error": "unknown_attachment", "id": att_id}),
-                    );
-                };
-                resolved.push(record);
-            }
-            resolved
+        if attachment_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let state = self.lock_state();
+        let mut resolved = Vec::with_capacity(attachment_ids.len());
+        for att_id in &attachment_ids {
+            let Some(record) = state.attachments.iter().find(|a| &a.id == att_id).cloned() else {
+                return Err(Response::json(
+                    404,
+                    json!({"error": "unknown_attachment", "id": att_id}),
+                ));
+            };
+            resolved.push(record);
+        }
+        Ok(resolved)
+    }
+
+    fn handle_turn_with_options(
+        &self,
+        body: &str,
+        client: Option<crate::state::ClientMessage>,
+        device_time_zone: Option<&str>,
+        queue_if_busy: bool,
+    ) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let attachments = match self.resolve_turn_attachments(&parsed) {
+            Ok(records) => records,
+            Err(response) => return response,
         };
         let client_render = parsed.get("client").cloned();
         let text = parsed
@@ -4616,6 +4659,7 @@ impl MarbleServer {
                 text,
                 client,
                 device_time_zone.map(str::to_owned),
+                attachments,
             ) {
                 Ok(()) => Response::json(
                     202,
@@ -4701,7 +4745,7 @@ impl MarbleServer {
                     .map(|t| t.conversation_id.clone())
             })
         });
-        self.submit_text_for_thread_with_media(
+        self.submit_text_for_thread_with_media_options(
             conversation_id,
             text,
             marble.map(|marble| marble.id),
@@ -4710,6 +4754,7 @@ impl MarbleServer {
             device_time_zone,
             attachments,
             client_render,
+            queue_if_busy,
         )
     }
 
@@ -4746,6 +4791,32 @@ impl MarbleServer {
         attachments: Vec<crate::attachments::AttachmentRecord>,
         client_render: Option<Value>,
     ) -> Response {
+        self.submit_text_for_thread_with_media_options(
+            conversation_id,
+            text,
+            marble_id,
+            thread,
+            client,
+            device_time_zone,
+            attachments,
+            client_render,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_text_for_thread_with_media_options(
+        &self,
+        conversation_id: Option<String>,
+        text: String,
+        marble_id: Option<String>,
+        thread: Option<String>,
+        client: Option<crate::state::ClientMessage>,
+        device_time_zone: Option<&str>,
+        attachments: Vec<crate::attachments::AttachmentRecord>,
+        client_render: Option<Value>,
+        queue_if_busy: bool,
+    ) -> Response {
         let marble_id = marble_id.or_else(|| {
             let state = self.lock_state();
             conversation_id
@@ -4771,6 +4842,7 @@ impl MarbleServer {
                             queued.thread_id = thread.clone();
                             queued.client_message = client.clone();
                             queued.device_time_zone = device_time_zone.map(str::to_owned);
+                            queued.attachments = attachments.clone();
                         }
                         let position = guard.control.queue.len();
                         guard.bump();
@@ -4813,7 +4885,7 @@ impl MarbleServer {
                     &id,
                     conversation_id.as_deref(),
                     thread.as_deref(),
-                    client,
+                    client.clone(),
                     device_time_zone,
                     &attachments,
                 ) {
@@ -4822,6 +4894,71 @@ impl MarbleServer {
                         document["ok"] = json!(true);
                         document["prism"] = self.lock_state().prism_document();
                         Response::json(202, document)
+                    }
+                    Err(error) if queue_if_busy && error.code == "marble_busy" => {
+                        let queued = {
+                            let mut guard = self.lock_state();
+                            match guard.control.enqueue_marble(
+                                id.clone(),
+                                conversation_id.clone(),
+                                text.clone(),
+                            ) {
+                                Ok(entry) => {
+                                    if let Some(queued) =
+                                        guard.control.queue.iter_mut().find(|q| q.id == entry.id)
+                                    {
+                                        queued.thread_id = thread.clone();
+                                        queued.client_message = client.clone();
+                                        queued.device_time_zone =
+                                            device_time_zone.map(str::to_owned);
+                                        queued.attachments = attachments.clone();
+                                    }
+                                    let position = guard.control.queue.len();
+                                    guard.bump();
+                                    Ok((entry, position))
+                                }
+                                Err(reason) => Err(reason),
+                            }
+                        };
+                        match queued {
+                            Ok((entry, position)) => {
+                                self.save_state();
+                                let conv = conversation_id
+                                    .clone()
+                                    .unwrap_or_else(|| marble.conversation_id.clone());
+                                self.events.publish(
+                                    &conv,
+                                    "",
+                                    "queued",
+                                    json!({
+                                        "queueId": entry.id,
+                                        "position": position,
+                                        "conversationId": conv,
+                                        "marbleId": marble.id,
+                                        "queued": true,
+                                    }),
+                                );
+                                Response::json(
+                                    202,
+                                    json!({
+                                        "ok": true,
+                                        "accepted": true,
+                                        "queued": true,
+                                        "queueId": entry.id,
+                                        "position": position,
+                                        "conversationId": conv,
+                                        "requestId": "",
+                                        "taskId": "",
+                                        "marbleId": marble.id,
+                                        "marbleName": marble.name,
+                                    }),
+                                )
+                            }
+                            Err(reason) => Response::json(
+                                409,
+                                json!({ "error": "queue_full", "message": reason }),
+                            ),
+                        }
                     }
                     Err(error) => Response::json(
                         error.status,
@@ -4840,7 +4977,7 @@ impl MarbleServer {
                     serde_json::from_str::<Value>(&response.body)
             {
                 document.insert("accepted".into(), json!(true));
-                document.insert("queued".into(), json!(false));
+                document.entry("queued").or_insert_with(|| json!(false));
                 document.insert(
                     "conversationId".into(),
                     json!(conversation_id.unwrap_or(marble.conversation_id)),
@@ -5085,6 +5222,7 @@ impl MarbleServer {
                 task.prompt,
                 None,
                 device_time_zone.map(str::to_owned),
+                Vec::new(),
             ) {
                 Ok(()) => Response::json(
                     202,
@@ -6069,6 +6207,36 @@ fn parse_head(head_text: &str) -> RequestHead {
 /// read state before the next poll.
 pub fn pending_approvals(approvals: &ApprovalInbox) -> Vec<PendingApproval> {
     approvals.pending()
+}
+
+fn summarize_compacted_entries(entries: &[crate::state::TranscriptEntry]) -> String {
+    const MAX_SUMMARY_CHARS: usize = 8_000;
+    let mut out = String::from("Summary of compacted earlier turns:");
+    let mut added = false;
+    for entry in entries {
+        if entry.kind != "user" && entry.kind != "assistant" {
+            continue;
+        }
+        let body = entry.text.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let label = if entry.kind == "user" {
+            "User"
+        } else if !entry.speaker_name.trim().is_empty() {
+            entry.speaker_name.trim()
+        } else {
+            "Assistant"
+        };
+        let snippet: String = body.chars().take(600).collect();
+        let line = format!("\n- {label}: {snippet}");
+        if out.len() + line.len() > MAX_SUMMARY_CHARS {
+            break;
+        }
+        out.push_str(&line);
+        added = true;
+    }
+    if added { out } else { String::new() }
 }
 
 #[cfg(test)]

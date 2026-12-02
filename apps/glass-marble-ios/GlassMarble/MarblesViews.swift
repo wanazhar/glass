@@ -819,6 +819,9 @@ struct MarbleChatScreen: View {
                     }) {
                         MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] })
                     }
+                    ForEach(store.queuedFollowUps(forConversation: marble.conversationId, marbleId: marble.id)) { item in
+                        MarbleQueuedFollowUpRow(item: item)
+                    }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }
                 .marbleHistoryScrollTargets()
@@ -838,12 +841,16 @@ struct MarbleChatScreen: View {
                 draft: $draft,
                 isWorking: working,
                 placeholder: "Message \(marble.name)",
-                steerReady: active?.isRunning == true,
+                steerReady: working,
                 attachmentScopeId: marble.conversationId.isEmpty ? marble.id : marble.conversationId,
                 onSend: { store.send($0, to: target, entries: durable) },
                 onSendWithAttachments: { store.send($0, to: target, entries: durable, attachments: $1) },
                 onSteer: {
-                    await store.steer($0, conversationId: marble.conversationId, taskId: active?.id)
+                    await store.queueFollowUp(
+                        $0,
+                        conversationId: marble.conversationId.isEmpty ? nil : marble.conversationId,
+                        marbleId: marble.id
+                    )
                 },
                 onStop: {
                     Task {

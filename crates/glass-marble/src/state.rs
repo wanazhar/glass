@@ -113,6 +113,63 @@ pub struct ConversationRecord {
     pub checkpoints: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub retry_task_id: String,
+    /// Retained or compacted transcript context to seed into the next fresh
+    /// Core session created after rewind, compaction, or fork.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seed_context: String,
+}
+
+/// Format retained/copied transcript entries (plus an optional compaction
+/// summary) as a seed block prepended to the first turn of a fresh Core
+/// session so rewind, compaction, and fork keep their prior context.
+pub(crate) fn format_seed_context(
+    entries: &[TranscriptEntry],
+    summary_prefix: Option<&str>,
+) -> String {
+    const MAX_SEED_CHARS: usize = 24_000;
+    let mut lines: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.kind != "user" && entry.kind != "assistant" {
+            continue;
+        }
+        let body = entry.text.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let label = if entry.kind == "user" {
+            "User"
+        } else if !entry.speaker_name.trim().is_empty() {
+            entry.speaker_name.trim()
+        } else {
+            "Assistant"
+        };
+        lines.push(format!("{label}: {body}"));
+    }
+    let prefix = summary_prefix.map(str::trim).filter(|s| !s.is_empty());
+    if lines.is_empty() && prefix.is_none() {
+        return String::new();
+    }
+    let mut out =
+        String::from("[Prior conversation context — continue seamlessly from this history]\n");
+    if let Some(summary) = prefix {
+        out.push_str(summary);
+        out.push('\n');
+    }
+    let mut budget = MAX_SEED_CHARS.saturating_sub(out.len() + 64);
+    let mut kept_rev: Vec<&str> = Vec::new();
+    for line in lines.iter().rev() {
+        if line.len() + 1 > budget {
+            break;
+        }
+        budget -= line.len() + 1;
+        kept_rev.push(line.as_str());
+    }
+    for line in kept_rev.into_iter().rev() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("[End prior conversation context]");
+    out
 }
 
 impl ConversationRecord {

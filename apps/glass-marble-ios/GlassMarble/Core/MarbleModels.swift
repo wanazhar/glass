@@ -219,12 +219,21 @@ struct MarbleControlEntry: Decodable, Identifiable, Equatable {
     var id: String { "\(at)|\(tool)|\(path)|\(decision)|\(reason)" }
 }
 
-/// A message the host is holding while admission is paused.
+/// A message the host is holding while admission is paused or an agent is busy.
 struct MarbleQueuedTurn: Decodable, Identifiable, Equatable {
     var id: String
+    var marbleId: String? = nil
     var conversationId: String?
+    var threadId: String? = nil
     var text: String
     var at: UInt64
+}
+
+/// Display model for a follow-up waiting to run once the active turn finishes.
+struct MarbleQueuedFollowUp: Identifiable, Equatable {
+    var id: String
+    var text: String
+    var position: Int?
 }
 
 /// One executable a crate ships, and whether the host can run it.
@@ -765,6 +774,9 @@ struct MarbleEveryonePage: Decodable {
 
 struct MarbleAccepted: Decodable, Equatable {
     var accepted: Bool
+    var queued: Bool? = nil
+    var queueId: String? = nil
+    var position: Int? = nil
     var requestId: String
     var conversationId: String
     var taskId: String

@@ -1377,25 +1377,33 @@ impl Conversation {
             }
             None => self.model.clone(),
         };
-        let mut engine_id = match &record {
+        let (mut engine_id, seed_context) = match &record {
             Some(record) if record.needs_engine_session => {
                 let engine_id = self.create_for_turn_using_model(chat_model.clone())?;
+                let mut seed = record.seed_context.clone();
                 if let Some(product) = &self.product {
                     let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
                     let record = state.conversation_mut(conversation_id);
+                    if seed.is_empty() && !record.seed_context.is_empty() {
+                        seed = record.seed_context.clone();
+                    }
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
+                    record.seed_context.clear();
                     crate::store::persist_optional(self.store.as_ref(), &state);
                 }
-                engine_id
+                (engine_id, seed)
             }
             Some(record) if !record.engine_conversation_id.is_empty() => {
-                record.engine_conversation_id.clone()
+                (record.engine_conversation_id.clone(), String::new())
             }
-            _ => conversation_id.to_string(),
+            _ => (conversation_id.to_string(), String::new()),
         };
         self.set_active(conversation_id, "");
         let mut input = input.clone();
+        if !seed_context.is_empty() {
+            input.text = format!("{seed_context}\n\n{}", input.text);
+        }
         let retrying = record.as_ref().is_some_and(|record| {
             self.product.as_ref().is_some_and(|p| {
                 p.lock()

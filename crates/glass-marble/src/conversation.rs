@@ -820,7 +820,7 @@ fn sandbox_conversation_runtime(
     (subpath "/usr/share")
     (subpath "/usr/local/bin")
     (subpath "/usr/local/lib")
-    (subpath "/Applications/Xcode.app/Contents/Developer")
+    (regex #"^/Applications/Xcode[^/]*\.app/Contents/")
     (subpath "/Library/Developer/CommandLineTools")
     (subpath "/usr/local/Cellar")
     (subpath "/opt/homebrew/bin")

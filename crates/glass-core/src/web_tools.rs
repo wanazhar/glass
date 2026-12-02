@@ -982,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_fails_explicitly_when_body_exceeds_the_byte_limit() {
+    fn fetch_reads_the_first_part_when_body_exceeds_the_byte_limit() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -995,12 +995,10 @@ mod tests {
                 &vec![b'x'; MAX_FETCH_BYTES as usize + 1],
             );
         });
-        let error = fetch(&json!({"url":format!("http://{address}/large")})).unwrap_err();
+        let page = fetch(&json!({"url":format!("http://{address}/large")})).unwrap();
         server.join().unwrap();
-        assert!(
-            error.contains("web_fetch could not read response body"),
-            "{error}"
-        );
+        assert!(page.contains("read the first part only"), "{page}");
+        assert!(page.len() < MAX_FETCH_BYTES as usize + 1024);
     }
 
     #[test]

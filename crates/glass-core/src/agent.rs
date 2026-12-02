@@ -1991,6 +1991,8 @@ impl<'a> Agent<'a> {
                 }
                 continue;
             }
+            // Only consecutive rejected batches mean the model is stuck.
+            repairs = 0;
 
             // Independent calls run together. Correctness comes from the
             // plan, not from hope: same-path writes are serialized, destructive
@@ -4550,12 +4552,7 @@ mod warm_integration {
             .iter()
             .find(|tool| tool["routeName"] == "glass.browser.start")
             .expect("the exact route schema fingerprint is retained");
-        assert!(
-            offered["wireName"]
-                .as_str()
-                .unwrap()
-                .starts_with("glass_tool_")
-        );
+        assert_eq!(offered["wireName"].as_str(), Some("glass_browser_start"));
         assert_eq!(
             offered["schemaSha256"],
             crate::hashing::sha256(schema.as_bytes())
@@ -4597,7 +4594,7 @@ mod warm_integration {
                 let event = if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
                     let alias = names
                         .iter()
-                        .find(|name| name.starts_with("glass_tool_"))
+                        .find(|name| name.as_str() == "glass_browser_observe")
                         .expect("provider request includes a host alias")
                         .clone();
                     Event::ToolCall {
@@ -4666,7 +4663,7 @@ mod warm_integration {
         assert!(
             requests
                 .iter()
-                .all(|names| names.contains(&"glass_tool_0".into()))
+                .all(|names| names.contains(&"glass_browser_observe".into()))
         );
         assert!(
             requests

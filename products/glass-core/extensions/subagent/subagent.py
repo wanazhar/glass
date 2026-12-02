@@ -109,6 +109,10 @@ def tool_schema():
                     "context can do it: goal, paths, and the expected result."
                 ),
             },
+            "title": {
+                "type": "string",
+                "description": "Optional short label for this task.",
+            },
             "worktree": {
                 "type": "boolean",
                 "description": (

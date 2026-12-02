@@ -44,10 +44,21 @@ struct TranscriptView: View {
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
+                    let workingAgent = store.activeAgentName(
+                        conversationId: conversationId,
+                        taskId: store.activeTaskId,
+                        responders: presentation.responders
+                    )
                     if !store.liveReasoning.isEmpty && !entries.contains(where: {
                         $0.taskId == store.activeTaskId && ["reasoning", "assistant"].contains($0.kind)
                     }) {
-                        MarbleEntryView(entry: .preview(kind: "reasoning", text: store.liveReasoning))
+                        MarbleEntryView(entry: .preview(
+                            kind: "reasoning",
+                            text: store.liveReasoning,
+                            conversationId: conversationId ?? "live",
+                            taskId: store.activeTaskId ?? "",
+                            speakerName: workingAgent
+                        ))
                     }
                     let working = store.isWorking && !entries.contains {
                         $0.kind == "assistant" && $0.taskId == store.activeTaskId
@@ -55,10 +66,16 @@ struct TranscriptView: View {
                     let hasReservedReply = entries.contains { $0.kind == "pending" }
                     if !hasReservedReply && store.liveText.isEmpty && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
-                        MarbleThinkingBubble(status: store.activeTaskId.flatMap { store.workingLines[$0] })
+                        MarbleThinkingBubble(name: workingAgent, status: store.activeTaskId.flatMap { store.workingLines[$0] })
                     }
                     if !store.liveText.isEmpty && store.activeTaskId == nil {
-                        MarbleEntryView(entry: .preview(kind: "assistant", text: store.liveText))
+                        MarbleEntryView(entry: .preview(
+                            kind: "assistant",
+                            text: store.liveText,
+                            conversationId: conversationId ?? "live",
+                            taskId: store.activeTaskId ?? "",
+                            speakerName: workingAgent
+                        ))
                     }
                     MarbleTurnTail(task: store.latestTurn(in: conversationId), entries: entries)
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
@@ -171,6 +188,18 @@ struct MarbleEntryView: View {
         return store.state.tasks.first { $0.id == entry.taskId }
     }
 
+    private var resolvedAuthor: String {
+        if let name = speaker?.name, !name.isEmpty { return name }
+        if !entry.speakerName.isEmpty { return entry.speakerName }
+        if !entry.speaker.isEmpty,
+           let marble = store.prism.marbles.first(where: { $0.id == entry.speaker }) {
+            return marble.name
+        }
+        if let byTask = store.agentName(for: entry.taskId) { return byTask }
+        if let byConversation = store.agentName(forConversation: entry.conversationId) { return byConversation }
+        return "Marble"
+    }
+
     var body: some View {
         let failure = MarbleTurnFailure.representsFailure(entry, status: task?.status)
         VStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
@@ -183,8 +212,7 @@ struct MarbleEntryView: View {
             if entry.kind == "assistant" || entry.kind == "pending" || failure {
                 // Persisted reasoning replaces the live disclosure for this task.
                 let thought = reasoning ?? store.reasoning(for: entry.taskId)
-                let author = speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble"
-                if !thought.isEmpty { MarbleReasoningRow(text: thought, speaker: author) }
+                if !thought.isEmpty { MarbleReasoningRow(text: thought, speaker: resolvedAuthor) }
                 if entry.kind != "pending", entry.threadId == nil,
                           !store.hasTranscriptToolRows(in: entry.conversationId, taskId: entry.taskId),
                           !store.tools(for: entry.taskId).isEmpty {
@@ -337,7 +365,7 @@ struct MarbleEntryView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else if entry.kind == "pending" {
             if !store.isRunSettled(entry.taskId) {
-                MarbleThinkingBubble(name: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble",
+                MarbleThinkingBubble(name: resolvedAuthor,
                                      retrying: store.automaticRetries.contains(entry.taskId),
                                      status: store.workingLines[entry.taskId])
             }
@@ -345,7 +373,7 @@ struct MarbleEntryView: View {
             HandoffLine(handoff: handoff)
         } else if entry.kind == "reasoning" {
             // Thinking stays tucked away — never inline with the reply.
-            MarbleReasoningRow(text: entry.text, speaker: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble")
+            MarbleReasoningRow(text: entry.text, speaker: resolvedAuthor)
         } else if let tool = store.toolActivity(for: entry) {
             MarbleToolRow(tool: tool, sender: speaker?.name ?? tool.sender)
         } else if entry.kind == "system" || entry.kind == "tool" {
@@ -1722,14 +1750,33 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
     let attachment: MarbleAttachment
     @ViewBuilder let fallback: () -> Fallback
 
+    private func fittedSize(for size: CGSize) -> CGSize {
+        let maxWidth: CGFloat = 220
+        let maxHeight: CGFloat = 220
+        guard size.width > 0, size.height > 0 else {
+            return CGSize(width: 160, height: 120)
+        }
+        let scale = min(maxWidth / size.width, maxHeight / size.height, 1)
+        let scaledW = size.width * scale
+        let scaledH = size.height * scale
+        let minLongEdge: CGFloat = 96
+        let longEdge = max(scaledW, scaledH)
+        if longEdge < minLongEdge {
+            let up = min(minLongEdge / longEdge, maxWidth / size.width, maxHeight / size.height)
+            return CGSize(width: round(size.width * up), height: round(size.height * up))
+        }
+        return CGSize(width: round(scaledW), height: round(scaledH))
+    }
+
     var body: some View {
         Group {
             if let image {
+                let fitted = fittedSize(for: image.size)
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 220, maxHeight: 160)
-                    .background(MarbleTheme.card)
+                    .scaledToFill()
+                    .frame(width: fitted.width, height: fitted.height)
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)

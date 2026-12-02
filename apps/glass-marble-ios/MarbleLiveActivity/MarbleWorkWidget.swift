@@ -8,20 +8,28 @@ struct MarbleWorkWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MarbleWorkActivityAttributes.self) { context in
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 12) {
-                    lockScreenDetails(context)
-                    Spacer(minLength: 0)
-                    stop(context)
+            HStack(alignment: .center, spacing: 10) {
+                avatarStack(context, size: 30)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headline(context))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.9)
+                    statusSubtitle(context)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    lockScreenDetails(context)
-                    stop(context).frame(maxWidth: .infinity, alignment: .trailing)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                compactStop(context)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
         } dynamicIsland: { context in
             DynamicIsland {
@@ -77,22 +85,6 @@ struct MarbleWorkWidget: Widget {
 
     private func concurrentWork(_ context: Context) -> MarbleWorkActivityAttributes.ConcurrentWork? {
         context.isStale ? nil : context.state.concurrentWork
-    }
-
-    private func lockScreenDetails(_ context: Context) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            avatarStack(context, size: 34).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(headline(context))
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-                statusSubtitle(context)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     private func headline(_ context: Context) -> String {
@@ -195,19 +187,6 @@ struct MarbleWorkWidget: Widget {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .disabled(context.state.phase == .stopping && !context.isStale)
-    }
-
-    private func stop(_ context: Context) -> some View {
-        Button(intent: MarbleStopTurnIntent(taskID: context.state.taskID, hostID: context.attributes.hostID)) {
-            Text("Stop")
-                .font(.footnote.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 36)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
-        .buttonBorderShape(.capsule)
-        .tint(.red.opacity(0.85))
         .disabled(context.state.phase == .stopping && !context.isStale)
     }
 }

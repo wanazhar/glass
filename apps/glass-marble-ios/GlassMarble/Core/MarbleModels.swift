@@ -168,8 +168,21 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     var rowID: String { presentationID ?? clientMessageID.map { "outgoing-\($0.lowercased())" } ?? id }
 
     /// A streamed entry that has not reached the durable transcript yet.
-    static func preview(kind: String, text: String) -> MarbleEntry {
-        MarbleEntry(conversationId: "live", kind: kind, text: text, taskId: "", at: 0)
+    static func preview(
+        kind: String,
+        text: String,
+        conversationId: String = "live",
+        taskId: String = "",
+        speakerName: String = ""
+    ) -> MarbleEntry {
+        MarbleEntry(
+            conversationId: conversationId,
+            kind: kind,
+            text: text,
+            taskId: taskId,
+            at: 0,
+            speakerName: speakerName
+        )
     }
 }
 

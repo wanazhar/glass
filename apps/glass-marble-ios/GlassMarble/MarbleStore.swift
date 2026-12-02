@@ -1415,8 +1415,58 @@ final class MarbleStore: ObservableObject {
     }
 
     func agentName(for taskId: String) -> String? {
+        guard !taskId.isEmpty else { return nil }
         let owner = state.tasks.first { $0.id == taskId }?.marbleId
-        return prism.marbles.first { $0.id == owner || activeTaskIds(for: $0).contains(taskId) }?.name
+        if let marble = prism.marbles.first(where: { $0.id == owner || activeTaskIds(for: $0).contains(taskId) }) {
+            return marble.name
+        }
+        if owner == "marble" { return "Marble" }
+        return nil
+    }
+
+    func agentName(for task: MarbleTask) -> String? {
+        if let owner = task.marbleId, !owner.isEmpty {
+            if let marble = prism.marbles.first(where: { $0.id == owner }) {
+                return marble.name
+            }
+            if owner == "marble" { return "Marble" }
+        }
+        return agentName(for: task.id) ?? agentName(forConversation: task.conversationId)
+    }
+
+    func agentName(forConversation conversationId: String?) -> String? {
+        guard let conversationId, !conversationId.isEmpty else { return nil }
+        if let direct = prism.marbles.first(where: { $0.conversationId == conversationId }) {
+            return direct.name
+        }
+        if let owner = state.conversations.first(where: { $0.id == conversationId })?.marbleId,
+           !owner.isEmpty {
+            if let marble = prism.marbles.first(where: { $0.id == owner }) {
+                return marble.name
+            }
+            if owner == "marble" { return "Marble" }
+        }
+        return nil
+    }
+
+    func activeAgentName(
+        conversationId: String?,
+        taskId: String? = nil,
+        responders: [String] = []
+    ) -> String {
+        if let taskId, !taskId.isEmpty, let byTask = agentName(for: taskId) {
+            return byTask
+        }
+        if let firstResponder = responders.first {
+            if let byResponder = prism.marbles.first(where: { $0.id == firstResponder })?.name {
+                return byResponder
+            }
+            if firstResponder == "marble" { return "Marble" }
+        }
+        if let byConversation = agentName(forConversation: conversationId) {
+            return byConversation
+        }
+        return "Marble"
     }
 
     func latestTurn(in conversationID: String?) -> MarbleTask? {

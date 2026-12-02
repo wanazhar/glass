@@ -134,7 +134,7 @@ struct EveryoneHistoryView: View {
                         && !entries.contains(where: {
                             $0.taskId == task.id && ["reasoning", "pending", "assistant", "failure"].contains($0.kind)
                         }) {
-                        MarbleReasoningRow(text: reasoning, speaker: store.agentName(for: task.id))
+                        MarbleReasoningRow(text: reasoning, speaker: store.agentName(for: task) ?? "Marble")
                     }
                     MarbleTurnTail(task: task, entries: entries, showsLiveTools: true)
                 }
@@ -801,7 +801,7 @@ struct MarbleChatScreen: View {
                     }
                     let transcript = MarbleReasoningAssociation(entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
-                        MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending"
+                        MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending" || entry.kind == "reasoning"
                                         ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))

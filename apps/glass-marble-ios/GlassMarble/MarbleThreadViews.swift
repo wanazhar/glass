@@ -785,7 +785,7 @@ private struct MarbleJumpTimeline: View {
                         MarbleThinkingBubble(name: name)
                     }
                     ForEach(runningResponders) { responder in
-                        let agent = store.agentName(for: responder.id) ?? "Marble"
+                        let agent = store.agentName(for: responder) ?? "Marble"
                         MarbleThinkingBubble(name: agent, status: store.workingLines[responder.id],
                                              stopID: "thread.stopResponder.\(responder.id)") {
                             Task { await store.cancel(responder) }

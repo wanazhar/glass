@@ -150,7 +150,7 @@ struct MarbleWorkWidget: Widget {
                 size: size
             )
         } else {
-            HStack(spacing: -size * 0.34) {
+            HStack(spacing: -size * 0.24) {
                 MarbleFeltLiveAvatar(
                     agentName: context.state.agentName,
                     glyph: context.state.glyph,
@@ -169,7 +169,6 @@ struct MarbleWorkWidget: Widget {
                         stale: context.isStale,
                         size: size * 0.92
                     )
-                    .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 1))
                     .zIndex(Double(2 - idx))
                 }
             }
@@ -243,7 +242,6 @@ struct MarbleFeltLiveAvatar: View {
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
-                    .clipShape(Circle())
             } else {
                 let base = MarbleAvatarAppearance.fill(for: hue)
                 ZStack {

@@ -2500,7 +2500,16 @@ impl PrismPool {
                 .as_ref()
                 .and_then(|card| card.image_input)
                 .unwrap_or(true);
-            let store = AttachmentStore::new(data_dir.to_path_buf(), Some(root));
+            let turn_workspace = self
+                .store
+                .as_ref()
+                .and_then(|s| {
+                    let ws_scope = crate::everyone::group_session_thread(&conversation_id)
+                        .unwrap_or(conversation_id.as_str());
+                    s.conversation_root(ws_scope).map(|r| r.join("workspace"))
+                })
+                .unwrap_or_else(|| root.clone());
+            let store = AttachmentStore::new(data_dir.to_path_buf(), Some(turn_workspace));
             let (images, context, note) = store.project_for_turn(attachments, allow_images);
             input.images.extend(images);
             input.context.extend(context);

@@ -1059,10 +1059,16 @@ fn run_command(
             .as_ref()
             .and_then(|card| card.image_input)
             .unwrap_or(true);
-        let att_store = crate::attachments::AttachmentStore::new(
-            data_dir.to_path_buf(),
-            Some(conversation.cwd().to_path_buf()),
-        );
+        let turn_workspace = store
+            .as_ref()
+            .and_then(|s| {
+                let conv_id = turn.conversation_id.as_deref()?;
+                let ws_scope = crate::everyone::group_session_thread(conv_id).unwrap_or(conv_id);
+                s.conversation_root(ws_scope).map(|r| r.join("workspace"))
+            })
+            .unwrap_or_else(|| conversation.cwd().to_path_buf());
+        let att_store =
+            crate::attachments::AttachmentStore::new(data_dir.to_path_buf(), Some(turn_workspace));
         let (images, ctx_blocks, note) =
             att_store.project_for_turn(&request.attachments, allow_images);
         turn.input.images.extend(images);

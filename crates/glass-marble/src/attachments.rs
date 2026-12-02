@@ -402,6 +402,17 @@ impl AttachmentStore {
 
         for record in attachments.iter().take(MAX_ATTACHMENTS_PER_MESSAGE) {
             let bytes = self.read_bytes(&record.scope_id, &record.id).ok();
+            if let (Some(ws_root), Some(raw)) = (&self.workspace_root, bytes.as_deref())
+                && !record.workspace_path.is_empty()
+            {
+                let target = ws_root.join(&record.workspace_path);
+                if !target.exists()
+                    && let Some(parent) = target.parent()
+                    && fs::create_dir_all(parent).is_ok()
+                {
+                    let _ = fs::write(&target, raw);
+                }
+            }
             let path_note = if !record.workspace_path.is_empty() {
                 format!(" (workspace path: {})", record.workspace_path)
             } else {

@@ -83,6 +83,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var historyBefore: [String: String] = [:]
     @Published private(set) var threadPages: [String: MarbleThreadPage] = [:]
     @Published private(set) var everyoneThreadList: [MarbleThread]?
+    @Published private(set) var groupThreadList: [MarbleThread] = []
     private var loadingOlder: [String: String] = [:]
     private var loadingOlderThreads: [String: String] = [:]
     private var deletedConversationIDs: Set<String> = []
@@ -449,25 +450,18 @@ final class MarbleStore: ObservableObject {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    static func stopTurnFromLiveActivity(taskID: String, hostID: String) async throws {
+    static func stopTurnsFromLiveActivity(taskIDs: [String], hostID: String) async throws {
         let store = liveActivityStore
         let endpoint = store?.endpoint ?? MarblePreferences.baseURL.map {
             MarbleEndpoint(baseURL: $0, token: MarblePreferences.token)
         }
-        guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID,
-              let activity = Activity<MarbleWorkActivityAttributes>.activities.first(where: {
-                  $0.attributes.hostID == hostID && $0.content.state.taskID == taskID
-              }) else { return }
+        guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID else { return }
         let client = store?.client ?? MarbleClient(endpoint: endpoint)
-        do {
-            try await client.cancel(taskId: taskID)
-            if let store, store.streamConnectedAt != nil { return }
-        } catch MarbleClientError.conflict("turn_settled") {
-            // The turn finished between displaying the button and receiving the tap.
-        } catch MarbleClientError.notFound {
-            // The host no longer has this turn.
-        }
-        if activity.content.state.taskID == taskID {
+        try await MarbleWorkActivityChange.stop(taskIDs: taskIDs) { try await client.cancel(taskId: $0) }
+        if let store, store.streamConnectedAt != nil { return }
+        let stopped = Set(taskIDs)
+        for activity in Activity<MarbleWorkActivityAttributes>.activities
+            where activity.attributes.hostID == hostID && stopped.isSuperset(of: activity.content.state.listedTaskIDs) {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
@@ -476,7 +470,7 @@ final class MarbleStore: ObservableObject {
         guard let endpoint, !needsToken, !connectionPaused else { return }
         let running = state.tasks.filter { $0.isRunning && !workProgress.isFinished($0.id) }
         let now = Date.now
-        let content = running.sorted { $0.at > $1.at }.map { task -> MarbleWorkActivity.State in
+        let content = running.sorted { ($0.at, $0.id) < ($1.at, $1.id) }.map { task -> MarbleWorkActivity.State in
             let agent = prism.marbles.first { $0.id == task.marbleId || activeTaskIds(for: $0).contains(task.id) }
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))
@@ -771,6 +765,7 @@ final class MarbleStore: ObservableObject {
     private func resetChats() {
         resetChatActivity()
         outgoing = []
+        attachmentImages.removeAllObjects()
         draftResolutions = [:]
         everyoneTimeline = []
         everyoneHistoryLoaded = false
@@ -778,6 +773,7 @@ final class MarbleStore: ObservableObject {
         historyBefore = [:]
         threadPages = [:]
         everyoneThreadList = nil
+        groupThreadList = []
         loadingOlder = [:]
         loadingOlderThreads = [:]
         deletedConversationIDs = []
@@ -1085,7 +1081,56 @@ final class MarbleStore: ObservableObject {
                                           conversationId: conversationId ?? "")
     }
 
+    @Published var activitySnapshot: MarbleActivitySnapshot = .empty
+
+    func refreshActivity(filter: MarbleActivityFilter = .all) async {
+        guard let client else { return }
+        do {
+            activitySnapshot = try await client.fetchActivity(filter: filter)
+        } catch {
+            // Fall back cleanly to local state projection if older host doesn't expose /api/activity.
+        }
+    }
+
+    func uploadAttachment(scopeId: String, name: String, mediaType: String, data: Data) async throws -> MarbleAttachment {
+        try await withChatClient {
+            try await $0.uploadAttachment(scopeId: scopeId, name: name, mediaType: mediaType, data: data)
+        }
+    }
+
+    func deleteAttachment(scopeId: String, id: String) async {
+        guard let client else { return }
+        try? await client.deleteAttachment(scopeId: scopeId, id: id)
+    }
+
+    private let attachmentImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    func cachedAttachmentImage(id: String) -> UIImage? {
+        attachmentImages.object(forKey: id as NSString)
+    }
+
+    @discardableResult
+    func cacheAttachmentImage(id: String, data: Data) -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        attachmentImages.setObject(image, forKey: id as NSString, cost: data.count)
+        return image
+    }
+
+    func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
+        if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
+        let data = try await withChatClient {
+            try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+        }
+        return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
+    }
+
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],
+              attachments: [MarbleAttachment] = [],
               onConversation: ((String) -> Void)? = nil) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         #if DEBUG
@@ -1093,7 +1138,7 @@ final class MarbleStore: ObservableObject {
         #else
         let isFixtureSend = false
         #endif
-        guard client != nil || isFixtureSend, !trimmed.isEmpty,
+        guard client != nil || isFixtureSend, (!trimmed.isEmpty || !attachments.isEmpty),
               canSend(to: target) else { return false }
         let responders: [String]
         switch target {
@@ -1107,7 +1152,7 @@ final class MarbleStore: ObservableObject {
         let previous = target.isEveryone
             ? outgoingPresentation(entries, to: target, conversationId: everyoneConversationId).entries
             : entries
-        let message = MarbleOutgoing(target: target, text: trimmed, responders: responders, entries: previous)
+        let message = MarbleOutgoing(target: target, text: trimmed, responders: responders, entries: previous, attachments: attachments)
         if let onConversation { draftResolutions[message.id] = onConversation }
         outgoing.append(message)
         if !isFixtureSend { transmit(message) }
@@ -1142,7 +1187,10 @@ final class MarbleStore: ObservableObject {
                     switch message.target {
                     case .everyone(let thread):
                         let reply = try await client.sendEveryone(
-                            text: message.text, threadId: thread, clientMessageId: message.id
+                            text: message.text,
+                            threadId: thread,
+                            clientMessageId: message.id,
+                            attachmentIds: message.attachments.map(\.id)
                         )
                         guard reply.ok else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
                         taskID = reply.taskId
@@ -1151,9 +1199,15 @@ final class MarbleStore: ObservableObject {
                         busyNames = reply.busy
                     case .conversation(let id, let thread):
                         let reply = try await client.send(
-                            text: message.text, conversationId: id, threadId: thread, clientMessageId: message.id
+                            text: message.text,
+                            conversationId: id,
+                            threadId: thread,
+                            clientMessageId: message.id,
+                            attachmentIds: message.attachments.map(\.id)
                         )
-                        guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
+                        guard reply.accepted || reply.queued == true else {
+                            throw MarbleClientError.conflict("The message wasn’t accepted.")
+                        }
                         conversationID = reply.conversationId
                         taskID = reply.taskId
                         entryID = reply.entry_id
@@ -1164,16 +1218,25 @@ final class MarbleStore: ObservableObject {
                         }
                         if marble.conversationId.isEmpty {
                             let reply = try await client.dispatchSwarm(
-                                text: message.text, marbles: [id], clientMessageId: message.id
+                                text: message.text,
+                                marbles: [id],
+                                clientMessageId: message.id,
+                                attachmentIds: message.attachments.map(\.id)
                             )
                             entryID = reply.entry_id
                             clientMessageID = reply.client_message_id
                             taskID = reply.taskId
                         } else {
                             let reply = try await client.send(
-                                text: message.text, conversationId: marble.conversationId, clientMessageId: message.id
+                                text: message.text,
+                                conversationId: marble.conversationId,
+                                clientMessageId: message.id,
+                                attachmentIds: message.attachments.map(\.id)
                             )
-                            guard reply.accepted else { throw MarbleClientError.conflict("The message wasn’t accepted.") }
+                            guard reply.accepted || reply.queued == true else {
+                                throw MarbleClientError.conflict("The message wasn’t accepted.")
+                            }
+                            conversationID = reply.conversationId
                             taskID = reply.taskId
                             entryID = reply.entry_id
                             clientMessageID = reply.client_message_id
@@ -1212,10 +1275,14 @@ final class MarbleStore: ObservableObject {
     private var draftResolutions: [UUID: (String) -> Void] = [:]
 
     private func moveDraft(_ message: inout MarbleOutgoing, to conversationID: String?) -> String? {
-        guard case .conversation(nil, nil) = message.target,
-              let conversationID, !conversationID.isEmpty else { return nil }
-        message.target = .conversation(conversationID)
-        return conversationID
+        guard let conversationID, !conversationID.isEmpty else { return nil }
+        switch message.target {
+        case .conversation(nil, nil), .marble:
+            message.target = .conversation(conversationID)
+            return conversationID
+        default:
+            return nil
+        }
     }
 
     private func finishDraftResolution(_ id: UUID, conversationID: String) {
@@ -1232,6 +1299,63 @@ final class MarbleStore: ObservableObject {
             messages[index].confirm(match)
         }
         if messages != outgoing { outgoing = messages }
+    }
+
+    /// Queue a follow-up behind a busy agent so it runs right after the active turn finishes.
+    @discardableResult
+    func queueFollowUp(
+        _ text: String,
+        conversationId: String?,
+        marbleId: String? = nil,
+        threadId: String? = nil,
+        attachments: [MarbleAttachment] = []
+    ) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty || !attachments.isEmpty else { return false }
+        let sendText = trimmed.isEmpty ? "See attached." : trimmed
+        do {
+            let reply = try await client.sendFollowUp(
+                text: sendText,
+                conversationId: conversationId,
+                marbleId: marbleId,
+                threadId: threadId,
+                clientMessageId: UUID(),
+                attachmentIds: attachments.isEmpty ? nil : attachments.map(\.id)
+            )
+            guard reply.accepted || reply.queued == true else {
+                errorMessage = "The follow-up wasn’t accepted."
+                return false
+            }
+            errorMessage = nil
+            await refresh()
+            return true
+        } catch {
+            presentError(error)
+            return false
+        }
+    }
+
+    /// Follow-ups waiting on the host for this chat (control queue or queued default-worker tasks).
+    func followUpPresentation(_ entries: [MarbleEntry], conversationId: String?, marbleId: String? = nil) -> MarbleFollowUpPresentation {
+        var seen: Set<String> = []
+        let queue = (state.control?.queue ?? []).filter { item in
+            guard item.threadId?.isEmpty != false else { return false }
+            let matchesConversation = conversationId.map { !$0.isEmpty && item.conversationId == $0 } ?? false
+            let matchesMarble = marbleId.map { !$0.isEmpty && item.marbleId == $0 && (item.conversationId == nil || item.conversationId == conversationId) } ?? false
+            return (matchesConversation || matchesMarble) && seen.insert(item.id).inserted
+        }
+        var presentation = MarbleFollowUpPresentation(entries: entries, queue: queue, conversationId: conversationId)
+        if let conversationId, !conversationId.isEmpty {
+            let transcriptTexts = Set(transcript(for: conversationId).filter { $0.kind == "user" }.map(\.text))
+            for task in state.tasks where task.status == "queued" && task.conversationId == conversationId {
+                guard !task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                guard !transcriptTexts.contains(task.prompt) else { continue }
+                if seen.insert(task.id).inserted {
+                    presentation.unmatched.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: nil))
+                }
+            }
+        }
+        return presentation
     }
 
     /// Send a correction into the turn that is running now.
@@ -1366,8 +1490,58 @@ final class MarbleStore: ObservableObject {
     }
 
     func agentName(for taskId: String) -> String? {
+        guard !taskId.isEmpty else { return nil }
         let owner = state.tasks.first { $0.id == taskId }?.marbleId
-        return prism.marbles.first { $0.id == owner || activeTaskIds(for: $0).contains(taskId) }?.name
+        if let marble = prism.marbles.first(where: { $0.id == owner || activeTaskIds(for: $0).contains(taskId) }) {
+            return marble.name
+        }
+        if owner == "marble" { return "Marble" }
+        return nil
+    }
+
+    func agentName(for task: MarbleTask) -> String? {
+        if let owner = task.marbleId, !owner.isEmpty {
+            if let marble = prism.marbles.first(where: { $0.id == owner }) {
+                return marble.name
+            }
+            if owner == "marble" { return "Marble" }
+        }
+        return agentName(for: task.id) ?? agentName(forConversation: task.conversationId)
+    }
+
+    func agentName(forConversation conversationId: String?) -> String? {
+        guard let conversationId, !conversationId.isEmpty else { return nil }
+        if let direct = prism.marbles.first(where: { $0.conversationId == conversationId }) {
+            return direct.name
+        }
+        if let owner = state.conversations.first(where: { $0.id == conversationId })?.marbleId,
+           !owner.isEmpty {
+            if let marble = prism.marbles.first(where: { $0.id == owner }) {
+                return marble.name
+            }
+            if owner == "marble" { return "Marble" }
+        }
+        return nil
+    }
+
+    func activeAgentName(
+        conversationId: String?,
+        taskId: String? = nil,
+        responders: [String] = []
+    ) -> String {
+        if let taskId, !taskId.isEmpty, let byTask = agentName(for: taskId) {
+            return byTask
+        }
+        if let firstResponder = responders.first {
+            if let byResponder = prism.marbles.first(where: { $0.id == firstResponder })?.name {
+                return byResponder
+            }
+            if firstResponder == "marble" { return "Marble" }
+        }
+        if let byConversation = agentName(forConversation: conversationId) {
+            return byConversation
+        }
+        return "Marble"
     }
 
     func latestTurn(in conversationID: String?) -> MarbleTask? {
@@ -1422,6 +1596,14 @@ final class MarbleStore: ObservableObject {
         guard everyoneThreadList != threads else { return }
         everyoneThreadList = threads
         saveCache()
+    }
+
+    func refreshGroupThreads() async throws {
+        let revision = threadHostRevision
+        let threads = try await self.threads(in: marbleGroupConversationId)
+        try Task.checkCancellation()
+        guard revision == threadHostRevision else { throw CancellationError() }
+        groupThreadList = threads
     }
 
     func threadPage(_ id: String) -> MarbleThreadPage? {
@@ -1531,6 +1713,9 @@ final class MarbleStore: ObservableObject {
         try await withChatClient { try await $0.updateEveryoneThread(id, action: action) }
         threadPages.removeValue(forKey: id)
         threadUpdates.removeValue(forKey: id)
+        if action == "delete" || action == "archive" {
+            groupThreadList.removeAll { $0.id == id }
+        }
     }
 
     func threadSummary(for entry: MarbleEntry) -> MarbleThreadSummary? {
@@ -1987,6 +2172,9 @@ final class MarbleStore: ObservableObject {
         marbleTranscripts = cache.transcripts
         if everyoneTimeline != cache.everyone { everyoneTimeline = cache.everyone }
         everyoneTimeline.removeAll { taskIDs.contains($0.taskId) }
+        if !taskIDs.isEmpty {
+            syncWorkActivity()
+        }
         liveEntries[everyoneConversationId]?.removeAll { taskIDs.contains($0.taskId) }
         marbleHistoryRevisions.removeValue(forKey: id)
         historyBefore.removeValue(forKey: id)
@@ -2641,6 +2829,16 @@ final class MarbleStore: ObservableObject {
 
 #if DEBUG
 extension MarbleStore {
+    func presentTestWorkActivity(agentCount: Int) {
+        let agents = [("Marble", "circle", 250), ("Engineer", "square", 144)]
+        let states = agents.prefix(agentCount).enumerated().map { index, agent in
+            MarbleWorkActivity.State(taskID: "fixture-work-\(index)", agentName: agent.0,
+                                     glyph: agent.1, hue: agent.2, isEveryone: false,
+                                     phase: .thinking, startedAt: .now)
+        }
+        workActivity.present(states, hostID: "fixture", canStart: true, streamIsLive: true)
+    }
+
     /// In-memory fixture for XCUITest runs (`-MarbleUITestFixture`): a seeded
     /// host state and a timer that keeps "streaming" so scroll-follow and
     /// navigation can be exercised without any network. Debug builds only;
@@ -2727,6 +2925,10 @@ extension MarbleStore {
             owner: "agent", prompt: "a cancelled fixture turn", at: now - 5
         ))
         // Activity: one approval waiting, one running turn, recent decisions.
+        state.tasks.append(MarbleTask(
+            id: "task-0", conversationId: "fixture-0", status: "completed",
+            owner: "agent", prompt: "Review the workspace documentation", at: now - 600
+        ))
         state.approvals = [
             MarbleApproval(
                 requestId: "req-fixture-1", callId: "call-1", tool: "glass.workspace.write",
@@ -2928,6 +3130,18 @@ extension MarbleStore {
             state.transcript.removeAll { $0.conversationId == everyoneConversationId }
         }
         store.fixtureThreads = [:]
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestGroupChat") {
+            let fields: [String: Any] = [
+                "id": "fixture-group", "conversation_id": marbleGroupConversationId, "parent_entry_id": "",
+                "title": "Fixture group chat", "reply_count": 0, "last_activity_at": now,
+                "created_at": now,
+                "group": ["members": ["m-ada", "m-ben"], "goal": "", "doneWhen": "", "closed": false, "suggestions": []]
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: fields),
+               let thread = try? JSONDecoder().decode(MarbleThread.self, from: data) {
+                store.fixtureThreads?[thread.id] = MarbleThreadPage(thread: thread, entries: [])
+            }
+        }
         for count in [2, 60] {
             let id = "fixture-thread-\(count)"
             let parentId = "\(id)-parent"
@@ -2979,6 +3193,15 @@ extension MarbleStore {
                                               status: "running", owner: "prism", prompt: entry.text, at: now,
                                               marbleId: "m-ben"))
             }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityIdle") {
+            state.tasks = []
+            state.control?.ledger = []
+            state.approvals = []
+            state.memory?.suggestions = []
+        }
+        if ProcessInfo.processInfo.arguments.contains("-MarbleUITestActivityNoApprovals") {
+            state.approvals = []
         }
         store.state = state
         // The long chat keeps emitting text so streaming-follow behavior is testable.

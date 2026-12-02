@@ -119,7 +119,7 @@ impl Target {
                 .ok_or_else(|| "file path has no filename".to_string())?;
             normalized = canonicalize_existing_prefix(parent)?.join(name);
         }
-        let root = if unrestricted {
+        let root = if unrestricted && !normalized.starts_with(&workspace) {
             Path::new("/").to_path_buf()
         } else {
             workspace.clone()

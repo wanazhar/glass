@@ -4392,6 +4392,46 @@ impl NamedTurnFixture {
 }
 
 #[test]
+fn named_private_chat_keeps_sent_image_on_user_entry() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("named-private-image", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let conversation = body["conversation"]["id"].as_str().unwrap();
+    let (status, uploaded) = fixture.post(
+        "/api/attachments",
+        json!({
+            "scopeId": conversation,
+            "name": "photo.png",
+            "mediaType": "image/png",
+            "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=",
+        }),
+    );
+    assert_eq!(status, 201, "{uploaded}");
+    let image_id = uploaded["attachment"]["id"].as_str().unwrap();
+    let prompt = "Keep this image in this chat";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conversation, "text": prompt, "attachmentIds": [image_id]}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let task = fixture.completed(prompt);
+    assert_eq!(task.marble_id, fixture.marble_id);
+    assert_eq!(task.conversation_id, conversation);
+    let state = fixture.state.lock().unwrap();
+    let entry = state
+        .transcript
+        .iter()
+        .find(|entry| entry.task_id == task.id && entry.kind == "user")
+        .unwrap();
+    assert_eq!(entry.attachments.len(), 1);
+    assert_eq!(entry.attachments[0].id, image_id);
+    assert_eq!(entry.attachments[0].scope_id, conversation);
+}
+
+#[test]
 fn new_private_chats_with_the_same_agent_keep_separate_history() {
     if !python3_available() {
         return;
@@ -5127,6 +5167,7 @@ fn everyone_reasoning_survives_paging_and_server_restart_with_stable_ids() {
     let rows = entries.as_array().unwrap();
     assert_eq!(
         rows.iter()
+            .filter(|entry| entry["kind"] != "tool")
             .take(7)
             .map(|entry| entry["kind"].as_str().unwrap())
             .collect::<Vec<_>>(),
@@ -9585,5 +9626,789 @@ fn removing_a_marble_deletes_its_chat_and_everyone_lines() {
         guard.transcript.iter().all(|e| e.task_id != "t-ada"),
         "everyone echoes survived: {:?}",
         guard.transcript
+    );
+}
+
+#[test]
+fn attachments_upload_fetch_turn_and_full_deletion_cleanup() {
+    use base64::Engine;
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // Create a conversation to scope attachments to.
+    let (status, body) = server.handle("POST", "/api/conversations", "{}");
+    assert_eq!(status, 201, "{body}");
+    let conv_id = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Upload a valid 1x1 PNG image.
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let upload_body = json!({
+        "scopeId": conv_id,
+        "name": "photo.png",
+        "mediaType": "image/png",
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(png_bytes),
+    })
+    .to_string();
+    let (status, body) = server.handle("POST", "/api/attachments", &upload_body);
+    assert_eq!(status, 201, "{body}");
+    let uploaded: Value = serde_json::from_str(&body).unwrap();
+    let att_id = uploaded["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(uploaded["attachment"]["isImage"], true);
+
+    // Fetch raw bytes back and confirm lossless round-trip.
+    let get_resp = server.handle_request(
+        &glass_marble::server::RequestHead::new(
+            "GET",
+            &format!("/api/attachments/{conv_id}/{att_id}"),
+        ),
+        "",
+    );
+    assert_eq!(get_resp.status, 200);
+    assert_eq!(get_resp.raw_body.as_deref(), Some(png_bytes));
+
+    // Seed per-thread memory, control ledger, and transcript so A10 deletion proves full cleanup.
+    {
+        let mut guard = state.lock().unwrap();
+        guard.memory.facts.push(glass_marble::memory::MemoryFact {
+            id: "mem-1".into(),
+            text: "secret thread fact".into(),
+            kind: "fact".into(),
+            owner: "marble".into(),
+            conversation_id: conv_id.clone(),
+            created_at: 100,
+            updated_at: 100,
+            uses: 1,
+            explicit: true,
+            thread_id: None,
+            source_entry_id: None,
+            permitted_threads: Vec::new(),
+            shared: false,
+        });
+        guard
+            .control
+            .ledger
+            .push(glass_marble::control::ControlEntry {
+                at: 200,
+                conversation_id: conv_id.clone(),
+                task_id: "t-del-1".into(),
+                tool: "glass.fs.read".into(),
+                path: "README.md".into(),
+                decision: "allowed".into(),
+                reason: "workspace".into(),
+            });
+        guard.push_transcript(TranscriptEntry {
+            id: "e-del-1".into(),
+            conversation_id: conv_id.clone(),
+            kind: "user".into(),
+            text: "unique deletion needle".into(),
+            at: 300,
+            ..Default::default()
+        });
+    }
+
+    // Default Everyone cannot be deleted (A10).
+    let (status, body) = server.handle("POST", "/api/conversations/everyone/delete", "");
+    assert_eq!(status, 409, "{body}");
+
+    // Delete the conversation: transcript, attachments, tool ledger, and per-thread memory all purge.
+    let (status, body) = server.handle("POST", &format!("/api/conversations/{conv_id}/delete"), "");
+    assert_eq!(status, 200, "{body}");
+
+    // Attachment is now 404, search hits are empty, ledger and memory are purged.
+    let (status, _) = server.handle("GET", &format!("/api/attachments/{conv_id}/{att_id}"), "");
+    assert_eq!(status, 404);
+    let (status, search_body) = server.handle(
+        "GET",
+        "/api/transcript/search?q=unique%20deletion%20needle",
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&search_body).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let guard = state.lock().unwrap();
+    assert!(guard.attachments.iter().all(|a| a.scope_id != conv_id));
+    assert!(
+        guard
+            .control
+            .ledger
+            .iter()
+            .all(|e| e.conversation_id != conv_id)
+    );
+    assert!(
+        guard
+            .memory
+            .facts
+            .iter()
+            .all(|f| f.conversation_id != conv_id)
+    );
+}
+
+#[test]
+fn default_marble_first_send_and_named_agent_followup_preserve_owner() {
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        let added = guard
+            .prism
+            .add("Researcher", "Research specialist", "circle", 200, "", "")
+            .unwrap();
+        let rid = added.id.clone();
+        if let Some(m) = guard.prism.find_mut(&rid) {
+            m.id = "researcher".into();
+        }
+    }
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // R4: creating a default Marble chat and sending the first message with marbleId="marble"
+    // must NOT fail with conversation_owner_mismatch or unknown_marble.
+    let (status, body) = server.handle("POST", "/api/conversations", r#"{"marbleId":"marble"}"#);
+    assert_eq!(status, 201, "{body}");
+    let default_conv = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns",
+        &json!({"conversationId": default_conv, "marbleId": "marble", "text": "hello marble"})
+            .to_string(),
+    );
+    assert_ne!(status, 400, "R4 regression: {body}");
+    assert_ne!(status, 404, "R4 regression: {body}");
+
+    // A5: creating a Researcher chat and sending a follow-up with marbleId="marble" is rejected
+    // as owner mismatch, while omitting marbleId resolves to Researcher (never falls back to Marble).
+    let (status, body) =
+        server.handle("POST", "/api/conversations", r#"{"marbleId":"researcher"}"#);
+    assert_eq!(status, 201, "{body}");
+    let res_conv = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns",
+        &json!({"conversationId": res_conv, "marbleId": "marble", "text": "wrong owner"})
+            .to_string(),
+    );
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn activity_and_core_capability_endpoints_respond_with_structured_state() {
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    {
+        let mut guard = state.lock().unwrap();
+        let conv = guard.conversation_mut("conv-b1");
+        conv.title = "Core capabilities".into();
+        for i in 1..=8 {
+            guard.push_transcript(TranscriptEntry {
+                id: format!("entry-{i}"),
+                conversation_id: "conv-b1".into(),
+                kind: if i % 2 == 1 { "user" } else { "assistant" }.into(),
+                text: format!("message {i}"),
+                task_id: format!("task-b1-{}", (i + 1) / 2),
+                at: i as u64 * 1000,
+                ..Default::default()
+            });
+        }
+        guard.tasks.push(glass_marble::state::TaskRecord {
+            id: "task-b1".into(),
+            conversation_id: "conv-b1".into(),
+            marble_id: "marble".into(),
+            status: "completed".into(),
+            owner: "agent".into(),
+            prompt: "Run checks".into(),
+            at: 1000,
+            routine_id: String::new(),
+        });
+        guard
+            .control
+            .ledger
+            .push(glass_marble::control::ControlEntry {
+                at: 1500,
+                conversation_id: "conv-b1".into(),
+                task_id: "task-b1".into(),
+                tool: "glass.fs.write".into(),
+                path: "src/main.rs".into(),
+                decision: "approved".into(),
+                reason: "approved once".into(),
+            });
+    }
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+
+    // A13: GET /api/activity returns run-grouped snapshot + filter support.
+    let (status, body) = server.handle("GET", "/api/activity", "");
+    assert_eq!(status, 200, "{body}");
+    let act: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(act["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(act["runs"][0]["toolCount"], 1);
+    assert_eq!(act["counts"]["approvals"], 1);
+
+    // B1: stats, fork, rewind, compact, models, auth/status, commands.
+    let (status, body) = server.handle("GET", "/api/conversations/conv-b1/stats", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["messages"], 8);
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/conv-b1/fork",
+        r#"{"entryId":"entry-4"}"#,
+    );
+    assert_eq!(status, 201, "{body}");
+    let fork_id = serde_json::from_str::<Value>(&body).unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, fork_stats) =
+        server.handle("GET", &format!("/api/conversations/{fork_id}/stats"), "");
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&fork_stats).unwrap()["messages"],
+        4
+    );
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/conv-b1/rewind",
+        r#"{"entryId":"entry-6"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["removed"], 2);
+
+    let (status, body) = server.handle("POST", "/api/conversations/conv-b1/compact", "");
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = server.handle("GET", "/api/models", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.handle("GET", "/api/auth/status", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.handle("GET", "/api/commands", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        !serde_json::from_str::<Value>(&body).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn shared_everyone_and_group_chats_persist_and_mirror_attachments_for_all_responders() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("shared-attachments", vec![], true);
+    let ben = fixture
+        .state
+        .lock()
+        .unwrap()
+        .prism
+        .add("Ben", "", "hex", 12, "", "")
+        .unwrap()
+        .id
+        .clone();
+    let upload = |scope: &str, name: &str, media: &str, b64: &str| -> (String, String) {
+        let (status, body) = fixture.post(
+            "/api/attachments",
+            json!({
+                "scopeId": scope,
+                "name": name,
+                "mediaType": media,
+                "dataBase64": b64,
+            }),
+        );
+        assert_eq!(status, 201, "{body}");
+        (
+            body["attachment"]["id"].as_str().unwrap().to_owned(),
+            body["attachment"]["workspacePath"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII=";
+    let pdf_b64 = "JVBERi0xLjQKJVBERiB0ZXN0IHBheWxvYWQK";
+    let (img_id, img_ws) = upload("everyone", "photo.png", "image/png", png_b64);
+    let (pdf_id, pdf_ws) = upload("everyone", "Field_Note.pdf", "application/pdf", pdf_b64);
+
+    // 1. Everyone round with explicit mentions of both Ada and Ben + photo & PDF.
+    let (status, created_thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id": "everyone", "title": "Shared media"}),
+    );
+    assert_eq!(status, 201, "{created_thread}");
+    let everyone_thread = created_thread["thread"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = fixture.post(
+        "/api/everyone",
+        json!({
+            "threadId": everyone_thread,
+            "text": "@Ada @Ben inspect both attached files",
+            "attachmentIds": [img_id, pdf_id],
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let replies: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|e| {
+                e.conversation_id == "everyone"
+                    && e.thread_id.as_deref() == Some(everyone_thread.as_str())
+                    && e.kind == "assistant"
+            })
+            .collect();
+        if replies.len() >= 2 {
+            let user_entry = state
+                .transcript
+                .iter()
+                .find(|e| {
+                    e.conversation_id == "everyone"
+                        && e.thread_id.as_deref() == Some(everyone_thread.as_str())
+                        && e.kind == "user"
+                })
+                .expect("everyone user entry exists");
+            assert_eq!(user_entry.attachments.len(), 2);
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for Everyone replies"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    // Verify mirrored files exist in both Ada's and Ben's Everyone workspaces,
+    // and both Core runtimes received both attachment workspace paths in their prompt.
+    let sessions_root = fixture
+        .store
+        .as_ref()
+        .unwrap()
+        .data_dir()
+        .unwrap()
+        .join("conversation-sessions");
+    for agent_id in [&fixture.marble_id, &ben] {
+        let session = format!("everyone-session-{everyone_thread}__{agent_id}");
+        let conv_dir = sessions_root.join(&session);
+        let ws = conv_dir.join("workspace");
+        assert!(
+            ws.join(&img_ws).is_file(),
+            "missing mirrored image for {agent_id} at {}",
+            ws.join(&img_ws).display()
+        );
+        assert!(
+            ws.join(&pdf_ws).is_file(),
+            "missing mirrored pdf for {agent_id} at {}",
+            ws.join(&pdf_ws).display()
+        );
+        let history = std::fs::read_to_string(
+            fixture
+                .session_root(&session, agent_id)
+                .join("fixture-history.json"),
+        )
+        .expect("fixture-history.json exists for Everyone responder");
+        assert!(
+            history.contains(&img_ws) && history.contains(&pdf_ws),
+            "expected responder {agent_id} prompt history to include both attachment paths, got: {history}"
+        );
+    }
+
+    // 2. Group chat via POST /api/turns with group threadId + photo & PDF.
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, group_body) = fixture.post(
+        "/api/threads",
+        json!({
+            "conversation_id": "group-chats",
+            "title": "Field review",
+            "group": {"members": ["engineer"]},
+        }),
+    );
+    assert_eq!(status, 201, "{group_body}");
+    let group_thread = group_body["thread"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({
+            "threadId": group_thread,
+            "text": "Inspect the group files",
+            "attachmentIds": [img_id, pdf_id],
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let replies: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|e| {
+                e.thread_id.as_deref() == Some(group_thread.as_str()) && e.kind == "assistant"
+            })
+            .collect();
+        if replies.len() >= 2 {
+            let user_entry = state
+                .transcript
+                .iter()
+                .find(|e| {
+                    e.conversation_id == "group-chats"
+                        && e.thread_id.as_deref() == Some(group_thread.as_str())
+                        && e.kind == "user"
+                })
+                .expect("group user entry exists");
+            assert_eq!(user_entry.attachments.len(), 2);
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for group reply; transcript: {:?}",
+            fixture
+                .state
+                .lock()
+                .unwrap()
+                .transcript
+                .iter()
+                .filter(|e| e.thread_id.as_deref() == Some(group_thread.as_str()))
+                .map(|e| (&e.conversation_id, &e.kind, &e.speaker_name, &e.text))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    let group_ws = sessions_root.join(&group_thread).join("workspace");
+    assert!(group_ws.join(&img_ws).is_file());
+    assert!(group_ws.join(&pdf_ws).is_file());
+    for member in ["lead", "engineer"] {
+        let group_session = format!("everyone-session-{group_thread}__{member}");
+        let group_history = std::fs::read_to_string(
+            fixture
+                .session_root(&group_session, member)
+                .join("fixture-history.json"),
+        )
+        .expect("group responder fixture-history.json exists");
+        assert!(
+            group_history.contains(&img_ws) && group_history.contains(&pdf_ws),
+            "expected group responder {member} prompt to include both attachment paths, got: {group_history}"
+        );
+    }
+}
+
+#[test]
+fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("rewind-compact-seed", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let conv_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    // Turn 1: establish an early fact.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Remember codeword COBALT-914"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Remember codeword COBALT-914");
+
+    // Capture the assistant entry after turn 1 as our rewind target.
+    let rewind_target = {
+        let state = fixture.state.lock().unwrap();
+        state
+            .transcript
+            .iter()
+            .rev()
+            .find(|e| e.conversation_id == conv_id && e.kind == "assistant")
+            .unwrap()
+            .id
+            .clone()
+    };
+
+    // Turn 2: add a later fact that will be rewound away.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Temporary note DISCARD-555"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Temporary note DISCARD-555");
+
+    // Rewind to turn 1.
+    let (status, body) = fixture.post(
+        &format!("/api/conversations/{conv_id}/rewind"),
+        json!({"entryId": rewind_target}),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    // Next turn after rewind must receive COBALT-914 in its seeded prompt, and NOT DISCARD-555.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "What was the codeword?"}),
+    );
+    assert_eq!(status, 202);
+    let _after_rewind = fixture.completed("What was the codeword?");
+    let history_path = fixture
+        .session_root(&conv_id, &fixture.marble_id)
+        .join("fixture-history.json");
+    {
+        let history: Value =
+            serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+        let all_prompts: Vec<&str> = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap().iter())
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        let rewind_prompt = all_prompts
+            .iter()
+            .copied()
+            .find(|p| p.contains("What was the codeword?"))
+            .expect("post-rewind prompt recorded");
+        assert!(
+            rewind_prompt.contains("COBALT-914"),
+            "expected post-rewind turn to see retained context COBALT-914, got: {rewind_prompt}"
+        );
+        assert!(
+            !rewind_prompt.contains("DISCARD-555"),
+            "expected rewound entry DISCARD-555 to be excluded, got: {rewind_prompt}"
+        );
+    }
+
+    // Add more turns so total entries > 6 for compaction.
+    for n in 1..=3 {
+        let prompt = format!("Extra turn {n}");
+        let (status, _) = fixture.post(
+            "/api/turns",
+            json!({"conversationId": conv_id, "text": prompt}),
+        );
+        assert_eq!(status, 202);
+        fixture.completed(&prompt);
+    }
+
+    let (status, body) = fixture.post(&format!("/api/conversations/{conv_id}/compact"), json!({}));
+    assert_eq!(status, 200, "{body}");
+    assert!(body["compacted"].as_u64().unwrap() > 0, "{body}");
+
+    // Next turn after compaction must still see COBALT-914 via the compacted summary + retained context.
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": conv_id, "text": "Repeat the codeword after compact"}),
+    );
+    assert_eq!(status, 202);
+    let _after_compact = fixture.completed("Repeat the codeword after compact");
+    {
+        let history: Value =
+            serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+        let all_prompts: Vec<&str> = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap().iter())
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        let compact_prompt = all_prompts
+            .iter()
+            .copied()
+            .find(|p| p.contains("Repeat the codeword after compact"))
+            .expect("post-compaction prompt recorded");
+        assert!(
+            compact_prompt.contains("COBALT-914"),
+            "expected post-compaction turn to see compacted earlier context COBALT-914, got: {compact_prompt}"
+        );
+        assert!(
+            compact_prompt.contains("Extra turn 3"),
+            "expected post-compaction turn to see retained recent context, got: {compact_prompt}"
+        );
+    }
+}
+
+#[test]
+fn forked_conversation_seeds_copied_transcript_into_first_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("fork-seed", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": "Pre-fork secret LANTERN-408"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("Pre-fork secret LANTERN-408");
+
+    let (status, fork_body) =
+        fixture.post(&format!("/api/conversations/{source_id}/fork"), json!({}));
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": "What was the pre-fork secret?"}),
+    );
+    assert_eq!(status, 202);
+    let fork_task = fixture.completed("What was the pre-fork secret?");
+    assert_eq!(fork_task.conversation_id, fork_id);
+    let fork_history = std::fs::read_to_string(
+        fixture
+            .session_root(&fork_id, &fixture.marble_id)
+            .join("fixture-history.json"),
+    )
+    .expect("fork fixture-history.json exists");
+    assert!(
+        fork_history.contains("LANTERN-408"),
+        "expected fork's first turn to receive pre-fork context LANTERN-408, got: {fork_history}"
+    );
+}
+
+#[test]
+fn follow_up_queues_behind_busy_agent_and_runs_after_active_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args("busy-followup", vec!["--wait-for-steer".into()]);
+    let events = fixture.events.subscribe();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": "First long turn"}),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    // Wait until the first turn is actively running.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("first turn starts");
+        if event.kind == "turn_start" {
+            break event;
+        }
+    };
+
+    // Regular /api/turns still refuses with marble_busy.
+    let (busy_status, busy_body) = fixture.post(
+        "/api/turns",
+        json!({
+            "conversationId": started.conversation_id,
+            "text": "Should reject as busy"
+        }),
+    );
+    assert_eq!(busy_status, 409, "{busy_body}");
+    assert_eq!(busy_body["error"], "marble_busy");
+
+    // /api/turns/follow-up queues instead of rejecting!
+    let (q_status, q_body) = fixture.post(
+        "/api/turns/follow-up",
+        json!({
+            "conversationId": started.conversation_id,
+            "text": "Queued follow-up question"
+        }),
+    );
+    assert_eq!(q_status, 202, "{q_body}");
+    assert_eq!(q_body["queued"], true);
+    let queue_id = q_body["queueId"].as_str().unwrap().to_owned();
+    assert!(!queue_id.is_empty());
+    assert!(
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .control
+            .queue
+            .iter()
+            .any(|q| q.id == queue_id && q.text == "Queued follow-up question")
+    );
+
+    // Release the first turn by steering it to completion.
+    let (steer_status, steer_body) = fixture.post(
+        "/api/turns/steer",
+        json!({
+            "conversationId": started.conversation_id,
+            "taskId": started.task_id,
+            "text": "Finish first turn"
+        }),
+    );
+    assert_eq!(steer_status, 202, "{steer_body}");
+
+    let first_done = fixture.completed("First long turn");
+    assert_eq!(first_done.id, started.task_id);
+
+    // The queued follow-up starts automatically and waits for steer (since fixture has --wait-for-steer).
+    let second_started = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queued follow-up starts automatically");
+        if event.kind == "turn_start" && event.task_id != started.task_id {
+            break event;
+        }
+    };
+    let (steer2_status, _) = fixture.post(
+        "/api/turns/steer",
+        json!({
+            "conversationId": second_started.conversation_id,
+            "taskId": second_started.task_id,
+            "text": "Finish queued follow-up"
+        }),
+    );
+    assert_eq!(steer2_status, 202);
+    let second_done = fixture.completed("Queued follow-up question");
+    assert_eq!(second_done.conversation_id, started.conversation_id);
+    assert!(
+        !fixture
+            .state
+            .lock()
+            .unwrap()
+            .control
+            .queue
+            .iter()
+            .any(|q| q.id == queue_id)
     );
 }

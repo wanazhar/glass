@@ -113,6 +113,67 @@ pub struct ConversationRecord {
     pub checkpoints: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub retry_task_id: String,
+    /// Retained or compacted transcript context to seed into the next fresh
+    /// Core session created after rewind, compaction, or fork.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seed_context: String,
+    /// Cumulative summary of compacted earlier turns so repeated compactions
+    /// never lose facts preserved by earlier compactions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub compaction_summary: String,
+}
+
+/// Format retained/copied transcript entries (plus an optional compaction
+/// summary) as a seed block prepended to the first turn of a fresh Core
+/// session so rewind, compaction, and fork keep their prior context.
+pub(crate) fn format_seed_context(
+    entries: &[TranscriptEntry],
+    summary_prefix: Option<&str>,
+) -> String {
+    const MAX_SEED_CHARS: usize = 24_000;
+    let mut lines: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.kind != "user" && entry.kind != "assistant" {
+            continue;
+        }
+        let body = entry.text.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let label = if entry.kind == "user" {
+            "User"
+        } else if !entry.speaker_name.trim().is_empty() {
+            entry.speaker_name.trim()
+        } else {
+            "Assistant"
+        };
+        lines.push(format!("{label}: {body}"));
+    }
+    let prefix = summary_prefix.map(str::trim).filter(|s| !s.is_empty());
+    if lines.is_empty() && prefix.is_none() {
+        return String::new();
+    }
+    let mut out =
+        String::from("[Prior conversation context — continue seamlessly from this history]\n");
+    if let Some(summary) = prefix {
+        out.push_str(summary);
+        out.push('\n');
+    }
+    let mut budget = MAX_SEED_CHARS.saturating_sub(out.len() + 64);
+    let mut kept_rev: Vec<&str> = Vec::new();
+    for line in lines.iter().rev() {
+        if line.len() + 1 > budget {
+            break;
+        }
+        budget -= line.len() + 1;
+        kept_rev.push(line.as_str());
+    }
+    for line in kept_rev.into_iter().rev() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("[End prior conversation context]");
+    out
 }
 
 impl ConversationRecord {
@@ -135,6 +196,20 @@ pub(crate) struct DeletedChat {
 }
 
 const CHAT_TRASH_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Reported token and tool usage for one settled task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskUsage {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub tool_calls: u32,
+}
 
 /// One durable generation task admitted for a conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +312,8 @@ pub struct TranscriptEntry {
     pub failure: Option<crate::failure::FailureInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_details: Option<ToolDetails>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +427,12 @@ pub struct ProductState {
     /// Core-native tools this host has seen the engine use.
     #[serde(default)]
     pub engine_tools: Vec<ObservedTool>,
+    /// Uploaded attachments indexed by id and scope, purged on chat/thread deletion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// Reported token/tool usage keyed by task id.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub task_usage: std::collections::HashMap<String, TaskUsage>,
 }
 
 impl ProductState {

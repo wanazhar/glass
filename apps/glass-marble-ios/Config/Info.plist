@@ -41,6 +41,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Marble uses the camera when you take a photo to attach to a chat message.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Marble listens while the recording bar is open and transcribes the audio on this device.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

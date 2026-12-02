@@ -3,6 +3,43 @@ import XCTest
 @testable import MarbleCore
 
 final class MarbleTurnPresentationTests: XCTestCase {
+    func testQueuedFollowUpKeepsOneRowAndItsIdentityWhenDrained() throws {
+        let payload = #"{"id":"queue-1","text":"Again","conversationId":"chat","at":2,"clientMessage":{"id":"client-1","entry_id":"entry-1"}}"#
+        let queue = [try JSONDecoder().decode(MarbleQueuedTurn.self, from: Data(payload.utf8))]
+        let original = MarbleEntry(conversationId: "chat", kind: "user", text: "Again", taskId: "first", at: 1)
+        var receipt = MarbleEntry(conversationId: "chat", kind: "user", text: "Again", taskId: "", at: 2)
+        receipt.serverID = "entry-1"
+        receipt.clientMessageID = "client-1"
+        let queueFirst = MarbleFollowUpPresentation(entries: [original], queue: queue, conversationId: "chat")
+        let queued = MarbleFollowUpPresentation(entries: [original, receipt], queue: queue, conversationId: "chat")
+        receipt.taskId = "follow-up"
+        let drained = MarbleFollowUpPresentation(entries: [original, receipt], queue: [], conversationId: "chat")
+        XCTAssertEqual(queued.entries.count, 2)
+        XCTAssertEqual(queueFirst.entries.map(\.rowID), queued.entries.map(\.rowID))
+        XCTAssertEqual(queued.entries.map(\.rowID), drained.entries.map(\.rowID))
+        XCTAssertEqual(queued.queuedRowIDs, [receipt.rowID])
+        XCTAssertTrue(queued.unmatched.isEmpty)
+        XCTAssertTrue(drained.queuedRowIDs.isEmpty)
+        XCTAssertEqual(drained.entries.last?.taskId, "follow-up")
+    }
+
+    func testAttachmentOnlyFollowUpPreservesItsAttachmentThroughDrain() throws {
+        let payload = #"{"id":"queue-1","text":"See attached.","conversationId":"chat","at":2,"clientMessage":{"id":"client-1","entry_id":"entry-1"},"attachments":[{"id":"photo","scopeId":"chat","name":"Photo.jpg","mediaType":"image/jpeg","sizeBytes":10,"isImage":true,"createdAt":1}]}"#
+        let item = try JSONDecoder().decode(MarbleQueuedTurn.self, from: Data(payload.utf8))
+        var entry = MarbleEntry(conversationId: "chat", kind: "user", text: "", taskId: "", at: 2)
+        entry.serverID = "entry-1"
+        entry.clientMessageID = "client-1"
+        let queued = MarbleFollowUpPresentation(entries: [entry], queue: [item], conversationId: "chat")
+        entry.attachments = try XCTUnwrap(item.attachments)
+        entry.taskId = "follow-up"
+        let drained = MarbleFollowUpPresentation(entries: [entry], queue: [], conversationId: "chat")
+        XCTAssertEqual(queued.entries.count, 1)
+        XCTAssertEqual(queued.entries.first?.attachments.map(\.id), ["photo"])
+        XCTAssertEqual(queued.entries.first?.attachments, drained.entries.first?.attachments)
+        XCTAssertEqual(queued.queuedRowIDs, [entry.rowID])
+        XCTAssertTrue(drained.queuedRowIDs.isEmpty)
+    }
+
     func testDurableReplyReconcilesItsStaleRunWithoutStoppingAnother() {
         let ben = MarbleTask(id: "ben", conversationId: "one", status: "running", owner: "prism", prompt: "", at: 1)
         let ada = MarbleTask(id: "ada", conversationId: "two", status: "running", owner: "prism", prompt: "", at: 2)

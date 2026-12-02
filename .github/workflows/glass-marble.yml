@@ -86,12 +86,16 @@ jobs:
           xcodebuild -list
           -project apps/glass-marble-ios/GlassMarble.xcodeproj
       - name: Build for the simulator without signing
-        run: >
-          xcodebuild
-          -project apps/glass-marble-ios/GlassMarble.xcodeproj
-          -scheme "Glass Marble"
-          -configuration Debug
-          -sdk iphonesimulator
-          -destination "generic/platform=iOS Simulator"
-          CODE_SIGNING_ALLOWED=NO
-          build
+        run: |
+          MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"
+          MARBLE_SOURCE_TREE="$(git rev-parse HEAD:crates/glass-marble)"
+          xcodebuild \
+            -project apps/glass-marble-ios/GlassMarble.xcodeproj \
+            -scheme "Glass Marble" \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
+            MARBLE_GIT_COMMIT="$MARBLE_GIT_COMMIT" \
+            MARBLE_SOURCE_TREE="$MARBLE_SOURCE_TREE" \
+            build

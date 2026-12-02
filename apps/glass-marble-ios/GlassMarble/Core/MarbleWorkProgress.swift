@@ -1,5 +1,34 @@
 import Foundation
 
+enum MarbleWorkActivityChange: Equatable {
+    case start, update, end, unchanged
+
+    static func between<State: Equatable>(_ current: State?, _ next: State?) -> Self {
+        switch (current, next) {
+        case (nil, nil): return .unchanged
+        case (nil, .some): return .start
+        case (.some, nil): return .end
+        case let (.some(old), .some(new)): return old == new ? .unchanged : .update
+        }
+    }
+
+    @MainActor
+    static func stop(taskIDs: [String], cancel: (String) async throws -> Void) async throws {
+        var attempted: Set<String> = []
+        var firstError: Error?
+        for id in taskIDs where attempted.insert(id).inserted {
+            do {
+                try await cancel(id)
+            } catch MarbleClientError.conflict("turn_settled") {
+            } catch MarbleClientError.notFound {
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
+    }
+}
+
 struct MarbleWorkProgress {
     private struct Turn {
         var phase: MarbleWorkPhase = .thinking

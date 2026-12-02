@@ -35,6 +35,7 @@ struct MarbleRootView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showingNewChat = false
 
     var body: some View {
         Group {
@@ -48,6 +49,10 @@ struct MarbleRootView: View {
                             .navigationBarTitleDisplayMode(.large)
                             .toolbar {
                                 if navigation.state.tab == .everyone {
+                                    ToolbarItem(placement: .topBarTrailing) {
+                                        ChatsHubComposeButton(isPresented: $showingNewChat)
+                                    }
+                                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
                                     ToolbarItem(placement: .topBarTrailing) {
                                         NavigationLink(value: ChatRoute.find("")) {
                                             Image(systemName: "magnifyingglass")
@@ -119,7 +124,7 @@ struct MarbleRootView: View {
                 if sizeClass == .regular {
                     EveryoneTabView()
                 } else {
-                    ChatsHubView()
+                    ChatsHubView(showingNewChat: $showingNewChat)
                 }
             }
             .accessibilityIdentifier("tab.chats")
@@ -229,12 +234,13 @@ struct MarbleHostNotices: View {
 struct EveryoneTabView: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
+    @State private var showingNewChat = false
 
     var body: some View {
         NavigationStack(path: Binding(
             get: { navigation.state.everyonePath }, set: { navigation.setEveryonePath($0) }
         )) {
-            ChatsHubView()
+            ChatsHubView(showingNewChat: $showingNewChat)
                 .navigationDestination(for: ChatRoute.self) { route in
                     MarbleChatDestination(route: route)
                 }
@@ -351,8 +357,11 @@ struct MarbleChatView: View {
                 draft: $draft,
                 isWorking: store.isWorking,
                 notice: store.errorMessage,
+                attachmentScopeId: conversationId ?? "default",
                 onSend: send,
+                onSendWithAttachments: sendWithAttachments,
                 onSteer: steer,
+                onSteerWithAttachments: steerWithAttachments,
                 onStop: { Task { await store.cancelActiveTask() } }
             )
         }
@@ -363,9 +372,14 @@ struct MarbleChatView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .marbleNativeScrollEdge(navigationBarVisibility: .visible)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                MarbleTitleView(title: conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat",
+                let chatTitle = conversationId.flatMap { store.state.conversation($0) }?.displayTitle ?? "New chat"
+                let primaryTitle = agent?.name ?? chatTitle
+                let secondaryTitle = agent != nil && chatTitle != agent?.name ? chatTitle : nil
+                MarbleTitleView(title: primaryTitle,
+                                subtitle: secondaryTitle,
                                 avatar: agent.map(store.rosterStyle(for:))
                                     ?? .init(name: "Marble", hue: MarbleSpeakerStyle.defaultHue),
                                 avatarWorking: store.isWorking)
@@ -373,17 +387,22 @@ struct MarbleChatView: View {
             if conversationId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Rename") { renameDraft = currentTitle; renaming = true }
+                        if let conversationId {
+                            NavigationLink(value: ChatRoute.find(conversationId)) {
+                                Label("Find in chat", systemImage: "magnifyingglass")
+                            }
+                        }
+                        Button("Rename", systemImage: "pencil") { renameDraft = currentTitle; renaming = true }
                         if let conversationId {
                             let archived = store.state.conversation(conversationId)?.archived == true
                             Button(archived ? "Restore" : "Archive", systemImage: "archivebox") {
                                 Task { await store.archiveConversation(conversationId, archived: !archived) }
                             }
                         }
-                        Button("Export chat") {
+                        Button("Export chat", systemImage: "square.and.arrow.up") {
                             Task { if let url = await store.exportFile(conversationId: conversationId) { exportURL = ExportFile(url: url) } }
                         }
-                        Button("Delete", role: .destructive) { confirmDelete = true }
+                        Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: {
                         Image(systemName: "ellipsis")
                     }
@@ -393,11 +412,6 @@ struct MarbleChatView: View {
             if let conversationId {
                 ToolbarItem(placement: .topBarTrailing) {
                     MarbleThreadInboxLink(conversationId: conversationId)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: ChatRoute.find(conversationId)) {
-                        Label("Find", systemImage: "magnifyingglass")
-                    }
                 }
             }
         }
@@ -429,14 +443,32 @@ struct MarbleChatView: View {
     }
 
     private func send(_ text: String) -> Bool {
-        return store.send(text, to: .conversation(conversationId), entries: store.transcript(for: conversationId)) { [weak navigation] id in
+        sendWithAttachments(text, [])
+    }
+
+    private func sendWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) -> Bool {
+        return store.send(
+            text,
+            to: .conversation(conversationId),
+            entries: store.transcript(for: conversationId),
+            attachments: attachments
+        ) { [weak navigation] id in
             if case .draft = route { navigation?.draftResolved(id) }
         }
     }
 
-    /// Send the draft into the running turn, keeping its context.
+    /// Queue a follow-up to run right after the active turn finishes.
     private func steer(_ text: String) async -> Bool {
-        return await store.steer(text, conversationId: store.selectedConversationId, taskId: store.activeTaskId)
+        await steerWithAttachments(text, [])
+    }
+
+    private func steerWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) async -> Bool {
+        return await store.queueFollowUp(
+            text,
+            conversationId: store.selectedConversationId ?? conversationId,
+            marbleId: conversationId.flatMap { store.state.conversation($0)?.marbleId },
+            attachments: attachments
+        )
     }
 }
 

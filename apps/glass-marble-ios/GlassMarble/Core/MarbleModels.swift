@@ -116,12 +116,13 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     /// One marble asking another for help, when this row records an ask.
     var handoff: MarbleHandoff?
     var routing: MarbleEveryoneRouting? = nil
+    var attachments: [MarbleAttachment] = []
 
     enum CodingKeys: String, CodingKey {
         case conversationId, kind, text, taskId, at, speaker, speakerName, handoff
         case serverID = "id"
         case clientMessageID = "client_message_id"
-        case threadId, thread, failure, cancelled, toolDetails, routing
+        case threadId, thread, failure, cancelled, toolDetails, routing, attachments
     }
 
     init(from decoder: Decoder) throws {
@@ -145,6 +146,7 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
         speakerName = try container.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
         handoff = try container.decodeIfPresent(MarbleHandoff.self, forKey: .handoff)
         routing = try container.decodeIfPresent(MarbleEveryoneRouting.self, forKey: .routing)
+        attachments = try container.decodeIfPresent([MarbleAttachment].self, forKey: .attachments) ?? []
     }
 
     init(
@@ -166,8 +168,21 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     var rowID: String { presentationID ?? clientMessageID.map { "outgoing-\($0.lowercased())" } ?? id }
 
     /// A streamed entry that has not reached the durable transcript yet.
-    static func preview(kind: String, text: String) -> MarbleEntry {
-        MarbleEntry(conversationId: "live", kind: kind, text: text, taskId: "", at: 0)
+    static func preview(
+        kind: String,
+        text: String,
+        conversationId: String = "live",
+        taskId: String = "",
+        speakerName: String = ""
+    ) -> MarbleEntry {
+        MarbleEntry(
+            conversationId: conversationId,
+            kind: kind,
+            text: text,
+            taskId: taskId,
+            at: 0,
+            speakerName: speakerName
+        )
     }
 }
 
@@ -204,12 +219,62 @@ struct MarbleControlEntry: Decodable, Identifiable, Equatable {
     var id: String { "\(at)|\(tool)|\(path)|\(decision)|\(reason)" }
 }
 
-/// A message the host is holding while admission is paused.
+/// A message the host is holding while admission is paused or an agent is busy.
 struct MarbleQueuedTurn: Decodable, Identifiable, Equatable {
+    struct ClientMessage: Decodable, Equatable {
+        var id: String
+        var entry_id: String
+    }
+
     var id: String
+    var marbleId: String? = nil
     var conversationId: String?
+    var threadId: String? = nil
     var text: String
     var at: UInt64
+    var clientMessage: ClientMessage? = nil
+    var attachments: [MarbleAttachment]? = nil
+}
+
+/// Display model for a follow-up waiting to run once the active turn finishes.
+struct MarbleQueuedFollowUp: Identifiable, Equatable {
+    var id: String
+    var text: String
+    var position: Int?
+}
+
+struct MarbleFollowUpPresentation {
+    var entries: [MarbleEntry]
+    var queuedRowIDs: Set<String> = []
+    var unmatched: [MarbleQueuedFollowUp] = []
+
+    init(entries: [MarbleEntry], queue: [MarbleQueuedTurn], conversationId: String?) {
+        self.entries = entries
+        for (index, item) in queue.enumerated() {
+            guard let client = item.clientMessage else {
+                unmatched.append(.init(id: item.id, text: item.text, position: index + 1))
+                continue
+            }
+            if let match = self.entries.firstIndex(where: {
+                $0.kind == "user" && ($0.serverID == client.entry_id || $0.clientMessageID == client.id)
+            }) {
+                self.entries[match].clientMessageID = client.id
+                if self.entries[match].attachments.isEmpty {
+                    self.entries[match].attachments = item.attachments ?? []
+                }
+                queuedRowIDs.insert(self.entries[match].rowID)
+            } else {
+                var entry = MarbleEntry(conversationId: item.conversationId ?? conversationId ?? "",
+                                        kind: "user", text: item.text, taskId: "", at: item.at)
+                entry.serverID = client.entry_id
+                entry.clientMessageID = client.id
+                entry.attachments = item.attachments ?? []
+                let insertion = self.entries.firstIndex { $0.at > item.at } ?? self.entries.endIndex
+                self.entries.insert(entry, at: insertion)
+                queuedRowIDs.insert(entry.rowID)
+            }
+        }
+    }
 }
 
 /// One executable a crate ships, and whether the host can run it.
@@ -750,6 +815,9 @@ struct MarbleEveryonePage: Decodable {
 
 struct MarbleAccepted: Decodable, Equatable {
     var accepted: Bool
+    var queued: Bool? = nil
+    var queueId: String? = nil
+    var position: Int? = nil
     var requestId: String
     var conversationId: String
     var taskId: String
@@ -757,6 +825,49 @@ struct MarbleAccepted: Decodable, Equatable {
     var marbleName: String?
     var entry_id: String? = nil
     var client_message_id: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case accepted, queued, queueId, id, position, requestId, conversationId, taskId, marbleName, entry_id, client_message_id
+    }
+
+    init(
+        accepted: Bool,
+        queued: Bool? = nil,
+        queueId: String? = nil,
+        position: Int? = nil,
+        requestId: String = "",
+        conversationId: String = "",
+        taskId: String = "",
+        marbleName: String? = nil,
+        entry_id: String? = nil,
+        client_message_id: String? = nil
+    ) {
+        self.accepted = accepted
+        self.queued = queued
+        self.queueId = queueId
+        self.position = position
+        self.requestId = requestId
+        self.conversationId = conversationId
+        self.taskId = taskId
+        self.marbleName = marbleName
+        self.entry_id = entry_id
+        self.client_message_id = client_message_id
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued)
+        accepted = try c.decodeIfPresent(Bool.self, forKey: .accepted) ?? (queued == true)
+        queueId = try c.decodeIfPresent(String.self, forKey: .queueId)
+            ?? (try c.decodeIfPresent(String.self, forKey: .id))
+        position = try c.decodeIfPresent(Int.self, forKey: .position)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        marbleName = try c.decodeIfPresent(String.self, forKey: .marbleName)
+        entry_id = try c.decodeIfPresent(String.self, forKey: .entry_id)
+        client_message_id = try c.decodeIfPresent(String.self, forKey: .client_message_id)
+    }
 }
 
 struct MarbleHealth: Decodable, Equatable {
@@ -1053,6 +1164,128 @@ struct MarbleVoice: Decodable, Equatable {
     static let empty = MarbleVoice(enabled: false, rate: 0.5, voice: "", provider: "on-device")
 }
 
+public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var scopeId: String
+    public var name: String
+    public var mediaType: String
+    public var sizeBytes: UInt64
+    public var isImage: Bool
+    public var workspacePath: String?
+    public var createdAt: UInt64
+
+    public init(id: String, scopeId: String, name: String, mediaType: String,
+                sizeBytes: UInt64, isImage: Bool, workspacePath: String? = nil, createdAt: UInt64 = 0) {
+        self.id = id
+        self.scopeId = scopeId
+        self.name = name
+        self.mediaType = mediaType
+        self.sizeBytes = sizeBytes
+        self.isImage = isImage
+        self.workspacePath = workspacePath
+        self.createdAt = createdAt
+    }
+}
+
+public struct MarbleClientRenderCapability: Encodable, Equatable, Sendable {
+    public var schema: Int = 1
+    public var name: String = "glass-marble-ios"
+    public var components: [String] = ["keyValue", "table", "callout", "checklist"]
+
+    public static let marbleIOS = MarbleClientRenderCapability()
+}
+
+public enum MarbleActivityFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "all"
+    case approvals = "approvals"
+    case deniedCancelled = "denied_cancelled"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "All"
+        case .approvals: return "Approvals"
+        case .deniedCancelled: return "Denied"
+        }
+    }
+}
+
+struct MarbleActivityToolCall: Decodable, Identifiable, Equatable {
+    var id: String { "\(tool)-\(at)-\(path)" }
+    var tool: String
+    var path: String
+    var decision: String
+    var reason: String
+    var at: UInt64
+}
+
+struct MarbleActivityRun: Decodable, Identifiable, Equatable {
+    var id: String
+    var conversationId: String
+    var threadId: String?
+    var agentId: String
+    var agentName: String
+    var prompt: String
+    var status: String
+    var startedAt: UInt64
+    var toolCount: Int
+    var deniedCount: Int
+    var approvedCount: Int
+    var tools: [MarbleActivityToolCall]
+
+    var isDeniedOrCancelled: Bool {
+        deniedCount > 0 || ["cancelled", "interrupted", "failed", "error", "denied"].contains(status.lowercased())
+    }
+}
+
+struct MarbleActivityCounts: Decodable, Equatable {
+    var all: Int = 0
+    var approvals: Int = 0
+    var deniedCancelled: Int = 0
+}
+
+struct MarbleActivitySnapshot: Decodable, Equatable {
+    var pendingApprovals: [MarbleApproval]
+    var runs: [MarbleActivityRun]
+    var counts: MarbleActivityCounts
+
+    var totalRuns: Int { counts.all }
+    var totalPending: Int { pendingApprovals.count }
+
+    enum CodingKeys: String, CodingKey {
+        case pendingApprovals, runs, counts, totalRuns, totalPending
+    }
+
+    init(
+        pendingApprovals: [MarbleApproval],
+        runs: [MarbleActivityRun],
+        counts: MarbleActivityCounts = .init()
+    ) {
+        self.pendingApprovals = pendingApprovals
+        self.runs = runs
+        self.counts = counts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pendingApprovals = try c.decodeIfPresent([MarbleApproval].self, forKey: .pendingApprovals) ?? []
+        runs = try c.decodeIfPresent([MarbleActivityRun].self, forKey: .runs) ?? []
+        if let decodedCounts = try c.decodeIfPresent(MarbleActivityCounts.self, forKey: .counts) {
+            counts = decodedCounts
+        } else {
+            let legacyTotal = try c.decodeIfPresent(Int.self, forKey: .totalRuns) ?? runs.count
+            counts = MarbleActivityCounts(
+                all: legacyTotal,
+                approvals: runs.filter { $0.approvedCount > 0 }.count,
+                deniedCancelled: runs.filter(\.isDeniedOrCancelled).count
+            )
+        }
+    }
+
+    static let empty = MarbleActivitySnapshot(pendingApprovals: [], runs: [], counts: .init())
+}
+
 /// The /api/turns request body: exactly the composer text and the conversation
 /// the person is looking at — nothing else, so a stale prompt can never ride
 /// along inside a later send.
@@ -1061,17 +1294,23 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
     public var conversationId: String?
     public var threadId: String?
     public var clientMessageId: UUID?
+    public var attachmentIds: [String]?
+    public var client: MarbleClientRenderCapability?
 
     enum CodingKeys: String, CodingKey {
-        case text, conversationId
+        case text, conversationId, attachmentIds, client
         case threadId = "thread_id"
         case clientMessageId = "client_message_id"
     }
 
-    public init(text: String, conversationId: String?, threadId: String? = nil, clientMessageId: UUID? = nil) {
+    public init(text: String, conversationId: String?, threadId: String? = nil,
+                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil,
+                client: MarbleClientRenderCapability? = nil) {
         self.text = text
         self.conversationId = conversationId
         self.threadId = threadId
         self.clientMessageId = clientMessageId
+        self.attachmentIds = attachmentIds?.isEmpty == false ? attachmentIds : nil
+        self.client = client
     }
 }

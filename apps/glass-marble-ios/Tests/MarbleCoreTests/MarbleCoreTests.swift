@@ -881,6 +881,14 @@ final class MarbleNavigationTests: XCTestCase {
         XCTAssertEqual(nav.everyonePath, [.marbleChat("ada"), .conversation("chat-1")])
     }
 
+    func testNewDefaultMarbleChatOpensWhenHostOmitsDefaultOwner() throws {
+        var nav = MarbleNavigation()
+        let response = Data(#"{"id":"new-default","title":"","taskIds":[],"updatedAt":0}"#.utf8)
+        let chat = try JSONDecoder().decode(MarbleConversation.self, from: response)
+        nav.openNewAgentChat(chat, agentId: "marble")
+        XCTAssertEqual(nav.everyonePath, [.conversation("new-default")])
+    }
+
     func testDeletedPopsBackToList() {
         var nav = MarbleNavigation()
         nav.openConversation("a")
@@ -1845,5 +1853,58 @@ final class MarbleDraftTests: XCTestCase {
     func testAnAcceptedSendClearsOnlyTheSubmittedText() {
         XCTAssertEqual(MarbleDraft.draft(after: "fix it", current: "fix it", accepted: true), "")
         XCTAssertEqual(MarbleDraft.draft(after: "fix it", current: "fix it now", accepted: true), "fix it now")
+    }
+}
+
+final class MarbleQueuedFollowUpTests: XCTestCase {
+    func testDecodesQueuedFollowUpAcceptanceAndControlQueueItem() throws {
+        let acceptedJSON = """
+        {
+          "ok": true,
+          "accepted": true,
+          "queued": true,
+          "queueId": "queued-42",
+          "position": 1,
+          "conversationId": "conv-eng",
+          "requestId": "",
+          "taskId": "",
+          "marbleName": "Engineer"
+        }
+        """
+        let accepted = try JSONDecoder().decode(MarbleAccepted.self, from: Data(acceptedJSON.utf8))
+        XCTAssertTrue(accepted.accepted)
+        XCTAssertEqual(accepted.queued, true)
+        XCTAssertEqual(accepted.queueId, "queued-42")
+        XCTAssertEqual(accepted.position, 1)
+        XCTAssertEqual(accepted.marbleName, "Engineer")
+
+        let queuedJSON = """
+        {
+          "id": "queued-42",
+          "marbleId": "engineer",
+          "conversationId": "conv-eng",
+          "text": "Follow up right after",
+          "at": 1730000000000
+        }
+        """
+        let queued = try JSONDecoder().decode(MarbleQueuedTurn.self, from: Data(queuedJSON.utf8))
+        XCTAssertEqual(queued.id, "queued-42")
+        XCTAssertEqual(queued.marbleId, "engineer")
+        XCTAssertEqual(queued.conversationId, "conv-eng")
+        XCTAssertEqual(queued.text, "Follow up right after")
+
+        let pausedJSON = """
+        {
+          "ok": true,
+          "queued": true,
+          "position": 1,
+          "id": "paused-9"
+        }
+        """
+        let paused = try JSONDecoder().decode(MarbleAccepted.self, from: Data(pausedJSON.utf8))
+        XCTAssertTrue(paused.accepted)
+        XCTAssertEqual(paused.queued, true)
+        XCTAssertEqual(paused.queueId, "paused-9")
+        XCTAssertEqual(paused.position, 1)
     }
 }

@@ -134,7 +134,7 @@ struct EveryoneHistoryView: View {
                         && !entries.contains(where: {
                             $0.taskId == task.id && ["reasoning", "pending", "assistant", "failure"].contains($0.kind)
                         }) {
-                        MarbleReasoningRow(text: reasoning, speaker: store.agentName(for: task.id))
+                        MarbleReasoningRow(text: reasoning, speaker: store.agentName(for: task) ?? "Marble")
                     }
                     MarbleTurnTail(task: task, entries: entries, showsLiveTools: true)
                 }
@@ -226,7 +226,9 @@ struct EveryoneHistoryView: View {
                 draft: $draft,
                 isWorking: false,
                 placeholder: "Message Everyone",
+                attachmentScopeId: everyoneConversationId,
                 onSend: { store.send($0, to: target, entries: store.everyoneEntries) },
+                onSendWithAttachments: { store.send($0, to: target, entries: store.everyoneEntries, attachments: $1) },
                 onStop: {}
             )
         }
@@ -287,6 +289,7 @@ struct MarblesView: View {
         .animation(reduceMotion ? nil : .default, value: store.prism.marbles)
         .contentMargins(.bottom, sizeClass == .compact ? 32 : 0, for: .scrollContent)
         .marbleFormBackground()
+        .marbleNativeScrollEdge()
         .marbleHostNotices(visible: selection == nil)
         .sheet(isPresented: $showsNew) {
             NavigationStack { NewMarbleView() }
@@ -397,6 +400,24 @@ struct NewMarbleView: View {
     @State private var choseAvatar = false
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.environment(\.marbleDisclosureScroll, proxy)
+        }
+        .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(creating ? "Creating…" : "Create") { create() }
+                    .buttonStyle(.glassProminent)
+                    .disabled(creating || (importing && !imported) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             if importing && !imported {
                 Section("Agent card JSON") {
@@ -439,19 +460,6 @@ struct NewMarbleView: View {
             }
         }
         .marbleFormBackground()
-        .disclosureGroupStyle(MarbleDisclosureStyle())
-        .navigationTitle(duplicate != nil ? "Duplicate agent" : importing ? "Import agent" : "New agent")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(creating ? "Creating…" : "Create") { create() }
-                    .buttonStyle(.glassProminent)
-                    .disabled(creating || (importing && !imported) || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
         .onAppear {
             if let duplicate, name.isEmpty {
                 name = "\(duplicate.name) copy"
@@ -551,8 +559,8 @@ private struct MarbleAgentTextField: View {
                 .foregroundStyle(MarbleTheme.ink)
                 .frame(width: typeSize.isAccessibilitySize ? nil : labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
-            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.placeholder))
-                .foregroundStyle(MarbleTheme.muted)
+            TextField(title, text: $text, prompt: Text(placeholder).foregroundStyle(MarbleTheme.muted))
+                .marbleTrailingValue()
                 .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .accessibilityLabel(Text(title))
         }
@@ -576,7 +584,9 @@ private struct MarbleAgentCardFields: View {
         .marbleRowBackground()
         Section {
             DisclosureGroup("Turn settings") { turnSettings }
+                .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "turn-settings-end"))
             DisclosureGroup("Allowed tools") { tools }
+                .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "allowed-tools-end"))
         } header: {
             MarbleSectionHeader("Advanced")
         }
@@ -592,17 +602,24 @@ private struct MarbleAgentCardFields: View {
             MarbleAdaptiveRow {
                 Text("When to speak")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Picker("When to speak", selection: $card.whenToSpeak) {
-                    ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
-                        Text(choice.label).tag(choice)
+                Menu {
+                    Picker("When to speak", selection: $card.whenToSpeak) {
+                        ForEach(MarbleAgentCard.Speaking.allCases, id: \.self) { choice in
+                            Text(choice.label).tag(choice)
+                        }
                     }
+                } label: {
+                    MarbleTrailingValue(card.whenToSpeak.label, showChevron: true)
                 }
-                .labelsHidden()
+                .accessibilityLabel("When to speak")
+                .accessibilityValue(card.whenToSpeak.label)
             }
             MarbleAdaptiveRow {
                 Text("Tool call limit")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Default", value: $card.toolCallLimit, format: .number)
+                TextField("Tool call limit", value: $card.toolCallLimit, format: .number,
+                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
+                    .marbleTrailingValue()
                     .accessibilityLabel("Tool call limit")
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
@@ -612,13 +629,16 @@ private struct MarbleAgentCardFields: View {
             MarbleAdaptiveRow {
                 Text("Time limit (seconds)")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Default", value: $card.turnTimeoutSecs, format: .number)
+                TextField("Time limit in seconds", value: $card.turnTimeoutSecs, format: .number,
+                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
+                    .marbleTrailingValue()
                     .accessibilityLabel("Time limit in seconds")
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .frame(minWidth: 88, maxWidth: 120)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .id("turn-settings-end")
         }
     }
 
@@ -640,6 +660,7 @@ private struct MarbleAgentCardFields: View {
             Text("Native tools are enabled or disabled as a group.")
                 .font(.footnote)
                 .foregroundStyle(MarbleTheme.muted)
+                .id("allowed-tools-end")
         }
     }
 }
@@ -763,6 +784,7 @@ struct MarbleChatScreen: View {
         let durable = store.marbleTranscript(marble)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: marble.conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: marble.conversationId)
+        let followUps = store.followUpPresentation(entries, conversationId: marble.conversationId, marbleId: marble.id)
         let working = store.isAgentWorking(marble)
         let active = store.latestTurn(in: marble.conversationId)
         let thinking = !presentation.responders.isEmpty || working
@@ -778,11 +800,12 @@ struct MarbleChatScreen: View {
                         MarbleEmptyState("Nothing yet",
                                          description: Text("Say hello — \(marble.name) answers in its own voice."))
                     }
-                    let transcript = MarbleReasoningAssociation(entries)
+                    let transcript = MarbleReasoningAssociation(followUps.entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
-                        MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending"
+                        MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending" || entry.kind == "reasoning"
                                         ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let reasoning = active.map { store.reasoning(for: $0.id) } ?? ""
@@ -797,6 +820,9 @@ struct MarbleChatScreen: View {
                         ["pending", "assistant"].contains($0.kind) && $0.taskId == active?.id
                     }) {
                         MarbleThinkingBubble(name: marble.name, status: active.flatMap { store.workingLines[$0.id] })
+                    }
+                    ForEach(followUps.unmatched) { item in
+                        MarbleQueuedFollowUpRow(item: item)
                     }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }
@@ -817,10 +843,24 @@ struct MarbleChatScreen: View {
                 draft: $draft,
                 isWorking: working,
                 placeholder: "Message \(marble.name)",
-                steerReady: active?.isRunning == true,
+                steerReady: working,
+                attachmentScopeId: marble.conversationId.isEmpty ? marble.id : marble.conversationId,
                 onSend: { store.send($0, to: target, entries: durable) },
+                onSendWithAttachments: { store.send($0, to: target, entries: durable, attachments: $1) },
                 onSteer: {
-                    await store.steer($0, conversationId: marble.conversationId, taskId: active?.id)
+                    await store.queueFollowUp(
+                        $0,
+                        conversationId: marble.conversationId.isEmpty ? nil : marble.conversationId,
+                        marbleId: marble.id
+                    )
+                },
+                onSteerWithAttachments: { text, attachments in
+                    await store.queueFollowUp(
+                        text,
+                        conversationId: marble.conversationId.isEmpty ? nil : marble.conversationId,
+                        marbleId: marble.id,
+                        attachments: attachments
+                    )
                 },
                 onStop: {
                     Task {
@@ -859,6 +899,15 @@ struct MarbleInfoView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.environment(\.marbleDisclosureScroll, proxy)
+        }
+        .marbleNativeScrollEdge()
+        .navigationTitle("Profile")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var form: some View {
         Form {
             if let marble {
                 Section {
@@ -882,7 +931,9 @@ struct MarbleInfoView: View {
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
                         NavigationLink("Tools") { ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools) }
+                            .id("workspace-abilities-end")
                     }
+                    .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "workspace-abilities-end"))
                     NavigationLink("Memory") {
                         MemoryView(marbleId: marble.id)
                     }
@@ -926,9 +977,6 @@ struct MarbleInfoView: View {
             }
         }
         .marbleFormBackground()
-        .disclosureGroupStyle(MarbleDisclosureStyle())
-        .navigationTitle("Profile")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let marble {
                 ToolbarItem(placement: .topBarTrailing) {

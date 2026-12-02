@@ -2164,6 +2164,8 @@ pub struct DevTuiState {
     pub selected_git_file: usize,
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
+    pub(super) git_diff_side: Option<bool>,
+    pub(super) git_hunk: Option<usize>,
     pub git_diff: String,
     pub git_diff_open: bool,
     pub git_diff_requested: bool,
@@ -2725,6 +2727,8 @@ impl DevTuiState {
             selected_git_file: 0,
             selected_git_identity: None,
             git_diff_path: None,
+            git_diff_side: None,
+            git_hunk: None,
             git_diff: String::new(),
             git_diff_open: false,
             git_diff_requested: false,
@@ -5017,8 +5021,7 @@ impl DevTuiState {
                     return false;
                 }
                 let current_path = selected.map(|entry| entry.path.clone());
-                let current_staged = selected
-                    .is_some_and(|entry| entry.index_status != ' ' && entry.worktree_status == ' ');
+                let current_staged = self.git_diff_is_staged();
                 &current_path == path && current_staged == *staged
             }
             SelectionPreviewTarget::ProcessLogs { name } => {
@@ -10337,6 +10340,7 @@ impl DevTuiState {
         }
         match result.result {
             Ok(value) => {
+                let applied_hunk = value.get("hunk").is_some();
                 if result.tool == "glass.agent.sessions" {
                     self.open_session_picker(&value);
                     return;
@@ -10560,6 +10564,16 @@ impl DevTuiState {
                     ) {
                         self.handle_lsp_preview_result(&result.tool, &value);
                     }
+                }
+                if matches!(
+                    result.tool.as_str(),
+                    "glass.git.stage" | "glass.git.unstage"
+                ) && applied_hunk
+                    && self.surface == DevSurface::Git
+                    && self.git_diff_open
+                {
+                    self.git_hunk = None;
+                    self.git_diff_requested = true;
                 }
                 if !matches!(
                     result.tool.as_str(),
@@ -10829,6 +10843,10 @@ impl DevTuiState {
         }
         self.git_diff_requested = true;
         if let Some(path) = self.selected_git_entry().map(|entry| entry.path.clone()) {
+            if self.git_diff_path.as_ref() != Some(&path) {
+                self.git_diff_side = None;
+                self.git_hunk = None;
+            }
             self.git_diff_path = Some(path);
         }
         if !self.git_diff_open {
@@ -11810,7 +11828,74 @@ impl DevTuiState {
         self.surface = DevSurface::Agent;
     }
 
+    pub(super) fn git_diff_is_staged(&self) -> bool {
+        self.git_diff_side.unwrap_or_else(|| {
+            self.selected_git_entry()
+                .is_some_and(|entry| entry.index_status != ' ' && entry.worktree_status == ' ')
+        })
+    }
+
+    pub(super) fn toggle_git_diff_side(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.git_diff_side = Some(!self.git_diff_is_staged());
+        self.git_diff_path = self.selected_git_entry().map(|entry| entry.path.clone());
+        self.queue_git_diff(worker);
+    }
+
+    pub(super) fn move_git_hunk(&mut self, delta: isize) {
+        let hunks = crate::git::git_hunks(&self.git_diff);
+        if hunks.is_empty() || self.git_diff_path.is_none() {
+            self.status = "No tracked text hunks in this diff".into();
+            return;
+        }
+        let selected = self
+            .git_hunk
+            .map_or(0, |index| index.saturating_add_signed(delta))
+            .min(hunks.len() - 1);
+        self.git_hunk = Some(selected);
+        self.surface_scroll.insert(DevSurface::Git, 0);
+    }
+
+    pub(super) fn apply_selected_git_hunk(&mut self) {
+        let Some(index) = self.git_hunk else {
+            self.status = "Use [ or ] to select a hunk".into();
+            return;
+        };
+        let Some(path) = self.git_diff_path.clone().filter(|path| {
+            self.selected_git_entry()
+                .is_some_and(|entry| &entry.path == path)
+        }) else {
+            return;
+        };
+        let staged = self.git_diff_is_staged();
+        let tool = if staged {
+            "glass.git.unstage"
+        } else {
+            "glass.git.stage"
+        };
+        let args = serde_json::json!({
+            "paths": [path],
+            "hunk": {"index": index, "diff": crate::git::diff_fingerprint(&self.git_diff)}
+        });
+        match self.tool_request(tool, args, true) {
+            Ok((call, context)) => {
+                let action = if staged { "Unstage" } else { "Stage" };
+                let _ = self.queue_or_confirm(
+                    call,
+                    context,
+                    format!("{action} hunk {} in {path}", index + 1),
+                );
+            }
+            Err(error) => self.status = format!("Git hunk unavailable: {error}"),
+        }
+    }
+
     pub fn queue_git_diff(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.git_hunk = None;
+        if self.git_diff_path.as_deref()
+            != self.selected_git_entry().map(|entry| entry.path.as_str())
+        {
+            self.git_diff_side = None;
+        }
         let selected = self.selected_git_entry().map(|entry| {
             (
                 entry.path.clone(),
@@ -11833,9 +11918,7 @@ impl DevTuiState {
             self.status = format!("{path} is untracked · no Git diff to show");
             return;
         }
-        let staged = selected
-            .as_ref()
-            .is_some_and(|(_, _, index, worktree)| *index != ' ' && *worktree == ' ');
+        let staged = self.git_diff_is_staged();
         let mut arguments = serde_json::json!({"staged": staged});
         if let Some((path, _, _, _)) = selected.as_ref() {
             arguments["path"] = serde_json::Value::String(path.clone());
@@ -11902,6 +11985,8 @@ impl DevTuiState {
     }
 
     pub fn close_git_diff(&mut self) {
+        self.git_diff_side = None;
+        self.git_hunk = None;
         self.git_diff_open = false;
         self.git_diff_requested = false;
         self.git_diff_path = None;

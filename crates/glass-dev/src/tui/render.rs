@@ -4977,11 +4977,39 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             return;
         }
         let path = state.git_diff_path.as_deref().unwrap_or("WORKTREE");
+        let side = if state.git_diff_is_staged() {
+            "Staged"
+        } else {
+            "Unstaged"
+        };
+        let hunks = crate::git::git_hunks(&state.git_diff);
+        let (diff, heading) = match state
+            .git_hunk
+            .and_then(|index| hunks.get(index).map(|range| (index, range)))
+        {
+            Some((index, range)) => (
+                &state.git_diff[range.clone()],
+                format!(
+                    " {side} · {}/{} · [/] hunk · a apply · s side ",
+                    index + 1,
+                    hunks.len()
+                ),
+            ),
+            None => (
+                state.git_diff.as_str(),
+                format!(" {side} · {path} · [/] hunk · s side "),
+            ),
+        };
+        let diff = if diff.is_empty() {
+            "No changes on this side"
+        } else {
+            diff
+        };
         frame.render_widget(
-            Paragraph::new(file_view::render_diff(path, &state.git_diff))
+            Paragraph::new(file_view::render_diff(path, diff))
                 .style(Style::default().bg(PANEL_INSET))
                 .scroll((state.current_scroll(), 0))
-                .block(surface_block(format!(" DIFF · {path} "), ACCENT_BRIGHT))
+                .block(surface_block(heading, ACCENT_BRIGHT))
                 .wrap(Wrap { trim: false }),
             area,
         );

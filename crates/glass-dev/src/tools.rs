@@ -652,15 +652,27 @@ impl DevelopmentToolRouter {
                     optional_string(call, "path"),
                 )
             }),
-            "glass.git.stage" => {
+            "glass.git.stage" | "glass.git.unstage" => {
                 let paths = string_array(call, "paths")?;
-                git_mutation(workspace.git(), |git| git.stage(&paths))?;
-                Ok(serde_json::json!({"staged":paths}))
-            }
-            "glass.git.unstage" => {
-                let paths = string_array(call, "paths")?;
-                git_mutation(workspace.git(), |git| git.unstage(&paths))?;
-                Ok(serde_json::json!({"unstaged":paths}))
+                let unstaging = call.name == "glass.git.unstage";
+                if let Some(hunk) = call.arguments.get("hunk") {
+                    let [path] = paths.as_slice() else {
+                        return Err(DevelopmentError::InvalidInput("Hunk staging requires one path".into()));
+                    };
+                    let index: usize = serde_json::from_value(hunk["index"].clone())?;
+                    let fingerprint = hunk["diff"].as_str().ok_or_else(|| {
+                        DevelopmentError::InvalidInput("Hunk staging requires a diff fingerprint".into())
+                    })?;
+                    git_mutation(workspace.git(), |git| git.apply_hunk(path, unstaging, index, fingerprint))?;
+                    return Ok(serde_json::json!({"path":path,"hunk":index + 1,"unstaged":unstaging}));
+                }
+                if unstaging {
+                    git_mutation(workspace.git(), |git| git.unstage(&paths))?;
+                    Ok(serde_json::json!({"unstaged":paths}))
+                } else {
+                    git_mutation(workspace.git(), |git| git.stage(&paths))?;
+                    Ok(serde_json::json!({"staged":paths}))
+                }
             }
             "glass.git.discard" => {
                 let paths = string_array(call, "paths")?;

@@ -1377,6 +1377,21 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.jump_source_from_page();
                             }
+                            (KeyCode::Char('s'), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                state.toggle_git_diff_side(&mut worker);
+                            }
+                            (KeyCode::Char(key @ ('[' | ']')), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                state.move_git_hunk(if key == '[' { -1 } else { 1 });
+                            }
+                            (KeyCode::Char('a'), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                state.apply_selected_git_hunk();
+                            }
                             (KeyCode::Char('d'), _) if state.surface == DevSurface::Git => {
                                 state.queue_git_diff(&mut worker);
                             }

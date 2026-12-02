@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
@@ -213,7 +213,16 @@ impl GitService {
     }
 
     pub fn diff(&self, staged: bool, path: Option<&str>) -> GitResult<String> {
-        let mut arguments = vec!["diff", "--no-ext-diff", "--no-textconv", "--binary"];
+        let mut arguments = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-relative",
+        ];
         if staged {
             arguments.push("--cached");
         }
@@ -222,7 +231,46 @@ impl GitService {
             validated = validate_relative_path(path)?;
             arguments.extend(["--", validated.as_str()]);
         }
-        Ok(self.run(&arguments, "diff")?.stdout)
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides("diff"));
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+        Ok(run_git_command(command, &arguments, self.timeout, "diff")?.stdout)
+    }
+
+    pub(crate) fn apply_hunk(
+        &self,
+        path: &str,
+        staged: bool,
+        index: usize,
+        expected_diff: &str,
+    ) -> GitResult<()> {
+        let diff = self.diff(staged, Some(path))?;
+        if diff_fingerprint(&diff) != expected_diff {
+            return Err(GitError::InvalidInput(
+                "Diff changed. Reload it before applying a hunk.".into(),
+            ));
+        }
+        let hunks = git_hunks(&diff);
+        let range = hunks.get(index).ok_or_else(|| {
+            GitError::InvalidInput("Select a hunk in a tracked text modification".into())
+        })?;
+        let patch = format!("{}{}", &diff[..hunks[0].start], &diff[range.clone()]);
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides("apply"));
+        command.args(["-c", "apply.ignoreWhitespace=false"]);
+        let mut arguments = vec!["apply", "--cached", "--whitespace=nowarn"];
+        if staged {
+            arguments.push("--reverse");
+        }
+        arguments.push("-");
+        run_git_with_input(
+            command,
+            &arguments,
+            self.timeout,
+            "apply index hunk",
+            Some(patch),
+        )?;
+        Ok(())
     }
 
     pub(crate) fn commit_review(&self, head: &str) -> GitResult<GitCommitReview> {
@@ -708,6 +756,57 @@ impl GitService {
     }
 }
 
+pub(crate) fn diff_fingerprint(diff: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(diff.as_bytes()))
+}
+
+/// Byte ranges of ordinary text hunks in a single tracked file modification.
+pub(crate) fn git_hunks(diff: &str) -> Vec<std::ops::Range<usize>> {
+    let Some(first) = diff.find("\n@@ ").map(|offset| offset + 1) else {
+        return Vec::new();
+    };
+    let mut header = diff[..first].lines();
+    if !header
+        .next()
+        .is_some_and(|line| line.starts_with("diff --git "))
+        || !header.next().is_some_and(|line| {
+            line.starts_with("index ")
+                && matches!(
+                    line.split_ascii_whitespace().last(),
+                    Some("100644" | "100755")
+                )
+        })
+        || !header
+            .next()
+            .is_some_and(|line| line.starts_with("--- a/") || line.starts_with("--- \"a/"))
+        || !header
+            .next()
+            .is_some_and(|line| line.starts_with("+++ b/") || line.starts_with("+++ \"b/"))
+        || header.next().is_some()
+        || diff[first..].contains("\ndiff --git ")
+        || diff.contains('\u{fffd}')
+        || !diff.ends_with('\n')
+    {
+        return Vec::new();
+    }
+    let mut starts = std::iter::once(first)
+        .chain(
+            diff[first..]
+                .match_indices("\n@@ ")
+                .map(|(offset, _)| first + offset + 1),
+        )
+        .chain(std::iter::once(diff.len()));
+    let mut start = starts.next().unwrap_or(first);
+    starts
+        .map(|end| {
+            let range = start..end;
+            start = end;
+            range
+        })
+        .collect()
+}
+
 pub(crate) fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     apply_untrusted_git_isolation(&mut command);
@@ -765,14 +864,28 @@ fn run_git_at(
 }
 
 fn run_git_command(
-    mut command: Command,
+    command: Command,
     arguments: &[&str],
     timeout: Duration,
     operation: &str,
 ) -> GitResult<GitCommandResult> {
+    run_git_with_input(command, arguments, timeout, operation, None)
+}
+
+fn run_git_with_input(
+    mut command: Command,
+    arguments: &[&str],
+    timeout: Duration,
+    operation: &str,
+    input: Option<String>,
+) -> GitResult<GitCommandResult> {
     let mut child = command
         .args(arguments)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -784,6 +897,9 @@ fn run_git_command(
         operation: operation.into(),
         detail: "Git stderr was unavailable".into(),
     })?;
+    let writer = input
+        .zip(child.stdin.take())
+        .map(|(patch, mut stdin)| std::thread::spawn(move || stdin.write_all(patch.as_bytes())));
     let stdout_reader = read_output(stdout);
     let stderr_reader = read_output(stderr);
     let deadline = Instant::now() + timeout;
@@ -802,7 +918,14 @@ fn run_git_command(
     };
     let stdout = join_output(stdout_reader)?;
     let stderr = join_output(stderr_reader)?;
-    command_result(status, stdout, stderr, operation)
+    let result = command_result(status, stdout, stderr, operation)?;
+    if let Some(writer) = writer {
+        writer.join().map_err(|_| GitError::Command {
+            operation: operation.into(),
+            detail: "Git patch writer panicked".into(),
+        })??;
+    }
+    Ok(result)
 }
 
 type OutputReader = JoinHandle<std::io::Result<(Vec<u8>, bool)>>;
@@ -1219,6 +1342,45 @@ mod tests {
             );
         }
         root
+    }
+
+    #[test]
+    fn apply_index_hunks_preserves_other_staged_changes_and_rejects_stale_diffs() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "with spaces.txt";
+        let lines = (0..48)
+            .map(|line| format!("line {line:02}\n"))
+            .collect::<String>();
+        std::fs::write(root.join(path), &lines).unwrap();
+        git.stage(&[path.into()]).unwrap();
+        git.commit("initial").unwrap();
+
+        let staged = lines.replace("line 02", "already staged");
+        std::fs::write(root.join(path), &staged).unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let edited = staged
+            .replace("line 21", "selected work")
+            .replace("line 42", "other work");
+        std::fs::write(root.join(path), &edited).unwrap();
+
+        let diff = git.diff(false, Some(path)).unwrap();
+        assert_eq!(git_hunks(&diff).len(), 2);
+        let fingerprint = diff_fingerprint(&diff);
+        git.apply_hunk(path, false, 0, &fingerprint).unwrap();
+        assert!(git.apply_hunk(path, false, 1, &fingerprint).is_err());
+        let staged = git.diff(true, Some(path)).unwrap();
+        assert!(staged.contains("+already staged"));
+        assert!(staged.contains("+selected work"));
+        assert!(!staged.contains("+other work"));
+
+        git.apply_hunk(path, true, 1, &diff_fingerprint(&staged))
+            .unwrap();
+        let staged = git.diff(true, Some(path)).unwrap();
+        assert!(staged.contains("+already staged"));
+        assert!(!staged.contains("+selected work"));
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), edited);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn push_repository() -> (PathBuf, GitService, PathBuf, PathBuf) {

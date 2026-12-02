@@ -32,6 +32,7 @@ pub(super) enum ActiveOverlay {
     ThreadGitReview = 23,
     CodeSearch = 24,
     GitHistory = 25,
+    GitRecovery = 26,
 }
 
 impl ActiveOverlay {
@@ -82,6 +83,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::MutationConfirmation)
     } else if state.thread_git_review.is_some() {
         Some(ActiveOverlay::ThreadGitReview)
+    } else if state.git_recovery.open {
+        Some(ActiveOverlay::GitRecovery)
     } else if state.git_history.open {
         Some(ActiveOverlay::GitHistory)
     } else if state.code_search.open {

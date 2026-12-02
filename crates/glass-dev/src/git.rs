@@ -126,6 +126,31 @@ pub(crate) struct GitCommitReview {
     pub diff: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GitOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+}
+
+impl GitOperation {
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+        }
+    }
+}
+
+pub(crate) struct GitRecovery {
+    pub operation: Option<GitOperation>,
+    pub conflicts: Vec<String>,
+    pub path: Option<String>,
+    pub stages: [Option<String>; 3],
+}
+
 pub(crate) const HISTORY_LIMIT: usize = 200;
 
 pub(crate) struct GitHistory {
@@ -760,6 +785,120 @@ impl GitService {
             .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect())
+    }
+
+    fn recovery_operation(&self) -> GitResult<Option<GitOperation>> {
+        let directory = self.run(
+            &["rev-parse", "--absolute-git-dir"],
+            "find worktree Git directory",
+        )?;
+        let directory = Path::new(directory.stdout.trim_end_matches(['\n', '\r']));
+        Ok(
+            if directory.join("rebase-merge").is_dir()
+                || directory.join("rebase-apply/rebasing").is_file()
+            {
+                Some(GitOperation::Rebase)
+            } else if directory.join("MERGE_HEAD").is_file() {
+                Some(GitOperation::Merge)
+            } else if directory.join("CHERRY_PICK_HEAD").is_file() {
+                Some(GitOperation::CherryPick)
+            } else {
+                None
+            },
+        )
+    }
+
+    pub(crate) fn recovery(&self, path: Option<&str>) -> GitResult<GitRecovery> {
+        let operation = self.recovery_operation()?;
+        let conflicts = self.conflicts()?;
+        let path = path
+            .filter(|candidate| conflicts.iter().any(|path| path == candidate))
+            .or_else(|| conflicts.first().map(String::as_str));
+        let mut stages = [None, None, None];
+        if let Some(path) = path {
+            let pathspec = format!(":(literal){}", validate_relative_path(path)?);
+            let listing = self.run(
+                &["ls-files", "--unmerged", "-z", "--", &pathspec],
+                "read conflict index",
+            )?;
+            for entry in listing.stdout.split_terminator('\0') {
+                let Some((metadata, recorded_path)) = entry.split_once('\t') else {
+                    continue;
+                };
+                let mut fields = metadata.split_ascii_whitespace();
+                let mode = fields.next();
+                let Some(id) = fields.next().filter(|value| is_commit_id(value)) else {
+                    continue;
+                };
+                let Some(stage) = fields
+                    .next()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .and_then(|value| value.checked_sub(1))
+                    .and_then(|index| stages.get_mut(index))
+                else {
+                    continue;
+                };
+                if path == recorded_path {
+                    *stage = Some(if matches!(mode, Some("100644" | "100755")) {
+                        match self.run(&["cat-file", "blob", id], "read conflict stage") {
+                            Ok(result) if !result.stdout.contains('\0') => result.stdout,
+                            Ok(_) => "Binary version".into(),
+                            Err(GitError::OutputLimit(_)) => {
+                                "Version exceeds the preview limit".into()
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        format!("Non-text version · {id}")
+                    });
+                }
+            }
+        }
+        Ok(GitRecovery {
+            operation,
+            path: path.map(str::to_owned),
+            conflicts,
+            stages,
+        })
+    }
+
+    pub(crate) fn resolve_conflict(&self, path: &str) -> GitResult<()> {
+        let path = validate_relative_path(path)?;
+        if !self.conflicts()?.contains(&path) {
+            return Err(GitError::InvalidInput(
+                "This path is no longer conflicted".into(),
+            ));
+        }
+        let literal = format!(":(literal){path}");
+        self.run(&["add", "--", &literal], "stage resolved path")?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_recovery(&self, operation: GitOperation, abort: bool) -> GitResult<()> {
+        if self.recovery_operation()? != Some(operation) {
+            return Err(GitError::InvalidInput(
+                "The active Git operation changed".into(),
+            ));
+        }
+        if !abort && !self.conflicts()?.is_empty() {
+            return Err(GitError::InvalidInput(
+                "Stage all conflict resolutions before continuing".into(),
+            ));
+        }
+        let verb = operation.command();
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides(verb));
+        command
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true");
+        let action = if abort { "--abort" } else { "--continue" };
+        run_git_command(
+            command,
+            &[verb, action],
+            self.timeout,
+            "recover Git operation",
+        )?;
+        Ok(())
     }
 
     pub(crate) fn stash_push(&self, message: &str, include_untracked: bool) -> GitResult<()> {
@@ -1552,6 +1691,59 @@ mod tests {
         let fallback = git.history(Some("no-such-branch"), None).unwrap();
         assert_eq!(fallback.branch, None);
         assert_eq!(fallback.commits[0].id, head.id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merge_recovery_reads_index_stages_and_requires_resolving_before_continue() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "conflict.txt";
+        let write = |content| std::fs::write(root.join(path), content).unwrap();
+        write("base\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("base").unwrap();
+        let branch = git.status().unwrap().branch.unwrap();
+        git.create_branch("topic", None).unwrap();
+        write("current\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("current").unwrap();
+        git.switch_branch("topic", false).unwrap();
+        write("incoming\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("incoming").unwrap();
+        git.switch_branch(&branch, false).unwrap();
+
+        assert!(git.merge("topic").is_err());
+        let data = git.recovery(None).unwrap();
+        assert_eq!(data.operation, Some(GitOperation::Merge));
+        assert_eq!(data.path.as_deref(), Some(path));
+        assert_eq!(
+            data.stages,
+            [
+                Some("base\n".into()),
+                Some("current\n".into()),
+                Some("incoming\n".into())
+            ]
+        );
+        assert!(git.finish_recovery(GitOperation::Rebase, true).is_err());
+        assert!(git.finish_recovery(GitOperation::Merge, false).is_err());
+        git.finish_recovery(GitOperation::Merge, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "current\n"
+        );
+        assert!(git.merge("topic").is_err());
+        write("resolved\n");
+        git.resolve_conflict(path).unwrap();
+        git.finish_recovery(GitOperation::Merge, false).unwrap();
+        assert!(git.recovery(None).unwrap().operation.is_none());
+        assert_eq!(
+            git.run(&["show", "HEAD:conflict.txt"], "inspect resolution")
+                .unwrap()
+                .stdout,
+            "resolved\n"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

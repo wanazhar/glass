@@ -15,6 +15,7 @@ mod core_conversation;
 mod editor;
 mod file_view;
 mod git_history;
+mod git_recovery;
 mod overlay;
 mod parse;
 mod playbooks;
@@ -784,6 +785,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
+                        handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitHistory) {
                         handle_git_history_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::ThreadGitReview) {
@@ -1417,6 +1420,13 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.apply_selected_git_hunk();
                             }
+                            (KeyCode::Char('u'), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                let path =
+                                    state.selected_git_entry().map(|entry| entry.path.clone());
+                                state.request_git_recovery(&worker, path);
+                            }
                             (KeyCode::Char(key @ ('l' | 'L')), modifiers)
                                 if state.surface == DevSurface::Git
                                     && matches!(
@@ -1781,6 +1791,19 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history();
+        render_requested |= state.git_recovery.poll();
+        if state.git_recovery.refresh {
+            state.git_recovery.refresh = false;
+            if state.git_recovery.open {
+                let path = state
+                    .git_recovery
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.path.clone());
+                state.request_git_recovery(&worker, path);
+                render_requested = true;
+            }
+        }
         render_requested |= state.poll_project_search();
         render_requested |= state.poll_code_search();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
@@ -1978,6 +2001,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::ThreadGitReview => 5,
                 overlay::ActiveOverlay::CodeSearch => 4,
                 overlay::ActiveOverlay::GitHistory => 3,
+                overlay::ActiveOverlay::GitRecovery => 2,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.
@@ -2249,6 +2273,53 @@ fn handle_code_search_key(
             if matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
         {
             search.edit(|text| append_filter_text(text, character.encode_utf8(&mut [0; 4])));
+        }
+        _ => {}
+    }
+}
+
+fn handle_git_recovery_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    match code {
+        KeyCode::Esc => {
+            state.git_recovery.open = false;
+            state.git_recovery.pending = None;
+        }
+        KeyCode::Up => state.move_git_conflict(worker, -1),
+        KeyCode::Down => state.move_git_conflict(worker, 1),
+        KeyCode::Tab => {
+            state.git_recovery.stage = (state.git_recovery.stage + 1) % 3;
+            state.git_recovery.scroll = 0;
+        }
+        KeyCode::PageUp => state.git_recovery.scroll = state.git_recovery.scroll.saturating_sub(10),
+        KeyCode::PageDown => {
+            state.git_recovery.scroll = state.git_recovery.scroll.saturating_add(10)
+        }
+        KeyCode::F(5) => {
+            let path = state
+                .git_recovery
+                .data
+                .as_ref()
+                .and_then(|data| data.path.clone());
+            state.request_git_recovery(worker, path);
+        }
+        KeyCode::Enter if state.git_recovery.pending.is_none() => {
+            if let Some(path) = state
+                .git_recovery
+                .data
+                .as_ref()
+                .and_then(|data| data.path.clone())
+            {
+                state.git_recovery.open = false;
+                let _ = state.open_path(&path);
+            }
+        }
+        KeyCode::Char(key @ ('s' | 'a' | 'c')) if modifiers == KeyModifiers::NONE => {
+            state.confirm_git_recovery_action(key);
         }
         _ => {}
     }

@@ -695,6 +695,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::TranscriptSearch) => render_transcript_search(frame, state, area),
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::GitRecovery) => render_git_recovery(frame, state, area),
         _ => {}
     }
 }
@@ -5019,6 +5020,94 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             )),
         area,
         &mut list_state,
+    );
+}
+
+fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let recovery = &state.git_recovery;
+    let modal = Rect::new(
+        area.x.saturating_add(2),
+        area.y.saturating_add(2),
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(4),
+    );
+    let block = surface_block(" GIT RECOVERY · Esc close · F5 refresh ", ACCENT_BRIGHT);
+    let inner = block.inner(modal);
+    let mut lines = Vec::new();
+    if let Some(error) = &recovery.error {
+        lines.push(palette_fixed_line(
+            error,
+            inner.width,
+            Style::default().fg(ERROR),
+        ));
+    }
+    if recovery.pending.is_some() {
+        lines.push(Line::from("Reading Git recovery state…"));
+    } else if let Some(data) = &recovery.data {
+        let operation = data
+            .operation
+            .map_or("No active merge, rebase, or cherry-pick", |operation| {
+                operation.command()
+            });
+        let actions = if data.operation.is_some() {
+            if data.conflicts.is_empty() {
+                " · c continue · a abort"
+            } else {
+                " · a abort"
+            }
+        } else {
+            ""
+        };
+        lines.push(palette_fixed_line(
+            format!("{operation} · {} unresolved{actions}", data.conflicts.len()),
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
+        if let Some(path) = &data.path {
+            let index = data
+                .conflicts
+                .iter()
+                .position(|entry| entry == path)
+                .unwrap_or(0);
+            lines.push(palette_fixed_line(
+                format!(
+                    "{}/{} {path} · ↑/↓ file · Enter edit · s stage saved",
+                    index + 1,
+                    data.conflicts.len()
+                ),
+                inner.width,
+                Style::default().fg(TEXT),
+            ));
+            let name = ["Base", "Current (stage 2)", "Incoming (stage 3)"][recovery.stage];
+            lines.push(palette_fixed_line(
+                format!("{name} · Tab version · PgUp/PgDn scroll"),
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+            let content = data.stages[recovery.stage]
+                .as_deref()
+                .unwrap_or("This version has no file");
+            let count = usize::from(inner.height).saturating_sub(lines.len());
+            let skip = usize::from(recovery.scroll).min(content.lines().count().saturating_sub(1));
+            for line in content.lines().skip(skip).take(count) {
+                let line: String = line
+                    .chars()
+                    .filter(|ch| !ch.is_control() || *ch == '\t')
+                    .collect();
+                lines.push(palette_fixed_line(
+                    line,
+                    inner.width,
+                    Style::default().fg(TEXT),
+                ));
+            }
+        }
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        modal,
     );
 }
 

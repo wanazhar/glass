@@ -674,6 +674,19 @@ impl DevelopmentToolRouter {
                     Ok(serde_json::json!({"staged":paths}))
                 }
             }
+            "glass.git.recover" => {
+                if let Some(path) = optional_string(call, "path") {
+                    if workspace.project().buffer(path).is_some_and(|buffer| buffer.dirty) {
+                        return Err(DevelopmentError::Conflict("Save the editor buffer before staging its resolution".into()));
+                    }
+                    git_mutation(workspace.git(), |git| git.resolve_conflict(path))?;
+                } else {
+                    let operation = serde_json::from_value(call.arguments["operation"].clone())?;
+                    let abort: bool = serde_json::from_value(call.arguments["abort"].clone())?;
+                    git_mutation(workspace.git(), |git| git.finish_recovery(operation, abort))?;
+                }
+                Ok(serde_json::json!({"recovered":true}))
+            }
             "glass.git.discard" => {
                 let paths = string_array(call, "paths")?;
                 git_mutation(workspace.git(), |git| git.discard(&paths))?;
@@ -1836,6 +1849,7 @@ fn service_descriptors() -> Vec<ToolDescriptor> {
         "glass.github.ship",
         "glass.git.stage",
         "glass.git.unstage",
+        "glass.git.recover",
         "glass.git.discard",
         "glass.git.push",
         "glass.git.fetch",
@@ -2280,6 +2294,17 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
         (description.to_string(), schema)
     } else if let Some((description, schema)) = process_tool_details(name) {
         (description.to_string(), schema)
+    } else if name == "glass.git.recover" {
+        (
+            "Stage a saved resolution or continue or abort an active Git operation".into(),
+            serde_json::json!({"type":"object","oneOf":[
+                {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},
+                {"type":"object","properties":{
+                    "operation":{"enum":["merge","rebase","cherry-pick"]},
+                    "abort":{"type":"boolean"}
+                },"required":["operation","abort"],"additionalProperties":false}
+            ]}),
+        )
     } else if name == "glass.task.create" {
         (
             "Queue a development task. Set isolatedWorktree to provision a worktree from committed HEAD.".into(),

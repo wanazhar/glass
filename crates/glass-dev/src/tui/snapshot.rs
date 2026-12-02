@@ -49,6 +49,10 @@ pub enum ActorRequest {
         regex: bool,
         reply: Sender<Result<super::code_search::SearchResults, String>>,
     },
+    GitRecovery {
+        path: Option<String>,
+        reply: Sender<Result<crate::git::GitRecovery, String>>,
+    },
     GitHistory {
         tip: Option<String>,
         path: Option<String>,
@@ -650,6 +654,17 @@ impl SnapshotWorker {
         Ok(receiver)
     }
 
+    pub(super) fn submit_git_recovery(
+        &self,
+        path: Option<String>,
+    ) -> Result<Receiver<Result<crate::git::GitRecovery, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitRecovery { path, reply })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
     pub(super) fn submit_git_history(
         &self,
         tip: Option<String>,
@@ -846,6 +861,18 @@ fn worker_loop(
                     .map_err(|error| error.to_string())
                     .and_then(|value| {
                         serde_json::from_value(value).map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitRecovery { path, reply } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.recovery(path.as_deref())
+                            .map_err(|error| error.to_string())
                     });
                 let _ = reply.send(result);
             }

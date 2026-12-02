@@ -5791,6 +5791,78 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn git_recovery_stages_a_saved_resolution_and_continues_a_merge_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let branch = String::from_utf8(git(&["branch", "--show-current"]).stdout).unwrap();
+    assert!(git(&["switch", "-c", "recovery-fixture"]).status.success());
+    let file = root.join("a-first.txt");
+    std::fs::write(&file, "INCOMING_RECOVERY_VERSION\n").unwrap();
+    assert!(git(&["commit", "-qam", "incoming"]).status.success());
+    assert!(git(&["switch", branch.trim()]).status.success());
+    std::fs::write(&file, "CURRENT_RECOVERY_VERSION\n").unwrap();
+    assert!(git(&["commit", "-qam", "current"]).status.success());
+    assert!(!git(&["merge", "recovery-fixture"]).status.success());
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"u");
+    assert!(
+        session.wait_for_screen("merge · 1 unresolved", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\t\t");
+    assert!(
+        session.wait_for_screen("INCOMING_RECOVERY_VERSION", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    std::fs::write(&file, "RESOLVED_RECOVERY_VERSION\n").unwrap();
+    session.send(b"s");
+    assert!(
+        session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("merge · 0 unresolved", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"c");
+    assert!(
+        session.wait_for_screen("Continue merge", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("No active merge", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["show", "HEAD:a-first.txt"]).stdout,
+        b"RESOLVED_RECOVERY_VERSION\n"
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

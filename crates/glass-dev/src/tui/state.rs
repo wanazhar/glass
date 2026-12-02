@@ -2171,6 +2171,7 @@ pub struct DevTuiState {
     pub git_diff: String,
     pub git_diff_open: bool,
     pub git_diff_requested: bool,
+    pub(super) git_recovery: super::git_recovery::RecoveryView,
     pub(super) git_history: super::git_history::HistoryBrowser,
     pub(super) thread_git_review: Option<ThreadGitReview>,
     pub tests: String,
@@ -2736,6 +2737,7 @@ impl DevTuiState {
             git_diff: String::new(),
             git_diff_open: false,
             git_diff_requested: false,
+            git_recovery: super::git_recovery::RecoveryView::default(),
             git_history: super::git_history::HistoryBrowser::default(),
             thread_git_review: None,
             tests: String::new(),
@@ -10426,6 +10428,9 @@ impl DevTuiState {
         match result.result {
             Ok(value) => {
                 let applied_hunk = value.get("hunk").is_some();
+                if result.tool == "glass.git.recover" {
+                    self.git_recovery.refresh = true;
+                }
                 if result.tool == "glass.agent.sessions" {
                     self.open_session_picker(&value);
                     return;
@@ -10727,6 +10732,9 @@ impl DevTuiState {
                     && self.note_browser_failure(&result.tool, &error);
                 if result.tool == "glass.browser.observe" {
                     recovery_offered = true;
+                }
+                if result.tool == "glass.git.recover" {
+                    self.git_recovery.error = Some(error.clone());
                 }
                 if result.tool == "glass.git.diff" {
                     self.git_diff = format!("Git diff unavailable: {error}");
@@ -11863,6 +11871,92 @@ impl DevTuiState {
         if selected_path.as_deref() == Some(self.focused_editor_path.as_str()) {
             self.surface = DevSurface::Code;
             self.enter_code_edit_normal();
+        }
+    }
+
+    pub(super) fn request_git_recovery(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        path: Option<String>,
+    ) {
+        let recovery = &mut self.git_recovery;
+        if recovery.pending.is_some() {
+            return;
+        }
+        recovery.open = true;
+        recovery.error = None;
+        recovery.scroll = 0;
+        match worker.submit_git_recovery(path) {
+            Ok(pending) => recovery.pending = Some(pending),
+            Err(error) => recovery.error = Some(error),
+        }
+    }
+
+    pub(super) fn move_git_conflict(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        delta: isize,
+    ) {
+        let Some(data) = &self.git_recovery.data else {
+            return;
+        };
+        let Some(index) = data
+            .conflicts
+            .iter()
+            .position(|path| Some(path) == data.path.as_ref())
+        else {
+            return;
+        };
+        let next = index
+            .saturating_add_signed(delta)
+            .min(data.conflicts.len() - 1);
+        if next != index {
+            self.request_git_recovery(worker, Some(data.conflicts[next].clone()));
+        }
+    }
+
+    pub(super) fn confirm_git_recovery_action(&mut self, key: char) {
+        if self.git_recovery.pending.is_some() {
+            return;
+        }
+        let Some(data) = &self.git_recovery.data else {
+            return;
+        };
+        let (args, summary) = if key == 's' {
+            let Some(path) = &data.path else {
+                return;
+            };
+            (
+                serde_json::json!({"path":path}),
+                format!("Stage the saved resolution for {path}"),
+            )
+        } else {
+            let Some(operation) = data.operation else {
+                return;
+            };
+            let abort = key == 'a';
+            if !abort && !data.conflicts.is_empty() {
+                self.git_recovery.error = Some("Stage all resolutions before continuing".into());
+                return;
+            }
+            let summary = if abort {
+                format!(
+                    "Abort {} and abandon its in-progress resolutions",
+                    operation.command()
+                )
+            } else {
+                format!("Continue {}", operation.command())
+            };
+            (
+                serde_json::json!({"operation":operation,"abort":abort}),
+                summary,
+            )
+        };
+        match self.tool_request("glass.git.recover", args, true) {
+            Ok((call, context)) => {
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.git_recovery.error = Some(error),
         }
     }
 

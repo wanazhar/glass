@@ -307,6 +307,8 @@ pub struct Agent<'a> {
     hosted: Option<HostedExecution<'a>>,
     mixed_hosted: Option<HostedExecution<'a>>,
     host_attachments: Vec<Record>,
+    /// Tool results since this request began or its last goal check.
+    goal_check_results: usize,
     pub provider: &'a dyn Provider,
     pub session: &'a mut Session,
     pub state: &'a mut State,
@@ -578,6 +580,7 @@ impl<'a> Agent<'a> {
             hosted: None,
             mixed_hosted: None,
             host_attachments: Vec::new(),
+            goal_check_results: 0,
             provider,
             session,
             state,
@@ -1633,6 +1636,7 @@ impl<'a> Agent<'a> {
         if let Some(error) = &self.checklist_error {
             return Err(provider::Error::Config(error.clone()));
         }
+        self.goal_check_results = 0;
         self.session.validate_writes();
         if let Some(error) = self.session.write_error() {
             return Err(provider::Error::Config(format!(
@@ -2093,7 +2097,12 @@ impl<'a> Agent<'a> {
                 }
                 // After the whole batch, so the nudge never splits a call
                 // from its result.
-                if let Some(check) = crate::guidance::goal_check(&self.session.records) {
+                self.goal_check_results += executable
+                    .iter()
+                    .filter(|call| call.name != "state")
+                    .count();
+                if let Some(check) = crate::guidance::goal_check(self.goal_check_results) {
+                    self.goal_check_results = 0;
                     self.session.append(Record::System(check.into()));
                 }
             }

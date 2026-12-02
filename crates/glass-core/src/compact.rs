@@ -133,6 +133,14 @@ pub fn plan(records: &[Record], state: &State, pressure: f32) -> Action {
         };
     }
 
+    if state.items().is_empty() && state.todo == crate::todo::Board::default() {
+        // Dropping the middle is only safe when the model kept notes of it;
+        // without any, summarize so the findings so far survive.
+        return Action::NeedsSummary {
+            prompt: summary_prompt(records, state),
+        };
+    }
+
     let kept: Vec<Record> = rebuild(records, state);
     let dropped = context_len.saturating_sub(kept.len());
     if dropped == 0 {
@@ -892,12 +900,31 @@ mod tests {
         assert_eq!(plan(&recs, &State::new(), 0.10), Action::None);
     }
 
+    fn noted(note: &str) -> State {
+        let mut st = State::new();
+        st.apply(&glass_mod_api::ToolCall {
+            id: "t".into(),
+            name: "state".into(),
+            arguments: format!(r#"{{"items":["{note}"]}}"#),
+        });
+        st
+    }
+
     #[test]
     fn action_triggers_above_threshold() {
         let recs = user(60);
         assert!(matches!(
-            plan(&recs, &State::new(), 0.9),
+            plan(&recs, &noted("found it"), 0.9),
             Action::Dropped { .. }
+        ));
+    }
+
+    #[test]
+    fn work_without_notes_is_summarized_not_dropped() {
+        let recs = user(60);
+        assert!(matches!(
+            plan(&recs, &State::new(), 0.9),
+            Action::NeedsSummary { .. }
         ));
     }
 
@@ -973,7 +1000,7 @@ mod tests {
     #[test]
     fn drop_count_matches_records_removed() {
         let recs = user(40);
-        match plan(&recs, &State::new(), 0.9) {
+        match plan(&recs, &noted("found it"), 0.9) {
             Action::Dropped { kept, dropped } => assert_eq!(kept + dropped, recs.len()),
             other => panic!("expected drop, got {other:?}"),
         }

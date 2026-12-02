@@ -93,10 +93,16 @@ def score(case, role, rows):
     replies = [row for row in rows if row.get("kind") == "assistant"]
     text = "\n".join(row.get("text") or "" for row in replies)
     attachments = [a for row in replies for a in row.get("attachments") or []]
+    failed = [name for row, name in zip(tools, names) if (row.get("text") or "").endswith("failed")]
     if case.get("self") == role:
         used = bool(replies)
     else:
-        used = any(re.search(p, name) for p in case["tools"] for name in names)
+        # A required tool only counts when at least one call to it worked.
+        used = any(
+            re.search(p, name) and not (row.get("text") or "").endswith("failed")
+            for p in case["tools"]
+            for row, name in zip(tools, names)
+        )
     kind = case["rendered"]
     if kind == "image":
         rendered = any(a.get("isImage") or str(a.get("mediaType", "")).startswith("image/") for a in attachments)
@@ -110,7 +116,6 @@ def score(case, role, rows):
     clean = not RAW_ALIAS.search(everything) and not (
         tools and "No tool calls completed" in text
     )
-    failed = [name for row, name in zip(tools, names) if (row.get("text") or "").endswith("failed")]
     return {
         "tools": used,
         "rendered": rendered,

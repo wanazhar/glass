@@ -148,15 +148,29 @@ impl LspClient {
     }
 
     pub fn diagnostics(&mut self, path: &str) -> DevelopmentResult<Vec<LanguageDiagnostic>> {
-        let relative = Path::new(path);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
-            return Err(DevelopmentError::PathOutsideWorkspace(relative.into()));
-        }
-        let uri = self.sync_document(path)?.uri.clone();
+        let document = self.sync_document(path)?;
+        self.collect_diagnostics(&document)?
+            .iter()
+            .map(|raw| parse_diagnostic(path, raw))
+            .collect()
+    }
+
+    pub(crate) fn diagnostics_with_content(
+        &mut self,
+        path: &str,
+        content: &str,
+    ) -> DevelopmentResult<Vec<(LanguageDiagnostic, Value)>> {
+        let document = self.sync_document_with_content(path, content)?;
+        self.collect_diagnostics(&document)?
+            .into_iter()
+            .map(|raw| Ok((parse_diagnostic(path, &raw)?, raw)))
+            .collect()
+    }
+
+    fn collect_diagnostics(
+        &mut self,
+        document: &LanguageDocument,
+    ) -> DevelopmentResult<Vec<Value>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut empty_published_at = None;
         while Instant::now() < deadline {
@@ -187,7 +201,12 @@ impl LspClient {
             };
             if value.get("method").and_then(Value::as_str)
                 != Some("textDocument/publishDiagnostics")
-                || value.pointer("/params/uri").and_then(Value::as_str) != Some(uri.as_str())
+                || value.pointer("/params/uri").and_then(Value::as_str)
+                    != Some(document.uri.as_str())
+                || value
+                    .pointer("/params/version")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|version| version != document.version)
             {
                 continue;
             }
@@ -203,11 +222,7 @@ impl LspClient {
                 note_empty_diagnostics(&mut empty_published_at, Instant::now());
                 continue;
             }
-            return diagnostics
-                .iter()
-                .take(512)
-                .map(|diagnostic| parse_diagnostic(path, diagnostic))
-                .collect();
+            return Ok(diagnostics.iter().take(512).cloned().collect());
         }
         Err(DevelopmentError::Process(
             "language diagnostics timed out".into(),
@@ -440,6 +455,36 @@ impl LspClient {
                 "context":{"diagnostics":diagnostics}
             }),
         )
+    }
+
+    pub(crate) fn quick_fixes(
+        &mut self,
+        diagnostic: &LanguageDiagnostic,
+        raw: Value,
+        content: &str,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let document = self.sync_document_with_content(&diagnostic.path, content)?;
+        let mut response = self.request_result("textDocument/codeAction", serde_json::json!({
+            "textDocument": {"uri": document.uri},
+            "range": {"start": protocol_position(&diagnostic.start), "end": protocol_position(&diagnostic.end)},
+            "context": {"diagnostics": [raw], "only": ["quickfix"], "triggerKind": 1}
+        }))?;
+        if let Some(actions) = response.result.as_array_mut() {
+            actions.retain(|action| {
+                action
+                    .pointer("/edit/documentChanges")
+                    .and_then(Value::as_array)
+                    .is_none_or(|changes| {
+                        changes.iter().all(|change| {
+                            change
+                                .pointer("/textDocument/version")
+                                .and_then(Value::as_i64)
+                                .is_none_or(|version| version == document.version)
+                        })
+                    })
+            });
+        }
+        Ok(response)
     }
 
     pub fn formatting_with_content(
@@ -740,10 +785,14 @@ impl LspClient {
                     "workspaceEdit": {"documentChanges": true}
                 },
                 "textDocument": {
-                    "publishDiagnostics": {"relatedInformation": true},
+                    "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
                     "completion": {"completionItem": {"snippetSupport": false}},
                     "signatureHelp": {},
-                    "codeAction": {"dataSupport": true},
+                    "codeAction": {
+                        "dataSupport": true,
+                        "disabledSupport": true,
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}
+                    },
                     "rename": {"prepareSupport": true},
                     "semanticTokens": {"requests": {"full": true}, "tokenTypes": [], "tokenModifiers": [], "formats": ["relative"]}
                 }

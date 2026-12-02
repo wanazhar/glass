@@ -5298,18 +5298,52 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     );
-    let block = surface_block(
-        " PROBLEMS · Enter source · r rerun suite · Esc close ",
-        ACCENT_BRIGHT,
-    );
+    let title = if view.fixes.is_some() {
+        " QUICK FIXES · Enter preview · Esc back "
+    } else {
+        " PROBLEMS · Enter source · a quick fixes · r rerun suite · Esc close "
+    };
+    let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);
     let mut lines = Vec::new();
-    if view.rows.is_empty() {
+    if let Some(notice) = &view.fix_notice {
+        lines.push(palette_fixed_line(
+            notice,
+            inner.width,
+            Style::default().fg(WARNING),
+        ));
+    }
+    if view.fix_pending.is_some() {
+        lines.push(Line::from(
+            "Requesting quick fixes from the language server…",
+        ));
+    }
+    if let Some(fixes) = &view.fixes {
+        lines.push(palette_fixed_line(
+            &fixes.path,
+            inner.width,
+            Style::default().fg(MUTED),
+        ));
+        let visible = usize::from(inner.height).saturating_sub(lines.len());
+        let start = view.fix_selection.saturating_sub(visible.saturating_sub(1));
+        for (index, fix) in fixes.rows.iter().enumerate().skip(start).take(visible) {
+            let selected = view.fix_selection == index;
+            lines.push(palette_fixed_line(
+                format!("{} {}", if selected { "▸" } else { " " }, fix.title),
+                inner.width,
+                if selected {
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ));
+        }
+    } else if view.rows.is_empty() {
         lines.push(Line::from(
             "No reported diagnostics or recent test failures",
         ));
     } else {
-        let visible = usize::from(inner.height.saturating_sub(1)) / 2;
+        let visible = usize::from(inner.height).saturating_sub(lines.len()) / 2;
         let start = view.selection.saturating_sub(visible.saturating_sub(1));
         for (index, row) in view.rows.iter().enumerate().skip(start).take(visible) {
             let is_selected = view.selection == index;

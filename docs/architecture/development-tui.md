@@ -247,6 +247,14 @@ to editor buffers. Apply checks every file against the preview first and
 reports stale content before making edits. Save the buffers to write changes
 to disk. **Esc** returns to search without applying.
 
+Open **Problems** with **Ctrl-Shift-M** in Code. On a managed language-server
+diagnostic, press **a** to list available text quick fixes. Select a fix and
+press **Enter** to preview its edit in Code, then **Enter** to accept or **n**
+to reject. Accepted changes stay in the buffer until you save. This review
+supports fixes that edit the diagnostic's file. If the source has changed,
+refresh diagnostics before requesting a new fix. **r** still reruns the
+check attached to a build or test failure.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

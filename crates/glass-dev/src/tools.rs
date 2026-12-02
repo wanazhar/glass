@@ -920,11 +920,12 @@ impl DevelopmentToolRouter {
             )),
             "glass.lsp.diagnostics" => {
                 let server = string("server")?.to_string();
-                let path = string("path")?.to_string();
+                let path = workspace.project().normalize_existing_file_path(string("path")?)?;
+                let content = workspace.project().buffer_or_file_content(&path)?;
                 let diagnostics = map_service(
                     workspace
                         .language()
-                        .diagnostics(&server, &actor, &path),
+                        .diagnostics(&server, &actor, &path, &content),
                 )?;
                 let diagnostics: Vec<crate::development::LanguageDiagnostic> =
                     serde_json::from_value(diagnostics)?;

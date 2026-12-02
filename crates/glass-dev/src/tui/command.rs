@@ -2752,6 +2752,12 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
         "rename" => ("glass.lsp.rename", json!({"server":server.ok_or("lsp rename requires SERVER PATH LINE CHARACTER NAME")?,"path":parts.get(2).ok_or("missing PATH")?,"line":parse_u64(parts.get(3), "LINE")?,"character":parse_u64(parts.get(4), "CHARACTER")?,"newName":parts.get(5).ok_or("missing NAME")?}), false),
         _ => return Err("lsp actions: start, stop, list, events, diagnostics, hover, complete, definition, declaration, implementation, references, symbols, workspace-symbols, inlay, signature, format, range-format, tokens, rename".into()),
     };
+    if tool == "glass.lsp.diagnostics" {
+        let (call, context) = state.tool_request(tool, arguments, false)?;
+        state.queue_tool_request(call, context)?;
+        state.surface = DevSurface::Code;
+        return Ok(format!("{tool} · queued in background"));
+    }
     if matches!(tool, "glass.lsp.formatting" | "glass.lsp.range_formatting")
         && let Some(path) = arguments.get("path").and_then(Value::as_str)
     {
@@ -2766,11 +2772,7 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             return Err(error);
         }
     };
-    state.editor = if tool == "glass.lsp.diagnostics" {
-        projection::lsp(Some(&result))
-    } else {
-        projection::first_meaningful(&result)
-    };
+    state.editor = projection::first_meaningful(&result);
     state.surface = DevSurface::Code;
     Ok(compact_result(tool, &result))
 }

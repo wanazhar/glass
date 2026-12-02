@@ -17,6 +17,20 @@ pub(super) struct Problem {
     pub location: Option<(String, u32)>,
     pub suite: Option<String>,
     pub test_filter: Option<String>,
+    pub diagnostic: Option<LanguageDiagnostic>,
+}
+
+pub(super) struct QuickFixes {
+    pub path: String,
+    pub diagnostic: LanguageDiagnostic,
+    pub original: String,
+    pub disk: String,
+    pub rows: Vec<QuickFix>,
+}
+
+pub(super) struct QuickFix {
+    pub title: String,
+    pub proposed: String,
 }
 
 #[derive(Default)]
@@ -24,9 +38,27 @@ pub(super) struct ProblemsView {
     pub open: bool,
     pub rows: Vec<Problem>,
     pub selection: usize,
+    pub fixes: Option<QuickFixes>,
+    pub fix_pending: Option<std::sync::mpsc::Receiver<Result<QuickFixes, String>>>,
+    pub fix_selection: usize,
+    pub fix_notice: Option<String>,
+    pub preview_requested: bool,
 }
 
 impl ProblemsView {
+    pub fn close(&mut self) {
+        self.open = false;
+        self.clear_fixes();
+    }
+
+    pub fn clear_fixes(&mut self) {
+        self.fixes = None;
+        self.fix_pending = None;
+        self.fix_notice = None;
+        self.fix_selection = 0;
+        self.preview_requested = false;
+    }
+
     pub fn update(&mut self, rows: &[Problem]) {
         let current = self.rows.get(self.selection);
         self.selection = current
@@ -37,6 +69,18 @@ impl ProblemsView {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
+        self.preview_requested = false;
+        if let Some(fixes) = &self.fixes {
+            self.fix_selection = self
+                .fix_selection
+                .saturating_add_signed(delta)
+                .min(fixes.rows.len().saturating_sub(1));
+            return;
+        }
+        if self.fix_pending.is_some() {
+            return;
+        }
+        self.fix_notice = None;
         self.selection = self
             .selection
             .saturating_add_signed(delta)
@@ -81,6 +125,7 @@ pub(super) fn project_problems(
                     location: Some(location),
                     suite: Some(run.suite_id.clone()),
                     test_filter: run.test_filter.clone(),
+                    diagnostic: None,
                 });
             }
             if let Some((thread, panic_at)) = line
@@ -108,6 +153,7 @@ pub(super) fn project_problems(
                         .map(|(_, location)| location.clone()),
                     suite: Some(run.suite_id.clone()),
                     test_filter: run.test_filter.clone(),
+                    diagnostic: None,
                 }),
         );
         if rows.len() == start {
@@ -117,6 +163,7 @@ pub(super) fn project_problems(
                 location: None,
                 suite: Some(run.suite_id.clone()),
                 test_filter: run.test_filter.clone(),
+                diagnostic: None,
             });
         }
         if rows.len() >= MAX_PROBLEMS / 2 {
@@ -143,10 +190,84 @@ pub(super) fn project_problems(
                     )),
                     suite: None,
                     test_filter: None,
+                    diagnostic: Some(diagnostic.clone()),
                 }),
         );
     }
     rows
+}
+
+pub(super) fn diagnostic_fixes(
+    workspace: &mut crate::workspace::DevelopmentWorkspace,
+    diagnostic: &LanguageDiagnostic,
+) -> Result<QuickFixes, String> {
+    let project = workspace.project();
+    let path = project
+        .normalize_existing_file_path(&diagnostic.path)
+        .map_err(|err| err.to_string())?;
+    let absolute = project
+        .root()
+        .join(&path)
+        .canonicalize()
+        .map_err(|err| err.to_string())?;
+    let disk = project
+        .read_file_snapshot(&path)
+        .map_err(|err| err.to_string())?;
+    let original = project
+        .buffer_or_file_content(&path)
+        .map_err(|err| err.to_string())?;
+    let response = workspace
+        .language()
+        .quick_fixes(diagnostic, &original)
+        .map_err(|err| err.to_string())?;
+    let mut rows = Vec::new();
+    for action in response.result.as_array().into_iter().flatten().take(32) {
+        if !action["disabled"].is_null()
+            || !action["command"].is_null()
+            || action["kind"]
+                .as_str()
+                .is_some_and(|kind| kind != "quickfix" && !kind.starts_with("quickfix."))
+        {
+            continue;
+        }
+        let Some(title) = action["title"].as_str() else {
+            continue;
+        };
+        let title = clean(title);
+        if title.is_empty() {
+            continue;
+        }
+        let Ok(entries) = super::state::lsp_workspace_edit_entries(&action["edit"]) else {
+            continue;
+        };
+        let [(uri, edits)] = entries.as_slice() else {
+            continue;
+        };
+        let matching_path = url::Url::parse(uri)
+            .ok()
+            .and_then(|uri| uri.to_file_path().ok())
+            .and_then(|path| path.canonicalize().ok())
+            .is_some_and(|path| path == absolute);
+        if !matching_path {
+            continue;
+        }
+        let Ok(proposed) = super::state::apply_lsp_text_edits(&original, edits) else {
+            continue;
+        };
+        if proposed != original && proposed.len() <= crate::development::MAX_BUFFER_BYTES {
+            rows.push(QuickFix { title, proposed });
+            if rows.len() == 8 {
+                break;
+            }
+        }
+    }
+    Ok(QuickFixes {
+        path,
+        diagnostic: diagnostic.clone(),
+        original,
+        disk,
+        rows,
+    })
 }
 
 fn clean(text: &str) -> String {

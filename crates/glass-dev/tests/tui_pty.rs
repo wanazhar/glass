@@ -6534,6 +6534,98 @@ fn code_replace_previews_multiple_files_before_applying_in_real_pty() {
 }
 
 #[test]
+fn problems_previews_and_accepts_a_language_server_quick_fix_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir(root.join("src")).unwrap();
+    let source = root.join("src/main.rs");
+    let original = "fn main() { let wrong = 1; }\n";
+    std::fs::write(&source, original).unwrap();
+    let adapter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_workspace_edit.py");
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(
+            ":lsp start fixture python3 {} --quick-fix\r",
+            adapter.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        session.wait_for("one-use confirmation required", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    let offset = session.buffer.len();
+    session.send(b"y");
+    assert!(
+        session.wait_for_output_after(offset, "Completed glass.lsp.start", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(
+        b":lsp diagnostics fixture src/main.rs\r",
+        Duration::from_millis(20),
+    );
+    assert!(
+        session.wait_for_screen("Completed glass.lsp.diagnostics", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[77;6u");
+    assert!(
+        session.wait_for_screen("rename wrong binding", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Rename binding to right", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Unsupported command")
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Enter accept", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("let right = 1", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    session.send(b"\x13");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&source).unwrap() == original && Instant::now() < deadline {
+        session.settle(Duration::from_millis(100));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "fn main() { let right = 1; }\n"
+    );
+}
+
+#[test]
 fn project_message_search_jumps_to_a_saved_thread_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

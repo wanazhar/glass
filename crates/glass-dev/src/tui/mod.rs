@@ -811,14 +811,36 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     {
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
                         match key.code {
-                            KeyCode::Esc => state.problems.open = false,
+                            KeyCode::Esc
+                                if state.problems.fixes.is_some()
+                                    || state.problems.fix_pending.is_some() =>
+                            {
+                                state.problems.clear_fixes()
+                            }
+                            KeyCode::Esc => state.problems.close(),
                             KeyCode::Up => state.problems.move_selection(-1),
                             KeyCode::Down => state.problems.move_selection(1),
                             KeyCode::PageUp => state.problems.move_selection(-10),
                             KeyCode::PageDown => state.problems.move_selection(10),
-                            KeyCode::Enter => state.open_problem_source(),
+                            KeyCode::Enter if state.problems.fixes.is_some() => {
+                                state.preview_problem_quick_fix()
+                            }
+                            KeyCode::Enter if state.problems.fix_pending.is_none() => {
+                                state.open_problem_source()
+                            }
+                            KeyCode::Char('a')
+                                if key.modifiers.is_empty()
+                                    && state.problems.fixes.is_none()
+                                    && state.problems.fix_pending.is_none() =>
+                            {
+                                state.request_problem_quick_fixes(&worker)
+                            }
                             KeyCode::Char('r') if key.modifiers == KeyModifiers::NONE => {
-                                state.rerun_problem_suite()
+                                if state.problems.fixes.is_none()
+                                    && state.problems.fix_pending.is_none()
+                                {
+                                    state.rerun_problem_suite();
+                                }
                             }
                             _ => {}
                         }
@@ -1854,6 +1876,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         render_requested |= state.poll_project_search();
         render_requested |= state.poll_code_search();
+        render_requested |= state.poll_problem_quick_fixes();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
             render_requested |= state.tick_editor_reconcile();
             last_editor_reconcile = Instant::now();

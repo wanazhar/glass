@@ -78,7 +78,10 @@ fn bounded_native_gc_ui_output(text: &str) -> String {
     )
 }
 
-fn apply_lsp_text_edits(original: &str, edits: &[serde_json::Value]) -> Result<String, String> {
+pub(super) fn apply_lsp_text_edits(
+    original: &str,
+    edits: &[serde_json::Value],
+) -> Result<String, String> {
     if edits.len() > MAX_LSP_WORKSPACE_EDIT_EDITS {
         return Err("LSP formatter returned too many edits".into());
     }
@@ -111,7 +114,7 @@ fn apply_lsp_text_edits(original: &str, edits: &[serde_json::Value]) -> Result<S
     Ok(proposed)
 }
 
-fn lsp_workspace_edit_entries(
+pub(super) fn lsp_workspace_edit_entries(
     value: &serde_json::Value,
 ) -> Result<Vec<(String, Vec<serde_json::Value>)>, String> {
     let edit = value.get("result").unwrap_or(value);
@@ -5957,10 +5960,120 @@ impl DevTuiState {
         };
         match self.focus_source_location(&path, line) {
             Ok(()) => {
-                self.problems.open = false;
+                self.problems.close();
                 self.status = format!("Problem · {path}:{line}");
             }
             Err(error) => self.status = format!("Could not open problem source: {error}"),
+        }
+    }
+
+    pub(super) fn request_problem_quick_fixes(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let view = &mut self.problems;
+        view.clear_fixes();
+        let Some(diagnostic) = view
+            .rows
+            .get(view.selection)
+            .and_then(|row| row.diagnostic.clone())
+        else {
+            view.fix_notice = Some("Quick fixes require a language-server diagnostic".into());
+            return;
+        };
+        match worker.problem_quick_fixes(diagnostic) {
+            Ok(pending) => view.fix_pending = Some(pending),
+            Err(error) => view.fix_notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_problem_quick_fixes(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        if self.problems.preview_requested {
+            self.preview_problem_quick_fix();
+            return !self.problems.preview_requested;
+        }
+        let view = &mut self.problems;
+        let Some(request) = &view.fix_pending else {
+            return false;
+        };
+        let result = match request.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Quick-fix worker stopped".into()),
+        };
+        view.fix_pending = None;
+        match result {
+            Ok(fixes) if fixes.rows.is_empty() => {
+                view.fix_notice = Some("No supported text quick fixes for this diagnostic".into())
+            }
+            Ok(fixes) => view.fixes = Some(fixes),
+            Err(error) => view.fix_notice = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn preview_problem_quick_fix(&mut self) {
+        self.problems.preview_requested = false;
+        let Some(fixes) = &self.problems.fixes else {
+            return;
+        };
+        let Some(fix) = fixes.rows.get(self.problems.fix_selection) else {
+            return;
+        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            use crate::development::{Actor, DevelopmentError};
+            let actor = Actor::local();
+            let project = workspace.project_mut();
+            if !project
+                .diagnostics()
+                .get(&fixes.path)
+                .is_some_and(|rows| rows.contains(&fixes.diagnostic))
+            {
+                return Err(DevelopmentError::Conflict(
+                    "The diagnostic changed. Return to Problems and choose it again.".into(),
+                ));
+            }
+            if project.read_file_snapshot(&fixes.path)? != fixes.disk
+                || project.buffer_or_file_content(&fixes.path)? != fixes.original
+            {
+                return Err(DevelopmentError::Conflict(
+                    "Source changed. Refresh diagnostics and request a new quick fix.".into(),
+                ));
+            }
+            project.open_buffer(&fixes.path, actor.clone())?;
+            let proposal = project.propose_editor_change(
+                &fixes.path,
+                fixes.original.clone(),
+                fix.proposed.clone(),
+                fix.title.clone(),
+                actor,
+            )?;
+            let index = project
+                .buffers()
+                .position(|buffer| buffer.path == fixes.path)
+                .unwrap_or_default();
+            Ok((proposal, index))
+        });
+        match result {
+            Ok((proposal, index)) => {
+                self.problems.close();
+                self.selected_editor_proposal_id = Some(proposal.id.clone());
+                self.editor_buffer_index = index;
+                self.refresh_editor_projection();
+                self.enter_code_edit_normal();
+                self.editor_engine.begin_pair_apply(
+                    proposal.id,
+                    proposal.actor.name,
+                    proposal.path,
+                    proposal.original,
+                    proposal.proposed,
+                );
+                self.status = format!("Quick fix · {} · Enter accept · n reject", proposal.summary);
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.problems.preview_requested = true;
+                self.problems.fix_notice =
+                    Some("Waiting for the workspace to preview this fix…".into());
+            }
+            Err(error) => self.problems.fix_notice = Some(error.to_string()),
         }
     }
 

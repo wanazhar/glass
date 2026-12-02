@@ -34,6 +34,7 @@ def write_message(message):
 documents = {}
 rename_attempts = 0
 slow_references = False
+quick_fix = '--quick-fix' in sys.argv
 
 while True:
     request = read_message()
@@ -46,6 +47,17 @@ while True:
         if method == "textDocument/didOpen":
             document = params.get("textDocument", {})
             documents[document.get("uri")] = document.get("text", "")
+            if quick_fix:
+                assert "let wrong" in document["text"]
+                write_message({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {"uri": document["uri"], "version": document["version"], "diagnostics": [{
+                        "range": {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 21}},
+                        "severity": 2, "code": 123, "source": "fixture", "message": "rename wrong binding",
+                        "data": {"token": "fixture-token"}
+                    }]}
+                })
         elif method == "textDocument/didChange":
             document = params.get("textDocument", {})
             changes = params.get("contentChanges", [])
@@ -53,7 +65,22 @@ while True:
                 documents[document.get("uri")] = changes[0].get("text", "")
         continue
     if method == "initialize":
+        if quick_fix:
+            kinds = request["params"]["capabilities"]["textDocument"]["codeAction"]["codeActionLiteralSupport"]
+            assert "quickfix" in kinds["codeActionKind"]["valueSet"]
         result = {"capabilities": {"renameProvider": True, "textDocumentSync": 1}}
+    elif method == "textDocument/codeAction" and quick_fix:
+        params = request["params"]
+        diag = params["context"]["diagnostics"][0]
+        assert params["context"]["only"] == ["quickfix"]
+        assert diag["data"] == {"token": "fixture-token"} and diag["code"] == 123
+        assert params["range"] == diag["range"]
+        uri = params["textDocument"]["uri"]
+        result = [
+            {"title": "Unsupported command", "command": "fixture.command"},
+            {"title": "Rename binding to right", "kind": "quickfix",
+             "edit": {"changes": {uri: [{"range": diag["range"], "newText": "right"}]}}},
+        ]
     elif method == "textDocument/references":
         if slow_references:
             time.sleep(0.4)

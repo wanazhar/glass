@@ -6,6 +6,7 @@ use crate::development::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +38,14 @@ pub(crate) struct LanguageService {
     servers: BTreeMap<String, LspClient>,
     events: VecDeque<LanguageServiceEvent>,
     next_event: u64,
+    diagnostic_batches: VecDeque<DiagnosticBatch>,
+}
+
+struct DiagnosticBatch {
+    path: String,
+    server: String,
+    source_hash: [u8; 32],
+    diagnostics: Vec<(LanguageDiagnostic, Value)>,
 }
 
 impl LanguageService {
@@ -46,6 +55,7 @@ impl LanguageService {
             servers: BTreeMap::new(),
             events: VecDeque::new(),
             next_event: 1,
+            diagnostic_batches: VecDeque::new(),
         })
     }
 
@@ -85,6 +95,7 @@ impl LanguageService {
         self.servers
             .remove(name)
             .ok_or_else(|| DevelopmentError::NotFound(format!("language server {name}")))?;
+        self.diagnostic_batches.retain(|batch| batch.server != name);
         self.record(name, "system", "stopped", None, None);
         Ok(())
     }
@@ -104,9 +115,30 @@ impl LanguageService {
         name: &str,
         actor: &str,
         path: &str,
+        content: &str,
     ) -> DevelopmentResult<Vec<LanguageDiagnostic>> {
         validate_actor(actor)?;
-        let diagnostics = self.client_mut(name)?.diagnostics(path)?;
+        let batch = self
+            .client_mut(name)?
+            .diagnostics_with_content(path, content)?;
+        let diagnostics = batch
+            .iter()
+            .map(|(diagnostic, _)| diagnostic.clone())
+            .collect::<Vec<_>>();
+        self.diagnostic_batches.retain(|entry| entry.path != path);
+        if self.diagnostic_batches.len() == 32 {
+            self.diagnostic_batches.pop_front();
+        }
+        self.diagnostic_batches.push_back(DiagnosticBatch {
+            path: path.into(),
+            server: name.into(),
+            source_hash: Sha256::digest(content.as_bytes()).into(),
+            diagnostics: batch
+                .into_iter()
+                .filter(|(_, raw)| raw.to_string().len() <= 16 * 1024)
+                .take(64)
+                .collect(),
+        });
         self.record(
             name,
             actor,
@@ -115,6 +147,32 @@ impl LanguageService {
             Some(diagnostics.len()),
         );
         Ok(diagnostics)
+    }
+
+    pub(crate) fn quick_fixes(
+        &mut self,
+        diagnostic: &LanguageDiagnostic,
+        content: &str,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let hash: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+        let batch = self
+            .diagnostic_batches
+            .iter()
+            .find(|batch| batch.path == diagnostic.path && batch.source_hash == hash);
+        let Some((name, raw)) = batch.and_then(|batch| {
+            let (_, raw) = batch
+                .diagnostics
+                .iter()
+                .find(|(stored, _)| stored == diagnostic)?;
+            Some((batch.server.clone(), raw.clone()))
+        }) else {
+            return Err(DevelopmentError::Conflict(
+                "Refresh the diagnostics for this file to request quick fixes".into(),
+            ));
+        };
+        self.position_request(&name, "local", "quickFixes", &diagnostic.path, |client| {
+            client.quick_fixes(diagnostic, raw, content)
+        })
     }
 
     pub fn completion(

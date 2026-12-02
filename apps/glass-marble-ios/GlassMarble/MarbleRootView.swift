@@ -341,6 +341,7 @@ struct MarbleChatView: View {
     @State private var confirmDelete = false
     @State private var exportURL: ExportFile?
     @State private var showsInfo = false
+    @State private var showsCommands = false
 
     private var currentTitle: String {
         conversationId.flatMap { store.state.conversation($0) }?.title ?? ""
@@ -395,6 +396,7 @@ struct MarbleChatView: View {
                         }
                         if let conversationId {
                             Button("Chat info", systemImage: "info.circle") { showsInfo = true }
+                            Button("Commands", systemImage: "command") { showsCommands = true }
                             Button("Fork chat", systemImage: "arrow.triangle.branch") {
                                 Task {
                                     if let id = await store.fork(conversationId: conversationId, from: nil) {
@@ -448,6 +450,9 @@ struct MarbleChatView: View {
         }
         .sheet(isPresented: $showsInfo) {
             if let conversationId { MarbleChatInfoView(conversationId: conversationId) }
+        }
+        .sheet(isPresented: $showsCommands) {
+            if let conversationId { MarbleCommandsView(conversationId: conversationId) }
         }
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
@@ -532,3 +537,57 @@ struct MarbleChatInfoView: View {
     }
 }
 
+/// The host's chat commands, from Core's catalogue and Marble's own, run on
+/// this chat with the outcome shown in plain words.
+struct MarbleCommandsView: View {
+    let conversationId: String
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var commands: [MarbleCommand] = []
+    @State private var loading = true
+    @State private var running: String?
+    @State private var outcome: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let outcome {
+                    Section("Result") { Text(outcome).textSelection(.enabled) }
+                }
+                Section {
+                    ForEach(commands) { command in
+                        Button {
+                            Task {
+                                running = command.name
+                                outcome = await store.runCommand(command.name, conversationId: conversationId)
+                                running = nil
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("/\(command.name)").font(.body.monospaced())
+                                    if let description = command.description, !description.isEmpty {
+                                        Text(description).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if running == command.name { ProgressView() }
+                            }
+                        }
+                        .disabled(running != nil)
+                    }
+                } footer: {
+                    if !loading && commands.isEmpty { Text("Your host has no commands for this chat.") }
+                }
+            }
+            .overlay { if loading { ProgressView() } }
+            .navigationTitle("Commands")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task {
+                commands = await store.commands()
+                loading = false
+            }
+        }
+    }
+}

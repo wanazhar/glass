@@ -118,6 +118,14 @@ struct MarbleModelList: Decodable, Equatable {
 }
 
 /// Provider credential status, as Core sees it.
+/// A command the host can run in a chat, from Core's catalogue or Marble's own.
+struct MarbleCommand: Decodable, Identifiable, Equatable {
+    var name: String
+    var description: String?
+    var source: String?
+    var id: String { name }
+}
+
 struct MarbleAuthStatus: Decodable, Equatable {
     struct Core: Decodable, Equatable {
         var credentialReady: Bool?

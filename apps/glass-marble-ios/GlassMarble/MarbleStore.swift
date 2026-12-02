@@ -2001,6 +2001,20 @@ final class MarbleStore: ObservableObject {
         if let list = try? await client.models() { availableModels = list.models }
     }
 
+
+    func commands() async -> [MarbleCommand] {
+        guard let client else { return [] }
+        return (try? await client.commands()) ?? []
+    }
+
+    func runCommand(_ name: String, conversationId: String) async -> String {
+        guard let client else { return "Marble isn't connected to your host." }
+        do {
+            return try await client.runCommand(name: name, conversationId: conversationId)
+        } catch {
+            return error.localizedDescription
+        }
+    }
     func loadProviderStatus() async {
         guard let client else { return }
         providerStatus = try? await client.authStatus()

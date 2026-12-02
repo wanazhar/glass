@@ -286,6 +286,30 @@ final class MarbleClient: @unchecked Sendable {
         try await fetch(try makeRequest(path: "/api/models", method: "GET", body: nil))
     }
 
+    func commands() async throws -> [MarbleCommand] {
+        struct Reply: Decodable { let commands: [MarbleCommand] }
+        let reply: Reply = try await fetch(try makeRequest(path: "/api/commands", method: "GET", body: nil))
+        return reply.commands
+    }
+
+    /// Run a command in a chat and return its outcome as plain text.
+    func runCommand(name: String, conversationId: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["name": name, "conversationId": conversationId])
+        var request = try makeRequest(path: "/api/commands/execute", method: "POST", body: body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.data(for: request)
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let result = object["result"] as? [String: Any] ?? object
+        for key in ["text", "output", "message", "summary"] {
+            if let text = result[key] as? String, !text.isEmpty { return text }
+        }
+        if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
+            return (object["error"] as? String).map { "Couldn't run /\(name): \($0.replacingOccurrences(of: "_", with: " "))." }
+                ?? "Couldn't run /\(name)."
+        }
+        return "/\(name) finished."
+    }
+
     func authStatus() async throws -> MarbleAuthStatus {
         try await fetch(try makeRequest(path: "/api/auth/status", method: "GET", body: nil))
     }

@@ -2882,7 +2882,6 @@ impl MarbleServer {
             json!({
                 "core": core,
                 "commands": [
-                    {"name": "compact", "description": "Compact older messages in this conversation"},
                     {"name": "fork", "description": "Fork this conversation into a new chat"},
                     {"name": "rewind", "description": "Rewind conversation context to an earlier message"},
                     {"name": "stats", "description": "Show token and tool usage for this conversation"},

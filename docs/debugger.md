@@ -53,6 +53,19 @@ sends all saved breakpoints when a launch profile starts. An open circle
 marks a saved breakpoint. A filled circle means the selected adapter
 verified it. Edit breakpoints before launching to use the updated set.
 
+In Code Normal mode, press **Space**, then **d** to open Debug Actions over
+SSH. Use **b** to toggle a breakpoint, **r** to choose a run target, **c** to
+continue, **n** to step over, **i** to step into, **o** to step out, and **v**
+to inspect the stopped thread. The inspector shows the call stack and
+locals for the selected frame. Use **j/k** to select a frame, **u/d** to
+scroll locals, **Enter** to jump to its source, and **q** or **Esc** to close.
+The same actions are available through **Ctrl-K** in Code.
+
+With a stopped profile selected, **F5** continues execution, **F10** steps
+over, **F11** steps into, and **Shift-F11** steps out. You can still choose a
+run target with **Space d r**. Execution controls use the workspace's
+confirmation prompt, where **y** approves and **n** cancels.
+
 Add a `launch` table to an adapter to list it in the menu. Glass passes the
 table to the adapter as DAP launch arguments. With `follow_source = true`,
 Glass opens the top stopped frame when its source is in the workspace and

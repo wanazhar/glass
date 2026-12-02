@@ -1957,6 +1957,7 @@ pub struct DevTuiState {
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
     followed_debug_frame: Option<(u32, u64)>,
+    pub(super) code_debug: super::code_debug::CodeDebug,
     saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
     pending_editor_breakpoint: Option<(String, u32)>,
     verified_breakpoints: std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
@@ -2551,6 +2552,7 @@ impl DevTuiState {
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
             followed_debug_frame: None,
+            code_debug: Default::default(),
             saved_breakpoints: Default::default(),
             pending_editor_breakpoint: None,
             verified_breakpoints: Default::default(),
@@ -3007,6 +3009,14 @@ impl DevTuiState {
             || (!self.snapshot_ready).then_some("workspace snapshot is still loading");
         let browser = self.browser_workspace.state();
         match action.command {
+            "code-debug continue"
+            | "code-debug over"
+            | "code-debug in"
+            | "code-debug out"
+            | "code-debug inspect" => self
+                .code_debug_stop()
+                .is_none()
+                .then_some("no selected debug profile is stopped"),
             "Enter" | "i" if self.surface == DevSurface::Code => {
                 if self.files.is_empty() && self.focused_editor_path.is_empty() {
                     Some("no project file is selected")
@@ -4724,6 +4734,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            input if input.starts_with("code-debug ") => {
+                self.close_palette();
+                self.code_debug_action(input.trim_start_matches("code-debug "));
+                None
+            }
             "i" => {
                 self.command_mode = false;
                 if self.surface == DevSurface::Agent {
@@ -6009,6 +6024,178 @@ impl DevTuiState {
             Err(error) if Self::is_workspace_busy(&error) => {}
             Err(_) => self.followed_debug_frame = Some(event),
         }
+    }
+
+    pub(super) fn code_debug_stop(&self) -> Option<&super::code_debug::Stop> {
+        let session = self.selected_debug_session()?;
+        self.code_debug
+            .stops
+            .iter()
+            .find(|stop| stop.session == session.name && stop.pid == session.pid)
+    }
+
+    pub(super) fn code_debug_action(&mut self, action: &str) {
+        use super::code_debug::Panel;
+        self.close_code_debug_panel();
+        match action {
+            "actions" => self.code_debug.panel = Some(Panel::Actions),
+            "breakpoint" => self.toggle_editor_breakpoint(),
+            "run" => self.open_run_menu(),
+            "inspect" if self.code_debug_stop().is_some() => {
+                self.code_debug.panel = Some(Panel::Inspect);
+                self.code_debug.inspected = None;
+                self.code_debug.frame_changed = false;
+                self.code_debug.frames.clear();
+                self.code_debug.locals.clear();
+                self.code_debug.selection = 0;
+                self.code_debug.locals_offset = 0;
+                self.code_debug.notice = Some("Loading call stack and locals…".into());
+            }
+            "inspect" => self.status = "Inspect requires a stopped debug profile".into(),
+            "continue" | "over" | "in" | "out" => self.control_code_debug(action),
+            _ => {}
+        }
+    }
+
+    pub(super) fn close_code_debug_panel(&mut self) {
+        self.code_debug.panel = None;
+        self.code_debug.request = None;
+    }
+
+    fn control_code_debug(&mut self, action: &str) {
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            self.status = "Execution controls require a stopped debug profile".into();
+            return;
+        };
+        let mut args =
+            serde_json::json!({"session": stop.session, "threadId": stop.event.thread_id});
+        let (tool, summary) = if action == "continue" {
+            ("glass.debug.continue", "Continue stopped thread".into())
+        } else {
+            args["kind"] = serde_json::json!(action);
+            ("glass.debug.step", format!("Step {action}"))
+        };
+        match self.tool_request(tool, args, true) {
+            Ok((call, context)) => {
+                self.code_debug.pending_confirmation = Some(stop);
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn select_code_debug_frame(&mut self, delta: isize) {
+        let debug = &mut self.code_debug;
+        let next = debug
+            .selection
+            .saturating_add_signed(delta)
+            .min(debug.frames.len().saturating_sub(1));
+        if next != debug.selection {
+            debug.selection = next;
+            debug.locals_offset = 0;
+            debug.locals.clear();
+            debug.notice = Some("Loading locals…".into());
+            debug.frame_changed = true;
+        }
+    }
+
+    pub(super) fn jump_code_debug_frame(&mut self) {
+        if self.code_debug.inspected.as_ref() != self.code_debug_stop() {
+            return;
+        }
+        let Some(frame) = self.code_debug.frames.get(self.code_debug.selection) else {
+            return;
+        };
+        let Some(source) = frame.path.as_deref() else {
+            self.code_debug.notice = Some("Selected frame has no source".into());
+            return;
+        };
+        let line = frame
+            .line
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(1)
+            .max(1);
+        let result = self.debug_frame_source_path(source).and_then(|path| {
+            self.focus_source_location(&path, line)
+                .map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(()) => {
+                self.close_code_debug_panel();
+                if let Some(stop) = self.code_debug_stop() {
+                    self.followed_debug_frame = Some((stop.pid, stop.event.sequence));
+                }
+            }
+            Err(error) => self.code_debug.notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_code_debug(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::code_debug::Panel;
+        use std::sync::mpsc::TryRecvError;
+        if self.code_debug.panel != Some(Panel::Inspect) {
+            return false;
+        }
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            self.close_code_debug_panel();
+            self.status = "Debugger resumed".into();
+            return true;
+        };
+        let debug = &mut self.code_debug;
+        let stop_changed = debug.inspected.as_ref() != Some(&stop);
+        if stop_changed || debug.frame_changed {
+            if debug
+                .request
+                .as_ref()
+                .is_some_and(|request| matches!(request.try_recv(), Err(TryRecvError::Empty)))
+            {
+                return false;
+            }
+            if stop_changed {
+                debug.frames.clear();
+                debug.locals.clear();
+                debug.selection = 0;
+                debug.locals_offset = 0;
+                debug.notice = Some("Loading call stack and locals…".into());
+            }
+            let frame = debug.frames.get(debug.selection).map(|frame| frame.id);
+            let request = worker.inspect_code_debug(stop.clone(), frame);
+            debug.inspected = Some(stop);
+            debug.frame_changed = false;
+            debug.request = match request {
+                Ok(request) => Some(request),
+                Err(error) => {
+                    debug.notice = Some(error);
+                    None
+                }
+            };
+            return true;
+        }
+        let Some(request) = &debug.request else {
+            return false;
+        };
+        let result = match request.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Workspace worker stopped".into()),
+        };
+        debug.request = None;
+        match result {
+            Ok(result) => {
+                debug.frames = parse_debug_frames(&result.stack);
+                debug.frames.truncate(32);
+                debug.selection = debug.selection.min(debug.frames.len().saturating_sub(1));
+                match result.locals {
+                    Ok(locals) => {
+                        debug.locals = parse_debug_variables(&locals);
+                        debug.notice = None;
+                    }
+                    Err(error) => debug.notice = Some(error),
+                }
+            }
+            Err(error) => debug.notice = Some(error),
+        }
+        true
     }
 
     pub(super) fn open_run_menu(&mut self) {
@@ -10158,7 +10345,14 @@ impl DevTuiState {
         let Some(pending) = self.pending_confirmation.take() else {
             return;
         };
-        match worker.submit_tool(pending.call, pending.context) {
+        let stop = self.code_debug.pending_confirmation.take();
+        if let Some(stop) = &stop
+            && self.code_debug_stop() != Some(stop)
+        {
+            self.status = "Stopped thread changed · choose the action again".into();
+            return;
+        }
+        match worker.submit_tool_at_debug_stop(pending.call, pending.context, stop) {
             Ok(id) => {
                 self.running_tool_job = Some(id);
                 self.status = format!(
@@ -10944,6 +11138,7 @@ impl DevTuiState {
     }
 
     pub fn deny_confirmation(&mut self) {
+        self.code_debug.pending_confirmation = None;
         self.pending_browser_navigation = None;
         self.pending_page_entity = None;
         if let Some(pending) = self.pending_confirmation.take() {
@@ -15375,6 +15570,7 @@ impl DevTuiState {
             .clone_from(&snapshot.saved_breakpoints);
         self.verified_breakpoints
             .clone_from(&snapshot.verified_breakpoints);
+        self.code_debug.stops.clone_from(&snapshot.debug_stops);
         self.kernels = snapshot.kernels.clone();
         self.debugger = snapshot.debugger.clone();
         let previous_debug = self

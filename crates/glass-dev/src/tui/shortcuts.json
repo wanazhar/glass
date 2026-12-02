@@ -22,8 +22,8 @@
       "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history"
     },
     {
-      "keys": ["F5"],
-      "text": "Code F5  run and debug"
+      "keys": ["F5", "F10", "F11", "Shift-F11", "Space d"],
+      "text": "Code Space d debug actions · F5 run or continue · F10 over · F11 into · Shift-F11 out"
     },
     {
       "keys": ["F9"],

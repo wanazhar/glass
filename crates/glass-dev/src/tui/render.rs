@@ -652,6 +652,10 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
             render_fullscreen_editor(frame, state, area);
             return;
         }
+        Some(ActiveOverlay::CodeDebug) => {
+            render_code_debug(frame, state, area);
+            return;
+        }
         _ => {}
     }
     let editor_background = state.code_edit_mode
@@ -1848,6 +1852,15 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
             "Arrows/hjkl move · i edit · Ctrl-S save · Alt-A ask",
             "Esc back · unsaved changes ask first",
         )
+    };
+    let exit_help = if state.editor_engine.mode == EditorMode::Normal {
+        if state.code_debug_stop().is_some() {
+            "Paused · Space d Debug actions"
+        } else {
+            "Space d Debug actions · Esc back"
+        }
+    } else {
+        exit_help
     };
     if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
         render_status(frame, state, rows[2]);
@@ -5022,6 +5035,93 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             )),
         area,
         &mut list_state,
+    );
+}
+
+fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    use super::code_debug::Panel;
+    let debug = &state.code_debug;
+    let title = if debug.panel == Some(Panel::Inspect) {
+        " DEBUG INSPECTOR "
+    } else {
+        " DEBUG ACTIONS "
+    };
+    let block = surface_block(title, ACCENT_BRIGHT);
+    let inner = block.inner(area);
+    let mut lines = Vec::new();
+    if debug.panel == Some(Panel::Actions) {
+        lines.extend([
+            Line::from("b  Toggle breakpoint"),
+            Line::from("r  Run and Debug"),
+        ]);
+        if state.code_debug_stop().is_some() {
+            lines.extend([
+                Line::from("c  Continue"),
+                Line::from("n  Step over"),
+                Line::from("i  Step into"),
+                Line::from("o  Step out"),
+                Line::from("v  Inspect stack and locals"),
+            ]);
+        }
+        lines.push(Line::from("q / Esc  Back"));
+    } else {
+        lines.push(Line::from("j/k frames · Enter source · q back"));
+        lines.push(Line::from("CALL STACK"));
+        let stack_rows = (inner.height / 3).max(1) as usize;
+        let start = debug.selection.saturating_sub(stack_rows.saturating_sub(1));
+        for (index, row) in debug.frames.iter().enumerate().skip(start).take(stack_rows) {
+            let selected = index == debug.selection;
+            let style = if selected {
+                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+            } else {
+                Style::default().fg(TEXT)
+            };
+            let label = match row.line {
+                Some(line) => format!("{} {} · {line}", if selected { "▸" } else { " " }, row.name),
+                None => format!("{} {}", if selected { "▸" } else { " " }, row.name),
+            };
+            lines.push(palette_fixed_line(label, inner.width, style));
+        }
+        lines.push(Line::from("LOCALS · u/d scroll"));
+        if let Some(notice) = &debug.notice {
+            lines.push(palette_fixed_line(
+                notice,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        } else if debug.locals.is_empty() {
+            lines.push(Line::from("No locals reported for this frame"));
+        } else {
+            for local in debug
+                .locals
+                .iter()
+                .skip(debug.locals_offset)
+                .take(usize::from(inner.height).saturating_sub(lines.len()))
+            {
+                let label: String = format!("{} = {}", local.name, local.value)
+                    .chars()
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                lines.push(palette_fixed_line(
+                    label,
+                    inner.width,
+                    Style::default().fg(TEXT),
+                ));
+            }
+        }
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        area,
     );
 }
 

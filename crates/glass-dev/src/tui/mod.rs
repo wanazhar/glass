@@ -9,6 +9,7 @@
 //! `Esc` from NORMAL leaves the editor; unsaved work still asks.
 
 mod bindings;
+mod code_debug;
 mod code_search;
 mod command;
 mod core_conversation;
@@ -33,7 +34,7 @@ mod syntax;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -789,30 +790,25 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         );
                     } else if active_overlay == Some(overlay::ActiveOverlay::RunMenu) {
                         match key.code {
-                            KeyCode::Esc | KeyCode::F(5) => state.run_menu.open = false,
-                            KeyCode::Up => state.run_menu.move_selection(-1),
-                            KeyCode::Down => state.run_menu.move_selection(1),
+                            KeyCode::Esc | KeyCode::F(5) | KeyCode::Char('q') => {
+                                state.run_menu.open = false
+                            }
+                            KeyCode::Up | KeyCode::Char('k') => state.run_menu.move_selection(-1),
+                            KeyCode::Down | KeyCode::Char('j') => state.run_menu.move_selection(1),
                             KeyCode::PageUp => state.run_menu.move_selection(-10),
                             KeyCode::PageDown => state.run_menu.move_selection(10),
                             KeyCode::Enter => state.activate_run_target(),
                             _ => {}
                         }
+                    } else if active_overlay == Some(overlay::ActiveOverlay::CodeDebug) {
+                        handle_code_debug_panel_key(&mut state, key);
                     } else if state.surface == DevSurface::Code
                         && matches!(
                             active_overlay,
                             None | Some(overlay::ActiveOverlay::FullscreenEditor)
                         )
-                        && key.code == KeyCode::F(5)
+                        && handle_code_debug_shortcut(&mut state, key)
                     {
-                        state.open_run_menu();
-                    } else if state.surface == DevSurface::Code
-                        && matches!(
-                            active_overlay,
-                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
-                        )
-                        && key.code == KeyCode::F(9)
-                    {
-                        state.toggle_editor_breakpoint();
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
                         match key.code {
                             KeyCode::Esc => state.problems.open = false,
@@ -1864,6 +1860,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         state.flush_pending_open_file();
         render_requested |= state.flush_pending_editor_breakpoint();
+        render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
             state.git_diff_requested = false;
             state.queue_git_diff(&mut worker);
@@ -2056,7 +2053,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::GitHistory => 3,
                 overlay::ActiveOverlay::GitRecovery => 2,
                 overlay::ActiveOverlay::Problems => 1,
-                overlay::ActiveOverlay::RunMenu => 0,
+                overlay::ActiveOverlay::RunMenu | overlay::ActiveOverlay::CodeDebug => 0,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.
@@ -2090,6 +2087,77 @@ fn active_conversation_picker(
         Some(overlay::ActiveOverlay::ThreadPicker) => Some(ConversationPicker::ProjectThreads),
         Some(overlay::ActiveOverlay::SessionPicker) => Some(ConversationPicker::SavedSessions),
         _ => None,
+    }
+}
+
+fn handle_code_debug_shortcut(state: &mut DevTuiState, key: KeyEvent) -> bool {
+    let plain = key.modifiers.is_empty();
+    let leader = std::mem::take(&mut state.code_debug.leader);
+    let action = match key.code {
+        KeyCode::Char('d') if leader && plain => "actions",
+        KeyCode::Char(' ')
+            if plain
+                && (!state.code_edit_mode
+                    || state.editor_engine.mode == editor::EditorMode::Normal) =>
+        {
+            state.code_debug.leader = true;
+            state.status = "Space d · Debug actions".into();
+            return true;
+        }
+        KeyCode::Char('k') if key.modifiers == KeyModifiers::CONTROL => {
+            state.open_palette();
+            return true;
+        }
+        KeyCode::F(5) if plain && state.code_debug_stop().is_some() => "continue",
+        KeyCode::F(5) if plain => "run",
+        KeyCode::F(9) if plain => "breakpoint",
+        KeyCode::F(10) if plain => "over",
+        KeyCode::F(11) if key.modifiers == KeyModifiers::SHIFT => "out",
+        KeyCode::F(11) if plain => "in",
+        _ => return false,
+    };
+    state.code_debug_action(action);
+    true
+}
+
+fn handle_code_debug_panel_key(state: &mut DevTuiState, key: KeyEvent) {
+    use code_debug::Panel;
+    if !key.modifiers.is_empty() {
+        return;
+    }
+    if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+        state.close_code_debug_panel();
+        return;
+    }
+    match state.code_debug.panel {
+        Some(Panel::Actions) => {
+            let action = match key.code {
+                KeyCode::Char('b') => "breakpoint",
+                KeyCode::Char('r') => "run",
+                KeyCode::Char('c') => "continue",
+                KeyCode::Char('n') => "over",
+                KeyCode::Char('i') => "in",
+                KeyCode::Char('o') => "out",
+                KeyCode::Char('v') => "inspect",
+                _ => return,
+            };
+            state.code_debug_action(action);
+        }
+        Some(Panel::Inspect) => match key.code {
+            KeyCode::Down | KeyCode::Char('j') => state.select_code_debug_frame(1),
+            KeyCode::Up | KeyCode::Char('k') => state.select_code_debug_frame(-1),
+            KeyCode::Enter => state.jump_code_debug_frame(),
+            KeyCode::Char('u') => {
+                state.code_debug.locals_offset = state.code_debug.locals_offset.saturating_sub(1)
+            }
+            KeyCode::Char('d') => {
+                let debug = &mut state.code_debug;
+                debug.locals_offset =
+                    (debug.locals_offset + 1).min(debug.locals.len().saturating_sub(1));
+            }
+            _ => {}
+        },
+        None => {}
     }
 }
 

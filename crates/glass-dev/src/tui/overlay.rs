@@ -35,6 +35,7 @@ pub(super) enum ActiveOverlay {
     GitRecovery = 26,
     Problems = 27,
     RunMenu = 28,
+    CodeDebug = 29,
 }
 
 impl ActiveOverlay {
@@ -91,16 +92,18 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::GitHistory)
     } else if state.run_menu.open {
         Some(ActiveOverlay::RunMenu)
+    } else if state.code_debug.panel.is_some() {
+        Some(ActiveOverlay::CodeDebug)
     } else if state.problems.open {
         Some(ActiveOverlay::Problems)
     } else if state.code_search.open {
         Some(ActiveOverlay::CodeSearch)
     } else if state.transcript_search.open || state.project_search.open {
         Some(ActiveOverlay::TranscriptSearch)
-    } else if state.code_edit_mode && !state.composer_mode {
-        Some(ActiveOverlay::FullscreenEditor)
     } else if state.command_mode {
         Some(ActiveOverlay::CommandPalette)
+    } else if state.code_edit_mode && !state.composer_mode {
+        Some(ActiveOverlay::FullscreenEditor)
     } else if state.browser_recovery.is_some() {
         Some(ActiveOverlay::BrowserRecovery)
     } else if state.composer_mode {

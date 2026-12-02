@@ -628,10 +628,17 @@ pub(crate) struct ProfileFrame {
     pub line: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileStop {
+    pub sequence: u64,
+    pub thread_id: i64,
+}
+
 #[derive(Default)]
 struct ProfileState {
     follow_source: bool,
     sequence: u64,
+    stop: Option<ProfileStop>,
     frame: Option<ProfileFrame>,
     unread_events: VecDeque<DebugEvent>,
 }
@@ -757,16 +764,19 @@ impl DebuggerSession {
             }
             follow.unread_events.push_back(event.clone());
         }
-        if !follow.follow_source {
-            return Ok(None);
-        }
         let Some((event, thread_id)) = transition else {
             return Ok(follow.frame.clone());
         };
         follow.sequence = follow.sequence.saturating_add(1);
         follow.frame = None;
-        if event == "stopped"
-            && let Some(thread_id) = thread_id.filter(|id| *id > 0)
+        follow.stop = thread_id
+            .filter(|id| event == "stopped" && *id > 0)
+            .map(|thread_id| ProfileStop {
+                sequence: follow.sequence,
+                thread_id,
+            });
+        if follow.follow_source
+            && let Some(ProfileStop { thread_id, .. }) = follow.stop
         {
             follow.frame = self
                 .client
@@ -788,6 +798,50 @@ impl DebuggerSession {
                 });
         }
         Ok(follow.frame.clone())
+    }
+
+    pub(crate) fn profile_stop(&self) -> Option<ProfileStop> {
+        (self.state == DebugSessionState::Stopped)
+            .then(|| self.profile.as_ref()?.stop)
+            .flatten()
+    }
+
+    pub(crate) fn editor_stack(&mut self, thread_id: i64) -> DebugResult<Value> {
+        self.client.request(
+            "stackTrace",
+            json!({"threadId": thread_id, "levels": 32}),
+            self.timeout.min(Duration::from_secs(2)),
+        )
+    }
+
+    pub(crate) fn editor_locals(&mut self, frame_id: i64) -> DebugResult<Value> {
+        let timeout = self.timeout.min(Duration::from_secs(2));
+        let scopes = self
+            .client
+            .request("scopes", json!({"frameId": frame_id}), timeout)?;
+        let scope = scopes["scopes"].as_array().and_then(|scopes| {
+            scopes.iter().find(|scope| {
+                scope["presentationHint"] == "locals"
+                    || scope["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("locals"))
+            })
+        });
+        let Some(reference) = scope
+            .and_then(|scope| scope["variablesReference"].as_i64())
+            .filter(|reference| *reference > 0)
+        else {
+            return Ok(json!({"variables":[]}));
+        };
+        self.client.request(
+            "variables",
+            json!({"variablesReference": reference, "start": 0, "count": 64}),
+            timeout,
+        )
+    }
+
+    pub(crate) fn adapter_pid(&self) -> u32 {
+        self.client.process_id()
     }
 
     pub fn attach(&mut self, arguments: Value) -> DebugResult<Value> {

@@ -425,6 +425,54 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         key: ":",
         description: "refresh language-server diagnostics",
     },
+    SurfaceAction {
+        label: "Debug actions",
+        command: "code-debug actions",
+        key: ":",
+        description: "open the Code debug menu",
+    },
+    SurfaceAction {
+        label: "Toggle breakpoint",
+        command: "code-debug breakpoint",
+        key: ":",
+        description: "toggle a saved breakpoint at the cursor",
+    },
+    SurfaceAction {
+        label: "Run and Debug",
+        command: "code-debug run",
+        key: ":",
+        description: "choose a command, test suite, or debug profile",
+    },
+    SurfaceAction {
+        label: "Continue stopped thread",
+        command: "code-debug continue",
+        key: ":",
+        description: "resume the paused debugger from Code",
+    },
+    SurfaceAction {
+        label: "Step over",
+        command: "code-debug over",
+        key: ":",
+        description: "execute the next line in the stopped thread",
+    },
+    SurfaceAction {
+        label: "Step into",
+        command: "code-debug in",
+        key: ":",
+        description: "enter the next call",
+    },
+    SurfaceAction {
+        label: "Step out",
+        command: "code-debug out",
+        key: ":",
+        description: "return from the current frame",
+    },
+    SurfaceAction {
+        label: "Inspect stack and locals",
+        command: "code-debug inspect",
+        key: ":",
+        description: "show the stopped call stack and local variables",
+    },
 ];
 
 const APP_ACTIONS: &[SurfaceAction] = &[

@@ -5866,7 +5866,7 @@ fn run_menu_runs_the_cargo_test_at_the_editor_cursor_in_real_pty() {
 }
 
 #[test]
-fn editor_breakpoints_survive_restart_and_are_verified_on_f5_in_real_pty() {
+fn editor_breakpoints_and_phone_debug_controls_work_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;
     }
@@ -5874,7 +5874,7 @@ fn editor_breakpoints_survive_restart_and_are_verified_on_f5_in_real_pty() {
     let _cleanup = TemporaryProjectGuard(root.clone());
     std::fs::write(
         root.join("00-breakpoint.rs"),
-        "// first line\nfn breakpoint_fixture() {}\n",
+        "// first line\nfn breakpoint_fixture() {}\nfn after_step() {}\n",
     )
     .unwrap();
     std::fs::write(
@@ -5907,6 +5907,7 @@ def reply(request, body=None):
 
 launch = None
 configured = False
+stopped_line = 2
 while header := sys.stdin.buffer.readline():
     length = int(header.split(b":")[1].strip())
     assert sys.stdin.buffer.readline() == b"\r\n"
@@ -5929,7 +5930,22 @@ while header := sys.stdin.buffer.readline():
         reply(launch)
         send({"type": "event", "event": "stopped", "body": {"threadId": 1}})
     elif command == "stackTrace":
-        reply(request, {"stackFrames": [{"source": {"path": "00-breakpoint.rs"}, "line": 2}]})
+        reply(request, {"stackFrames": [
+            {"id": 10, "name": "callee", "source": {"path": "00-breakpoint.rs"}, "line": stopped_line},
+            {"id": 20, "name": "caller", "source": {"path": "00-breakpoint.rs"}, "line": 1},
+        ]})
+    elif command == "scopes":
+        reply(request, {"scopes": [{"name": "Locals", "variablesReference": request["arguments"]["frameId"]}]})
+    elif command == "variables":
+        reference = request["arguments"]["variablesReference"]
+        reply(request, {"variables": [{"name": "count" if reference == 10 else "caller_value", "value": str(stopped_line)}]})
+    elif command in ("next", "stepIn", "stepOut", "continue"):
+        assert request["arguments"]["threadId"] == 1
+        reply(request)
+        send({"type": "event", "event": "continued", "body": {"threadId": 1}})
+        if command != "continue":
+            stopped_line = 3 if stopped_line == 2 else 2
+            send({"type": "event", "event": "stopped", "body": {"threadId": 1}})
     elif command == "disconnect":
         reply(request)
         break
@@ -5965,7 +5981,7 @@ while header := sys.stdin.buffer.readline():
         session
     };
     let mut session = start_code();
-    session.send(b"\x1b[20~");
+    session.send_slowly(b" db", Duration::from_millis(60));
     assert!(
         session.wait_for_screen("○  1", Duration::from_secs(5)),
         "{}",
@@ -5996,13 +6012,14 @@ while header := sys.stdin.buffer.readline():
         "{}",
         session.output_tail()
     );
-    session.send(b"\x1b[15~");
+    session.set_window(42, 26);
+    session.send_slowly(b" dr", Duration::from_millis(80));
     assert!(
         session.wait_for_screen("Debug fixture", Duration::from_secs(5)),
         "{}",
         session.output_tail()
     );
-    session.send(b"\x1b[B\r");
+    session.send_slowly(b"j\r", Duration::from_millis(80));
     assert!(
         session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
         "{}",
@@ -6016,6 +6033,64 @@ while header := sys.stdin.buffer.readline():
     );
     assert!(
         session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b" dv", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count = 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("caller_value = 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Ln 1 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+
+    for (keys, confirmation, line) in [
+        (b" dn".as_slice(), "Step over", 3),
+        (b" di".as_slice(), "Step in", 2),
+        (b" do".as_slice(), "Step out", 3),
+    ] {
+        session.send_slowly(keys, Duration::from_millis(70));
+        assert!(
+            session.wait_for_screen(confirmation, Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen(&format!("Ln {line} · Col 1"), Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+    }
+    session.send(b"\x0b");
+    session.send_slowly(b"Inspect stack and locals\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("count = 3", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send_slowly(b" dc", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Continue stopped thread", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Space d Debug actions · Esc back", Duration::from_secs(8)),
         "{}",
         session.output_tail()
     );

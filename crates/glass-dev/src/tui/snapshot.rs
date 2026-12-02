@@ -20,6 +20,7 @@ pub struct ToolJob {
     pub id: u64,
     pub call: crate::development::ToolCall,
     pub context: crate::tools::DevelopmentToolContext,
+    code_debug_stop: Option<super::code_debug::Stop>,
 }
 
 pub struct ToolJobResult {
@@ -36,12 +37,17 @@ pub struct VisualJobResult {
 }
 
 /// Commands the UI sends to the worker.
-pub enum ActorRequest {
+enum ActorRequest {
     /// Recompute every snapshot field immediately.
     Refresh,
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    InspectCodeDebug {
+        stop: super::code_debug::Stop,
+        frame: Option<i64>,
+        reply: Sender<Result<super::code_debug::Inspection, String>>,
+    },
     ProjectSearch(Sender<Result<super::project_search::Archives, String>>),
     CodeSearch {
         pattern: String,
@@ -197,6 +203,7 @@ pub struct DisplaySnapshot {
     pub debugger: String,
     pub debug_sessions: Vec<DebugSessionRow>,
     pub(super) debug_profile_frames: Vec<(String, crate::debugger::ProfileFrame)>,
+    pub(super) debug_stops: Vec<super::code_debug::Stop>,
     pub(super) saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
     pub(super) verified_breakpoints:
         std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
@@ -543,6 +550,18 @@ pub struct SnapshotWorker {
 }
 
 impl SnapshotWorker {
+    pub(super) fn inspect_code_debug(
+        &self,
+        stop: super::code_debug::Stop,
+        frame: Option<i64>,
+    ) -> Result<Receiver<Result<super::code_debug::Inspection, String>>, String> {
+        let (reply, response) = channel();
+        self.requests
+            .send(ActorRequest::InspectCodeDebug { stop, frame, reply })
+            .map_err(|_| "Workspace worker stopped".to_owned())?;
+        Ok(response)
+    }
+
     /// Spawn the worker for one workspace. The state is only used for its
     /// shared workspace handle; the UI retains its own clone.
     pub fn spawn(state: &DevTuiState) -> Self {
@@ -624,10 +643,24 @@ impl SnapshotWorker {
         call: crate::development::ToolCall,
         context: crate::tools::DevelopmentToolContext,
     ) -> Result<u64, String> {
+        self.submit_tool_at_debug_stop(call, context, None)
+    }
+
+    pub(super) fn submit_tool_at_debug_stop(
+        &mut self,
+        call: crate::development::ToolCall,
+        context: crate::tools::DevelopmentToolContext,
+        code_debug_stop: Option<super::code_debug::Stop>,
+    ) -> Result<u64, String> {
         let id = self.next_job_id;
         self.next_job_id = self.next_job_id.saturating_add(1);
         self.requests
-            .send(ActorRequest::Tool(Box::new(ToolJob { id, call, context })))
+            .send(ActorRequest::Tool(Box::new(ToolJob {
+                id,
+                call,
+                context,
+                code_debug_stop,
+            })))
             .map_err(|_| "snapshot worker stopped".to_string())?;
         Ok(id)
     }
@@ -818,15 +851,41 @@ fn worker_loop(
             }
             ActorRequest::Tool(job) => {
                 let tool = job.call.name.clone();
-                let result = workspace
-                    .lock()
-                    .and_then(|mut locked| locked.execute_tool(&job.call, &job.context))
-                    .map_err(|error| error.to_string());
+                let result = (|| {
+                    let mut locked = workspace.lock().map_err(|error| error.to_string())?;
+                    if let Some(stop) = &job.code_debug_stop {
+                        stopped_profile(&mut locked, stop)?;
+                    }
+                    locked
+                        .execute_tool(&job.call, &job.context)
+                        .map_err(|error| error.to_string())
+                })();
                 let _ = job_results.send(ToolJobResult {
                     id: job.id,
                     tool,
                     result,
                 });
+            }
+            ActorRequest::InspectCodeDebug { stop, frame, reply } => {
+                let result = (|| {
+                    let mut locked = workspace.lock().map_err(|error| error.to_string())?;
+                    let debugger = stopped_profile(&mut locked, &stop)?;
+                    let stack = debugger
+                        .editor_stack(stop.event.thread_id)
+                        .map_err(|error| error.to_string())?;
+                    let frame = frame.or_else(|| stack["stackFrames"].get(0)?["id"].as_i64());
+                    let locals = frame.map_or_else(
+                        || Ok(serde_json::json!({"variables":[]})),
+                        |frame| {
+                            debugger
+                                .editor_locals(frame)
+                                .map_err(|error| error.to_string())
+                        },
+                    );
+                    stopped_profile(&mut locked, &stop)?;
+                    Ok(super::code_debug::Inspection { stack, locals })
+                })();
+                let _ = reply.send(result);
             }
             ActorRequest::ProjectSearch(reply) => {
                 let sources = workspace
@@ -1029,6 +1088,23 @@ fn worker_loop(
 
 /// One full snapshot pass. Mirrors DevTuiState::refresh but never touches
 /// UI-only fields (selection, scroll, status).
+fn stopped_profile<'a>(
+    workspace: &'a mut crate::workspace::DevelopmentWorkspace,
+    stop: &super::code_debug::Stop,
+) -> Result<&'a mut crate::debugger::DebuggerSession, String> {
+    let debugger = workspace
+        .debugger_mut(&stop.session)
+        .map_err(|error| error.to_string())?;
+    debugger
+        .profile_frame()
+        .map_err(|error| error.to_string())?;
+    if debugger.adapter_pid() == stop.pid && debugger.profile_stop() == Some(stop.event) {
+        Ok(debugger)
+    } else {
+        Err("Stopped thread changed · choose the action again".into())
+    }
+}
+
 fn compute_snapshot(
     workspace: &crate::SharedDevelopmentWorkspace,
     seeded: &mut bool,
@@ -1379,6 +1455,13 @@ fn compute_snapshot(
             let debugger = locked.debugger_mut(name).ok()?;
             if let Ok(Some(frame)) = debugger.profile_frame() {
                 snapshot.debug_profile_frames.push((name.clone(), frame));
+            }
+            if let Some(event) = debugger.profile_stop() {
+                snapshot.debug_stops.push(super::code_debug::Stop {
+                    session: name.clone(),
+                    pid: debugger.adapter_pid(),
+                    event,
+                });
             }
             let verified = debugger.verified_breakpoints();
             if !verified.is_empty() {

@@ -1121,6 +1121,12 @@ final class MarbleStore: ObservableObject {
         return image
     }
 
+    func loadAttachmentData(_ attachment: MarbleAttachment) async throws -> Data {
+        try await withChatClient {
+            try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+        }
+    }
+
     func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
         if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
         let data = try await withChatClient {

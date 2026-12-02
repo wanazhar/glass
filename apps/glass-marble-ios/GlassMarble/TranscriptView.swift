@@ -1,4 +1,5 @@
 import PhotosUI
+import Charts
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -491,6 +492,10 @@ struct MarbleEntryView: View {
                 MarbleRevealingReply(text: text, streaming: isStreaming, freshReveal: freshReveal)
             } else {
                 MarbleMarkdownView(text: text).equatable().textSelection(.enabled)
+            }
+            if !entry.attachments.isEmpty {
+                MarbleEntryAttachmentsStrip(attachments: entry.attachments, leading: true)
+                    .accessibilityIdentifier("transcript.reply-attachments")
             }
         }
         .padding(.horizontal, 12)
@@ -1800,19 +1805,24 @@ struct ApprovalCard: View {
 struct MarbleEntryAttachmentsStrip: View {
     @EnvironmentObject private var store: MarbleStore
     let attachments: [MarbleAttachment]
+    /// Marble replies sit on the leading edge; the user's sends trail.
+    var leading = false
 
     var body: some View {
         HStack {
-            Spacer(minLength: 32)
-            VStack(alignment: .trailing, spacing: 6) {
+            if !leading { Spacer(minLength: 32) }
+            VStack(alignment: leading ? .leading : .trailing, spacing: 6) {
                 ForEach(attachments, id: \.id) { item in
-                    if item.isImage {
+                    if item.isChart {
+                        MarbleChartAttachment(attachment: item) { fileChip(item) }
+                    } else if item.isImage {
                         MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
                     } else {
                         fileChip(item)
                     }
                 }
             }
+            if leading { Spacer(minLength: 32) }
         }
     }
 
@@ -1926,3 +1936,97 @@ private struct MarbleCameraPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+extension MarbleAttachment {
+    /// A chart a Marble made with `glass.chart.create`.
+    var isChart: Bool { name.hasSuffix(".glass-chart.json") }
+}
+
+/// The validated chart spec the host stores for `glass.chart.create`.
+struct MarbleChartSpec: Decodable, Equatable {
+    struct Point: Decodable, Equatable {
+        var x: String
+        var y: Double
+    }
+    struct Series: Decodable, Equatable {
+        var name: String
+        var points: [Point]
+    }
+    var kind: String
+    var title: String
+    var series: [Series]
+}
+
+/// Renders a Marble's chart natively with Swift Charts.
+private struct MarbleChartAttachment<Fallback: View>: View {
+    @EnvironmentObject private var store: MarbleStore
+    let attachment: MarbleAttachment
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var spec: MarbleChartSpec?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let spec {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !spec.title.isEmpty {
+                        Text(spec.title)
+                            .font(MarbleFont.footnoteSemibold)
+                            .foregroundStyle(MarbleTheme.ink)
+                    }
+                    chart(spec)
+                        .frame(height: 180)
+                }
+                .padding(12)
+                .frame(maxWidth: 320, alignment: .leading)
+                .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(spec.title.isEmpty ? "Chart" : "Chart: \(spec.title)")
+                .accessibilityIdentifier("transcript.attachment-chart")
+            } else if failed {
+                fallback()
+            } else {
+                ProgressView()
+                    .frame(width: 160, height: 120)
+            }
+        }
+        .task(id: attachment.id) {
+            do {
+                let data = try await store.loadAttachmentData(attachment)
+                spec = try JSONDecoder().decode(MarbleChartSpec.self, from: data)
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chart(_ spec: MarbleChartSpec) -> some View {
+        let rows = spec.series.flatMap { series in series.points.map { (series.name, $0) } }
+        let indexed = Array(rows.enumerated())
+        Chart(indexed, id: \.offset) { item in
+            let (name, point) = item.element
+            switch spec.kind {
+            case "line":
+                LineMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+                PointMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+            case "pie":
+                SectorMark(angle: .value("Y", point.y), innerRadius: .ratio(0.5))
+                    .foregroundStyle(by: .value("X", point.x))
+            default:
+                BarMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+            }
+        }
+        .chartForegroundStyleScale(range: MarbleChartPalette.colors)
+    }
+}
+
+private enum MarbleChartPalette {
+    static let colors: [Color] = [0, 1, 2, 3, 4, 5].map { index in
+        MarbleTheme.marble(hue: MarbleSpeakerStyle.defaultHue + index * 47, brightness: 0.55)
+    }
+}
+

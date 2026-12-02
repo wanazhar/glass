@@ -745,28 +745,6 @@ fn connect_core_auth_broker(
     Ok(())
 }
 
-/// The per-user temp dir xcrun shims cache into; it ignores `TMPDIR`.
-#[cfg(target_os = "macos")]
-fn darwin_user_temp_dir() -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    let mut buffer = vec![0_u8; 1024];
-    // SAFETY: confstr writes at most `buffer.len()` bytes into the buffer.
-    let len = unsafe {
-        libc::confstr(
-            libc::_CS_DARWIN_USER_TEMP_DIR,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-        )
-    };
-    if len == 0 || len > buffer.len() {
-        return None;
-    }
-    buffer.truncate(len - 1);
-    PathBuf::from(std::ffi::OsString::from_vec(buffer))
-        .canonicalize()
-        .ok()
-}
-
 #[cfg(target_os = "macos")]
 fn sandbox_conversation_runtime(
     command: &Command,
@@ -807,13 +785,11 @@ fn sandbox_conversation_runtime(
         parameter.push(path);
         sandbox.arg("-D").arg(parameter);
     }
-    let user_temp = darwin_user_temp_dir().unwrap_or_else(|| session.join(".tmp"));
     let gitconfig = std::env::var_os("HOME")
         .map(|home| Path::new(&home).join(".gitconfig"))
         .unwrap_or_else(|| PathBuf::from("/dev/null"));
     for (key, path) in [
         ("EXECUTABLE", program.as_path()),
-        ("USER_TEMP", user_temp.as_path()),
         ("GITCONFIG", gitconfig.as_path()),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
@@ -858,7 +834,8 @@ fn sandbox_conversation_runtime(
     (subpath "/private/var/db/timezone")
     (subpath "/private/tmp")
     (subpath "/private/var/tmp")
-    (subpath (param "USER_TEMP"))
+    (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/")
     (literal (param "GITCONFIG"))
     (literal "/dev/null")
     (literal "/dev/random")
@@ -869,7 +846,8 @@ fn sandbox_conversation_runtime(
         (require-not (subpath (param "WORKSPACE")))
         (require-not (subpath "/private/tmp"))
         (require-not (subpath "/private/var/tmp"))
-        (require-not (subpath (param "USER_TEMP")))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/"))
         (require-not (literal "/dev/null"))))
 (deny file-read-data
     (require-all

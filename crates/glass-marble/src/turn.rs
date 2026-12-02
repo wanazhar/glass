@@ -622,9 +622,40 @@ fn remove_working_lines(text: &str, status: &mut Option<String>) -> String {
                 _ => cursor += 1,
             }
         }
-        result.push_str(line);
+        if start >= inline_end && line.contains("<working>") && !line.contains('`') {
+            result.push_str(&strip_inline_working(line, status));
+        } else {
+            result.push_str(line);
+        }
     }
     result
+}
+
+/// Remove `<working>…</working>` lines a model ran into the reply text
+/// without a line break, keeping the last one as the live status.
+fn strip_inline_working(line: &str, status: &mut Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find("<working>") {
+        let after = &rest[open + "<working>".len()..];
+        let Some(close) = after.find("</working>") else {
+            break;
+        };
+        let content = after[..close].trim();
+        if content.contains(['<', '>']) {
+            break;
+        }
+        out.push_str(&rest[..open]);
+        if content.ends_with('…')
+            && (1..=6).contains(&content.split_whitespace().count())
+            && content.chars().count() <= 100
+        {
+            *status = Some(content.to_owned());
+        }
+        rest = &after[close + "</working>".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn working_fence(
@@ -789,6 +820,17 @@ pub(crate) fn separate_stored_reasoning(state: &mut crate::ProductState) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn working_lines_run_into_the_reply_are_removed() {
+        let mut status = None;
+        let text = "I'll check the calendars.<working>Cross-checking exchange notices…</working><working>Checking small tickers…</working>\n\nFound two.";
+        let clean = crate::turn::remove_working_lines(text, &mut status);
+        assert_eq!(clean, "I'll check the calendars.\n\nFound two.");
+        assert_eq!(status.as_deref(), Some("Checking small tickers…"));
+        let mut none = None;
+        assert_eq!(crate::turn::remove_working_lines("Use `<working>x…</working>` literally.", &mut none), "Use `<working>x…</working>` literally.");
+    }
+
     use super::ThinkSplitter;
 
     #[test]

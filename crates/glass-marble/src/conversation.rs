@@ -304,11 +304,23 @@ impl RunBudget {
                 .or_else(|| event.data["name"].as_str())
                 .unwrap_or_default();
             if event.kind == "tool_start" && self.tools.insert(id.to_owned()) {
-                let signature = format!("{tool}:{}", event.data["arguments"]);
-                self.last_call = Some(match self.last_call.take() {
-                    Some((last, count)) if last == signature => (last, count + 1),
-                    _ => (signature, 1),
-                });
+                // Core reports native calls with a `title` instead of raw
+                // arguments; a call with neither can't be compared.
+                let arguments = &event.data["arguments"];
+                let arguments = if arguments.is_null() {
+                    &event.data["title"]
+                } else {
+                    arguments
+                };
+                self.last_call = if arguments.is_null() {
+                    None
+                } else {
+                    let signature = format!("{tool}:{arguments}");
+                    Some(match self.last_call.take() {
+                        Some((last, count)) if last == signature => (last, count + 1),
+                        _ => (signature, 1),
+                    })
+                };
             } else if event.kind == "tool_end" && self.tools.contains(id) {
                 if event.data["isError"].as_bool() == Some(true) {
                     self.failures += 1;
@@ -1166,7 +1178,7 @@ impl Conversation {
     }
 
     fn tool_options(&self, suppress: bool) -> SessionOptions {
-        let mut options = if suppress {
+        let options = if suppress {
             SessionOptions::host(self.cwd.clone(), Vec::new())
         } else {
             let mut catalog = ToolRouter::catalog_for(&self.roster);

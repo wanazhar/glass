@@ -50,6 +50,7 @@ use glass_browser::tui::{HerdrEnvironment, HerdrEvent, HerdrFrame, HerdrGraphics
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
+use state::ConversationPicker;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -778,18 +779,14 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             KeyCode::Down | KeyCode::Char('j') => state.move_attention_selection(1),
                             _ => {}
                         }
-                    } else if active_overlay == Some(overlay::ActiveOverlay::ThreadPicker) {
-                        match key.code {
-                            KeyCode::Esc => state.close_thread_picker(),
-                            KeyCode::Enter => state.activate_thread_picker_selection(),
-                            KeyCode::Up | KeyCode::Char('k') => {
-                                state.move_thread_picker_selection(-1)
-                            }
-                            KeyCode::Down | KeyCode::Char('j') => {
-                                state.move_thread_picker_selection(1)
-                            }
-                            _ => {}
-                        }
+                    } else if let Some(picker) = active_conversation_picker(active_overlay) {
+                        handle_conversation_picker_key(
+                            &mut state,
+                            &mut worker,
+                            picker,
+                            key.code,
+                            key.modifiers,
+                        );
                     } else if state.surface == DevSurface::Agent
                         && state.reasoning_view_open
                         && matches!(
@@ -1024,18 +1021,6 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             _ => state.edit_code_key(key.code, key.modifiers),
                         }
                     } else if dispatch_file_picker_key(&mut state, key.code, key.modifiers) {
-                    } else if active_overlay == Some(overlay::ActiveOverlay::SessionPicker) {
-                        match (key.code, key.modifiers) {
-                            (KeyCode::Esc, _) => state.close_session_picker(),
-                            (KeyCode::Enter, _) => state.submit_session_picker(&mut worker),
-                            (KeyCode::Up, _) | (KeyCode::Char('k'), _) => {
-                                state.move_session_picker_selection(-1)
-                            }
-                            (KeyCode::Down, _) | (KeyCode::Char('j'), _) => {
-                                state.move_session_picker_selection(1)
-                            }
-                            _ => {}
-                        }
                     } else if active_overlay == Some(overlay::ActiveOverlay::GcCommandMenu) {
                         match (key.code, key.modifiers) {
                             (KeyCode::Esc, _) => state.cancel_gc_command_menu(),
@@ -1903,8 +1888,96 @@ fn reset_pointer_on_overlay_transition(
     }
 }
 
+fn active_conversation_picker(
+    overlay: Option<overlay::ActiveOverlay>,
+) -> Option<ConversationPicker> {
+    match overlay {
+        Some(overlay::ActiveOverlay::ThreadPicker) => Some(ConversationPicker::ProjectThreads),
+        Some(overlay::ActiveOverlay::SessionPicker) => Some(ConversationPicker::SavedSessions),
+        _ => None,
+    }
+}
+
+fn handle_conversation_picker_key(
+    state: &mut DevTuiState,
+    worker: &mut snapshot::SnapshotWorker,
+    picker: ConversationPicker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let searching = state.conversation_picker_query(picker).is_some();
+    let opening_session =
+        matches!(picker, ConversationPicker::SavedSessions) && state.running_tool_job.is_some();
+    let plain = matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+    match code {
+        KeyCode::Esc if searching && !opening_session => {
+            state.edit_conversation_picker_query(picker, |query| *query = None);
+        }
+        KeyCode::Esc => match picker {
+            ConversationPicker::ProjectThreads => state.close_thread_picker(),
+            ConversationPicker::SavedSessions => state.close_session_picker(),
+        },
+        KeyCode::Enter => match picker {
+            ConversationPicker::ProjectThreads => state.activate_thread_picker_selection(),
+            ConversationPicker::SavedSessions => state.submit_session_picker(worker),
+        },
+        KeyCode::Char('/') if !searching && plain => {
+            state.edit_conversation_picker_query(picker, |q| *q = Some(String::new()));
+        }
+        KeyCode::Backspace if searching => state.edit_conversation_picker_query(picker, |q| {
+            if let Some(query) = q {
+                query.pop();
+            }
+        }),
+        KeyCode::Char(character) if searching && plain => {
+            append_conversation_picker_query(state, picker, character.encode_utf8(&mut [0; 4]));
+        }
+        KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            let delta = match code {
+                KeyCode::Up => -1,
+                KeyCode::Down => 1,
+                KeyCode::Home => i32::MIN,
+                _ => i32::MAX,
+            };
+            state.move_conversation_picker_selection(picker, delta);
+        }
+        KeyCode::Char(key @ ('j' | 'k')) if !searching && plain => {
+            state.move_conversation_picker_selection(picker, if key == 'j' { 1 } else { -1 });
+        }
+        _ => {}
+    }
+}
+
+fn append_conversation_picker_query(
+    state: &mut DevTuiState,
+    picker: ConversationPicker,
+    text: &str,
+) {
+    state.edit_conversation_picker_query(picker, |query| {
+        let query = query.get_or_insert_with(String::new);
+        let remaining = 256usize.saturating_sub(query.chars().count());
+        query.extend(
+            text.chars()
+                .map(|character| {
+                    if character.is_whitespace() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .filter(|character| !character.is_control())
+                .take(remaining),
+        );
+    });
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
-    match overlay::active_overlay(state) {
+    let overlay = overlay::active_overlay(state);
+    if let Some(picker) = active_conversation_picker(overlay) {
+        append_conversation_picker_query(state, picker, text);
+        return;
+    }
+    match overlay {
         Some(overlay::ActiveOverlay::SecretPrompt) => state.secret_prompt_insert(text),
         Some(overlay::ActiveOverlay::NativeGcUiPanel) => {
             for character in text.chars() {

@@ -2,7 +2,10 @@ use super::command;
 use super::editor::EditorMode;
 use super::file_view;
 use super::overlay::{self, ActiveOverlay};
-use super::state::{DevSurface, DevTuiState, EditorExitPrompt, ResponsiveClass, safe_browser_url};
+use super::state::{
+    ConversationPicker, DevSurface, DevTuiState, EditorExitPrompt, ResponsiveClass,
+    safe_browser_url,
+};
 use glass_browser::browser::{NATIVE_BEFOREUNLOAD_MESSAGE, NATIVE_DIALOG_TEXT_LIMIT_BYTES};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -681,8 +684,12 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
     match active {
         Some(ActiveOverlay::CommandPalette) => render_command_palette(frame, state, area),
         Some(ActiveOverlay::FilePicker) => render_file_picker(frame, state, area),
-        Some(ActiveOverlay::SessionPicker) => render_session_picker(frame, state, area),
-        Some(ActiveOverlay::ThreadPicker) => render_thread_picker(frame, state, area),
+        Some(ActiveOverlay::SessionPicker) => {
+            render_conversation_picker(frame, state, area, ConversationPicker::SavedSessions)
+        }
+        Some(ActiveOverlay::ThreadPicker) => {
+            render_conversation_picker(frame, state, area, ConversationPicker::ProjectThreads)
+        }
         Some(ActiveOverlay::FollowUpQueue) => render_follow_up_queue(frame, state, area),
         Some(ActiveOverlay::AttentionInbox) => render_attention_inbox(frame, state, area),
         _ => {}
@@ -1845,9 +1852,36 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     );
 }
 
-fn render_thread_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let width = area.width.saturating_sub(4).min(84);
-    let height = area.height.saturating_sub(4).clamp(7, 20);
+fn render_conversation_picker(
+    frame: &mut Frame<'_>,
+    state: &DevTuiState,
+    area: Rect,
+    picker: ConversationPicker,
+) {
+    let (title, max_width, height, total, selected, empty) = match picker {
+        ConversationPicker::ProjectThreads => (
+            "PROJECT THREADS",
+            84,
+            area.height.saturating_sub(4).clamp(7, 20),
+            state.thread_picker_items.len(),
+            state.thread_picker_selection,
+            if state.snapshot_ready {
+                "No project conversations yet"
+            } else {
+                "Loading project conversations…"
+            },
+        ),
+        ConversationPicker::SavedSessions => (
+            "CONVERSATIONS",
+            104,
+            area.height.saturating_sub(6).max(5),
+            state.session_picker_items.len(),
+            state.session_picker_selection,
+            "No persisted conversations",
+        ),
+    };
+    let width = area.width.saturating_sub(4).min(max_width);
+    let height = height.min(area.height);
     let modal = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -1855,84 +1889,7 @@ fn render_thread_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
         height,
     };
     let block = Block::default()
-        .title(" PROJECT THREADS · Enter open · Esc return ")
-        .title_style(
-            Style::default()
-                .fg(ACCENT_BRIGHT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(ACCENT))
-        .bg(PANEL_BACKGROUND)
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(modal);
-    let mut lines = vec![palette_fixed_line(
-        format!("CONVERSATIONS · {}", state.thread_picker_items.len()),
-        inner.width,
-        Style::default()
-            .fg(ACCENT_BRIGHT)
-            .add_modifier(Modifier::BOLD),
-    )];
-    if state.thread_picker_items.is_empty() {
-        lines.push(palette_fixed_line(
-            if state.snapshot_ready {
-                "No project conversations yet · type in the dock to start"
-            } else {
-                "Loading project conversations…"
-            },
-            inner.width,
-            Style::default().fg(MUTED),
-        ));
-    } else {
-        let visible = inner.height.saturating_sub(1) as usize;
-        let start = state
-            .thread_picker_selection
-            .saturating_sub(visible.saturating_sub(1));
-        for (index, item) in state
-            .thread_picker_items
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(visible)
-        {
-            let selected = index == state.thread_picker_selection;
-            let marker = if selected { "▸ " } else { "  " };
-            let style = if selected {
-                Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(TEXT).bg(PANEL_BACKGROUND)
-            };
-            lines.push(palette_fixed_line(
-                format!("{marker}{} · {}", item.title, item.status),
-                inner.width,
-                style,
-            ));
-        }
-    }
-    frame.render_widget(Clear, modal);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
-            .block(block),
-        modal,
-    );
-}
-
-fn render_session_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let width = area.width.saturating_sub(4).min(104);
-    let height = area.height.saturating_sub(6).max(5).min(area.height);
-    let modal = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + 1,
-        width,
-        height,
-    };
-    let block = Block::default()
-        .title(" CONVERSATIONS · Enter switch · Esc close ")
+        .title(format!(" {title} · Enter open · Esc "))
         .title_style(
             Style::default()
                 .fg(ACCENT_BRIGHT)
@@ -1944,53 +1901,79 @@ fn render_session_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         .bg(PANEL_BACKGROUND)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
+    let matches = state.conversation_picker_matches(picker);
+    let heading = match state.conversation_picker_query(picker) {
+        Some(query) => format!("Filter {}/{} · {query}▏", matches.len(), total),
+        None => format!("{total} conversations · / filter"),
+    };
     let mut lines = vec![palette_fixed_line(
-        format!("SESSIONS · {}", state.session_picker_items.len()),
+        heading,
         inner.width,
         Style::default()
             .fg(ACCENT_BRIGHT)
             .add_modifier(Modifier::BOLD),
     )];
-    if state.session_picker_items.is_empty() {
+    let footer = if !matches.is_empty() && !matches.contains(&selected) {
+        Some("↑/↓ select a conversation")
+    } else if matches!(picker, ConversationPicker::SavedSessions) {
+        Some(state.status.as_str())
+    } else {
+        None
+    }
+    .filter(|_| inner.height >= 3);
+    if matches.is_empty() {
         lines.push(palette_fixed_line(
-            "No persisted conversations",
+            if total == 0 {
+                empty
+            } else {
+                "No matching conversations"
+            },
             inner.width,
             Style::default().fg(MUTED),
         ));
     } else {
-        let visible = inner.height.saturating_sub(2) as usize;
-        let start = state
-            .session_picker_selection
-            .saturating_sub(visible.saturating_sub(1));
-        for (index, item) in state
-            .session_picker_items
+        let visible = usize::from(inner.height.saturating_sub(1 + u16::from(footer.is_some())));
+        let selected_row = matches
             .iter()
-            .enumerate()
-            .skip(start)
-            .take(visible)
-        {
-            let selected = index == state.session_picker_selection;
-            let marker = if selected { "▸ " } else { "  " };
-            let style = if selected {
-                Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
-                    .add_modifier(Modifier::BOLD)
+            .position(|index| *index == selected)
+            .unwrap_or(0);
+        let start = selected_row.saturating_sub(visible.saturating_sub(1));
+        for index in matches.into_iter().skip(start).take(visible) {
+            let (label, detail) = match picker {
+                ConversationPicker::ProjectThreads => {
+                    let item = &state.thread_picker_items[index];
+                    (&item.title, &item.status)
+                }
+                ConversationPicker::SavedSessions => {
+                    let item = &state.session_picker_items[index];
+                    (&item.label, &item.origin)
+                }
+            };
+            let (marker, style) = if index == selected {
+                (
+                    "▸ ",
+                    Style::default()
+                        .fg(ACCENT_BRIGHT)
+                        .bg(ACTIVE_BACKGROUND)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(TEXT).bg(PANEL_BACKGROUND)
+                ("  ", Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
             };
             lines.push(palette_fixed_line(
-                format!("{marker}{} · {}", item.label, item.origin),
+                format!("{marker}{label} · {detail}"),
                 inner.width,
                 style,
             ));
         }
     }
-    lines.push(palette_fixed_line(
-        &state.status,
-        inner.width,
-        Style::default().fg(MUTED),
-    ));
+    if let Some(footer) = footer {
+        lines.push(palette_fixed_line(
+            footer,
+            inner.width,
+            Style::default().fg(MUTED),
+        ));
+    }
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)

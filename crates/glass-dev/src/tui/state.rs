@@ -640,6 +640,14 @@ pub struct ThreadPickerItem {
     pub status: String,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ConversationPicker {
+    ProjectThreads,
+    SavedSessions,
+}
+
+const NO_CONVERSATION_SELECTION: usize = usize::MAX;
+
 struct TaskThreadLabel {
     assigned_agent: Option<crate::AgentId>,
     id: String,
@@ -1867,6 +1875,7 @@ pub struct DevTuiState {
     session_switch_cancelled: bool,
     pub session_picker_items: Vec<SessionPickerItem>,
     pub session_picker_selection: usize,
+    session_picker_query: Option<String>,
     pub conversation_items: Vec<super::projection::ConversationEntry>,
     pub(super) core_transcript: RefCell<super::core_conversation::InlineTranscript>,
     pub agent_conversations:
@@ -1890,6 +1899,7 @@ pub struct DevTuiState {
     pub thread_picker_open: bool,
     pub thread_picker_items: Vec<ThreadPickerItem>,
     pub thread_picker_selection: usize,
+    thread_picker_query: Option<String>,
     thread_picker_previous_status: Option<String>,
     pub attention_inbox_open: bool,
     pub attention_selection: usize,
@@ -2440,6 +2450,7 @@ impl DevTuiState {
             session_switch_cancelled: false,
             session_picker_items: Vec::new(),
             session_picker_selection: 0,
+            session_picker_query: None,
             conversation_items: Vec::new(),
             agent_conversations: std::collections::BTreeMap::new(),
             agent_model: String::new(),
@@ -2461,6 +2472,7 @@ impl DevTuiState {
             thread_picker_open: false,
             thread_picker_items: Vec::new(),
             thread_picker_selection: 0,
+            thread_picker_query: None,
             thread_picker_previous_status: None,
             attention_inbox_open: false,
             attention_selection: 0,
@@ -5871,12 +5883,13 @@ impl DevTuiState {
     pub fn open_session_picker(&mut self, value: &serde_json::Value) {
         self.session_picker_items = parse_session_picker_items(value);
         self.session_picker_selection = 0;
+        self.session_picker_query = None;
         self.session_picker_open = !self.session_picker_items.is_empty();
         let collection = "conversation(s)";
         let none = "No persisted conversations";
         self.status = if self.session_picker_open {
             format!(
-                "{} {collection} · Enter switch · Esc close",
+                "{} {collection} · / filter · Enter switch",
                 self.session_picker_items.len(),
             )
         } else {
@@ -5887,24 +5900,26 @@ impl DevTuiState {
     pub fn close_session_picker(&mut self) {
         if self.running_tool_job.is_some() {
             self.session_switch_cancelled = true;
+            self.status = "Conversation picker closed".into();
         }
         self.session_picker_open = false;
+        self.session_picker_query = None;
     }
 
     pub fn move_session_picker_selection(&mut self, delta: i32) {
-        if self.session_picker_items.is_empty() {
-            return;
-        }
-        let next = self.session_picker_selection as i32 + delta;
-        self.session_picker_selection =
-            next.clamp(0, self.session_picker_items.len() as i32 - 1) as usize;
+        self.move_conversation_picker_selection(ConversationPicker::SavedSessions, delta);
     }
 
     pub fn submit_session_picker(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
         if self.running_tool_job.is_some() {
             return;
         }
-        let Some(item) = self.session_picker_items.get(self.session_picker_selection) else {
+        let picker = ConversationPicker::SavedSessions;
+        let Some(item) = self
+            .conversation_picker_matches(picker)
+            .contains(&self.session_picker_selection)
+            .then(|| &self.session_picker_items[self.session_picker_selection])
+        else {
             self.status = "No session selected".into();
             return;
         };
@@ -5919,7 +5934,8 @@ impl DevTuiState {
         self.session_switch_cancelled = false;
         match self.tool_request("glass.agent.switch-session", arguments, true) {
             Ok((call, context)) => match worker.submit_tool(call, context) {
-                Ok(_) => {
+                Ok(id) => {
+                    self.running_tool_job = Some(id);
                     self.status = format!("Opening {} · {}", item.label, item.origin);
                     worker.request_conversation();
                 }
@@ -5996,6 +6012,7 @@ impl DevTuiState {
 
     pub fn open_thread_picker(&mut self) {
         self.thread_picker_previous_status = Some(self.status.clone());
+        self.thread_picker_query = None;
         self.thread_picker_selection = self
             .thread_picker_items
             .iter()
@@ -6009,28 +6026,29 @@ impl DevTuiState {
                 "Loading project conversations".into()
             }
         } else {
-            "Project conversations · Enter opens · Esc returns".into()
+            "Project conversations · / filter · Enter opens".into()
         };
     }
 
     pub fn close_thread_picker(&mut self) {
         self.thread_picker_open = false;
+        self.thread_picker_query = None;
         if let Some(status) = self.thread_picker_previous_status.take() {
             self.status = status;
         }
     }
 
     pub fn move_thread_picker_selection(&mut self, delta: i32) {
-        if self.thread_picker_items.is_empty() {
-            return;
-        }
-        let next = self.thread_picker_selection as i32 + delta;
-        self.thread_picker_selection =
-            next.clamp(0, self.thread_picker_items.len() as i32 - 1) as usize;
+        self.move_conversation_picker_selection(ConversationPicker::ProjectThreads, delta);
     }
 
     pub fn activate_thread_picker_selection(&mut self) {
-        let Some(item) = self.thread_picker_items.get(self.thread_picker_selection) else {
+        let picker = ConversationPicker::ProjectThreads;
+        let Some(item) = self
+            .conversation_picker_matches(picker)
+            .contains(&self.thread_picker_selection)
+            .then(|| &self.thread_picker_items[self.thread_picker_selection])
+        else {
             self.status = "No project conversation selected".into();
             return;
         };
@@ -6040,8 +6058,115 @@ impl DevTuiState {
         }
         self.surface = DevSurface::Agent;
         self.thread_picker_open = false;
+        self.thread_picker_query = None;
         self.thread_picker_previous_status = None;
         self.status = format!("{} · {}", item.title, item.status);
+    }
+
+    pub(super) fn conversation_picker_query(&self, picker: ConversationPicker) -> Option<&str> {
+        match picker {
+            ConversationPicker::ProjectThreads => self.thread_picker_query.as_deref(),
+            ConversationPicker::SavedSessions => self.session_picker_query.as_deref(),
+        }
+    }
+
+    pub(super) fn conversation_picker_matches(&self, picker: ConversationPicker) -> Vec<usize> {
+        let query = self
+            .conversation_picker_query(picker)
+            .unwrap_or_default()
+            .to_lowercase();
+        let tokens: Vec<_> = query.split_whitespace().collect();
+        let matches = |first: &str, second: &str| {
+            tokens.is_empty() || {
+                let first = first.to_lowercase();
+                let second = second.to_lowercase();
+                tokens
+                    .iter()
+                    .all(|token| first.contains(token) || second.contains(token))
+            }
+        };
+        match picker {
+            ConversationPicker::ProjectThreads => self
+                .thread_picker_items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| matches(&item.title, &item.status).then_some(index))
+                .collect(),
+            ConversationPicker::SavedSessions => self
+                .session_picker_items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| matches(&item.label, &item.origin).then_some(index))
+                .collect(),
+        }
+    }
+
+    pub(super) fn edit_conversation_picker_query(
+        &mut self,
+        picker: ConversationPicker,
+        edit: impl FnOnce(&mut Option<String>),
+    ) {
+        edit(match picker {
+            ConversationPicker::ProjectThreads => &mut self.thread_picker_query,
+            ConversationPicker::SavedSessions => &mut self.session_picker_query,
+        });
+        self.move_conversation_picker_selection(picker, 0);
+    }
+
+    pub(super) fn move_conversation_picker_selection(
+        &mut self,
+        picker: ConversationPicker,
+        delta: i32,
+    ) {
+        let matches = self.conversation_picker_matches(picker);
+        let selection = match picker {
+            ConversationPicker::ProjectThreads => &mut self.thread_picker_selection,
+            ConversationPicker::SavedSessions => &mut self.session_picker_selection,
+        };
+        let next = matches
+            .iter()
+            .position(|index| index == selection)
+            .map_or_else(
+                || if delta == i32::MAX { matches.len() } else { 0 },
+                |row| row.saturating_add_signed(delta as isize),
+            )
+            .min(matches.len().saturating_sub(1));
+        *selection = matches
+            .get(next)
+            .copied()
+            .unwrap_or(NO_CONVERSATION_SELECTION);
+    }
+
+    fn replace_thread_picker_items(&mut self, items: Vec<ThreadPickerItem>) {
+        let highlighted = self.thread_picker_items.get(self.thread_picker_selection);
+        let same_thread = highlighted.and_then(|previous| {
+            items
+                .iter()
+                .position(|item| item.agent_id == previous.agent_id)
+        });
+        // A live refresh can remove the highlighted result between navigation and Enter.
+        self.thread_picker_selection = if self.thread_picker_query.is_some() {
+            same_thread.unwrap_or(NO_CONVERSATION_SELECTION)
+        } else {
+            same_thread
+                .or_else(|| {
+                    items
+                        .iter()
+                        .position(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
+                })
+                .unwrap_or_else(|| {
+                    self.thread_picker_selection
+                        .min(items.len().saturating_sub(1))
+                })
+        };
+        self.thread_picker_items = items;
+        if self.thread_picker_query.is_some()
+            && !self
+                .conversation_picker_matches(ConversationPicker::ProjectThreads)
+                .contains(&self.thread_picker_selection)
+        {
+            self.thread_picker_selection = NO_CONVERSATION_SELECTION;
+        }
     }
 
     pub fn open_follow_up_queue(&mut self) {
@@ -9460,20 +9585,25 @@ impl DevTuiState {
 
     pub fn apply_tool_job_result(&mut self, result: super::snapshot::ToolJobResult) {
         if result.tool == "glass.agent.switch-session" {
+            if self.running_tool_job != Some(result.id) {
+                return;
+            }
             self.running_tool_job = None;
-            let cancelled = std::mem::take(&mut self.session_switch_cancelled);
+            if std::mem::take(&mut self.session_switch_cancelled) {
+                return;
+            }
             match result.result {
                 Ok(value) => {
                     if let Some(id) = value
                         .get("agentId")
                         .and_then(serde_json::Value::as_str)
                         .and_then(|v| crate::AgentId::parse(v).ok())
-                        && !cancelled
                     {
                         if !self.select_agent(Some(id)) {
                             return;
                         }
                         self.session_picker_open = false;
+                        self.session_picker_query = None;
                         self.status = "Conversation opened".into();
                     }
                 }
@@ -13902,27 +14032,7 @@ impl DevTuiState {
                 .selected_todo
                 .min(self.session_todos.items.len().saturating_sub(1));
         }
-        let highlighted_thread = self
-            .thread_picker_items
-            .get(self.thread_picker_selection)
-            .map(|item| item.agent_id.clone());
-        self.thread_picker_items = snapshot.thread_picker_items.clone();
-        self.thread_picker_selection = highlighted_thread
-            .as_ref()
-            .and_then(|id| {
-                self.thread_picker_items
-                    .iter()
-                    .position(|item| &item.agent_id == id)
-            })
-            .or_else(|| {
-                self.thread_picker_items
-                    .iter()
-                    .position(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
-            })
-            .unwrap_or_else(|| {
-                self.thread_picker_selection
-                    .min(self.thread_picker_items.len().saturating_sub(1))
-            });
+        self.replace_thread_picker_items(snapshot.thread_picker_items.clone());
         self.agents = snapshot.agents.clone();
         self.editor_proposals = snapshot.editor_proposals.clone();
         self.reconcile_selected_editor_proposal();
@@ -14213,7 +14323,8 @@ impl DevTuiState {
     pub fn refresh(&mut self) {
         self.remember_row_selection_identity();
         self.harnesses = crate::harness::summary();
-        let Ok(mut workspace) = self.workspace.try_lock() else {
+        let workspace = self.workspace.clone();
+        let Ok(mut workspace) = workspace.try_lock() else {
             self.status = "Workspace lock failed".into();
             return;
         };
@@ -14244,7 +14355,7 @@ impl DevTuiState {
                 .collect();
         }
         if let Ok(agents) = &agent_snapshots {
-            self.thread_picker_items = project_thread_picker_items(agents, &task_snapshots);
+            self.replace_thread_picker_items(project_thread_picker_items(agents, &task_snapshots));
         }
         self.agents = match agent_snapshots {
             Ok(agents) if agents.is_empty() => "No Glass workspace agents. Core conversations appear in the Agent workspace.".into(),
@@ -18611,7 +18722,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_session_cancel_and_failure_preserve_current_view_and_draft() {
+    fn shared_session_picker_cancel_and_failure_preserve_current_view_and_draft() {
         let root = std::env::temp_dir().join(format!(
             "glass-shared-picker-{}-{}",
             std::process::id(),
@@ -18624,7 +18735,14 @@ mod tests {
         let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
         state.composer_input = "keep this draft".into();
         state.agent_conversation = "keep this transcript".into();
-        state.session_picker_open = true;
+        state.open_session_picker(&serde_json::json!({"sessions": [
+            {"sourceRef": "/gc/parser.jsonl", "name": "Parser", "origin": "gc"},
+            {"sourceRef": "/glass/parser.jsonl", "name": "Parser", "origin": "glass"}
+        ]}));
+        let picker = ConversationPicker::SavedSessions;
+        state.edit_conversation_picker_query(picker, |query| *query = Some("PARSER glass".into()));
+        assert_eq!(state.conversation_picker_matches(picker), vec![1]);
+        assert_eq!(state.session_picker_selection, 1);
         state.running_tool_job = Some(7);
         state.close_session_picker();
         state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
@@ -18635,8 +18753,15 @@ mod tests {
         assert!(state.selected_agent.is_none());
         assert_eq!(state.composer_input, "keep this draft");
         assert_eq!(state.agent_conversation, "keep this transcript");
+        assert!(state.conversation_picker_query(picker).is_none());
         state.session_picker_open = true;
         state.running_tool_job = Some(8);
+        state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
+            id: 7,
+            tool: "glass.agent.switch-session".into(),
+            result: Ok(serde_json::json!({"agentId":"agent-0001","opened":true})),
+        });
+        assert_eq!(state.running_tool_job, Some(8));
         state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
             id: 8,
             tool: "glass.agent.switch-session".into(),
@@ -18752,6 +18877,22 @@ mod tests {
         );
         state.open_thread_picker();
         state.move_thread_picker_selection(1);
+        let picker = ConversationPicker::ProjectThreads;
+        state.edit_conversation_picker_query(picker, |query| *query = Some("THREAD".into()));
+        let mut reordered = state.thread_picker_items.clone();
+        reordered.reverse();
+        state.replace_thread_picker_items(reordered.clone());
+        assert_eq!(
+            state.thread_picker_items[state.thread_picker_selection].agent_id,
+            third
+        );
+        reordered.retain(|item| item.agent_id != third);
+        state.replace_thread_picker_items(reordered);
+        state.activate_thread_picker_selection();
+        assert!(state.thread_picker_open);
+        assert_eq!(state.selected_agent, Some(second.clone()));
+        state.refresh();
+        state.edit_conversation_picker_query(picker, |query| *query = Some("third".into()));
         state.activate_thread_picker_selection();
         assert_eq!(state.selected_agent, Some(third.clone()));
         assert_eq!(state.composer_input, "draft on third");

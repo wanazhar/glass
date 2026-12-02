@@ -5646,15 +5646,47 @@ fn project_thread_picker_is_discoverable_at_desktop_and_compact_sizes() {
             "second thread missing at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        session.clear_output();
-        session.send(b"\x1b[B\r");
+        session.send(b"/missing\r");
         assert!(
-            session.wait_for_visible("Second thread · completed", Duration::from_secs(5)),
+            session.wait_for_screen("No matching conversations", Duration::from_secs(5)),
+            "no-match Enter closed or bypassed the filter at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(
+            session.wait_for_screen("3 conversations · / filter", Duration::from_secs(5)),
+            "Escape did not clear the filter at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b[200~second\nCOMPLETED\x1b[201~");
+        assert!(
+            session.wait_for_screen("Filter 1/3", Duration::from_secs(5)),
+            "pasted filter did not narrow the list at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.clear_output();
+        session.send(b"\r");
+        let close_deadline = Instant::now() + Duration::from_secs(5);
+        while session
+            .terminal
+            .screen()
+            .contents()
+            .contains("PROJECT THREADS")
+            && Instant::now() < close_deadline
+        {
+            session.settle(Duration::from_millis(100));
+        }
+        assert!(
+            session.wait_for_screen("Second thread · completed", Duration::from_secs(5)),
             "Enter did not select the highlighted thread at {cols}x{rows}\n{}",
             session.output_tail()
         );
         assert!(
-            !session.visible_output().contains("PROJECT THREADS"),
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("PROJECT THREADS"),
             "Enter left the thread picker open at {cols}x{rows}\n{}",
             session.output_tail()
         );

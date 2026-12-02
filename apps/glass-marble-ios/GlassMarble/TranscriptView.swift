@@ -1135,7 +1135,7 @@ struct ComposerBar: View {
     }
 
     @ViewBuilder private var sendAndStop: some View {
-        if (action == .send && hasContent) || (action == .steer && !trimmed.isEmpty) {
+        if (action == .send || action == .steer) && hasContent {
             Button { submit() } label: {
                 composerIcon("arrow.up", filled: true)
             }

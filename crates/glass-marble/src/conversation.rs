@@ -822,6 +822,8 @@ fn sandbox_conversation_runtime(
     (literal "/private/etc/services")
     (subpath "/private/var/db/dyld")
     (subpath "/private/var/db/timezone")
+    (subpath "/private/tmp")
+    (subpath "/private/var/tmp")
     (literal "/dev/null")
     (literal "/dev/random")
     (literal "/dev/urandom"))
@@ -829,6 +831,8 @@ fn sandbox_conversation_runtime(
     (require-all
         (require-not (subpath (param "SESSION")))
         (require-not (subpath (param "WORKSPACE")))
+        (require-not (subpath "/private/tmp"))
+        (require-not (subpath "/private/var/tmp"))
         (require-not (literal "/dev/null"))))
 (deny file-read-data
     (require-all

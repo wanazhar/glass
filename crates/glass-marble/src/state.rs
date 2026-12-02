@@ -121,6 +121,20 @@ pub struct ConversationRecord {
     /// never lose facts preserved by earlier compactions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub compaction_summary: String,
+    /// A Core fork to take before the next turn: rewind and fork keep the
+    /// engine's own context up to a checkpoint instead of replaying text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_fork: Option<EngineFork>,
+}
+
+/// Where a chat's next Core conversation forks from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineFork {
+    pub conversation: String,
+    /// Durable sequence to fork at; `None` forks at the latest state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<u64>,
 }
 
 /// Format retained/copied transcript entries (plus an optional compaction

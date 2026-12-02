@@ -2625,6 +2625,12 @@ impl MarbleServer {
             let Some(source) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
             };
+            let copied_sources: Vec<crate::state::TranscriptEntry> = state
+                .transcript
+                .iter()
+                .filter(|e| e.conversation_id == id)
+                .cloned()
+                .collect();
             let mut copied: Vec<crate::state::TranscriptEntry> = Vec::new();
             for entry in state.transcript.iter().filter(|e| e.conversation_id == id) {
                 let mut cloned = entry.clone();
@@ -2647,12 +2653,34 @@ impl MarbleServer {
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
             record.compaction_summary = source.compaction_summary.clone();
+            if !source.engine_conversation_id.is_empty() {
+                let as_of = up_to_entry.and_then(|target| {
+                    let entries: Vec<&crate::state::TranscriptEntry> =
+                        copied_sources.iter().collect();
+                    let pos = entries.iter().position(|e| e.id == target)?;
+                    let kept = entries[pos].task_id.clone();
+                    let later = entries[pos + 1..]
+                        .iter()
+                        .map(|e| e.task_id.clone())
+                        .find(|task| !task.is_empty() && *task != kept)?;
+                    source.checkpoints.get(&later).copied()
+                });
+                if up_to_entry.is_none() || as_of.is_some() {
+                    record.engine_fork = Some(crate::state::EngineFork {
+                        conversation: source.engine_conversation_id.clone(),
+                        as_of,
+                    });
+                    record.needs_engine_session = false;
+                }
+            }
             let summary_opt = if source.compaction_summary.trim().is_empty() {
                 None
             } else {
                 Some(source.compaction_summary.as_str())
             };
-            record.seed_context = crate::state::format_seed_context(&copied, summary_opt);
+            if record.engine_fork.is_none() {
+                record.seed_context = crate::state::format_seed_context(&copied, summary_opt);
+            }
             let snapshot = record.clone();
             for entry in copied {
                 state.push_transcript(entry);
@@ -2678,51 +2706,67 @@ impl MarbleServer {
         let Some(entry_id) = parsed.get("entryId").and_then(Value::as_str) else {
             return Response::error(400, "missing_entry_id");
         };
-        let removed = {
+        let (rewound, forked) = {
             let mut state = self.lock_state();
-            if !state.conversations.iter().any(|c| c.id == id) {
+            let Some(record) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
-            }
-            let Some(pos) = state
-                .transcript
-                .iter()
-                .position(|e| e.conversation_id == id && e.id == entry_id)
-            else {
-                return Response::error(404, "unknown_entry");
             };
-            let mut idx = 0usize;
-            let mut dropped = 0usize;
-            state.transcript.retain(|e| {
-                let keep = !(e.conversation_id == id && idx > pos);
-                if !keep {
-                    dropped += 1;
-                }
-                idx += 1;
-                keep
-            });
-            let retained_entries: Vec<crate::state::TranscriptEntry> = state
+            let entries: Vec<crate::state::TranscriptEntry> = state
                 .transcript
                 .iter()
                 .filter(|e| e.conversation_id == id)
                 .cloned()
                 .collect();
+            let Some(pos) = entries.iter().position(|e| e.id == entry_id) else {
+                return Response::error(404, "unknown_entry");
+            };
+            let kept_task = entries[pos].task_id.clone();
+            let later_task = entries[pos + 1..]
+                .iter()
+                .map(|e| e.task_id.clone())
+                .find(|task| !task.is_empty() && *task != kept_task);
+            let rewound = entries[pos + 1..]
+                .iter()
+                .filter(|e| matches!(e.kind.as_str(), "user" | "assistant"))
+                .count();
+            let checkpoint = later_task
+                .as_ref()
+                .and_then(|task| record.checkpoints.get(task).copied());
+            let forked = checkpoint.is_some() && !record.engine_conversation_id.is_empty();
             let record = state.conversation_mut(id);
-            record.engine_conversation_id.clear();
-            record.needs_engine_session = true;
-            record.seed_context = crate::state::format_seed_context(&retained_entries, None);
+            if forked {
+                // Core's rewind is context-only: the engine forks at the
+                // checkpoint before the next turn, and the chat keeps every row.
+                record.engine_fork = Some(crate::state::EngineFork {
+                    conversation: record.engine_conversation_id.clone(),
+                    as_of: checkpoint,
+                });
+            } else {
+                record.engine_conversation_id.clear();
+                record.needs_engine_session = true;
+                record.seed_context = crate::state::format_seed_context(&entries[..=pos], None);
+            }
+            state.push_transcript(crate::state::TranscriptEntry {
+                id: format!("rewind-{}", crate::next_request_id()),
+                conversation_id: id.to_string(),
+                kind: "system".into(),
+                text: "Rewound to an earlier message. The messages after it stay here for reference, but they are no longer in context.".into(),
+                at: now_millis(),
+                ..Default::default()
+            });
             state.bump();
-            dropped
+            (rewound, forked)
         };
         self.save_state();
         self.events.publish(
             id,
             "",
             "conversation",
-            json!({"rewound": removed, "entryId": entry_id}),
+            json!({"rewound": rewound, "entryId": entry_id, "core": forked}),
         );
         Response::json(
             200,
-            json!({"ok": true, "removed": removed, "entryId": entry_id}),
+            json!({"ok": true, "removed": 0, "rewound": rewound, "entryId": entry_id, "core": forked}),
         )
     }
 

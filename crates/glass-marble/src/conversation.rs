@@ -1553,7 +1553,40 @@ impl Conversation {
             }
             None => self.model.clone(),
         };
+        let forked = match record
+            .as_ref()
+            .and_then(|record| record.engine_fork.clone())
+        {
+            Some(fork) => {
+                let mut params = value!({"conversationId": fork.conversation});
+                if let Some(as_of) = fork.as_of {
+                    params["asOf"] = value!(as_of);
+                }
+                let request = self.client.request("durable/fork", params);
+                let id = self.issue(request)?;
+                let result = self.pump(&id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
+                let engine_id = result["conversationId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        MarbleError::Protocol("durable/fork returned no conversation id".into())
+                    })?
+                    .to_string();
+                if let Some(product) = &self.product {
+                    let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                    let record = state.conversation_mut(conversation_id);
+                    record.engine_fork = None;
+                    record.engine_conversation_id.clone_from(&engine_id);
+                    record.needs_engine_session = false;
+                    record.seed_context.clear();
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+                Some(engine_id)
+            }
+            None => None,
+        };
         let (mut engine_id, seed_context) = match &record {
+            _ if forked.is_some() => (forked.clone().unwrap_or_default(), String::new()),
             Some(record) if record.needs_engine_session => {
                 let engine_id = self.create_for_turn_using_model(chat_model.clone())?;
                 let mut seed = record.seed_context.clone();

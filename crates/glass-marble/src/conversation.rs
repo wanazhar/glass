@@ -28,6 +28,8 @@ const MAX_AUXILIARY_RESPONSES: usize = 8;
 /// Bound on request ids remembered until their response arrives, so a runtime
 /// that never answers a steer cannot grow this table without limit.
 const MAX_OUTSTANDING_RESPONSES: usize = 64;
+/// How long Core may take to load a conversation before its first reply.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(600);
 /// Refusal recorded for a governed call whose approval wait a stop request
 /// ended, so the model learns the call never ran.
 const CANCELLED_APPROVAL: &str = "cancelled before this tool call ran";
@@ -1559,7 +1561,7 @@ impl Conversation {
             let inspect_id = self.issue(inspect)?;
             let page = self.pump(
                 &inspect_id,
-                Instant::now() + TURN_TIMEOUT,
+                Instant::now() + STARTUP_TIMEOUT,
                 None,
                 &mut |_| {},
             )?;
@@ -1588,7 +1590,12 @@ impl Conversation {
             tracing::warn!(task = %task, "aborting a generation left open in Core");
             let aborted = self.client.durable_abort(&task, false);
             let abort_id = self.issue(aborted)?;
-            self.pump(&abort_id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
+            self.pump(
+                &abort_id,
+                Instant::now() + STARTUP_TIMEOUT,
+                None,
+                &mut |_| {},
+            )?;
         }
         Ok(())
     }

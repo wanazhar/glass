@@ -824,6 +824,7 @@ impl Host {
         result
     }
 }
+const LIVE_SAVE_INTERVAL: Duration = Duration::from_secs(1);
 fn trim_tail(text: &mut String) {
     if text.len() > 64 * 1024 {
         let mut at = text.len() - 64 * 1024;
@@ -835,6 +836,7 @@ fn trim_tail(text: &mut String) {
 }
 struct Partial {
     at: Instant,
+    saved: Instant,
     text: String,
     reasoning: String,
     pending_text: String,
@@ -860,6 +862,7 @@ impl Context {
             buffer: Rc::new(RefCell::new(Vec::new())),
             partial: Rc::new(RefCell::new(Partial {
                 at: Instant::now() - Duration::from_secs(1),
+                saved: Instant::now() - LIVE_SAVE_INTERVAL,
                 text: String::new(),
                 reasoning: String::new(),
                 pending_text: String::new(),
@@ -1038,6 +1041,26 @@ impl Context {
             if partial.at.elapsed() < Duration::from_millis(100) {
                 return false;
             }
+            // Stream every 100 ms, but journal the recovery tail at most once
+            // a second: each save holds the whole tail, so saving per delta
+            // grows a long turn's journal by gigabytes.
+            if partial.saved.elapsed() < LIVE_SAVE_INTERVAL && self.buffer.borrow().is_empty() {
+                partial.at = Instant::now();
+                let text = std::mem::take(&mut partial.pending_text);
+                let reasoning = std::mem::take(&mut partial.pending_reasoning);
+                if !text.is_empty() {
+                    event(&self.conversation, turn, "text", json!({"text":text}));
+                }
+                if !reasoning.is_empty() {
+                    event(
+                        &self.conversation,
+                        turn,
+                        "reasoning",
+                        json!({"text":reasoning}),
+                    );
+                }
+                return false;
+            }
         }
         let current = self
             .store
@@ -1049,6 +1072,7 @@ impl Context {
         let text = std::mem::take(&mut partial.pending_text);
         let reasoning = std::mem::take(&mut partial.pending_reasoning);
         partial.at = Instant::now();
+        partial.saved = partial.at;
         let mut ops: Vec<_> = std::mem::take(&mut *self.buffer.borrow_mut())
             .iter()
             .map(|record| Op::Entry {
@@ -1833,6 +1857,23 @@ mod tests {
             vec![Record::Reasoning("buffered reasoning".into())]
         );
         drop(store);
+        drop(context);
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn streamed_reasoning_saves_its_recovery_tail_about_once_a_second() {
+        let (dir, host) = setup();
+        running_task(&host, "generation");
+        let context = Context::new(host.store.clone(), "generation".into(), "root".into());
+        let before = host.store.borrow().state.sequence;
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(110));
+            context.publish("reasoning", json!({"text":"thinking "}), &json!("turn-1"));
+        }
+        let saves = host.store.borrow().state.sequence - before;
+        assert!((1..=4).contains(&saves), "{saves} saves for 20 deltas");
         drop(context);
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();

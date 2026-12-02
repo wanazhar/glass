@@ -459,6 +459,8 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["Tools"].tap()
         XCTAssertTrue(app.navigationBars["Ada’s tools"].exists)
         let read = app.descendants(matching: .any)["agent.tool.glass.workspace.read"].firstMatch
+        let lastRow = app.descendants(matching: .any)["agent.tool.glass.workspace.write"].firstMatch
+        for _ in 0..<6 where !(read.exists && lastRow.exists) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(read.waitForExistence(timeout: 5))
         XCTAssertTrue(read.label.contains("Read files"))
         XCTAssertTrue(read.label.contains("On"))
@@ -474,10 +476,10 @@ final class GlassMarbleUITests: XCTestCase {
         for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
         XCTAssertTrue(turnSettings.isHittable)
         turnSettings.tap()
-        let limit = app.textFields["Time limit in seconds"]
-        for _ in 0..<3 where !limit.isHittable { app.swipeUp() }
-        XCTAssertTrue(limit.isHittable)
-        XCTAssertTrue(app.textFields["Tool call limit"].isHittable)
+        let model = app.textFields["Model"]
+        for _ in 0..<3 where !model.isHittable { app.swipeUp() }
+        XCTAssertTrue(model.isHittable)
+        XCTAssertTrue(app.buttons["When to speak"].isHittable)
         shot("ada-turn-settings")
     }
 
@@ -499,8 +501,8 @@ final class GlassMarbleUITests: XCTestCase {
         }
         XCTAssertTrue(header.isHittable)
         header.tap()
-        let limit = app.textFields["Time limit in seconds"]
-        XCTAssertTrue(limit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let model = app.textFields["Model"]
+        XCTAssertTrue(model.wait(for: \.isHittable, toEqual: true, timeout: 5))
         shot("profile-auto-reveal")
     }
 

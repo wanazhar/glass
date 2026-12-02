@@ -249,6 +249,7 @@
     "glass.task.pause",
     "glass.task.plan",
     "glass.task.reassign",
+    "glass.task.release-worktree",
     "glass.task.resume",
     "glass.task.retry",
     "glass.task.verify",

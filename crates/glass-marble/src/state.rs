@@ -125,6 +125,9 @@ pub struct ConversationRecord {
     /// engine's own context up to a checkpoint instead of replaying text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_fork: Option<EngineFork>,
+    /// Core compacts this chat's context at the start of its next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_next: bool,
 }
 
 /// Where a chat's next Core conversation forks from.

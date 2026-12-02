@@ -2554,85 +2554,53 @@ impl MarbleServer {
     }
 
     fn compact_conversation(&self, id: &str) -> Response {
-        let compacted = {
+        let core = {
             let mut state = self.lock_state();
-            if !state.conversations.iter().any(|c| c.id == id) {
+            let Some(record) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
-            }
-            let matching_indices: Vec<usize> = state
+            };
+            let messages = state
                 .transcript
                 .iter()
-                .enumerate()
-                .filter(|(_, e)| e.conversation_id == id)
-                .map(|(i, _)| i)
-                .collect();
-            if matching_indices.len() <= 6 {
-                return Response::json(
-                    200,
-                    json!({"ok": true, "compacted": 0, "remaining": matching_indices.len()}),
-                );
+                .filter(|e| {
+                    e.conversation_id == id && matches!(e.kind.as_str(), "user" | "assistant")
+                })
+                .count();
+            if messages < 2 {
+                return Response::json(200, json!({"ok": true, "compacted": 0, "queued": false}));
             }
-            let drop_count = matching_indices.len() - 4;
-            let dropped_entries: Vec<crate::state::TranscriptEntry> = matching_indices
-                [..drop_count]
-                .iter()
-                .map(|&i| state.transcript[i].clone())
-                .collect();
-            let retained_entries: Vec<crate::state::TranscriptEntry> = matching_indices
-                [drop_count..]
-                .iter()
-                .map(|&i| state.transcript[i].clone())
-                .collect();
-            let summary = summarize_compacted_entries(&dropped_entries);
-            let drop_set: std::collections::HashSet<usize> =
-                matching_indices[..drop_count].iter().copied().collect();
-            let mut idx = 0usize;
-            state.transcript.retain(|_| {
-                let keep = !drop_set.contains(&idx);
-                idx += 1;
-                keep
-            });
+            let core = !record.engine_conversation_id.is_empty() || record.engine_fork.is_some();
+            if core {
+                // Core summarises the context at the start of the next turn;
+                // the chat keeps every row.
+                state.conversation_mut(id).compact_next = true;
+            }
             state.push_transcript(crate::state::TranscriptEntry {
                 id: format!("compact-{}", crate::next_request_id()),
                 conversation_id: id.to_string(),
                 kind: "system".into(),
-                text: format!("Compacted {drop_count} earlier entries."),
+                text: if core {
+                    format!("Compacted {messages} earlier messages. They stay here, and Core keeps a summary of them in context.")
+                } else {
+                    "Nothing to compact yet.".into()
+                },
                 at: now_millis(),
                 ..Default::default()
             });
-            let record = state.conversation_mut(id);
-            let combined_summary = if record.compaction_summary.trim().is_empty() {
-                summary
-            } else if summary.trim().is_empty() {
-                record.compaction_summary.clone()
-            } else {
-                const MAX_COMBINED_SUMMARY_BYTES: usize = 10_000;
-                let joined = format!("{}\n{}", record.compaction_summary.trim(), summary.trim());
-                if joined.len() > MAX_COMBINED_SUMMARY_BYTES {
-                    let mut start = joined.len() - MAX_COMBINED_SUMMARY_BYTES;
-                    while start < joined.len() && !joined.is_char_boundary(start) {
-                        start += 1;
-                    }
-                    let tail = &joined[start..];
-                    tail.find('\n')
-                        .map_or(tail, |nl| &tail[nl + 1..])
-                        .to_string()
-                } else {
-                    joined
-                }
-            };
-            record.engine_conversation_id.clear();
-            record.needs_engine_session = true;
-            record.compaction_summary = combined_summary.clone();
-            record.seed_context =
-                crate::state::format_seed_context(&retained_entries, Some(&combined_summary));
             state.bump();
-            drop_count
+            core.then_some(messages)
         };
         self.save_state();
-        self.events
-            .publish(id, "", "conversation", json!({"compacted": compacted}));
-        Response::json(200, json!({"ok": true, "compacted": compacted}))
+        self.events.publish(
+            id,
+            "",
+            "conversation",
+            json!({"compacted": core.unwrap_or(0), "core": core.is_some()}),
+        );
+        Response::json(
+            200,
+            json!({"ok": true, "compacted": core.unwrap_or(0), "queued": core.is_some()}),
+        )
     }
 
     fn fork_conversation(&self, id: &str, body: &str) -> Response {
@@ -2676,7 +2644,21 @@ impl MarbleServer {
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
             record.compaction_summary = source.compaction_summary.clone();
-            if !source.engine_conversation_id.is_empty() {
+            // A chat with its own Core store forks inside a copy of that store,
+            // so Core still owns the forked context.
+            let store_ready = !source.private_storage
+                || self
+                    .store
+                    .as_ref()
+                    .and_then(|store| {
+                        Some((
+                            store.conversation_root(id)?,
+                            store.conversation_root(&new_id)?,
+                        ))
+                    })
+                    .filter(|(from, _)| from.is_dir())
+                    .is_some_and(|(from, to)| copy_dir(&from, &to).is_ok());
+            if !source.engine_conversation_id.is_empty() && store_ready {
                 let as_of = up_to_entry.and_then(|target| {
                     let entries: Vec<&crate::state::TranscriptEntry> =
                         copied_sources.iter().collect();
@@ -2694,6 +2676,11 @@ impl MarbleServer {
                         as_of,
                     });
                     record.needs_engine_session = false;
+                    if source.private_storage {
+                        record.private_storage = true;
+                    } else {
+                        record.lane = source.lane;
+                    }
                 }
             }
             let summary_opt = if source.compaction_summary.trim().is_empty() {
@@ -6381,36 +6368,6 @@ pub fn pending_approvals(approvals: &ApprovalInbox) -> Vec<PendingApproval> {
     approvals.pending()
 }
 
-fn summarize_compacted_entries(entries: &[crate::state::TranscriptEntry]) -> String {
-    const MAX_SUMMARY_CHARS: usize = 8_000;
-    let mut out = String::from("Summary of compacted earlier turns:");
-    let mut added = false;
-    for entry in entries {
-        if entry.kind != "user" && entry.kind != "assistant" {
-            continue;
-        }
-        let body = entry.text.trim();
-        if body.is_empty() {
-            continue;
-        }
-        let label = if entry.kind == "user" {
-            "User"
-        } else if !entry.speaker_name.trim().is_empty() {
-            entry.speaker_name.trim()
-        } else {
-            "Assistant"
-        };
-        let snippet: String = body.chars().take(600).collect();
-        let line = format!("\n- {label}: {snippet}");
-        if out.len() + line.len() > MAX_SUMMARY_CHARS {
-            break;
-        }
-        out.push_str(&line);
-        added = true;
-    }
-    if added { out } else { String::new() }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6580,4 +6537,18 @@ mod tests {
         assert!(!constant_time_eq("abc", "ab"));
         assert!(constant_time_eq("", ""));
     }
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }

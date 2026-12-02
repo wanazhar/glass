@@ -522,11 +522,14 @@ def main():
             HISTORY["sequence"] += 1
             conversation_id = ID_PREFIX + "fork-" + str(HISTORY["sequence"])
             KNOWN_CONVERSATIONS.add(conversation_id)
-            HISTORY["conversations"][conversation_id] = [entry for entry in HISTORY["conversations"].get(params["conversationId"], []) if entry["sequence"] <= params["asOf"]]
-            HISTORY.setdefault("agents", {})[conversation_id] = dict(HISTORY["agents"].get(params["conversationId"], {}))
+            HISTORY["conversations"][conversation_id] = [entry for entry in HISTORY["conversations"].get(params["conversationId"], []) if entry["sequence"] <= params.get("asOf", float("inf"))]
+            HISTORY.setdefault("agents", {})[conversation_id] = dict(HISTORY.get("agents", {}).get(params["conversationId"], {}))
             save_history()
             reply(identifier, {"conversationId": conversation_id})
         elif method == "durable/submit":
+            if params.get("input", {}).get("compactFirst"):
+                HISTORY.setdefault("compactFirst", []).append(params["conversationId"])
+                save_history()
             marker = os.path.join(STORAGE_DIR, "fixture-submit-rejected")
             reject = "--reject-submit-once" in sys.argv or ("--reject-retry-submit-once" in sys.argv and os.path.exists(os.path.join(STORAGE_DIR, "fixture-failed-once")))
             if reject and not os.path.exists(marker):

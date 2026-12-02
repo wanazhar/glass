@@ -163,6 +163,7 @@ impl InboundMessage {
 /// Marble v1 carries text only; context and images stay empty.
 pub fn to_turn_input(message: &InboundMessage) -> TurnInput {
     TurnInput {
+        compact_first: false,
         text: message.text.clone(),
         context: Vec::new(),
         images: Vec::new(),

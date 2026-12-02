@@ -797,6 +797,17 @@ impl Host {
             stats_cache: None,
             durable: Some(context),
         };
+        if task.input["compactFirst"].as_bool() == Some(true)
+            && task.checkpoint["phase"] == "admitted"
+        {
+            let provider = super::provider(&conversation.cfg, &conversation.budget)?;
+            crate::compact::run_manual(
+                provider.as_ref(),
+                &mut conversation.session,
+                &conversation.state,
+                None,
+            )?;
+        }
         wire.borrow_mut().durable = Some(self.store.clone());
         wire.borrow_mut().durable_task = Some(task.id.clone());
         let result = run(&mut conversation, wire, request, Vec::new());

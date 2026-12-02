@@ -104,6 +104,13 @@ pub struct TurnInput {
     pub context: Vec<ContextBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageInput>,
+    /// Ask Core to compact the conversation's context before this turn.
+    #[serde(
+        default,
+        rename = "compactFirst",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub compact_first: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]

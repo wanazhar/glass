@@ -1194,15 +1194,23 @@ impl Conversation {
                 if self.read_only_posture {
                     native.retain(|name| !crate::tools::CORE_WRITE_TOOLS.contains(&name.as_str()));
                 }
+                let browser = policy.browser() && !self.read_only_posture;
+                if native.is_empty() && !browser {
+                    return self.finish_options(SessionOptions::host(self.cwd.clone(), catalog));
+                }
                 let mut options = SessionOptions::mixed(self.cwd.clone(), catalog);
                 options.native_tools = Some(native);
-                options.browser_tools = Some(policy.browser() && !self.read_only_posture);
+                options.browser_tools = Some(browser);
                 options.subagent_limit = Some(policy.pebble_limit());
                 options
             } else {
                 SessionOptions::mixed(self.cwd.clone(), catalog)
             }
         };
+        self.finish_options(options)
+    }
+
+    fn finish_options(&self, mut options: SessionOptions) -> SessionOptions {
         options.image_input = Some(self.image_input);
         options.max_tokens = self.max_tokens;
         options.reasoning_budget = self.reasoning_budget;
@@ -1780,6 +1788,7 @@ impl Conversation {
         let checkpoint = snapshot["sequence"]
             .as_u64()
             .ok_or_else(|| MarbleError::Protocol("durable/inspect returned no sequence".into()))?;
+        input.compact_first = record.as_ref().is_some_and(|record| record.compact_next);
         let submitted = self.client.durable_submit(&engine_id, request_id, &input);
         let submit_id = self.issue(submitted)?;
         let result = self.pump(&submit_id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
@@ -1797,11 +1806,16 @@ impl Conversation {
             let record = state.conversation_mut(conversation_id);
             record.engine_conversation_id = engine_id;
             record.checkpoints.insert(task_id.clone(), checkpoint);
+            if input.compact_first {
+                record.compact_next = false;
+            }
             if retrying {
                 record.retry_task_id.clear();
             }
             if !seed_context.is_empty() {
                 record.seed_context.clear();
+            }
+            if input.compact_first || !seed_context.is_empty() {
                 crate::store::persist_optional(self.store.as_ref(), &state);
             }
         }

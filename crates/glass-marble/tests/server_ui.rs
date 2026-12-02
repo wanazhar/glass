@@ -3287,7 +3287,7 @@ fn template_installation_keeps_existing_agents_and_duplicate_copies_only_the_car
             .as_ref()
             .unwrap()
             .tool_call_limit,
-        Some(25)
+        None
     );
     let server = server_with(
         state,
@@ -3303,8 +3303,8 @@ fn template_installation_keeps_existing_agents_and_duplicate_copies_only_the_car
     assert_eq!(status, 202, "{body}");
     let added: Value = serde_json::from_str(&body).unwrap();
     let duplicate = &added["marble"];
-    assert_eq!(duplicate["card"]["toolCallLimit"], 25);
-    assert_eq!(duplicate["card"]["turnTimeoutSecs"], 600);
+    assert_eq!(duplicate["card"]["toolCallLimit"], Value::Null);
+    assert_eq!(duplicate["card"]["turnTimeoutSecs"], Value::Null);
     assert_eq!(duplicate["card"]["inEveryone"], false);
     assert_eq!(duplicate["conversationId"], "");
     assert_eq!(duplicate["runs"], 0);
@@ -3674,8 +3674,13 @@ fn blocked_group_admission(stop: bool) {
                 .root
                 .join("prism-sessions/lead/fixture-tool-policy.json");
             let configured: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(configured["toolMode"], "host");
-            assert_eq!(configured["tools"], json!([]));
+            assert_eq!(configured["toolMode"], "mixed");
+            assert!(
+                configured["tools"].as_array().unwrap().iter().all(|tool| {
+                    glass_marble::toolbook::always_held(tool["name"].as_str().unwrap_or_default())
+                }),
+                "{configured}"
+            );
         }
     }
 }
@@ -3744,7 +3749,7 @@ fn the_tool_inventory_reports_both_owners() {
     assert_eq!(tools["core"]["observed"][0]["runs"], json!(2));
     assert_eq!(tools["core"]["observed"][0]["errors"], json!(1));
     let governed = tools["governed"].as_array().unwrap();
-    assert_eq!(governed.len(), 6);
+    assert_eq!(governed.len(), 15);
     assert!(
         governed
             .iter()
@@ -7977,8 +7982,13 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
         return;
     }
     for (label, count, everyone, expected) in [
-        ("tools", "8", false, "Stopped at my limit of 8 tools."),
-        ("time", "0", true, "Stopped at my time limit."),
+        (
+            "tools",
+            "8",
+            false,
+            "I paused here: the same tool call repeated without new results.",
+        ),
+        ("time", "0", true, "I paused here: safety time ceiling."),
     ] {
         let fixture = NamedTurnFixture::with_args(
             &format!("budget-{label}"),
@@ -8019,7 +8029,7 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
             .unwrap();
         assert!(reply.text.starts_with(expected), "{}", reply.text);
         if !everyone {
-            assert!(reply.text.contains("Completed tools: read."));
+            assert!(reply.text.contains("So far I used Read."), "{}", reply.text);
         }
         let aborted = fixture
             .root
@@ -8318,8 +8328,14 @@ fn agent_card_limits_host_tool_registration_and_execution_in_both_modes() {
         fixture.completed(prompt);
         let policy = read_json("fixture-tool-policy.json");
         assert_eq!(policy["toolMode"], mode);
-        assert_eq!(policy["tools"].as_array().unwrap().len(), 1);
-        assert_eq!(policy["tools"][0]["name"], allowed[0]);
+        let names: Vec<&str> = policy["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|name| !glass_marble::toolbook::always_held(name))
+            .collect();
+        assert_eq!(names, vec![allowed[0]]);
         let outcome = read_json("fixture-tool-outcome.json");
         assert_eq!(outcome["isError"], denied);
         if denied {
@@ -9916,7 +9932,7 @@ fn activity_and_core_capability_endpoints_respond_with_structured_state() {
         r#"{"entryId":"entry-6"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["removed"], 2);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["rewound"], 2);
 
     let (status, body) = server.handle("POST", "/api/conversations/conv-b1/compact", "");
     assert_eq!(status, 200, "{body}");
@@ -10205,18 +10221,41 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
             .flat_map(|rows| rows.as_array().unwrap().iter())
             .filter_map(|row| row["text"].as_str())
             .collect();
-        let rewind_prompt = all_prompts
-            .iter()
-            .copied()
-            .find(|p| p.contains("What was the codeword?"))
+        let _ = all_prompts;
+        let rewound = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|rows| rows.as_array().unwrap())
+            .find(|rows| {
+                rows.iter().any(|row| {
+                    row["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("What was the codeword?"))
+                })
+            })
             .expect("post-rewind prompt recorded");
+        let context: Vec<&str> = rewound
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect();
         assert!(
-            rewind_prompt.contains("COBALT-914"),
-            "expected post-rewind turn to see retained context COBALT-914, got: {rewind_prompt}"
+            context.iter().any(|t| t.contains("COBALT-914")),
+            "Core's forked context keeps COBALT-914: {context:?}"
         );
         assert!(
-            !rewind_prompt.contains("DISCARD-555"),
-            "expected rewound entry DISCARD-555 to be excluded, got: {rewind_prompt}"
+            !context.iter().any(|t| t.contains("DISCARD-555")),
+            "Core's forked context drops DISCARD-555: {context:?}"
+        );
+    }
+    {
+        let state = fixture.state.lock().unwrap();
+        assert!(
+            state
+                .transcript
+                .iter()
+                .any(|e| e.conversation_id == conv_id && e.text.contains("DISCARD-555")),
+            "rewind keeps the later rows visible"
         );
     }
 
@@ -10252,19 +10291,31 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
             .flat_map(|rows| rows.as_array().unwrap().iter())
             .filter_map(|row| row["text"].as_str())
             .collect();
-        let compact_prompt = all_prompts
+        let _ = all_prompts;
+        let engine = fixture
+            .state
+            .lock()
+            .unwrap()
+            .conversations
             .iter()
-            .copied()
-            .find(|p| p.contains("Repeat the codeword after compact"))
-            .expect("post-compaction prompt recorded");
+            .find(|c| c.id == conv_id)
+            .unwrap()
+            .engine_conversation_id
+            .clone();
         assert!(
-            compact_prompt.contains("COBALT-914"),
-            "expected post-compaction turn to see compacted earlier context COBALT-914, got: {compact_prompt}"
+            history["compactFirst"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == engine.as_str())),
+            "the turn after compaction asks Core to compact first: {history}"
         );
-        assert!(
-            compact_prompt.contains("Extra turn 3"),
-            "expected post-compaction turn to see retained recent context, got: {compact_prompt}"
-        );
+        let rows: Vec<&str> = history["conversations"][engine.as_str()]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        assert!(rows.iter().any(|t| t.contains("COBALT-914")), "{rows:?}");
+        assert!(rows.iter().any(|t| t.contains("Extra turn 3")), "{rows:?}");
     }
 }
 

@@ -696,6 +696,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
         Some(ActiveOverlay::GitRecovery) => render_git_recovery(frame, state, area),
+        Some(ActiveOverlay::Problems) => render_problems(frame, state, area),
         _ => {}
     }
 }
@@ -5020,6 +5021,74 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             )),
         area,
         &mut list_state,
+    );
+}
+
+fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let view = &state.problems;
+    let width = area.width.saturating_sub(4).min(110);
+    let height = area.height.saturating_sub(4);
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let block = surface_block(
+        " PROBLEMS · Enter source · r rerun suite · Esc close ",
+        ACCENT_BRIGHT,
+    );
+    let inner = block.inner(modal);
+    let mut lines = Vec::new();
+    if view.rows.is_empty() {
+        lines.push(Line::from(
+            "No reported diagnostics or recent test failures",
+        ));
+    } else {
+        let visible = usize::from(inner.height.saturating_sub(1)) / 2;
+        let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, row) in view.rows.iter().enumerate().skip(start).take(visible) {
+            let is_selected = view.selection == index;
+            let color = match row.label {
+                "Warning" => MUTED,
+                "Info" => TEXT,
+                _ => ERROR,
+            };
+            let marker = if is_selected { "▸" } else { " " };
+            let style = if is_selected {
+                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+            } else {
+                Style::default().fg(color)
+            };
+            lines.push(palette_fixed_line(
+                format!("{marker} {} · {}", row.label, row.message),
+                inner.width,
+                style,
+            ));
+            let location = row
+                .location
+                .as_ref()
+                .map(|(path, line)| format!("{path}:{line}"))
+                .or_else(|| row.suite.clone())
+                .unwrap_or_default();
+            lines.push(palette_fixed_line(
+                format!("  {location}"),
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        }
+    }
+    lines.push(palette_fixed_line(
+        &state.status,
+        inner.width,
+        Style::default().fg(MUTED),
+    ));
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        modal,
     );
 }
 

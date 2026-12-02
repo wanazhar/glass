@@ -5791,6 +5791,70 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn problems_opens_build_error_source_and_can_rerun_its_suite_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    let _ = 1;\n    GLASS_UNKNOWN_BINDING;\n}\n",
+    )
+    .unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(
+        session.wait_for_screen("Cargo.toml", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(
+        b":test run problems-fixture cargo\r",
+        Duration::from_millis(20),
+    );
+    assert!(
+        session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let offset = session.buffer.len();
+    session.send(b"y");
+    assert!(session.wait_for_output_after(offset, "glass.test.run", Duration::from_secs(8)));
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[77;6u");
+    assert!(
+        session.wait_for_screen("PROBLEMS", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("src/main.rs:3", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Ln 3 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[77;6u");
+    assert!(session.wait_for_screen("PROBLEMS", Duration::from_secs(5)));
+    session.send(b"r");
+    assert!(
+        session.wait_for_screen("Rerun test suite cargo", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn git_recovery_stages_a_saved_resolution_and_continues_a_merge_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

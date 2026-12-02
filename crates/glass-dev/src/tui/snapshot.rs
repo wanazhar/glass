@@ -191,6 +191,7 @@ pub struct DisplaySnapshot {
     pub github: crate::github::GitHubStatus,
     pub github_review: String,
     pub tests: String,
+    pub(super) problems: Vec<super::problems::Problem>,
     pub kernels: String,
     pub debugger: String,
     pub debug_sessions: Vec<DebugSessionRow>,
@@ -1271,6 +1272,11 @@ fn compute_snapshot(
     };
     let _ = locked.tests_mut().poll();
     let test_runs = locked.tests().results().rev().take(32).collect::<Vec<_>>();
+    snapshot.problems = super::problems::project_problems(
+        locked.project().root(),
+        locked.project().diagnostics(),
+        &test_runs,
+    );
     snapshot.tests = if test_runs.is_empty() {
         "No test runs".into()
     } else {

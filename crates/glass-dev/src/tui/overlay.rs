@@ -33,6 +33,7 @@ pub(super) enum ActiveOverlay {
     CodeSearch = 24,
     GitHistory = 25,
     GitRecovery = 26,
+    Problems = 27,
 }
 
 impl ActiveOverlay {
@@ -87,6 +88,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::GitRecovery)
     } else if state.git_history.open {
         Some(ActiveOverlay::GitHistory)
+    } else if state.problems.open {
+        Some(ActiveOverlay::Problems)
     } else if state.code_search.open {
         Some(ActiveOverlay::CodeSearch)
     } else if state.transcript_search.open || state.project_search.open {

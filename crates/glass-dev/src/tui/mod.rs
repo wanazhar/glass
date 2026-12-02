@@ -20,6 +20,7 @@ mod overlay;
 mod parse;
 mod playbooks;
 mod pointer;
+mod problems;
 mod project_search;
 mod projection;
 /// Rendering primitives and frame composition for the development TUI.
@@ -785,6 +786,30 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
+                        match key.code {
+                            KeyCode::Esc => state.problems.open = false,
+                            KeyCode::Up => state.problems.move_selection(-1),
+                            KeyCode::Down => state.problems.move_selection(1),
+                            KeyCode::PageUp => state.problems.move_selection(-10),
+                            KeyCode::PageDown => state.problems.move_selection(10),
+                            KeyCode::Enter => state.open_problem_source(),
+                            KeyCode::Char('r') if key.modifiers == KeyModifiers::NONE => {
+                                state.rerun_problem_suite()
+                            }
+                            _ => {}
+                        }
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
+                        && matches!(key.code, KeyCode::Char('m' | 'M'))
+                        && key
+                            .modifiers
+                            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    {
+                        state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitHistory) {
@@ -2002,6 +2027,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::CodeSearch => 4,
                 overlay::ActiveOverlay::GitHistory => 3,
                 overlay::ActiveOverlay::GitRecovery => 2,
+                overlay::ActiveOverlay::Problems => 1,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.

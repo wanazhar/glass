@@ -1956,6 +1956,7 @@ pub struct DevTuiState {
     pub file_picker_selection: usize,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
+    pub(super) problems: super::problems::ProblemsView,
     pub(super) code_search: super::code_search::CodeSearch,
     pub(super) project_search: super::project_search::ProjectSearch,
     pub transcript_navigation_focus: bool,
@@ -2543,6 +2544,7 @@ impl DevTuiState {
             file_picker_selection: 0,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
+            problems: super::problems::ProblemsView::default(),
             code_search: super::code_search::CodeSearch::default(),
             project_search: super::project_search::ProjectSearch::default(),
             transcript_navigation_focus: false,
@@ -5914,6 +5916,60 @@ impl DevTuiState {
         transcript.focus_entry(self.transcript_selection, height);
         drop(transcript);
         drop(entries);
+    }
+
+    pub(super) fn open_problem_source(&mut self) {
+        let Some((path, line)) = self
+            .problems
+            .rows
+            .get(self.problems.selection)
+            .and_then(|problem| problem.location.clone())
+        else {
+            return;
+        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let buffer = project.open_buffer(&path, crate::development::Actor::local())?;
+            let last_line = buffer.content.lines().count().max(1) as u32;
+            project.set_buffer_cursor(&buffer.path, line.min(last_line), 1)?;
+            project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
+            Ok(project
+                .buffers()
+                .position(|entry| entry.path == buffer.path)
+                .unwrap_or_default())
+        });
+        match result {
+            Ok(index) => {
+                self.editor_buffer_index = index;
+                self.problems.open = false;
+                self.refresh_editor_projection();
+                self.enter_code_edit_normal();
+                self.status = format!("Problem · {path}:{line}");
+            }
+            Err(error) => self.status = format!("Could not open problem source: {error}"),
+        }
+    }
+
+    pub(super) fn rerun_problem_suite(&mut self) {
+        let Some(suite) = self
+            .problems
+            .rows
+            .get(self.problems.selection)
+            .and_then(|problem| problem.suite.as_deref())
+        else {
+            return;
+        };
+        let request = self.tool_request("glass.test.run", serde_json::json!({
+            "suiteId": suite,
+            "runId": format!("problems-{}-{}", std::process::id(), NEXT_BROWSER_TOOL.fetch_add(1, Ordering::Relaxed))
+        }), true);
+        let summary = format!("Rerun test suite {suite}");
+        match request {
+            Ok((call, context)) => {
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
     }
 
     pub(super) fn submit_code_search(&mut self, worker: &super::snapshot::SnapshotWorker) {
@@ -15104,6 +15160,7 @@ impl DevTuiState {
             }
         }
         self.tests = snapshot.tests.clone();
+        self.problems.update(&snapshot.problems);
         self.kernels = snapshot.kernels.clone();
         self.debugger = snapshot.debugger.clone();
         let previous_debug = self

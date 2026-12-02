@@ -1539,6 +1539,55 @@ impl Conversation {
         )
     }
 
+    /// Abort generations Core still holds open in this conversation. A turn
+    /// only starts once the previous one settled for Marble, so anything left
+    /// pending or running here is a leftover from a host restart or a lost
+    /// reply, and Core would refuse to run the new task behind it.
+    fn abort_stale_generations(&mut self, engine_id: &str) -> Result<(), MarbleError> {
+        let mut cursor = String::new();
+        let mut stale = Vec::new();
+        loop {
+            let inspect = self.client.request(
+                "durable/inspect",
+                value!({"conversationId":engine_id,"cursor":cursor,"limit":128}),
+            );
+            let inspect_id = self.issue(inspect)?;
+            let page = self.pump(
+                &inspect_id,
+                Instant::now() + TURN_TIMEOUT,
+                None,
+                &mut |_| {},
+            )?;
+            for item in page["items"].as_array().into_iter().flatten() {
+                let task = &item["value"];
+                if item["type"] == "task"
+                    && task["owner"].is_null()
+                    && task["kind"]
+                        .as_str()
+                        .is_none_or(|kind| kind == "gc.generation")
+                    && matches!(
+                        task["status"].as_str(),
+                        Some("pending" | "running" | "waiting" | "completing")
+                    )
+                    && let Some(id) = task["id"].as_str()
+                {
+                    stale.push(id.to_owned());
+                }
+            }
+            match page["cursor"].as_str() {
+                Some(next) if page["hasMore"] == true && next != cursor => cursor = next.to_owned(),
+                _ => break,
+            }
+        }
+        for task in stale {
+            tracing::warn!(task = %task, "aborting a generation left open in Core");
+            let aborted = self.client.durable_abort(&task, false);
+            let abort_id = self.issue(aborted)?;
+            self.pump(&abort_id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
+        }
+        Ok(())
+    }
+
     /// Admit one durable request and return its task id.
     pub fn submit(
         &mut self,
@@ -1632,6 +1681,13 @@ impl Conversation {
             ),
             _ => (conversation_id.to_string(), String::new()),
         };
+        if forked.is_none()
+            && !record
+                .as_ref()
+                .is_some_and(|record| record.needs_engine_session)
+        {
+            self.abort_stale_generations(&engine_id)?;
+        }
         self.set_active(conversation_id, "");
         let mut input = input.clone();
         if !seed_context.is_empty() {

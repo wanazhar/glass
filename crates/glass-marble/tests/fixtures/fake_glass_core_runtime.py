@@ -33,6 +33,7 @@ DIE_ON_RUN = "--die-on-run" in sys.argv
 # abort so the abort acknowledgement is stranded for whatever turn comes next.
 LATE_ABORT_ACK = "--late-abort-ack" in sys.argv
 PARKED_RUN = {}
+STALE_TASK = {}
 WAIT_FOR_STEER = "--wait-for-steer" in sys.argv or os.environ.get("MARBLE_FIXTURE_WAIT_FOR_STEER") == "1"
 
 SESSION_ID = "fixture-session"
@@ -517,6 +518,8 @@ def main():
         elif method == "durable/inspect":
             agent = HISTORY.get("agents", {}).get(params.get("conversationId"))
             items = [{"type": "conversation", "value": {"agent": agent}}] if agent else []
+            if "--stale-pending" in sys.argv and not STALE_TASK.get("aborted"):
+                items.append({"type": "task", "value": {"id": "stale-generation", "kind": "gc.generation", "status": "pending", "owner": None}})
             reply(identifier, {"sequence": HISTORY["sequence"], "items": items, "hasMore": False})
         elif method == "durable/fork":
             HISTORY["sequence"] += 1
@@ -560,6 +563,9 @@ def main():
                 {"submission": {"id": task_id, "status": "pending"}, "duplicate": duplicate},
             )
         elif method == "durable/run":
+            if "--stale-pending" in sys.argv and not STALE_TASK.get("aborted"):
+                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "task is not ready; inspect ownership, version, due time and earlier submissions"}})
+                continue
             if DIE_ON_RUN:
                 # The engine dies with this turn in flight; another lane must
                 # keep working.
@@ -585,6 +591,10 @@ def main():
                 continue
             run_turn(identifier, task_id, INPUT_TEXT.get("value", ""), INPUT_TEXT.get("conversation") or SESSION_ID, params.get("requestId") or "")
         elif method == "durable/abort":
+            if params.get("taskId") == "stale-generation":
+                STALE_TASK["aborted"] = True
+                reply(identifier, {"accepted": True})
+                continue
             if STORAGE_DIR and argument("--budget-tools"):
                 with open(os.path.join(STORAGE_DIR, "fixture-aborted-task"), "w", encoding="utf-8") as handle:
                     handle.write(params["taskId"])

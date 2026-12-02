@@ -1631,6 +1631,39 @@ fn a_restarted_engine_keeps_the_durable_conversation() {
 }
 
 #[test]
+fn a_generation_left_open_in_core_is_aborted_before_the_next_turn() {
+    if !python3_available() {
+        return;
+    }
+    let root = workspace("stale-pending");
+    let script = write_fake_runtime(&root);
+    let storage_dir = root.join("sessions");
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--stale-pending");
+    let mut conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        EventBus::default(),
+    )
+    .unwrap();
+
+    let reply = run_turn(
+        &turn("after a restart", None),
+        &mut conversation,
+        TurnOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reply.text, "handled after a restart");
+
+    let _ = conversation.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_cancelled_turn_leaves_no_stale_reply_for_the_next_turn() {
     if !python3_available() {
         return;

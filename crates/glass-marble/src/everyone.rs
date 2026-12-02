@@ -711,10 +711,20 @@ pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, s
 /// One plain sentence for a handoff entry, as it appears in chat.
 pub fn handoff_line(entry: &HandoffEntry) -> String {
     match entry.status.as_str() {
-        "asked" => format!(
-            "{} asked {} to {}.",
-            entry.from_name, entry.to_name, entry.instruction
-        ),
+        "asked" => match entry.mode.as_str() {
+            "handoff" => format!(
+                "{} handed this to {}: {}.",
+                entry.from_name, entry.to_name, entry.instruction
+            ),
+            "delegate" => format!(
+                "{} sent {} part of the work: {}. {} will combine the replies.",
+                entry.from_name, entry.to_name, entry.instruction, entry.from_name
+            ),
+            _ => format!(
+                "{} asked {} to {}.",
+                entry.from_name, entry.to_name, entry.instruction
+            ),
+        },
         "finished" => format!("{} finished: {}", entry.to_name, entry.summary),
         "refused" => format!("{} couldn't take it: {}.", entry.to_name, entry.summary),
         _ => format!("{} couldn't finish: {}.", entry.to_name, entry.summary),
@@ -757,6 +767,30 @@ pub fn record_handoff(
 mod tests {
     use super::*;
     use crate::prism::PrismState;
+
+    #[test]
+    fn handoff_line_names_the_route_mode_in_plain_words() {
+        let entry = |mode: &str| HandoffEntry {
+            from_name: "Lead".into(),
+            to_name: "Researcher".into(),
+            instruction: "find today's ex-dates".into(),
+            status: "asked".into(),
+            mode: mode.into(),
+            ..HandoffEntry::default()
+        };
+        assert_eq!(
+            handoff_line(&entry("handoff")),
+            "Lead handed this to Researcher: find today's ex-dates."
+        );
+        assert_eq!(
+            handoff_line(&entry("delegate")),
+            "Lead sent Researcher part of the work: find today's ex-dates. Lead will combine the replies."
+        );
+        assert_eq!(
+            handoff_line(&entry("ask")),
+            "Lead asked Researcher to find today's ex-dates."
+        );
+    }
 
     fn roster() -> ProductState {
         let mut state = ProductState::default();

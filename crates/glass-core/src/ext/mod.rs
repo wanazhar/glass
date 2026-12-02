@@ -1015,6 +1015,58 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn bundled_pebble_extension_sends_its_call_id_and_gets_reports() {
+        let Some(py) = python() else { return };
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/glass-core/extensions/subagent/subagent.py");
+        let mut reg = Registry::load(
+            &[format!("{py} {}", script.display())],
+            std::path::Path::new("/tmp"),
+            "test-model",
+        );
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls_for_runner = std::sync::Arc::clone(&calls);
+        reg.set_subagent_with_events(move || {
+            let calls = std::sync::Arc::clone(&calls_for_runner);
+            Box::new(move |tasks, call_id| {
+                calls.lock().unwrap().push(call_id.clone());
+                tasks
+                    .iter()
+                    .map(|task| format!("done:{}", task.task))
+                    .collect()
+            })
+        });
+        let mut nohost = |_name: &str, _args: &str| String::new();
+        let joined = reg
+            .run_tool_scoped(
+                &CallScope::from_call("pebble-call", Cancel::new()),
+                "subagent",
+                r#"{"tasks":[{"task":"read source A"},{"task":"read source B"}]}"#,
+                &mut nohost,
+            )
+            .into_output()
+            .unwrap_or_default();
+        assert!(joined.contains("done:read source A"), "{joined}");
+        assert!(joined.contains("done:read source B"), "{joined}");
+        assert!(!joined.starts_with("error:"), "{joined}");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![serde_json::json!("pebble-call")]
+        );
+        let failed = reg
+            .run_tool_scoped(
+                &CallScope::from_call("pebble-call-2", Cancel::new()),
+                "subagent",
+                r#"{"tasks":[]}"#,
+                &mut nohost,
+            )
+            .into_output()
+            .unwrap_or_default();
+        assert!(failed.starts_with("error: subagent:"), "{failed}");
+        reg.shutdown();
+    }
+
+    #[test]
     fn a_malformed_batch_is_answered_with_an_error_not_a_hang() {
         let Some(py) = python() else { return };
         let body = r#"

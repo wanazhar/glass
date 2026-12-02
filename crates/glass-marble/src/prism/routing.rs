@@ -110,8 +110,26 @@ impl PrismPool {
             pebbles: None,
         };
         let policy = marble.card.as_ref().map_or(&all, |card| &card.tools);
-        let read_only = !self.lock_state().control.profile.allows_writes();
+        let (read_only, alone) = {
+            let state = self.lock_state();
+            (
+                !state.control.profile.allows_writes(),
+                state
+                    .prism
+                    .marbles
+                    .iter()
+                    .all(|other| other.id == marble.id),
+            )
+        };
         let mut tools = toolbook::effective_tools(policy, marble.id == "lead", &[]);
+        if alone {
+            tools.retain(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    MARBLE_ASK | MARBLE_HANDOFF | MARBLE_DELEGATE
+                )
+            });
+        }
         if read_only {
             tools.retain(|tool| {
                 !crate::tools::CORE_WRITE_TOOLS.contains(&tool.name.as_str())

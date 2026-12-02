@@ -1022,8 +1022,18 @@ fn run_command(
         conversation
             .set_model((!guard.model.trim().is_empty()).then(|| guard.model.trim().to_owned()));
         conversation.set_card_model(agent.model(""));
+        let roster = guard
+            .prism
+            .marbles
+            .iter()
+            .filter(|other| other.id != agent.id)
+            .map(|other| other.name.clone())
+            .collect();
+        conversation.set_roster(roster, agent.id == "lead");
+        conversation.set_read_only_posture(!guard.control.profile.allows_writes());
         agent
     };
+    conversation.set_knowledge_owner(&agent.id);
     conversation.set_agent_tools(agent.card.as_ref().map(|card| card.tools.clone()));
     if let Some(card) = agent.card.as_ref() {
         conversation.set_session_limits(card.max_tokens, card.reasoning_budget, card.image_input);

@@ -144,6 +144,7 @@ pub struct DisplaySnapshot {
     /// Typed lifecycle state for each resident agent; the TUI uses this to
     /// replace optimistic "thinking" copy when a turn actually settles.
     pub agent_states: Vec<(crate::AgentId, crate::AgentStatus)>,
+    pub(super) task_attention_items: Vec<super::state::AttentionItem>,
     pub thread_picker_items: Vec<super::state::ThreadPickerItem>,
     pub editor_proposals: Vec<crate::development::EditorProposal>,
     pub harnesses: String,
@@ -913,6 +914,7 @@ fn compute_snapshot(
         .as_ref()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    snapshot.task_attention_items = super::state::project_task_attention(picker_tasks);
     snapshot.editor_proposals = locked.project().editor_proposals();
     snapshot.agent_states = agent_snapshots
         .as_ref()

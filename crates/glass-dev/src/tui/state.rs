@@ -571,6 +571,9 @@ fn matching_resident_fim_response(
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AttentionItemKey {
+    TaskRecovery {
+        task_id: crate::TaskId,
+    },
     EditorProposal {
         proposal_id: String,
         path: String,
@@ -591,6 +594,49 @@ pub(crate) struct AttentionItem {
     pub title: String,
     pub detail: String,
     pub owner_agent_id: Option<crate::AgentId>,
+    pub owner: String,
+    pub reason: String,
+    pub action: String,
+}
+
+pub(super) fn project_task_attention(tasks: &[crate::TaskSnapshot]) -> Vec<AttentionItem> {
+    tasks
+        .iter()
+        .filter_map(|task| {
+            let pending_setup = task
+                .managed_worktree
+                .as_ref()
+                .is_some_and(|receipt| receipt.state == crate::tasks::TaskWorktreeState::Pending);
+            if task.state != crate::TaskState::Paused || !(task.recovery_pending || pending_setup) {
+                return None;
+            }
+            let id = task.id.as_str();
+            let title = if pending_setup {
+                "Worktree setup interrupted"
+            } else {
+                "Task recovery pending"
+            };
+            let reason = task
+                .last_error
+                .as_deref()
+                .unwrap_or("Inspect the task before resuming.");
+            Some(AttentionItem {
+                key: AttentionItemKey::TaskRecovery {
+                    task_id: task.id.clone(),
+                },
+                title: title.into(),
+                owner: format!("{id} · {}", task.title),
+                detail: format!("{id} · {}", task.title),
+                reason: reason
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(260)
+                    .collect(),
+                action: format!("Open Tasks · :task resume {id}"),
+                owner_agent_id: task.assigned_agent.clone(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1915,6 +1961,9 @@ pub struct DevTuiState {
     pub attention_selection: usize,
     pub(super) attention_query: Option<String>,
     pub(crate) attention_items: Vec<AttentionItem>,
+    task_attention_items: Vec<AttentionItem>,
+    pub(super) attention_detail_open: bool,
+    pub(super) attention_detail_scroll: u16,
     send_attempt_retry_candidate: Option<SendAttemptRetryTarget>,
     pub(super) send_attempt_retry_confirmation: Option<SendAttemptRetryTarget>,
     pub follow_up_queue_open: bool,
@@ -2491,6 +2540,9 @@ impl DevTuiState {
             attention_selection: 0,
             attention_query: None,
             attention_items: Vec::new(),
+            task_attention_items: Vec::new(),
+            attention_detail_open: false,
+            attention_detail_scroll: 0,
             send_attempt_retry_candidate: None,
             send_attempt_retry_confirmation: None,
             follow_up_queue_open: false,
@@ -6381,6 +6433,7 @@ impl DevTuiState {
 
     pub fn close_attention_inbox(&mut self) {
         self.attention_inbox_open = false;
+        self.attention_detail_open = false;
     }
 
     pub fn request_uncertain_send_retry(&mut self) {
@@ -6572,6 +6625,20 @@ impl DevTuiState {
         }
     }
 
+    pub(super) fn attention_owner<'a>(&'a self, item: &'a AttentionItem) -> &'a str {
+        if matches!(item.key, AttentionItemKey::TaskRecovery { .. }) {
+            return &item.owner;
+        }
+        item.owner_agent_id
+            .as_ref()
+            .and_then(|id| {
+                self.thread_picker_items
+                    .iter()
+                    .find(|thread| &thread.agent_id == id)
+            })
+            .map_or(item.owner.as_str(), |thread| thread.title.as_str())
+    }
+
     pub(super) fn attention_matches(&self) -> Vec<usize> {
         let query = self
             .attention_query
@@ -6586,16 +6653,12 @@ impl DevTuiState {
                 if terms.is_empty() {
                     return Some(index);
                 }
-                let owner = item.owner_agent_id.as_ref().and_then(|id| {
-                    self.thread_picker_items
-                        .iter()
-                        .find(|thread| &thread.agent_id == id)
-                });
                 let text = format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     item.title,
                     item.detail,
-                    owner.map_or("", |thread| thread.title.as_str())
+                    self.attention_owner(item),
+                    item.reason
                 )
                 .to_lowercase();
                 terms
@@ -6643,6 +6706,11 @@ impl DevTuiState {
             return;
         };
         match item.key {
+            AttentionItemKey::TaskRecovery { task_id } => {
+                self.close_attention_inbox();
+                self.show_surface(DevSurface::Tasks);
+                self.status = format!("{} · :task resume {}", item.title, task_id.as_str());
+            }
             AttentionItemKey::EditorProposal { proposal_id, path } => {
                 let pending = self.editor_proposals.iter().any(|proposal| {
                     proposal.id == proposal_id
@@ -6672,7 +6740,7 @@ impl DevTuiState {
                     self.attention_status_stale();
                     return;
                 }
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.selected_editor_proposal_id = Some(proposal_id.clone());
                 let selected_file = self
                     .files
@@ -6738,7 +6806,7 @@ impl DevTuiState {
                     self.attention_status_stale();
                     return;
                 };
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.follow_up_queue_open = true;
                 self.follow_up_queue_retry_confirmation = None;
                 self.follow_up_queue_selection = index;
@@ -6792,7 +6860,7 @@ impl DevTuiState {
                 self.send_attempt_retry_candidate = Some(retry_target);
                 self.send_attempt_retry_confirmation = None;
                 self.surface = DevSurface::Agent;
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.status = format!(
                     "{} · inspect it, then use Ctrl-K and choose Retry send · {detail}",
                     send_attempt_attention_label(attempt_status)
@@ -6812,6 +6880,12 @@ impl DevTuiState {
             .get(self.attention_selection)
             .map(|item| item.key.clone());
         let mut items = std::collections::BTreeMap::<AttentionItemKey, AttentionItem>::new();
+        items.extend(
+            self.task_attention_items
+                .iter()
+                .cloned()
+                .map(|item| (item.key.clone(), item)),
+        );
         for proposal in &self.editor_proposals {
             if proposal.state != crate::development::EditorProposalState::Pending {
                 continue;
@@ -6824,6 +6898,9 @@ impl DevTuiState {
                 key,
                 title: format!("Review · {}", proposal.summary),
                 detail: format!("{} · {}", proposal.actor.name, proposal.path),
+                owner: proposal.actor.name.clone(),
+                reason: format!("{} has an open proposal", proposal.path),
+                action: "Inspect the patch and accept or reject it".into(),
                 owner_agent_id: None,
             });
         }
@@ -6845,6 +6922,13 @@ impl DevTuiState {
                         agent_id.as_str(),
                         preview.chars().take(72).collect::<String>()
                     ),
+                    owner: snapshot.thread_id.clone(),
+                    reason: if entry.target_run_id == snapshot.current_run_id {
+                        "Runtime acceptance of this follow-up is unknown."
+                    } else {
+                        "This follow-up targets an earlier run. Check its destination before retrying."
+                    }.into(),
+                    action: "Open its thread queue and review before retrying".into(),
                     owner_agent_id: Some(agent_id.clone()),
                 });
             }
@@ -6865,6 +6949,13 @@ impl DevTuiState {
                         agent_id.as_str(),
                         preview.chars().take(72).collect::<String>()
                     ),
+                    owner: snapshot.thread_id.clone(),
+                    reason: match attempt.status {
+                        crate::thread_store::SendAttemptStatus::Uncertain =>
+                            "Glass has no confirmed delivery outcome. Inspect the thread before retrying.",
+                        _ => "Core reported a failed turn for this request. Inspect the thread before retrying.",
+                    }.into(),
+                    action: "Inspect thread · Ctrl-K → Retry send".into(),
                     owner_agent_id: Some(agent_id.clone()),
                 });
             }
@@ -14543,6 +14634,8 @@ impl DevTuiState {
         if let Some(status) = browser_recovery_status {
             self.status = status;
         }
+        self.task_attention_items
+            .clone_from(&snapshot.task_attention_items);
         self.refresh_attention_items();
         self.refresh_transcript_search();
     }
@@ -14592,6 +14685,7 @@ impl DevTuiState {
             self.selected_file = self.selected_file.min(self.files.len() - 1);
         }
         let task_snapshots = workspace.tasks().unwrap_or_default();
+        self.task_attention_items = project_task_attention(&task_snapshots);
         let agent_snapshots = workspace.agents().list();
         if let Ok(agents) = &agent_snapshots {
             self.agent_status_by_id = agents
@@ -17982,6 +18076,53 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn attention_inbox_explains_task_recovery_and_keeps_resume_explicit() {
+        let (mut state, root) = routed_state("attention-task-recovery");
+        let mut task: crate::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "id":"task-0001", "title":"Restore the parser", "goal":"parser", "prompt":"restore",
+            "role":"developer", "dependencies":[], "worktree":root,
+            "budget":crate::tasks::TaskBudget::default(), "verification":{"kind":"settled"},
+            "retry":crate::tasks::RetryPolicy::default(), "state":"paused", "attempt":1,
+            "observedTokens":0, "createdAtMs":1, "updatedAtMs":2, "blockedOverride":false,
+            "lastError":"Prior worker outcome is uncertain", "evidence":[]
+        }))
+        .unwrap();
+        assert!(project_task_attention(&[task.clone()]).is_empty());
+        task.managed_worktree = Some(
+            serde_json::from_value(serde_json::json!({
+                "key":"worktree-00000000000000000000000000000001",
+                "baseCommit":"a".repeat(40),
+                "state":"pending",
+                "inferVerification":false
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            project_task_attention(&[task.clone()])[0].title,
+            "Worktree setup interrupted"
+        );
+        task.managed_worktree = None;
+        task.recovery_pending = true;
+        let snapshot = super::super::snapshot::DisplaySnapshot {
+            task_attention_items: project_task_attention(&[task]),
+            ..Default::default()
+        };
+        state.apply_snapshot(&snapshot);
+        assert_eq!(state.attention_items.len(), 1);
+        let item = &state.attention_items[0];
+        assert_eq!(item.owner, "task-0001 · Restore the parser");
+        assert_eq!(item.reason, "Prior worker outcome is uncertain");
+        assert!(item.action.contains(":task resume task-0001"));
+        state.attention_inbox_open = true;
+        state.activate_attention_selection();
+        assert_eq!(state.surface, DevSurface::Tasks);
+        assert!(!state.attention_inbox_open);
+        assert!(!state.background_action_running());
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn attention_inbox_is_stable_deduplicated_and_selection_preserving() {
         let (mut state, root) = routed_state("attention-order");

@@ -2024,6 +2024,21 @@ fn attention_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
 }
 
 fn handle_attention_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyModifiers) {
+    if state.attention_detail_open {
+        match code {
+            KeyCode::Esc | KeyCode::Tab => state.attention_detail_open = false,
+            KeyCode::Enter => state.activate_attention_selection(),
+            KeyCode::Up => {
+                state.attention_detail_scroll = state.attention_detail_scroll.saturating_sub(1)
+            }
+            KeyCode::Down => {
+                state.attention_detail_scroll =
+                    state.attention_detail_scroll.saturating_add(1).min(16)
+            }
+            _ => {}
+        }
+        return;
+    }
     if attention_shortcut(code, modifiers) {
         state.next_attention_item();
         return;
@@ -2034,6 +2049,14 @@ fn handle_attention_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyMo
         KeyCode::Esc if filtering => state.edit_attention_query(|query| *query = None),
         KeyCode::Esc => state.close_attention_inbox(),
         KeyCode::Enter => state.activate_attention_selection(),
+        KeyCode::Tab
+            if state
+                .attention_matches()
+                .contains(&state.attention_selection) =>
+        {
+            state.attention_detail_open = true;
+            state.attention_detail_scroll = 0;
+        }
         KeyCode::Up => state.move_attention_selection(-1),
         KeyCode::Down => state.move_attention_selection(1),
         KeyCode::Char('/') if !filtering && plain => {
@@ -2100,9 +2123,10 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TranscriptSearch) => {
             state.edit_transcript_query(|query| append_filter_text(query, text));
         }
-        Some(overlay::ActiveOverlay::AttentionInbox) => state.edit_attention_query(|query| {
-            append_filter_text(query.get_or_insert_with(String::new), text);
-        }),
+        Some(overlay::ActiveOverlay::AttentionInbox) if !state.attention_detail_open => state
+            .edit_attention_query(|query| {
+                append_filter_text(query.get_or_insert_with(String::new), text);
+            }),
         Some(overlay::ActiveOverlay::SecretPrompt) => state.secret_prompt_insert(text),
         Some(overlay::ActiveOverlay::NativeGcUiPanel) => {
             for character in text.chars() {

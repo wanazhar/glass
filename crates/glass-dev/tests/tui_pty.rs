@@ -5643,6 +5643,11 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
         );
         session.send(b"/uncertain");
         assert!(session.wait_for_screen("Filter 1/2", Duration::from_secs(5)));
+        session.send(b"\t");
+        assert!(session.wait_for_screen("Next · Inspect thread", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("no confirmed delivery outcome", Duration::from_secs(5)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("Filter 1/2", Duration::from_secs(5)));
         session.send(b"\x1b");
         assert!(session.wait_for_screen("2 items · / filter", Duration::from_secs(5)));
         session.send(b"n"); // From the selected send, wrap to the proposal.

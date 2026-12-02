@@ -1245,6 +1245,45 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         .bg(PANEL_BACKGROUND)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
+    if state.attention_detail_open {
+        frame.render_widget(Clear, modal);
+        frame.render_widget(block, modal);
+        let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+        let text = if let Some(item) = state.attention_items.get(state.attention_selection) {
+            let mut details = format!(
+                "{}\n\nOwner · {}\nNext · {}\n\n{}",
+                item.title,
+                state.attention_owner(item),
+                item.action,
+                item.reason
+            );
+            if item.owner_agent_id.is_some()
+                && !matches!(
+                    item.key,
+                    super::state::AttentionItemKey::TaskRecovery { .. }
+                )
+            {
+                details.push_str("\n\nMessage · ");
+                details.push_str(&item.detail);
+            }
+            details
+        } else {
+            "This item has been resolved or changed.".into()
+        };
+        frame.render_widget(
+            Paragraph::new(text)
+                .style(Style::default().fg(TEXT))
+                .wrap(Wrap { trim: true })
+                .scroll((state.attention_detail_scroll, 0)),
+            rows[0],
+        );
+        frame.render_widget(
+            Paragraph::new("↑↓ scroll · Enter inspect · Esc back")
+                .style(Style::default().fg(MUTED)),
+            rows[1],
+        );
+        return;
+    }
     let matches = state.attention_matches();
     let summary = match &state.attention_query {
         Some(query) => format!(
@@ -1294,9 +1333,9 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         }
     }
     let hint = if state.attention_query.is_some() {
-        "↑/↓ select · Enter inspect · Esc clear"
+        "Tab details · Enter inspect · Esc clear"
     } else {
-        "↑/↓ select · n next · Enter inspect · Esc"
+        "Tab details · Enter inspect · n next"
     };
     lines.push(palette_fixed_line(
         hint,

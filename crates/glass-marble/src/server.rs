@@ -2394,7 +2394,7 @@ impl MarbleServer {
     }
 
     fn delete_attachment(&self, scope: &str, id: &str) -> Response {
-        let removed = {
+        let (removed, workspace_scopes) = {
             let mut state = self.lock_state();
             let before = state.attachments.len();
             let found = state
@@ -2408,13 +2408,32 @@ impl MarbleServer {
             if state.attachments.len() != before {
                 state.bump();
             }
-            found
+            let mut scopes: Vec<String> = state
+                .conversations
+                .iter()
+                .map(|c| {
+                    crate::everyone::group_session_thread(&c.id)
+                        .unwrap_or(c.id.as_str())
+                        .to_string()
+                })
+                .collect();
+            scopes.sort();
+            scopes.dedup();
+            (found, scopes)
         };
         let Some(record) = removed else {
             return Response::error(404, "unknown_attachment");
         };
         if let Some(store) = self.attachment_store_for(Some(&record.scope_id)) {
             store.delete_one(&record);
+        }
+        for ws_scope in workspace_scopes {
+            if ws_scope == record.scope_id {
+                continue;
+            }
+            if let Some(store) = self.attachment_store_for(Some(&ws_scope)) {
+                store.delete_workspace_copy(&record);
+            }
         }
         self.save_state();
         Response::json(200, json!({"ok": true, "deleted": id}))

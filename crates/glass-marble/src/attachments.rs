@@ -361,15 +361,69 @@ impl AttachmentStore {
         fs::read(self.scope_dir(scope_id).join(id))
     }
 
+    /// Resolve a workspace-relative attachment path safely inside `self.workspace_root`,
+    /// refusing any traversal or symlink component so host copies never escape workspace isolation.
+    fn safe_workspace_target(&self, workspace_path: &str, create_dirs: bool) -> Option<PathBuf> {
+        use std::path::Component;
+
+        let ws_root = self.workspace_root.as_ref()?;
+        let rel = Path::new(workspace_path);
+        let mut parts = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) => parts.push(seg),
+                _ => return None,
+            }
+        }
+        if parts.len() < 2 || parts[0] != WORKSPACE_ATTACHMENTS_DIR {
+            return None;
+        }
+        if create_dirs && !ws_root.exists() {
+            fs::create_dir_all(ws_root).ok()?;
+        }
+        let canonical_root = fs::canonicalize(ws_root).ok()?;
+        let mut cur = canonical_root.clone();
+        for dir_seg in &parts[..parts.len() - 1] {
+            cur.push(dir_seg);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return None;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && create_dirs => {
+                    fs::create_dir(&cur).ok()?;
+                }
+                Err(_) => return None,
+            }
+        }
+        let canonical_parent = fs::canonicalize(&cur).ok()?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return None;
+        }
+        let target = canonical_parent.join(parts[parts.len() - 1]);
+        if let Ok(meta) = fs::symlink_metadata(&target)
+            && meta.file_type().is_symlink()
+        {
+            return None;
+        }
+        Some(target)
+    }
+
     /// Remove a single attachment (both canonical copy and workspace copy).
     pub fn delete_one(&self, record: &AttachmentRecord) {
         if valid_scope_id(&record.scope_id) && valid_attachment_id(&record.id) {
             let _ = fs::remove_file(self.scope_dir(&record.scope_id).join(&record.id));
         }
-        if !record.workspace_path.is_empty()
-            && let Some(root) = &self.workspace_root
-        {
-            let _ = fs::remove_file(root.join(&record.workspace_path));
+        if let Some(target) = self.safe_workspace_target(&record.workspace_path, false) {
+            let _ = fs::remove_file(target);
+        }
+    }
+
+    /// Remove only the workspace mirror of a single attachment (leaving canonical storage untouched).
+    pub fn delete_workspace_copy(&self, record: &AttachmentRecord) {
+        if let Some(target) = self.safe_workspace_target(&record.workspace_path, false) {
+            let _ = fs::remove_file(target);
         }
     }
 
@@ -402,15 +456,17 @@ impl AttachmentStore {
 
         for record in attachments.iter().take(MAX_ATTACHMENTS_PER_MESSAGE) {
             let bytes = self.read_bytes(&record.scope_id, &record.id).ok();
-            if let (Some(ws_root), Some(raw)) = (&self.workspace_root, bytes.as_deref())
-                && !record.workspace_path.is_empty()
+            if let Some(raw) = bytes.as_deref()
+                && let Some(target) = self.safe_workspace_target(&record.workspace_path, true)
+                && !target.exists()
             {
-                let target = ws_root.join(&record.workspace_path);
-                if !target.exists()
-                    && let Some(parent) = target.parent()
-                    && fs::create_dir_all(parent).is_ok()
+                use std::io::Write as _;
+                if let Ok(mut file) = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
                 {
-                    let _ = fs::write(&target, raw);
+                    let _ = file.write_all(raw);
                 }
             }
             let path_note = if !record.workspace_path.is_empty() {
@@ -598,5 +654,47 @@ mod tests {
 
         let _ = fs::remove_dir_all(&data);
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_for_turn_refuses_symlink_escape_outside_workspace() {
+        let data = temp_dir("sym-data");
+        let upload_ws = temp_dir("sym-upload-ws");
+        let chat_ws = temp_dir("sym-chat-ws");
+        let outside = temp_dir("sym-outside");
+
+        let upload_store = AttachmentStore::new(data.clone(), Some(upload_ws.clone()));
+        let img = upload_store
+            .save("draft", "photo.png", Some("image/png"), TINY_PNG, 1000)
+            .unwrap();
+
+        // Simulate an agent replacing `.marble-attachments` with a symlink outside the workspace.
+        std::os::unix::fs::symlink(&outside, chat_ws.join(WORKSPACE_ATTACHMENTS_DIR)).unwrap();
+
+        let chat_store = AttachmentStore::new(data.clone(), Some(chat_ws.clone()));
+        let _ = chat_store.project_for_turn(std::slice::from_ref(&img), true);
+
+        // Nothing may be created inside `outside`.
+        assert!(
+            fs::read_dir(&outside).unwrap().next().is_none(),
+            "host must not follow workspace symlinks when mirroring attachments"
+        );
+
+        // Also test normal mirroring + delete_workspace_copy cleanup.
+        let clean_ws = temp_dir("sym-clean-ws");
+        let clean_store = AttachmentStore::new(data.clone(), Some(clean_ws.clone()));
+        let _ = clean_store.project_for_turn(std::slice::from_ref(&img), true);
+        assert!(clean_ws.join(&img.workspace_path).exists());
+
+        clean_store.delete_workspace_copy(&img);
+        assert!(!clean_ws.join(&img.workspace_path).exists());
+        assert!(upload_store.read_bytes(&img.scope_id, &img.id).is_ok());
+
+        let _ = fs::remove_dir_all(&data);
+        let _ = fs::remove_dir_all(&upload_ws);
+        let _ = fs::remove_dir_all(&chat_ws);
+        let _ = fs::remove_dir_all(&clean_ws);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

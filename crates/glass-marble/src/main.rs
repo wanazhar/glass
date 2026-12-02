@@ -436,8 +436,19 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             lane_root.join("lanes").join(index.to_string())
         };
         std::fs::create_dir_all(&sessions).map_err(MarbleError::Io)?;
-        let mut command = Command::new(&binary);
-        command.arg("runtime");
+        // Core's shell may only write inside its own directories, so the
+        // system temp dir is off limits; give each lane a writable one.
+        let scratch = sessions.join(".tmp");
+        std::fs::create_dir_all(&scratch).map_err(MarbleError::Io)?;
+        let lane_command = move |binary: &PathBuf| {
+            let mut command = Command::new(binary);
+            command.arg("runtime");
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                command.env(key, &scratch);
+            }
+            command
+        };
+        let command = lane_command(&binary);
         let respawn_binary = binary.clone();
         let conversation = Conversation::spawn_with_router(
             command,
@@ -470,11 +481,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
                 };
                 glass_marble::default_assistant_instructions(&persona, cwd)
             })
-            .with_respawn(move || {
-                let mut command = Command::new(&respawn_binary);
-                command.arg("runtime");
-                command
-            })
+            .with_respawn(move || lane_command(&respawn_binary))
             .with_approval_timeout(Duration::from_secs(approval_wait)))
     });
     let pool = spawn_turn_pool(

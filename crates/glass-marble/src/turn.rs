@@ -828,7 +828,10 @@ mod tests {
         assert_eq!(clean, "I'll check the calendars.\n\nFound two.");
         assert_eq!(status.as_deref(), Some("Checking small tickers…"));
         let mut none = None;
-        assert_eq!(crate::turn::remove_working_lines("Use `<working>x…</working>` literally.", &mut none), "Use `<working>x…</working>` literally.");
+        assert_eq!(
+            crate::turn::remove_working_lines("Use `<working>x…</working>` literally.", &mut none),
+            "Use `<working>x…</working>` literally."
+        );
     }
 
     use super::ThinkSplitter;

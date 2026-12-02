@@ -1397,6 +1397,46 @@ fn runtime_command_catalogue() -> Value {
     json!({"source":"glass-core","scope":"built-in actions","completeBuiltinCatalogue":true,"commandPresentationVersion":1,"commands":commands})
 }
 
+/// Commands a host can run without an open session: help and status
+/// answer from the configuration; the rest need a session or Core's own UI.
+fn global_command(cfg: &config::Config, p: &Value) -> Result<Value, String> {
+    let requested = p["name"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/');
+    let command = crate::actions::catalogue()
+        .into_iter()
+        .find(|command| {
+            command.name == requested || command.aliases.iter().any(|alias| alias == requested)
+        })
+        .ok_or_else(|| format!("unknown Glass Core command: /{requested}"))?;
+    match command.name.as_str() {
+        "help" => {
+            let text = runtime_command_help();
+            Ok(
+                json!({"name":"help","text":text,"presentation":command_presentation("help","catalogue","Glass Core commands",&text)}),
+            )
+        }
+        "status" => {
+            let text = format!("Glass Core · {} · {}", cfg.provider, cfg.model);
+            Ok(
+                json!({"name":"status","text":text,"provider":cfg.provider,"model":cfg.model,"presentation":command_presentation("status","status","Glass Core status",&text)}),
+            )
+        }
+        name => {
+            let text = if name == "compact" {
+                "Compaction runs on a chat; open the chat and compact it there.".to_string()
+            } else {
+                format!("/{name} is available in the standalone Glass Core interface.")
+            };
+            Ok(
+                json!({"name":name,"requiresInteractive":true,"message":text,"presentation":command_presentation(name,"unsupported","Not available here",&text)}),
+            )
+        }
+    }
+}
+
 fn command_presentation(name: &str, kind: &str, title: &str, content: &str) -> Value {
     json!({"version":1,"surface":"panel","kind":kind,"title":title,"command":name,"content":{"type":"text","text":content},"actions":["close","search","scroll"]})
 }
@@ -1942,6 +1982,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                 }
             }
             "commands/list" if p.get("sessionId").is_none() => Ok(runtime_command_catalogue()),
+            "commands/execute" if p.get("sessionId").is_none() => global_command(&cfg, p),
             "session/close" => {
                 let sid = string(p, "sessionId")?;
                 conversations.remove(sid).ok_or("unknown open session")?;

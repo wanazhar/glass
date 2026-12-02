@@ -2907,7 +2907,13 @@ impl MarbleServer {
             "stats" => self.conversation_stats(conversation_id),
             "clear" => self.clear_everyone(),
             "models" => self.models_response(),
-            _ => Response::json(404, json!({"error": "unknown_command", "name": name})),
+            _ => match self.core_call(
+                "commands/execute",
+                json!({"name": name, "arguments": parsed["arguments"].as_str().unwrap_or("")}),
+            ) {
+                Some(result) => Response::json(200, json!({"core": true, "result": result})),
+                None => Response::json(404, json!({"error": "unknown_command", "name": name})),
+            },
         }
     }
 

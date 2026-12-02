@@ -309,6 +309,11 @@ pub struct Agent<'a> {
     host_attachments: Vec<Record>,
     /// Tool results since this request began or its last goal check.
     goal_check_results: usize,
+    /// Goal checks given on this request, so later ones can ask for the answer.
+    goal_checks: usize,
+    /// Identical web reads made on this request. Kept here, not read from the
+    /// transcript, so a read compaction dropped still counts as done.
+    request_reads: std::collections::HashMap<String, usize>,
     pub provider: &'a dyn Provider,
     pub session: &'a mut Session,
     pub state: &'a mut State,
@@ -581,6 +586,8 @@ impl<'a> Agent<'a> {
             mixed_hosted: None,
             host_attachments: Vec::new(),
             goal_check_results: 0,
+            goal_checks: 0,
+            request_reads: std::collections::HashMap::new(),
             provider,
             session,
             state,
@@ -1637,6 +1644,8 @@ impl<'a> Agent<'a> {
             return Err(provider::Error::Config(error.clone()));
         }
         self.goal_check_results = 0;
+        self.goal_checks = 0;
+        self.request_reads.clear();
         self.session.validate_writes();
         if let Some(error) = self.session.write_error() {
             return Err(provider::Error::Config(format!(
@@ -2055,7 +2064,19 @@ impl<'a> Agent<'a> {
                     // Canonical keys also resolve escaped/duplicate JSON keys
                     // consistently; raw arguments remain in the intent record.
                     executable_call.arguments = crate::tool_repair::wire_arguments(&call.arguments);
-                    executable.push(executable_call);
+                    if let Some(body) = self.repeated_read(&executable_call) {
+                        self.session.append_tool_result(
+                            Record::ToolResult {
+                                name: call.name.clone(),
+                                call_id: call.id.clone(),
+                                body,
+                                is_error: Some(true),
+                            },
+                            Some(true),
+                        );
+                    } else {
+                        executable.push(executable_call);
+                    }
                 }
             }
             if let Some(trace_id) = self.active_trace_id {
@@ -2103,7 +2124,12 @@ impl<'a> Agent<'a> {
                     .count();
                 if let Some(check) = crate::guidance::goal_check(self.goal_check_results) {
                     self.goal_check_results = 0;
-                    self.session.append(Record::System(check.into()));
+                    self.goal_checks += 1;
+                    self.session
+                        .append(Record::System(crate::guidance::goal_check_text(
+                            check,
+                            self.goal_checks,
+                        )));
                 }
             }
             if let Some(steer) = self.steer.take() {
@@ -2168,6 +2194,26 @@ impl<'a> Agent<'a> {
             }
         }
         Ok((last, Stop::ToolBudget))
+    }
+
+    /// The refusal for a web read already made twice on this request, which
+    /// compaction may have hidden from the model; `None` runs the call.
+    fn repeated_read(&mut self, call: &ToolCall) -> Option<String> {
+        if !matches!(call.name.as_str(), "web_fetch" | "web_search") {
+            return None;
+        }
+        let count = self
+            .request_reads
+            .entry(format!("{}\0{}", call.name, call.arguments))
+            .or_default();
+        *count += 1;
+        (*count > crate::guidance::REPEATED_READS).then(|| {
+            format!(
+                "Not run: you already made this exact {} call {} times for this request. What it returned is in your notes or the summary of earlier work. Use what you have: record anything still needed in your state notes, try a different source for a real gap, or answer now and say what stays unconfirmed.",
+                call.name,
+                crate::guidance::REPEATED_READS
+            )
+        })
     }
 
     /// Record one call in the loop window and emit the single reminder when
@@ -5337,6 +5383,49 @@ for line in sys.stdin:
         fn context_window(&self) -> u32 {
             200_000
         }
+    }
+
+    #[test]
+    fn a_third_identical_web_read_on_one_request_is_answered_without_running() {
+        let dir = std::env::temp_dir().join(format!("gc-repeat-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::load(&[], &dir, "mock");
+        let provider = MockTurnProvider;
+        let mut agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        );
+        let fetch = ToolCall {
+            id: "f".into(),
+            name: "web_fetch".into(),
+            arguments: r#"{"url":"https://example.com/notice"}"#.into(),
+        };
+        assert!(agent.repeated_read(&fetch).is_none());
+        assert!(agent.repeated_read(&fetch).is_none());
+        let refusal = agent.repeated_read(&fetch).unwrap();
+        assert!(refusal.starts_with("Not run: you already made this exact web_fetch call 2 times"));
+        let other = ToolCall {
+            arguments: r#"{"url":"https://example.com/other"}"#.into(),
+            ..fetch.clone()
+        };
+        assert!(agent.repeated_read(&other).is_none());
+        let bash = ToolCall {
+            name: "bash".into(),
+            arguments: r#"{"command":"cargo test"}"#.into(),
+            ..fetch
+        };
+        for _ in 0..4 {
+            assert!(agent.repeated_read(&bash).is_none());
+        }
+        drop(agent);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

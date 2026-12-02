@@ -18470,6 +18470,7 @@ mod tests {
             composer_draft: None,
             follow_up_queue: None,
             last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -18567,6 +18568,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18648,6 +18650,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18750,6 +18753,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18907,6 +18911,7 @@ mod tests {
             composer_draft: None,
             follow_up_queue: None,
             last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -19072,6 +19077,7 @@ mod tests {
                     composer_draft: None,
                     follow_up_queue: None,
                     last_git_commit: None,
+                    managed_worktree: None,
                     send_attempts: Vec::new(),
                     #[cfg(windows)]
                     send_attempts_opaque: None,
@@ -19223,6 +19229,7 @@ mod tests {
             composer_draft: None,
             follow_up_queue: None,
             last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -19442,6 +19449,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

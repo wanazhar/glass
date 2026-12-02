@@ -345,6 +345,12 @@ const CORE_AGENT_ACTIONS: &[SurfaceAction] = &[
         description: "queue a verified development task",
     },
     SurfaceAction {
+        label: "Create isolated task",
+        command: "task create-isolated TITLE PROMPT",
+        key: "/",
+        description: "queue a task on its own worktree from committed HEAD",
+    },
+    SurfaceAction {
         label: "Resume task",
         command: "task resume TASK_ID",
         key: "/",
@@ -553,6 +559,18 @@ const TASK_ACTIONS: &[SurfaceAction] = &[
         command: "task create TITLE PROMPT",
         key: ":",
         description: "queue a verified task",
+    },
+    SurfaceAction {
+        label: "Create isolated task",
+        command: "task create-isolated TITLE PROMPT",
+        key: ":",
+        description: "queue a task on its own worktree from committed HEAD",
+    },
+    SurfaceAction {
+        label: "Release task worktree",
+        command: "task release-worktree TASK_ID",
+        key: ":",
+        description: "remove a finished task's clean worktree and keep its branch",
     },
     SurfaceAction {
         label: "Overnight crew",
@@ -2295,7 +2313,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        "create" | "create-after" => {
+        "create" | "create-after" | "create-isolated" => {
             let offset = usize::from(action == "create-after");
             let title = parts
                 .get(1 + offset)
@@ -2305,6 +2323,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 return Err("task create requires TITLE PROMPT".into());
             }
             let mut spec = TaskSpec::new(*title, prompt);
+            spec.isolated_worktree = action == "create-isolated";
             if action == "create-after" {
                 spec.dependencies.push(crate::TaskId::parse(
                     *parts
@@ -2321,13 +2340,14 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        "pause" | "resume" | "cancel" | "retry" | "override" => {
+        "pause" | "resume" | "cancel" | "retry" | "override" | "release-worktree" => {
             let task_id = parts.get(1).ok_or("task action requires TASK_ID")?;
             let tool = match action {
                 "pause" => "glass.task.pause",
                 "resume" => "glass.task.resume",
                 "cancel" => "glass.task.cancel",
                 "retry" => "glass.task.retry",
+                "release-worktree" => "glass.task.release-worktree",
                 _ => "glass.task.override-blocked",
             };
             execute_named_tool(
@@ -2376,7 +2396,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        _ => Err("task actions: core graph|abort, list, get, inspect, create, create-after, crew, wake, pause, resume, cancel, retry, reassign, override, evidence, verify".into()),
+        _ => Err("task actions: core graph|abort, list, get, inspect, create, create-after, create-isolated, crew, wake, pause, resume, cancel, retry, release-worktree, reassign, override, evidence, verify".into()),
     }
 }
 

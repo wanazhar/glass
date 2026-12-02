@@ -34,6 +34,8 @@ pub(crate) struct ThreadRecord {
     pub runs: Vec<RunRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_git_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_worktree: Option<PathBuf>,
     #[cfg(unix)]
     #[serde(default)]
     pub send_attempts: Vec<SendAttemptRecord>,
@@ -285,6 +287,15 @@ impl ThreadStore {
         Ok(store)
     }
 
+    fn validate_managed_path(&self, thread: &ThreadRecord) -> DevelopmentResult<()> {
+        if let Some(path) = &thread.managed_worktree
+            && !crate::tasks::worktree::is_managed_path(&self.root, path)
+        {
+            return Err(config("invalid managed worktree path for this thread"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn list(&self) -> DevelopmentResult<Vec<ThreadRecord>> {
         Ok(self.load()?.threads)
     }
@@ -401,6 +412,7 @@ impl ThreadStore {
 
     pub(crate) fn create(&self, thread: ThreadRecord) -> DevelopmentResult<()> {
         validate_thread(&thread)?;
+        self.validate_managed_path(&thread)?;
         self.mutate(|doc| {
             let mut candidate_runs = std::collections::BTreeSet::new();
             if thread
@@ -736,6 +748,7 @@ impl ThreadStore {
         let mut run_ids = std::collections::BTreeSet::new();
         for thread in &doc.threads {
             validate_thread(thread)?;
+            self.validate_managed_path(thread)?;
             if !thread_ids.insert(thread.thread_id.as_str()) {
                 return Err(config("duplicate thread identifier in registry"));
             }
@@ -1187,6 +1200,7 @@ mod tests {
             composer_draft: None,
             follow_up_queue: None,
             last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,

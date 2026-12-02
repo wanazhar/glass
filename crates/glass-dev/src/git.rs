@@ -199,6 +199,19 @@ impl GitService {
         parse_status(&result.stdout)
     }
 
+    pub(crate) fn worktree_has_local_files(&self) -> GitResult<bool> {
+        let status = self.run(
+            &[
+                "status",
+                "--porcelain=v2",
+                "--untracked-files=all",
+                "--ignored=matching",
+            ],
+            "check task worktree before release",
+        )?;
+        Ok(!status.stdout.is_empty())
+    }
+
     pub fn diff(&self, staged: bool, path: Option<&str>) -> GitResult<String> {
         let mut arguments = vec!["diff", "--no-ext-diff", "--no-textconv", "--binary"];
         if staged {
@@ -618,6 +631,30 @@ impl GitService {
         branch: &str,
         create_branch: bool,
     ) -> GitResult<()> {
+        self.add_worktree(path, branch, create_branch, None)
+    }
+
+    pub(crate) fn create_worktree_from(
+        &self,
+        path: &Path,
+        branch: &str,
+        base: &str,
+    ) -> GitResult<()> {
+        if !is_commit_id(base) {
+            return Err(GitError::InvalidInput(
+                "worktree base must be a full commit ID".into(),
+            ));
+        }
+        self.add_worktree(path, branch, true, Some(base))
+    }
+
+    fn add_worktree(
+        &self,
+        path: &Path,
+        branch: &str,
+        create_branch: bool,
+        base: Option<&str>,
+    ) -> GitResult<()> {
         validate_ref(branch)?;
         let path = absolute_worktree_path(path)?;
         let encoded = path
@@ -627,6 +664,7 @@ impl GitService {
         if create_branch {
             arguments.extend(["-b", branch]);
             arguments.push(encoded);
+            arguments.extend(base);
         } else {
             arguments.extend([encoded, branch]);
         }

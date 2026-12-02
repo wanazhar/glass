@@ -3063,6 +3063,74 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
 }
 
 #[test]
+fn managed_worktree_task_creation_starts_core_in_the_recorded_checkout() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let fake_core = fake_core_binary_with_mode("managed-worktree");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake_core));
+    session.wait_for_agent_surface();
+    complete_glass_action(
+        &mut session,
+        "glass create isolated task",
+        "Create isolated task",
+        "task create-isolated TITLE PROMPT",
+        "Isolated inspect the checkout",
+    );
+    assert!(session.wait_for("one-use confirmation required", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for("worktree ready", Duration::from_secs(10)),
+        "managed worktree never became ready\n{}",
+        session.output_tail()
+    );
+
+    let checkpoint = root.join(".glass/tasks/scheduler.json");
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+    let task = &document["tasks"][0]["snapshot"];
+    let path = std::path::PathBuf::from(task["worktree"].as_str().unwrap());
+    assert_eq!(task["managedWorktree"]["state"], "ready");
+    assert!(path.starts_with(root.join(".glass/worktrees/managed-tasks")));
+    assert_eq!(
+        std::fs::read_to_string(path.join("a-first.txt")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a-first.txt")).unwrap(),
+        "before\na-first change\n"
+    );
+
+    let log = root.join(".glass/agent-sessions/fixture-requests.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let requests = std::fs::read_to_string(&log).unwrap_or_default();
+        if let Some(request) = requests
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|request| {
+                request["method"] == "session/new"
+                    && request["params"]["cwd"].as_str() == path.to_str()
+            })
+        {
+            assert_eq!(request["params"]["toolMode"], "local");
+            assert_eq!(request["params"]["tools"], serde_json::json!([]));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Core did not start in the task worktree\n{}",
+            session.output_tail()
+        );
+        session.settle(Duration::from_millis(100));
+    }
+    session.kill();
+    let _ = std::fs::remove_file(fake_core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn task_thread_queue_restart_requires_explicit_core_recovery() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

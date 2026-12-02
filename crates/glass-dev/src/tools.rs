@@ -736,6 +736,9 @@ impl DevelopmentToolRouter {
             "glass.git.worktree.list" => git_value(workspace.git(), |git| git.worktrees()),
             "glass.git.worktree.create" => {
                 let path = confined_worktree_path(workspace.root(), Path::new(string("path")?))?;
+                if crate::tasks::worktree::is_managed_path(workspace.root(), &path) {
+                    return Err(DevelopmentError::Conflict("managed worktrees belong to their tasks; use task worktree actions".into()));
+                }
                 let branch = string("branch")?;
                 let create_branch = boolean(call, "createBranch", true);
                 git_mutation(workspace.git(), |git| {
@@ -745,6 +748,9 @@ impl DevelopmentToolRouter {
             }
             "glass.git.worktree.remove" => {
                 let path = confined_worktree_path(workspace.root(), Path::new(string("path")?))?;
+                if crate::tasks::worktree::is_managed_path(workspace.root(), &path) {
+                    return Err(DevelopmentError::Conflict("managed worktrees belong to their tasks; use task worktree actions".into()));
+                }
                 git_mutation(workspace.git(), |git| {
                     git.remove_worktree(&path, boolean(call, "force", false))
                 })?;
@@ -1471,6 +1477,9 @@ impl DevelopmentToolRouter {
             "glass.task.retry" => task_action(workspace, call, |workspace, id| {
                 workspace.retry_task(id)
             }),
+            "glass.task.release-worktree" => task_action(workspace, call, |workspace, id| {
+                workspace.release_task_worktree(id)
+            }),
             "glass.task.override-blocked" => task_action(workspace, call, |workspace, id| {
                 workspace.override_blocked_task(id)
             }),
@@ -1880,6 +1889,7 @@ fn service_descriptors() -> Vec<ToolDescriptor> {
         "glass.task.resume",
         "glass.task.cancel",
         "glass.task.retry",
+        "glass.task.release-worktree",
         "glass.task.reassign",
         "glass.task.override-blocked",
         "glass.task.evidence",
@@ -2258,6 +2268,26 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
         (description.to_string(), schema)
     } else if let Some((description, schema)) = process_tool_details(name) {
         (description.to_string(), schema)
+    } else if name == "glass.task.create" {
+        (
+            "Queue a development task. Set isolatedWorktree to provision a worktree from committed HEAD.".into(),
+            serde_json::json!({
+                "type":"object",
+                "properties":{
+                    "title":{"type":"string"},
+                    "goal":{"type":"string"},
+                    "prompt":{"type":"string"},
+                    "isolatedWorktree":{"type":"boolean","default":false},
+                    "worktree":{"type":"string","description":"Existing worktree path for tasks without managed provisioning"}
+                },
+                "required":["title", "goal", "prompt"]
+            }),
+        )
+    } else if name == "glass.task.release-worktree" {
+        (
+            "Release a terminal task's clean managed worktree while retaining its branch.".into(),
+            serde_json::json!({"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"additionalProperties":false}),
+        )
     } else if name == "glass.agent.commands" {
         (
             "Discover the current slash-command catalogue from the selected Glass Core session"

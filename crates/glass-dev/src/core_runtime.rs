@@ -167,6 +167,8 @@ pub struct CoreReadiness {
 /// Options for one resident Glass Core session.
 #[derive(Clone, Default)]
 pub struct CoreRuntimeOptions {
+    /// Use only Core's native tools in an isolated task checkout.
+    pub native_only: bool,
     /// Directory holding Glass Core session records.
     pub session_dir: PathBuf,
     /// Display name stored with the session.
@@ -229,6 +231,7 @@ pub(crate) struct GlassCoreRuntime {
     input: ChildStdin,
     output: Receiver<Result<Value, String>>,
     root: PathBuf,
+    native_only: bool,
     storage_dir: PathBuf,
     session_id: String,
     session_path: PathBuf,
@@ -408,6 +411,7 @@ impl GlassCoreRuntime {
             input,
             output,
             root: root.clone(),
+            native_only: options.native_only,
             storage_dir,
             session_id: String::new(),
             session_path: PathBuf::new(),
@@ -506,18 +510,19 @@ impl GlassCoreRuntime {
     }
 
     fn open_session(&mut self, root: &Path, options: &CoreRuntimeOptions) -> DevelopmentResult<()> {
+        let tool_mode = if self.native_only { "local" } else { "mixed" };
         if let Some(session) = options.resume_session_id.as_deref() {
             if session.is_empty() || session.len() > 256 || session.chars().any(char::is_control) {
                 return Err(DevelopmentError::InvalidInput(
                     "invalid persisted Core session reference".into(),
                 ));
             }
-            let mut request = json!({"sessionId": session, "expectedToolMode": "mixed"});
+            let mut request = json!({"sessionId": session, "expectedToolMode": tool_mode});
             if let Some(path) = &options.resume_session_path {
                 request["sourcePath"] = json!(path);
                 request["cwd"] = json!(root);
-                request["toolMode"] = json!("mixed");
-                request["tools"] = json!(runtime_tool_catalog());
+                request["toolMode"] = json!(tool_mode);
+                request["tools"] = json!(self.integration_catalog());
                 request["creationOrigin"] = json!("glass");
             }
             let id = self.send_request("session/resume", request)?;
@@ -541,9 +546,9 @@ impl GlassCoreRuntime {
                     "Glass Core session/describe returned a different session ID".into(),
                 ));
             }
-            if description.get("toolMode").and_then(Value::as_str) != Some("mixed") {
+            if description.get("toolMode").and_then(Value::as_str) != Some(tool_mode) {
                 return Err(DevelopmentError::Process(
-                    "stored Core session does not use mixed Core/Glass tool ownership".into(),
+                    "stored Core session uses a different tool mode".into(),
                 ));
             }
             let described_root =
@@ -571,9 +576,9 @@ impl GlassCoreRuntime {
         {
             let id = self.send_request(
                 "session/resume",
-                json!({"sessionId": session, "expectedToolMode": "mixed",
-                    "sourcePath":source_path,"cwd":root,"toolMode":"mixed",
-                    "tools":runtime_tool_catalog()}),
+                json!({"sessionId": session, "expectedToolMode": tool_mode,
+                    "sourcePath":source_path,"cwd":root,"toolMode":tool_mode,
+                    "tools":self.integration_catalog()}),
             )?;
             let result = self.wait_response(&id, STARTUP_TIMEOUT)?;
             if result.get("sessionId").and_then(Value::as_str) != Some(session.as_str()) {
@@ -778,11 +783,19 @@ impl GlassCoreRuntime {
         std::mem::take(&mut self.startup_events)
     }
 
+    fn integration_catalog(&self) -> Vec<Value> {
+        if self.native_only {
+            Vec::new()
+        } else {
+            runtime_tool_catalog()
+        }
+    }
+
     fn session_params(&self, root: &Path, options: &CoreRuntimeOptions) -> Value {
-        let tools = runtime_tool_catalog();
+        let tools = self.integration_catalog();
         let mut params = json!({
             "cwd": root,
-            "toolMode": "mixed",
+            "toolMode": if self.native_only { "local" } else { "mixed" },
             "creationOrigin": "glass",
             "tools": tools,
             "instructions": instructions(options),
@@ -1046,6 +1059,12 @@ impl GlassCoreRuntime {
             arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
         };
         let frame_key = frame_id_key(&frame_id);
+        if self.native_only {
+            let result = Err(DevelopmentError::Conflict(
+                "isolated task sessions use worktree-local Core tools".into(),
+            ));
+            return self.respond_tool_result(&frame_key, &result);
+        }
         if call.name == "glass.tools.search" {
             let result = search_integration_tools(&call.arguments);
             self.respond_tool_result(&frame_key, &result)?;
@@ -2271,7 +2290,11 @@ fn resolve_integration_call(call: &ToolCall) -> DevelopmentResult<ToolCall> {
 
 fn instructions(options: &CoreRuntimeOptions) -> String {
     let mut text = SYSTEM_INSTRUCTIONS.trim().to_string();
-    text.push_str("\n\nCommon Glass tools are directly available. For any additional integration, use glass.tools.search to discover its input schema, then glass.tools.call with the exact name and arguments. Search supports pagination; a tool absent from the initial list may still be available through discovery. Native Core tools remain directly available. Before telling the user a capability is missing, search this catalog and native state capabilities. A search miss or the initial bounded tool list does not prove absence. For slow builds/tests/installs use native bash with job:{action:start}; finish the turn immediately and let the host deliver completion. Never poll or sleep to wait. Reserve glass.process.start for ongoing servers/watchers, not finite builds.");
+    if options.native_only {
+        text.push_str("\n\nUse Core's native tools in this task worktree. Work from the current checkout and report the branch and verification results.");
+    } else {
+        text.push_str("\n\nCommon Glass tools are directly available. For any additional integration, use glass.tools.search to discover its input schema, then glass.tools.call with the exact name and arguments. Search supports pagination; a tool absent from the initial list may still be available through discovery. Native Core tools remain directly available. Before telling the user a capability is missing, search this catalog and native state capabilities. A search miss or the initial bounded tool list does not prove absence. For slow builds/tests/installs use native bash with job:{action:start}; finish the turn immediately and let the host deliver completion. Never poll or sleep to wait. Reserve glass.process.start for ongoing servers/watchers, not finite builds.");
+    }
     if let Some(extra) = options
         .additional_system_prompt
         .as_deref()
@@ -3153,6 +3176,40 @@ mod tests {
                 && request["params"]
                     == json!({"taskId":"generation-fixture-1","includeBackground":true})
         }));
+        drop(runtime);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_worktree_runtime_starts_with_worktree_local_tools() {
+        if python3().is_none() {
+            return;
+        }
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "glass-core-managed-worktree-{}-{suffix}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let binary = fixture_core_binary(&root, "native-only");
+        let mut runtime = GlassCoreRuntime::spawn(
+            &root,
+            CoreRuntimeOptions {
+                session_dir: root.join("sessions"),
+                native_only: true,
+                binary: Some(binary),
+                local_tool_executor: Some(Arc::new(|_, _| panic!("parent tools were invoked"))),
+                ..CoreRuntimeOptions::default()
+            },
+        )
+        .unwrap();
+        runtime.handle_tool_request(&json!({
+            "id": "unexpected", "params": {"name":"glass.git.commit", "callId":"attempt", "arguments":{}}
+        })).unwrap();
         drop(runtime);
         fs::remove_dir_all(root).unwrap();
     }

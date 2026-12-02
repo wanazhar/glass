@@ -275,6 +275,7 @@ struct AgentRecord {
 
 struct WorkerRuntime {
     worktree: PathBuf,
+    native_only: bool,
     fork_from: Option<PathBuf>,
     local_tool_executor: Option<AgentToolExecutor>,
     sessions_dir: PathBuf,
@@ -404,7 +405,7 @@ impl AgentRegistry {
                         dependencies: Vec::new(),
                         model: None,
                         thinking: None,
-                        worktree: root.clone(),
+                        worktree: thread.managed_worktree.unwrap_or_else(|| root.clone()),
                         session_file: None,
                         created_at_ms: thread.created_at_ms,
                         started_at_ms: None,
@@ -550,6 +551,24 @@ impl AgentRegistry {
         self.local_tool_executor = Some(executor);
     }
 
+    pub(crate) fn worktree_in_use(&mut self, path: &Path) -> DevelopmentResult<bool> {
+        self.refresh()?;
+        Ok(self.records.values().any(|record| {
+            record.snapshot.worktree == path
+                && (matches!(
+                    record.snapshot.status,
+                    AgentStatus::Queued
+                        | AgentStatus::Starting
+                        | AgentStatus::Idle
+                        | AgentStatus::Working
+                        | AgentStatus::Waiting
+                ) || record
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished()))
+        }))
+    }
+
     pub(crate) fn set_additional_system_prompt(
         &mut self,
         prompt: Option<String>,
@@ -610,6 +629,9 @@ impl AgentRegistry {
             spec.thinking.clone_from(&self.default_thinking);
         }
         validate_spec(&self.root, &self.records, &spec)?;
+        if let Some(path) = &mut spec.worktree {
+            *path = path.canonicalize()?;
+        }
         let live_sessions = self
             .records
             .values()
@@ -650,6 +672,10 @@ impl AgentRegistry {
             composer_draft: None,
             follow_up_queue: None,
             last_git_commit: None,
+            managed_worktree: spec
+                .worktree
+                .clone()
+                .filter(|path| crate::tasks::worktree::is_managed_path(&self.root, path)),
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -1735,6 +1761,11 @@ impl AgentRegistry {
                 record.resume_session_path.clone(),
             )
         };
+        let worktree = &self.records[id].snapshot.worktree;
+        let native_only = crate::tasks::worktree::is_managed_path(&self.root, worktree);
+        if native_only {
+            crate::tasks::worktree::verify_agent_path(&self.root, worktree)?;
+        }
         if resume_session_id.is_none() {
             self.thread_store
                 .classify_run(&thread_id, &run_id, RunClassification::Starting)?;
@@ -1773,6 +1804,7 @@ impl AgentRegistry {
                     worker_id,
                     spec,
                     WorkerRuntime {
+                        native_only,
                         local_tool_executor,
                         worktree,
                         fork_from,
@@ -2555,6 +2587,7 @@ fn run_worker(
 ) {
     let options = ResidentHarnessOptions {
         session_dir: runtime.sessions_dir,
+        native_only: runtime.native_only,
         name: Some(format!("{}: {}", spec.role, id.as_str())),
         model: spec.model,
         thinking: spec.thinking,
@@ -2947,6 +2980,7 @@ mod tests {
                         classification: RunClassification::Completed,
                     }],
                     last_git_commit: None,
+                    managed_worktree: None,
                     send_attempts: Vec::new(),
                     #[cfg(windows)]
                     send_attempts_opaque: None,
@@ -3543,6 +3577,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -3835,6 +3870,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -4601,6 +4637,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

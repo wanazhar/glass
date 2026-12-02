@@ -1026,8 +1026,12 @@ fn compute_snapshot(
                     crate::TaskState::Running | crate::TaskState::Verifying => "●",
                     _ => "○",
                 };
+                let worktree = task.managed_worktree.as_ref().map_or_else(String::new, |receipt| {
+                    format!("\n  worktree {} · {}\n  {}", receipt.state.label(), receipt.branch(), task.worktree.display())
+                });
+                let error = task.last_error.as_ref().map_or_else(String::new, |error| format!("\n  {error}"));
                 format!(
-                    "{glyph} {}  {}  {}\n  goal {}\n  agent {} · attempt {} · model {} · thinking {}\n  depends {}\n  verification {}\n  evidence {}",
+                    "{glyph} {}  {}  {}{worktree}{error}\n  goal {}\n  agent {} · attempt {} · model {} · thinking {}\n  depends {}\n  verification {}\n  evidence {}",
                     task.id.as_str(),
                     task.state.label(),
                     task.title,
@@ -1624,6 +1628,7 @@ mod tests {
                 composer_draft: None,
                 follow_up_queue: None,
                 last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

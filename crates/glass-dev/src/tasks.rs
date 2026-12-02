@@ -14,12 +14,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[allow(dead_code)] // The production Core/Glass adapter is deliberately a later task.
 mod task_coordination;
+pub(crate) mod worktree;
 #[allow(unused_imports)]
 // Public to the crate for the next adapter slice; tests exercise them here.
 pub(crate) use task_coordination::{
     BindingStatus, InboxAppendResult, OwnerWakeDispatchAdapter, OwnerWakeLease, RootWakePolicy,
     TaskBindingIntent, TaskInboxEvent, TaskInboxEventKind, WakeDeliveryOutcome, WakeLeaseState,
 };
+pub use worktree::{TaskWorktree, TaskWorktreeState};
 
 const MAX_TASKS: usize = 128;
 const MAX_DEPENDENCIES: usize = 32;
@@ -192,6 +194,9 @@ pub struct TaskSpec {
     #[serde(default)]
     pub dependencies: Vec<TaskId>,
     pub worktree: Option<PathBuf>,
+    /// Provision a managed Git worktree from the current committed revision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated_worktree: bool,
     pub model: Option<String>,
     pub thinking: Option<String>,
     #[serde(default)]
@@ -286,6 +291,7 @@ impl TaskSpec {
             role: default_role(),
             dependencies: Vec::new(),
             worktree: None,
+            isolated_worktree: false,
             model: None,
             thinking: None,
             budget: TaskBudget::default(),
@@ -306,6 +312,8 @@ pub struct TaskSnapshot {
     pub dependencies: Vec<TaskId>,
     pub assigned_agent: Option<AgentId>,
     pub worktree: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_worktree: Option<TaskWorktree>,
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub budget: TaskBudget,
@@ -466,6 +474,21 @@ pub trait TaskAgentBackend {
     fn prompt_agent(&mut self, id: &AgentId, prompt: String) -> DevelopmentResult<()>;
     fn cancel_agent(&mut self, id: &AgentId) -> DevelopmentResult<()>;
     fn complete_agent(&mut self, id: &AgentId) -> DevelopmentResult<()>;
+
+    /// Whether the checkout is reserved by a live worker or pending agent.
+    fn worktree_in_use(&mut self, path: &Path) -> DevelopmentResult<bool> {
+        Ok(self.agent_snapshots()?.iter().any(|agent| {
+            agent.worktree == path
+                && matches!(
+                    agent.status,
+                    AgentStatus::Queued
+                        | AgentStatus::Starting
+                        | AgentStatus::Idle
+                        | AgentStatus::Working
+                        | AgentStatus::Waiting
+                )
+        }))
+    }
 }
 
 impl TaskAgentBackend for AgentRegistry {
@@ -495,6 +518,10 @@ impl TaskAgentBackend for AgentRegistry {
 
     fn complete_agent(&mut self, id: &AgentId) -> DevelopmentResult<()> {
         self.complete(id)
+    }
+
+    fn worktree_in_use(&mut self, path: &Path) -> DevelopmentResult<bool> {
+        AgentRegistry::worktree_in_use(self, path)
     }
 }
 
@@ -566,8 +593,16 @@ impl TaskScheduler {
             agent_event_cursor: 0,
             coordination,
         };
+        let mut worktree_keys = BTreeSet::new();
         for record in scheduler.tasks.values() {
             scheduler.validate_snapshot(&record.snapshot)?;
+            if let Some(receipt) = &record.snapshot.managed_worktree
+                && !worktree_keys.insert(&receipt.key)
+            {
+                return Err(DevelopmentError::InvalidInput(
+                    "multiple tasks claim the same managed worktree".into(),
+                ));
+            }
         }
         let mut recovered = false;
         let mut recovered_ids = Vec::new();
@@ -606,11 +641,21 @@ impl TaskScheduler {
         mut spec: TaskSpec,
     ) -> DevelopmentResult<TaskId> {
         self.refresh(agents)?;
-        if spec.verification == VerificationRequirement::Inferred {
-            let worktree = spec.worktree.as_deref().unwrap_or(&self.root);
-            spec.verification = infer_verification(worktree);
-        }
         self.validate_spec(&spec)?;
+        let inferred = spec.verification == VerificationRequirement::Inferred;
+        let receipt = if spec.isolated_worktree {
+            Some(TaskWorktree::plan(&self.root, inferred)?)
+        } else {
+            None
+        };
+        if inferred {
+            if receipt.is_some() {
+                spec.verification = VerificationRequirement::Settled;
+            } else {
+                let worktree = spec.worktree.as_deref().unwrap_or(&self.root);
+                spec.verification = infer_verification(worktree);
+            }
+        }
         if self.tasks.len() >= MAX_TASKS {
             return Err(DevelopmentError::Conflict(format!(
                 "task scheduler reached its {MAX_TASKS} task limit"
@@ -630,7 +675,12 @@ impl TaskScheduler {
             role: spec.role.clone(),
             dependencies: spec.dependencies.clone(),
             assigned_agent: Some(maximum_length_agent_id()?),
-            worktree: spec.worktree.clone().unwrap_or_else(|| self.root.clone()),
+            worktree: receipt
+                .as_ref()
+                .map(|receipt| receipt.path(&self.root))
+                .or_else(|| spec.worktree.clone())
+                .unwrap_or_else(|| self.root.clone()),
+            managed_worktree: receipt,
             model: spec.model.clone(),
             thinking: spec.thinking.clone(),
             budget: spec.budget.clone(),
@@ -653,7 +703,15 @@ impl TaskScheduler {
         self.ensure_checkpoint_mutation_capacity(checkpoint.len())?;
         self.next_task = next_task;
         projected.assigned_agent = None;
-        projected.state = TaskState::Queued;
+        let managed = projected.managed_worktree.is_some();
+        projected.state = if managed {
+            TaskState::Paused
+        } else {
+            TaskState::Queued
+        };
+        if managed {
+            projected.last_error = Some("worktree setup pending; resume to retry".into());
+        }
         projected.attempt = 0;
         self.tasks.insert(
             id.clone(),
@@ -667,9 +725,81 @@ impl TaskScheduler {
             self.next_task = self.next_task.saturating_sub(1);
             return Err(error);
         }
-        self.schedule_ready(agents)?;
-        self.persist_checkpoint()?;
+        if managed {
+            if self.provision_task_worktree(&id)? {
+                self.schedule_ready(agents)?;
+            }
+        } else {
+            self.schedule_ready(agents)?;
+            self.persist_checkpoint()?;
+        }
         Ok(id)
+    }
+
+    fn provision_task_worktree(&mut self, id: &TaskId) -> DevelopmentResult<bool> {
+        // A retry must also publish the receipt before Git creates resources.
+        self.persist_checkpoint()?;
+        let mut snapshot = self.record(id)?.snapshot.clone();
+        let receipt = snapshot.managed_worktree.as_mut().ok_or_else(|| {
+            DevelopmentError::Conflict("task does not own a managed worktree".into())
+        })?;
+        if let Err(error) = receipt.provision(&self.root) {
+            snapshot.last_error = Some(bounded_task_error(&format!(
+                "worktree setup pending; resume to retry: {error}"
+            )));
+            self.ensure_snapshot_checkpoint_fits(id, &snapshot)?;
+            self.record_mut(id)?.snapshot = snapshot;
+            self.persist_checkpoint()?;
+            return Ok(false);
+        }
+        if receipt.infer_verification {
+            snapshot.verification = infer_verification(&snapshot.worktree);
+        }
+        receipt.state = TaskWorktreeState::Ready;
+        snapshot.state = TaskState::Queued;
+        snapshot.last_error = None;
+        snapshot.updated_at_ms = now_ms();
+        self.ensure_snapshot_checkpoint_fits(id, &snapshot)?;
+        self.ensure_schedule_checkpoint_fits(id, &snapshot)?;
+        self.record_mut(id)?.snapshot = snapshot;
+        self.persist_checkpoint()?;
+        Ok(true)
+    }
+
+    pub(crate) fn release_worktree<B: TaskAgentBackend>(
+        &mut self,
+        agents: &mut B,
+        id: &TaskId,
+    ) -> DevelopmentResult<()> {
+        let mut snapshot = self.record(id)?.snapshot.clone();
+        if !snapshot.state.terminal() {
+            return Err(DevelopmentError::Conflict(
+                "finish or cancel the task before releasing its worktree".into(),
+            ));
+        }
+        let receipt = snapshot.managed_worktree.as_mut().ok_or_else(|| {
+            DevelopmentError::Conflict("task does not own a managed worktree".into())
+        })?;
+        if receipt.state == TaskWorktreeState::Released {
+            return Ok(());
+        }
+        if agents.worktree_in_use(&snapshot.worktree)? {
+            return Err(DevelopmentError::Conflict(
+                "close the agent in this worktree before releasing it".into(),
+            ));
+        }
+        receipt.state = TaskWorktreeState::Releasing;
+        self.ensure_snapshot_checkpoint_fits(id, &snapshot)?;
+        self.record_mut(id)?.snapshot = snapshot.clone();
+        self.persist_checkpoint()?;
+        let receipt = snapshot
+            .managed_worktree
+            .as_mut()
+            .expect("receipt was persisted");
+        receipt.release(&self.root)?;
+        receipt.state = TaskWorktreeState::Released;
+        self.record_mut(id)?.snapshot = snapshot;
+        self.persist_checkpoint()
     }
 
     /// Queue the overnight factory crew with isolated implementer worktrees.
@@ -881,6 +1011,22 @@ impl TaskScheduler {
         if projected.state != TaskState::Paused {
             return Err(DevelopmentError::Conflict("task is not paused".into()));
         }
+        if projected
+            .managed_worktree
+            .as_ref()
+            .is_some_and(|receipt| receipt.state == TaskWorktreeState::Pending)
+        {
+            if self.provision_task_worktree(id)? {
+                return self.schedule_ready(agents);
+            }
+            return Err(DevelopmentError::Conflict(
+                self.record(id)?
+                    .snapshot
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "worktree setup remains pending".into()),
+            ));
+        }
         projected.state = TaskState::Queued;
         projected.assigned_agent = None;
         projected.recovery_pending = false;
@@ -940,6 +1086,15 @@ impl TaskScheduler {
                 "only failed or blocked tasks can be retried".into(),
             ));
         }
+        if current
+            .managed_worktree
+            .as_ref()
+            .is_some_and(|receipt| receipt.state != TaskWorktreeState::Ready)
+        {
+            return Err(DevelopmentError::Conflict(
+                "retry requires a ready task worktree".into(),
+            ));
+        }
         let mut projected = current;
         projected.state = TaskState::Queued;
         projected.assigned_agent = None;
@@ -980,6 +1135,15 @@ impl TaskScheduler {
         if current.state.terminal() {
             return Err(DevelopmentError::Conflict(
                 "terminal task cannot be reassigned".into(),
+            ));
+        }
+        if current
+            .managed_worktree
+            .as_ref()
+            .is_some_and(|receipt| receipt.state != TaskWorktreeState::Ready)
+        {
+            return Err(DevelopmentError::Conflict(
+                "resume worktree setup before reassigning this task".into(),
             ));
         }
         let mut projected = current.clone();
@@ -1055,6 +1219,20 @@ impl TaskScheduler {
             .collect::<Vec<_>>();
         for id in ready {
             let snapshot = self.record(&id)?.snapshot.clone();
+            if let Some(receipt) = &snapshot.managed_worktree {
+                if receipt.state != TaskWorktreeState::Ready {
+                    continue;
+                }
+                if let Err(error) = receipt.verify_ready(&self.root) {
+                    let mut paused = snapshot;
+                    paused.state = TaskState::Paused;
+                    paused.last_error = Some(bounded_task_error(&error.to_string()));
+                    self.ensure_snapshot_checkpoint_fits(&id, &paused)?;
+                    self.record_mut(&id)?.snapshot = paused;
+                    self.persist_checkpoint()?;
+                    continue;
+                }
+            }
             let mut projected = snapshot.clone();
             projected.assigned_agent = Some(maximum_length_agent_id()?);
             projected.state = TaskState::Ready;
@@ -1068,7 +1246,9 @@ impl TaskScheduler {
             spec.model.clone_from(&snapshot.model);
             spec.thinking.clone_from(&snapshot.thinking);
             spec.worktree = Some(snapshot.worktree.clone());
-            spec.fork_from = architect_session_file(self, agents, &snapshot);
+            if snapshot.managed_worktree.is_none() {
+                spec.fork_from = architect_session_file(self, agents, &snapshot);
+            }
             spec.max_runtime_seconds = Some(snapshot.budget.max_runtime_seconds);
             spec.max_events = Some(snapshot.budget.max_events);
             let agent = agents.create_agent(spec)?;
@@ -1360,6 +1540,11 @@ impl TaskScheduler {
     }
 
     fn validate_spec(&self, spec: &TaskSpec) -> DevelopmentResult<()> {
+        if spec.isolated_worktree && spec.worktree.is_some() {
+            return Err(DevelopmentError::InvalidInput(
+                "choose a managed worktree or supply an existing path".into(),
+            ));
+        }
         for (label, value) in [
             ("task title", spec.title.as_str()),
             ("task goal", spec.goal.as_str()),
@@ -1495,13 +1680,34 @@ impl TaskScheduler {
             validate_text("task evidence actor", &evidence.actor)?;
             validate_text("task evidence source", &evidence.source)?;
         }
+        if let Some(receipt) = &snapshot.managed_worktree {
+            receipt.validate(&self.root, &snapshot.worktree)?;
+            let valid_state = match receipt.state {
+                TaskWorktreeState::Ready => true,
+                TaskWorktreeState::Pending => {
+                    snapshot.state == TaskState::Paused || snapshot.state.terminal()
+                }
+                TaskWorktreeState::Releasing | TaskWorktreeState::Released => {
+                    snapshot.state.terminal()
+                }
+            };
+            if !valid_state {
+                return Err(DevelopmentError::InvalidInput(
+                    "task worktree receipt has inconsistent state".into(),
+                ));
+            }
+        }
         let spec = TaskSpec {
             title: snapshot.title.clone(),
             goal: snapshot.goal.clone(),
             prompt: snapshot.prompt.clone(),
             role: snapshot.role.clone(),
             dependencies: snapshot.dependencies.clone(),
-            worktree: Some(snapshot.worktree.clone()),
+            worktree: snapshot
+                .managed_worktree
+                .is_none()
+                .then(|| snapshot.worktree.clone()),
+            isolated_worktree: false,
             model: snapshot.model.clone(),
             thinking: snapshot.thinking.clone(),
             budget: snapshot.budget.clone(),
@@ -2447,6 +2653,116 @@ mod tests {
             self.snapshots.get_mut(id).unwrap().status = AgentStatus::Completed;
             Ok(())
         }
+    }
+
+    #[test]
+    fn managed_worktree_recovers_a_partial_create_and_releases_only_clean_files() {
+        let (root, mut scheduler, mut agents) = scheduler();
+        let git_command = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git_command(&["init", "-q"]);
+        git_command(&["config", "user.name", "Glass Test"]);
+        git_command(&["config", "user.email", "glass@example.invalid"]);
+        std::fs::write(root.join("notes"), "original\n").unwrap();
+        std::fs::write(root.join(".gitignore"), ".env-local\n").unwrap();
+        git_command(&["add", "notes", ".gitignore"]);
+        git_command(&["commit", "-qm", "base"]);
+        let base = git_command(&["rev-parse", "HEAD"]);
+
+        let parent = root.join(".glass/worktrees");
+        std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        std::fs::write(&parent, "unrelated user file").unwrap();
+        let mut spec = settle_only("isolated", "inspect the checkout");
+        spec.isolated_worktree = true;
+        let id = scheduler.create(&mut agents, spec).unwrap();
+        let snapshot = scheduler.record(&id).unwrap().snapshot.clone();
+        let receipt = snapshot.managed_worktree.unwrap();
+        assert_eq!(receipt.state, TaskWorktreeState::Pending);
+        assert_eq!(receipt.base_commit, base);
+        assert_eq!(snapshot.state, TaskState::Paused);
+        assert!(agents.snapshots.is_empty());
+        drop(scheduler);
+
+        let mut scheduler = TaskScheduler::new(&root).unwrap();
+        scheduler.refresh(&mut agents).unwrap();
+        assert!(agents.snapshots.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&parent).unwrap(),
+            "unrelated user file"
+        );
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::write(root.join("notes"), "advanced parent\n").unwrap();
+        git_command(&["add", "notes"]);
+        git_command(&["commit", "-qm", "advance parent"]);
+        git_command(&["branch", &receipt.branch(), &base]);
+        receipt.provision(&root).unwrap(); // Git completed before the scheduler saved Ready.
+        std::fs::write(snapshot.worktree.join("uncommitted"), "keep this").unwrap();
+        drop(scheduler);
+
+        let mut scheduler = TaskScheduler::new(&root).unwrap();
+        scheduler.resume(&mut agents, &id).unwrap();
+        let current = &scheduler.record(&id).unwrap().snapshot;
+        assert_eq!(
+            current.managed_worktree.as_ref().unwrap().state,
+            TaskWorktreeState::Ready
+        );
+        assert_eq!(
+            agents.snapshots[current.assigned_agent.as_ref().unwrap()].worktree,
+            snapshot.worktree
+        );
+        assert_eq!(
+            std::fs::read_to_string(snapshot.worktree.join("notes")).unwrap(),
+            "original\n"
+        );
+        assert!(scheduler.release_worktree(&mut agents, &id).is_err());
+        scheduler.cancel(&mut agents, &id).unwrap();
+        assert!(scheduler.release_worktree(&mut agents, &id).is_err());
+        assert_eq!(
+            std::fs::read_to_string(snapshot.worktree.join("uncommitted")).unwrap(),
+            "keep this"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes")).unwrap(),
+            "advanced parent\n"
+        );
+        drop(scheduler);
+
+        std::fs::remove_file(snapshot.worktree.join("uncommitted")).unwrap();
+        let mut scheduler = TaskScheduler::new(&root).unwrap();
+        std::fs::write(snapshot.worktree.join(".env-local"), "keep local").unwrap();
+        assert!(scheduler.release_worktree(&mut agents, &id).is_err());
+        assert_eq!(
+            std::fs::read_to_string(snapshot.worktree.join(".env-local")).unwrap(),
+            "keep local"
+        );
+        std::fs::remove_file(snapshot.worktree.join(".env-local")).unwrap();
+        scheduler.release_worktree(&mut agents, &id).unwrap();
+        scheduler.release_worktree(&mut agents, &id).unwrap();
+        assert!(!snapshot.worktree.exists());
+        assert_eq!(git_command(&["rev-parse", &receipt.branch()]), base);
+        assert_eq!(
+            scheduler
+                .record(&id)
+                .unwrap()
+                .snapshot
+                .managed_worktree
+                .as_ref()
+                .unwrap()
+                .state,
+            TaskWorktreeState::Released
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn scheduler() -> (PathBuf, TaskScheduler, FakeAgents) {

@@ -561,7 +561,7 @@ def main() -> None:
     MODE = mode
     if mode == "stderr-probe":
         print("GLASS_CORE_STDERR_PROBE", file=sys.stderr, flush=True)
-    if os.path.exists(os.path.join(os.getcwd(), ".glass", "e2e-core-unique-session-ids")):
+    if mode == "managed-worktree" or os.path.exists(os.path.join(os.getcwd(), ".glass", "e2e-core-unique-session-ids")):
         SESSION_ID = f"fixture-session-{os.getpid()}"
     runtime_version = "0.1.0" if mode == "older-version-v2" else "0.3.14"
     for line in sys.stdin:
@@ -636,11 +636,18 @@ def main() -> None:
                 with open(os.path.join(gate_root, "e2e-core-handshake-started"), "w", encoding="utf-8") as marker:
                     marker.write("started")
                 time.sleep(8)
-            assert params.get("toolMode") == "mixed"
-            assert params.get("tools") and all(
-                tool.get("name", "").startswith("glass.") for tool in params["tools"]
-            )
-            assert not any(tool.get("name") == "glass.file.read" for tool in params["tools"])
+            if mode == "native-only" or (
+                mode == "managed-worktree" and "managed-tasks" in os.getcwd().split(os.sep)
+            ):
+                assert params.get("toolMode") == "local"
+                assert params.get("tools") == []
+                assert params.get("cwd") == os.getcwd()
+            else:
+                assert params.get("toolMode") == "mixed"
+                assert params.get("tools") and all(
+                    tool.get("name", "").startswith("glass.") for tool in params["tools"]
+                )
+                assert not any(tool.get("name") == "glass.file.read" for tool in params["tools"])
             assert not any(
                 key in params for key in ("provider", "baseUrl", "connection", "apiKeyEnv", "apiKey")
             )

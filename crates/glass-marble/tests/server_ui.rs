@@ -21,7 +21,6 @@ fn spawn_single_lane(
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 ) -> TurnSender {
     let conversation = Mutex::new(Some(conversation));
@@ -32,7 +31,7 @@ fn spawn_single_lane(
             .take()
             .ok_or_else(|| MarbleError::Protocol("this test lane was already started".into()))
     });
-    spawn_turn_pool(1, factory, state, store, live, events, timeout, cancels)
+    spawn_turn_pool(1, factory, state, store, live, events, cancels)
         .expect("a one lane pool")
         .sender
 }
@@ -787,7 +786,6 @@ fn think_blocks_are_split_in_sse_journal_and_persisted_reply() {
         Some(store.clone()),
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -929,7 +927,6 @@ fn server_turn_route_admits_a_durable_turn_and_tracks_it() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1032,7 +1029,6 @@ fn cancelled_turn_does_not_steal_the_next_turns_reply() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         cancels.clone(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2216,7 +2212,6 @@ fn idle_engine_exit_makes_health_unhealthy() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(10),
         CancelRegistry::default(),
     );
     let server = MarbleServer::new(MarbleServerParts {
@@ -2265,7 +2260,6 @@ fn idle_engine_exit_makes_health_unhealthy() {
         None,
         LiveStore::in_data_dir(&root),
         events,
-        Duration::from_secs(10),
         CancelRegistry::default(),
     );
     let healthy_server = MarbleServer::new(MarbleServerParts {
@@ -3278,17 +3272,6 @@ fn template_installation_keeps_existing_agents_and_duplicate_copies_only_the_car
     assert!(!state.prism.install_template());
     assert_eq!(state.prism.marbles.len(), 9);
     assert_eq!(state.prism.marbles[0].persona, "My original prompt");
-    assert_eq!(
-        state
-            .prism
-            .get("engineer")
-            .unwrap()
-            .card
-            .as_ref()
-            .unwrap()
-            .tool_call_limit,
-        None
-    );
     let server = server_with(
         state,
         ApprovalInbox::default(),
@@ -3976,7 +3959,6 @@ fn a_paused_queue_resumes_and_the_turn_completes() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4092,7 +4074,6 @@ fn a_lane_that_cannot_start_fails_the_queued_placeholder() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     )
     .expect("a two lane pool");
@@ -4279,7 +4260,6 @@ impl NamedTurnFixture {
             self.store.clone(),
             LiveStore::in_data_dir(&self.root),
             events.clone(),
-            Duration::from_secs(30),
             CancelRegistry::default(),
         )
         .unwrap();
@@ -7981,22 +7961,16 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
     if !python3_available() {
         return;
     }
-    for (label, count, everyone, expected) in [
-        (
-            "tools",
-            "8",
-            false,
-            "I paused here: the same tool call repeated without new results.",
-        ),
-        ("time", "0", true, "I paused here: safety time ceiling."),
-    ] {
+    for (label, count, everyone, expected) in [(
+        "tools",
+        "8",
+        false,
+        "I paused here: the same tool call repeated without new results.",
+    )] {
         let fixture = NamedTurnFixture::with_args(
             &format!("budget-{label}"),
             vec!["--budget-tools".into(), count.into()],
         );
-        if everyone {
-            fixture.state.lock().unwrap().prism.marbles[0].turn_timeout_secs = Some(1);
-        }
         let prompt = if everyone {
             "@Ada Inspect the workspace"
         } else {

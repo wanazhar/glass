@@ -295,7 +295,6 @@ fn lanes(
         None,
         LiveStore::in_data_dir(root),
         EventBus::default(),
-        Duration::from_secs(30),
         cancels,
     )
     .expect("two lanes")
@@ -436,7 +435,6 @@ fn two_chats_run_at_the_same_time_on_separate_lanes() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -531,7 +529,6 @@ fn everyone_waiting_for_its_first_conversation_stays_on_one_engine() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .unwrap();
@@ -652,7 +649,6 @@ fn a_conversation_returns_to_its_lane_after_a_restart() {
         Some(Arc::clone(&store)),
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -690,7 +686,6 @@ fn a_conversation_returns_to_its_lane_after_a_restart() {
         Some(Arc::clone(&store)),
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -846,7 +841,6 @@ fn a_slow_lane_start_does_not_hold_up_another_chat() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -1111,7 +1105,6 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .unwrap();
@@ -1746,7 +1739,6 @@ fn a_stop_request_interrupts_a_governed_tool_that_is_already_running() {
             &mut conversation,
             TurnOptions {
                 cancel: Some(&cancelled),
-                timeout: std::time::Duration::from_secs(20),
                 ..TurnOptions::default()
             },
         )

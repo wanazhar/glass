@@ -75,7 +75,7 @@ pub use state::{
 };
 pub use store::{StateStore, default_data_dir, sessions_dir};
 pub use tools::{ToolOutcome, ToolRouter};
-pub use turn::{DEFAULT_TURN_TIMEOUT, MarbleReply, MarbleTurn, TurnOptions, run_turn};
+pub use turn::{MarbleReply, MarbleTurn, TurnOptions, run_turn};
 pub use voice::{VoiceSettings, spoken_form};
 pub use worker::{
     AcceptedTurn, CancelRegistry, LaneFactory, SteerSink, TurnCommand, TurnInbox, TurnLane,

@@ -611,30 +611,6 @@ private struct MarbleAgentCardFields: View {
                 .accessibilityLabel("When to speak")
                 .accessibilityValue(card.whenToSpeak.label)
             }
-            MarbleAdaptiveRow {
-                Text("Tool call limit")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Tool call limit", value: $card.toolCallLimit, format: .number,
-                          prompt: Text("Adaptive").foregroundStyle(MarbleTheme.muted))
-                    .marbleTrailingValue()
-                    .accessibilityLabel("Tool call limit")
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 88, maxWidth: 120)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            MarbleAdaptiveRow {
-                Text("Time limit (seconds)")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Time limit in seconds", value: $card.turnTimeoutSecs, format: .number,
-                          prompt: Text("Adaptive").foregroundStyle(MarbleTheme.muted))
-                    .marbleTrailingValue()
-                    .accessibilityLabel("Time limit in seconds")
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 88, maxWidth: 120)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
             .id("turn-settings-end")
         }
     }

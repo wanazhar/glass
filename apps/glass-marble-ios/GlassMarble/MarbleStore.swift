@@ -2016,16 +2016,6 @@ final class MarbleStore: ObservableObject {
         }
     }
 
-    func compact(conversationId id: String) async {
-        guard let client else { return }
-        do {
-            try await client.compactConversation(id: id)
-        } catch {
-            presentError(error)
-        }
-        await refresh()
-    }
-
     /// Returns the new chat's id.
     func fork(conversationId id: String, from entryId: String?) async -> String? {
         guard let client else { return nil }

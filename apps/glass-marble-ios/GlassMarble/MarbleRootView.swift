@@ -395,9 +395,6 @@ struct MarbleChatView: View {
                         }
                         if let conversationId {
                             Button("Chat info", systemImage: "info.circle") { showsInfo = true }
-                            Button("Compact", systemImage: "rectangle.compress.vertical") {
-                                Task { await store.compact(conversationId: conversationId) }
-                            }
                             Button("Fork chat", systemImage: "arrow.triangle.branch") {
                                 Task {
                                     if let id = await store.fork(conversationId: conversationId, from: nil) {

@@ -263,7 +263,6 @@ impl CancelToken<'_> {
 }
 
 pub(crate) struct RunBudget {
-    limit: usize,
     tools: HashSet<String>,
     signed: HashSet<String>,
     completed: Vec<String>,
@@ -279,9 +278,8 @@ pub(crate) struct RunBudget {
 }
 
 impl RunBudget {
-    pub(crate) fn new(limit: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            limit,
             tools: HashSet::new(),
             signed: HashSet::new(),
             completed: Vec::new(),
@@ -337,9 +335,9 @@ impl RunBudget {
         }
     }
 
-    /// Why the turn should stop now, if it should: a loop, no progress, or a
-    /// safety ceiling. Progress alone never ends a turn.
-    fn exceeded(&self, now: Instant, deadline: Instant) -> Option<String> {
+    /// Why the turn should stop now, if it should: a loop or no progress.
+    /// Counters never end a turn; only the work itself does.
+    fn exceeded(&self) -> Option<String> {
         if self
             .last_call
             .as_ref()
@@ -347,16 +345,12 @@ impl RunBudget {
         {
             return Some("the same tool call repeated without new results".into());
         }
-        if self.failures >= crate::turn::NO_PROGRESS_LIMIT {
-            return Some(format!(
-                "{} tool calls in a row failed",
+        (self.failures >= crate::turn::NO_PROGRESS_LIMIT).then(|| {
+            format!(
+                "{} tool calls in a row failed without progress",
                 crate::turn::NO_PROGRESS_LIMIT
-            ));
-        }
-        if self.tools.len() >= self.limit {
-            return Some(format!("safety ceiling of {} tool calls", self.limit));
-        }
-        (now >= deadline).then(|| "safety time ceiling".to_string())
+            )
+        })
     }
 
     pub(crate) fn reply(&self) -> Option<String> {
@@ -535,7 +529,6 @@ pub struct Conversation {
     is_lead: bool,
     /// The posture is read-only, so Core's write-capable tools are withheld.
     read_only_posture: bool,
-    tool_limit: usize,
     events: EventBus,
     model: Option<String>,
     card_model: Option<String>,
@@ -937,7 +930,6 @@ impl Conversation {
             roster: Vec::new(),
             is_lead: false,
             read_only_posture: false,
-            tool_limit: crate::turn::DEFAULT_TOOL_LIMIT,
             events,
             model: None,
             card_model: None,
@@ -1111,7 +1103,6 @@ impl Conversation {
         scoped.card_model.clone_from(&self.card_model);
         scoped.speaker.clone_from(&self.speaker);
         scoped.knowledge_owner.clone_from(&self.knowledge_owner);
-        scoped.tool_limit = self.tool_limit;
         scoped.agent_tools.clone_from(&self.agent_tools);
         scoped.roster.clone_from(&self.roster);
         scoped.is_lead = self.is_lead;
@@ -1139,10 +1130,6 @@ impl Conversation {
     pub(crate) fn close_scoped_runtime(&mut self, mut scoped: Self) {
         scoped.clear_runtime_failure();
         self.steering = scoped.steering.take();
-    }
-
-    pub(crate) fn set_tool_limit(&mut self, limit: usize) {
-        self.tool_limit = limit;
     }
 
     pub(crate) fn cwd(&self) -> &Path {
@@ -1229,10 +1216,6 @@ impl Conversation {
         options.max_tokens = self.max_tokens;
         options.reasoning_budget = self.reasoning_budget;
         options
-    }
-
-    pub(crate) fn tool_limit(&self) -> usize {
-        self.tool_limit
     }
 
     /// Whether the engine transport has failed since the last restart.
@@ -2017,7 +2000,7 @@ impl Conversation {
                     }
                 } else if !cancelled
                     && !token.is_requested()
-                    && let Some(reason) = budget.exceeded(now, deadline)
+                    && let Some(reason) = budget.exceeded()
                 {
                     budget.stop = Some((reason, now + Duration::from_secs(15)));
                     if let Ok(id) = self.abort(token.task_id) {

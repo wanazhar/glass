@@ -469,8 +469,6 @@ struct MarbleAgentCard: Codable, Equatable {
     var whenToSpeak = Speaking.relevant
     var tools = Tools()
     var inEveryone = false
-    var toolCallLimit: Int?
-    var turnTimeoutSecs: Int?
 }
 
 struct MarblePrismMarble: Codable, Identifiable, Equatable {

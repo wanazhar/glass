@@ -497,7 +497,6 @@ struct LaneParts {
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 }
 
@@ -516,7 +515,6 @@ pub fn spawn_turn_pool(
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 ) -> Result<TurnPool, MarbleError> {
     events.attach_replies(&mut lock(&state));
@@ -530,7 +528,6 @@ pub fn spawn_turn_pool(
         store,
         live,
         events,
-        timeout,
         cancels,
         steer: steer.clone(),
     };
@@ -609,7 +606,6 @@ struct LaneWiring {
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
     steer: SteerSink,
 }
@@ -640,7 +636,6 @@ impl LaneWiring {
             store: self.store.clone(),
             live: self.live.clone(),
             events: self.events.clone(),
-            timeout: self.timeout,
             cancels: self.cancels.clone(),
         }
     }
@@ -836,7 +831,6 @@ fn drain(
             parts.store.as_deref(),
             &parts.live,
             &parts.events,
-            parts.timeout,
             &parts.cancels,
         );
         in_flight.fetch_sub(1, Ordering::Relaxed);
@@ -918,7 +912,6 @@ fn run_command(
     store: Option<&StateStore>,
     live: &LiveStore,
     events: &EventBus,
-    timeout: Duration,
     cancels: &CancelRegistry,
 ) {
     let TurnCommand { request, accepted } = command;
@@ -1037,8 +1030,6 @@ fn run_command(
     } else {
         conversation.set_session_limits(None, None, Some(true));
     }
-    let (tool_limit, turn_timeout) = agent.turn_budget();
-    conversation.set_tool_limit(tool_limit);
     let conversation_id = request.conversation_id.clone();
     let mut turn = MarbleTurn {
         conversation_id: conversation_id.clone(),
@@ -1209,11 +1200,6 @@ fn run_command(
             group: false,
             cancel: Some(request.cancel.as_ref()),
             round_cancel: None,
-            timeout: if request.routine_id.is_none() && agent.card.is_some() {
-                turn_timeout
-            } else {
-                request.timeout_for_turn(timeout)
-            },
             on_accepted: Some(&mut on_accepted),
             live: live_turn.as_mut(),
         },
@@ -1420,13 +1406,6 @@ fn turn_input(state: &Arc<Mutex<ProductState>>, text: &str) -> TurnInput {
 
 /// Convenience constructor for one inbound message.
 impl TurnRequest {
-    fn timeout_for_turn(&self, host_timeout: Duration) -> Duration {
-        if self.routine_id.is_some() {
-            host_timeout
-        } else {
-            host_timeout.min(crate::DEFAULT_TURN_TIMEOUT)
-        }
-    }
     pub fn new(conversation_id: Option<String>, text: impl Into<String>) -> Self {
         Self {
             device_time_zone: None,
@@ -1465,20 +1444,6 @@ impl TurnRequest {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn chat_cap_does_not_shorten_routine_deadlines() {
-        let host_timeout = crate::DEFAULT_TURN_TIMEOUT * 2;
-        let chat = super::TurnRequest::new(None, "Do the work");
-        assert_eq!(
-            chat.timeout_for_turn(host_timeout),
-            crate::DEFAULT_TURN_TIMEOUT
-        );
-        assert_eq!(
-            chat.counted_routine("routine-1")
-                .timeout_for_turn(host_timeout),
-            host_timeout
-        );
-    }
     use super::*;
 
     fn lane_with(load: usize) -> Option<LaneRuntime> {

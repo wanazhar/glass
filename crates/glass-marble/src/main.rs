@@ -484,7 +484,6 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         Some(Arc::clone(&store)),
         live.clone(),
         events.clone(),
-        timeout,
         cancels.clone(),
     )?;
     let turn_tx = pool.sender.clone();

@@ -10,22 +10,23 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Safety ceiling on one turn's wall-clock time. Turns normally end long
-/// before this; it only catches a runaway that still makes progress.
-pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// Safety ceiling on tool calls in one turn, well above deep research use.
-pub(crate) const DEFAULT_TOOL_LIMIT: usize = 150;
 /// The same tool with the same arguments this many times in a row is a loop.
 pub(crate) const REPEAT_LIMIT: usize = 3;
 /// This many failed tool calls in a row, with none succeeding, is no progress.
 pub(crate) const NO_PROGRESS_LIMIT: usize = 6;
 
-/// What the model is told about its budget every turn.
+/// What the model is told about how long it may work, every turn.
 pub fn budget_note() -> String {
     format!(
-        "Budget: keep working while each step makes progress. The turn stops only if you repeat the same call {REPEAT_LIMIT} times in a row, {NO_PROGRESS_LIMIT} tool calls in a row fail, the person stops it, or a safety ceiling of {DEFAULT_TOOL_LIMIT} tool calls or {} minutes is reached. Asking, handing off and delegating return at once and never wait.\n",
-        DEFAULT_TURN_TIMEOUT.as_secs() / 60
+        "Working time: there is no tool-call or time limit. Keep going on your own through routine steps without asking permission. Finish when the goal is met and you have checked the result; if you are blocked on something only the person can give, ask once, clearly, and stop; if you repeat the same call {REPEAT_LIMIT} times or {NO_PROGRESS_LIMIT} calls in a row fail, the turn pauses, so change approach instead. If the provider rate-limits you, the turn waits and resumes by itself. Keep your plan and progress in your state notes and todo: long work is compacted in the background and they carry over. Asking, handing off and delegating return at once and never wait.\n"
     )
+}
+
+/// Turns have no wall-clock limit; this only fills waits that need an instant.
+fn no_deadline() -> Instant {
+    let now = Instant::now();
+    now.checked_add(Duration::from_secs(u64::from(u32::MAX)))
+        .unwrap_or(now)
 }
 
 /// Durable turn submitted to a Glass conversation.
@@ -73,7 +74,6 @@ pub struct TurnOptions<'a> {
     pub group: bool,
     pub cancel: Option<&'a AtomicBool>,
     pub round_cancel: Option<&'a AtomicBool>,
-    pub timeout: Duration,
     /// Called once the durable task id exists, before the model runs.
     pub on_accepted: Option<AcceptedHook<'a>>,
     /// Where to journal the turn while it runs, so a crash keeps the partial
@@ -87,7 +87,6 @@ impl<'a> Default for TurnOptions<'a> {
             group: false,
             cancel: None,
             round_cancel: None,
-            timeout: DEFAULT_TURN_TIMEOUT,
             on_accepted: None,
             live: None,
         }
@@ -253,7 +252,6 @@ fn run_with_retry(
                 group: options.group,
                 cancel: options.cancel,
                 round_cancel: options.round_cancel,
-                timeout: options.timeout,
                 on_accepted: Some(&mut on_accepted),
                 live: options.live.as_deref_mut(),
             },
@@ -346,7 +344,7 @@ fn run_attempt(
         turn.note_task(&conversation_id, &task_id);
     }
     let run_id = conversation.start(&engine_task_id)?;
-    let deadline = Instant::now() + options.timeout;
+    let deadline = no_deadline();
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut announced_replying = false;
@@ -371,9 +369,9 @@ fn run_attempt(
         requested: options.cancel.unwrap_or(&uncancelled),
         round_cancel: options.round_cancel,
         task_id: &engine_task_id,
-        deadline: Some(deadline),
+        deadline: None,
     };
-    let mut budget = RunBudget::new(conversation.tool_limit());
+    let mut budget = RunBudget::new();
     let outcome =
         conversation.pump_run(
             &run_id,

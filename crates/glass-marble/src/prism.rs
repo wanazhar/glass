@@ -135,8 +135,6 @@ pub struct AgentCard {
     pub when_to_speak: WhenToSpeak,
     pub tools: AgentTools,
     pub in_everyone: bool,
-    pub tool_call_limit: Option<usize>,
-    pub turn_timeout_secs: Option<u64>,
     pub max_tokens: Option<u32>,
     pub reasoning_budget: Option<u32>,
     pub image_input: Option<bool>,
@@ -219,9 +217,6 @@ impl AgentCard {
         if self.model.chars().count() > 180 || self.voice.chars().count() > PERSONA_LIMIT {
             return Err("agent model or voice is too long".into());
         }
-        if self.tool_call_limit == Some(0) || self.turn_timeout_secs == Some(0) {
-            return Err("turn budgets must be positive".into());
-        }
         Ok(())
     }
 }
@@ -268,10 +263,6 @@ pub struct PrismMarble {
     #[serde(default)]
     pub persona: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_timeout_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<AgentCard>,
 }
 
@@ -284,26 +275,6 @@ fn idle() -> String {
 }
 
 impl PrismMarble {
-    /// The turn's safety ceilings: an explicit card or legacy setting, or the
-    /// adaptive defaults that only catch runaways.
-    pub(crate) fn turn_budget(&self) -> (usize, Duration) {
-        let tools = self
-            .card
-            .as_ref()
-            .and_then(|card| card.tool_call_limit)
-            .or(self.tool_call_limit)
-            .filter(|limit| *limit > 0)
-            .unwrap_or(crate::turn::DEFAULT_TOOL_LIMIT);
-        let seconds = self
-            .card
-            .as_ref()
-            .and_then(|card| card.turn_timeout_secs)
-            .or(self.turn_timeout_secs)
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or(crate::DEFAULT_TURN_TIMEOUT.as_secs());
-        (tools, Duration::from_secs(seconds))
-    }
-
     /// Whether this marble is running a turn right now.
     pub fn is_working(&self) -> bool {
         self.state == "working"
@@ -362,23 +333,11 @@ impl PrismState {
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
             }
-            if matches!(card.tool_call_limit, Some(8 | 25)) {
-                card.tool_call_limit = None;
-            }
-            if matches!(card.turn_timeout_secs, Some(120 | 600)) {
-                card.turn_timeout_secs = None;
-            }
             let _ = card.tools.validate();
         };
         for agent in &mut self.marbles {
             if let Some(card) = agent.card.as_mut() {
                 upgrade(&agent.id, card);
-            }
-            if matches!(agent.tool_call_limit, Some(8 | 25)) {
-                agent.tool_call_limit = None;
-            }
-            if matches!(agent.turn_timeout_secs, Some(120 | 600)) {
-                agent.turn_timeout_secs = None;
             }
         }
         if let Some(card) = self.default_card.as_mut() {
@@ -641,8 +600,6 @@ impl PrismState {
             runs: 0,
             last_error: String::new(),
             persona: valid_persona(persona)?,
-            tool_call_limit: None,
-            turn_timeout_secs: None,
             card: None,
         };
         self.marbles.push(marble);
@@ -670,8 +627,6 @@ impl PrismState {
             runs: self.dispatched,
             last_error: String::new(),
             persona: self.default_persona.clone(),
-            tool_call_limit: None,
-            turn_timeout_secs: None,
             card: self.default_card.clone(),
         }
     }
@@ -1199,7 +1154,6 @@ pub struct PrismPool {
     events: EventBus,
     cancels: CancelRegistry,
     approvals: ApprovalInbox,
-    timeout: Duration,
     engines: Mutex<HashMap<String, PrismEngine>>,
     groups: Mutex<HashMap<RoundScope, Arc<GroupLane>>>,
     /// Depth of the turn each task is part of, so asks cannot chain forever.
@@ -1252,7 +1206,6 @@ impl PrismPool {
             events: parts.events,
             cancels: parts.cancels,
             approvals: parts.approvals,
-            timeout: parts.timeout,
             engines: Mutex::new(HashMap::new()),
             groups: Mutex::new(HashMap::new()),
             task_depths: Mutex::new(HashMap::new()),
@@ -2345,8 +2298,6 @@ impl PrismPool {
         };
         let conversation = &mut *guard;
         conversation.set_store(self.store.as_deref());
-        let (tool_limit, turn_timeout) = marble.turn_budget();
-        conversation.set_tool_limit(tool_limit);
         conversation.set_knowledge_owner(&marble.id);
         conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
         {
@@ -2564,7 +2515,6 @@ impl PrismPool {
                 group: group.is_some(),
                 cancel: Some(cancel.as_ref()),
                 round_cancel,
-                timeout: self.timeout.min(turn_timeout),
                 on_accepted: Some(&mut on_accepted),
                 live: live_turn.as_mut(),
             },

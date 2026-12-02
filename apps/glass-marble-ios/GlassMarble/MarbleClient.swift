@@ -268,11 +268,6 @@ final class MarbleClient: @unchecked Sendable {
         try await fetch(try makeRequest(path: "/api/conversations/\(encoded(id))/stats", method: "GET", body: nil))
     }
 
-    /// Core compacts the chat's context at the start of its next turn.
-    func compactConversation(id: String) async throws {
-        try await post("/api/conversations/\(encoded(id))/compact")
-    }
-
     /// Fork a chat, optionally from one message; Core forks the context.
     func forkConversation(id: String, entryId: String?) async throws -> MarbleConversation {
         struct Body: Encodable { let entryId: String? }

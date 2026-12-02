@@ -24,6 +24,7 @@ import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -126,7 +127,15 @@ def run_case(host, role, case, timeout):
     created = host.call("POST", "/api/conversations", {"marbleId": role})
     conversation = (created.get("conversation") or created)["id"]
     started = time.time()
-    host.call("POST", "/api/turns", {"text": case["prompt"], "conversationId": conversation})
+    while True:
+        try:
+            host.call("POST", "/api/turns", {"text": case["prompt"], "conversationId": conversation})
+            break
+        except urllib.error.HTTPError as error:
+            # The Marble is still finishing an earlier turn; wait for its queue.
+            if error.code != 409 or time.time() - started > timeout:
+                raise
+            time.sleep(10)
     rows = []
     while time.time() - started < timeout:
         time.sleep(5)

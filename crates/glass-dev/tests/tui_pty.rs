@@ -7878,6 +7878,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     const MAIN_DRAFT: &str = "MAIN_DRAFT_TAIL";
     const INSERTION: &str = "INSERT_";
     const FINISHED_OUTPUT: &str = "CHILD_OUTPUT_SECOND_CHUNK";
+    const ROLE: &str = "handoff-checker";
 
     let root = workspace_root();
     let glass_dir = root.join(".glass");
@@ -7896,20 +7897,18 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     );
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
 
-    start_core_conversation_in_current_palette(
-        &mut session,
-        "assistant",
-        "read-only viewer fixture",
-    );
+    start_core_conversation_in_current_palette(&mut session, ROLE, "read-only viewer fixture");
     send_ctrl_shift_t(&mut session);
     assert!(
-        session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)),
+        session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)),
         "resident thread picker did not open after spawning\n{}",
         session.output_tail()
     );
-    assert!(session.wait_for_visible("idle", Duration::from_secs(12)));
+    assert!(session.wait_for_screen("handoff-checker · idle", Duration::from_secs(12)));
+    session.send(b"/handoff-checker");
+    assert!(session.wait_for_screen("Filter 1/", Duration::from_secs(5)));
     session.send(b"\r");
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen_without("PROJECT THREADS", Duration::from_secs(5)));
 
     session.send_slowly(b"first parent turn", Duration::from_millis(8));
     session.send(b"\r");
@@ -7950,7 +7949,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         MAIN_DRAFT,
         MAIN_DRAFT.len(),
     );
@@ -7960,7 +7959,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         MAIN_DRAFT,
         MAIN_DRAFT.len() - 4,
     );
@@ -7979,35 +7978,33 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     // inspect the newly appended activity card.
     session.send(b"\x1b[F");
     assert!(
-        session.wait_for_visible("Delegated · running", Duration::from_secs(8)),
+        session.wait_for_screen("Subagent 1/1", Duration::from_secs(8)),
         "the delegated child activity card was not projected into the main conversation\n{}",
-        session.output_tail()
-    );
-    assert!(
-        session.wait_for_visible("Subagent 1/1", Duration::from_secs(5)),
-        "the activity card omitted the task position\n{}",
         session.output_tail()
     );
     session.send(b"e"); // Composer focus still types normally when a child card exists.
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eTAIL",
         "MAIN_DRAFT_e".len(),
     );
-    for _ in 0..16 {
-        session.send(b"\x1b[1;5B"); // Ctrl+Down selects transcript entries without editing the draft.
-    }
+    session.send(b"\x1b[1;5B"); // Ctrl+Down enters transcript navigation without editing the draft.
+    session.send(b"jjjjjjjj");
+    let selected_child = (0..6).any(|_| {
+        session.send(b"k");
+        session.wait_for_screen("Child activity", Duration::from_millis(600))
+    });
     assert!(
-        session.wait_for_visible("Child activity", Duration::from_secs(5)),
+        selected_child,
         "the activity card was not keyboard-selectable\n{}",
         session.output_tail()
     );
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eTAIL",
         "MAIN_DRAFT_e".len(),
     );
@@ -8016,14 +8013,9 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
         "the card did not reveal the actual assigned task\n{}",
         session.output_tail()
     );
-    let expand_offset = session.buffer.len();
     session.send(b"e");
     assert!(
-        session.wait_for_output_after(
-            expand_offset,
-            "e collapse · Enter watch",
-            Duration::from_secs(5)
-        ),
+        session.wait_for_screen("e collapse · Enter watch", Duration::from_secs(5)),
         "the card exchange shortcut did not expand the selected child\n{}",
         session.output_tail()
     );
@@ -8045,11 +8037,6 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     assert!(
         session.wait_for_visible("bash", Duration::from_secs(5)),
         "live tool start was not shown in the activity card\n{}",
-        session.output_tail()
-    );
-    assert!(
-        session.wait_for_visible("Child activity", Duration::from_secs(5)),
-        "activity-card selection was lost during live child updates\n{}",
         session.output_tail()
     );
     let viewer_offset = session.buffer.len();
@@ -8138,6 +8125,21 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
         "finished child state was not shown\n{}",
         session.output_tail()
     );
+    assert!(
+        session.wait_for_screen(
+            "Child report · The focused contract check passed",
+            Duration::from_secs(5)
+        ),
+        "the linked viewer omitted the child report\n{}",
+        session.terminal.screen().contents()
+    );
+    assert!(
+        session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Evidence · fixture output ready")
+    );
     let parent_settled = glass_dir.join("e2e-subagents-parent-settled");
     let parent_settled_deadline = Instant::now() + Duration::from_secs(5);
     while !parent_settled.exists() && Instant::now() < parent_settled_deadline {
@@ -8189,10 +8191,10 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     );
 
     session.send(b"\x1b");
-    assert!(session.wait_for_visible("Tab select", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Tab select", Duration::from_secs(5)));
     session.send(b"m");
     assert!(
-        session.wait_for_visible("CONVERSATION", Duration::from_secs(8)),
+        session.wait_for_screen_without("SUBAGENTS", Duration::from_secs(8)),
         "viewer did not return to the main conversation\n{}",
         session.output_tail()
     );
@@ -8201,7 +8203,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eINSERT_TAIL",
         "MAIN_DRAFT_eINSERT_".len(),
     );

@@ -2582,6 +2582,14 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                 label
             );
             lines.push(Line::from(Span::styled(scope, Style::default().fg(PURPLE))));
+            let handoff = super::projection::ChildHandoff::from_row(child);
+            for (label, detail) in handoff.lines() {
+                let color = if label == "Blocker" { ERROR } else { TEXT };
+                lines.push(Line::from(Span::styled(
+                    format!("{label} · {}", subagent_display_text(detail)),
+                    Style::default().fg(color),
+                )));
+            }
         }
         for (entry_index, entry) in viewer.child_entries.iter().enumerate() {
             let Some(record) = entry.get("record").and_then(serde_json::Value::as_object) else {

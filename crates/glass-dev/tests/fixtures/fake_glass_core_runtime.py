@@ -749,7 +749,11 @@ def main() -> None:
                     "state": "completed" if finished else "running",
                     "startedAtMs": 1,
                     "finishedAtMs": 2,
-                    "lastSeq": 5,
+                    "lastSeq": 6 if finished else 3,
+                    "handoff": {
+                        "result": "The focused contract check passed; the parser branch preserves expected behavior.",
+                        "evidence": "fixture output ready",
+                    } if finished else None,
                 }],
             })
         elif mode == "subagents-viewer" and method == "runtime/subagents/entries":

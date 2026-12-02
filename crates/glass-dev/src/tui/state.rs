@@ -323,6 +323,22 @@ fn update_subagent_live_event(viewer: &mut SubagentViewer, event: &serde_json::V
                 .and_then(serde_json::Value::as_str)
                 == Some(child_session_id)
     });
+    let previous = child_index.and_then(|index| viewer.children.get(index));
+    let Some(sequence) = data["seq"].as_u64().filter(|sequence| *sequence > 0) else {
+        return false;
+    };
+    if let Some(previous) = previous {
+        let different_turn = event.get("parentTurnId").is_some_and(|turn| {
+            !previous["parentTurnId"].is_null() && previous["parentTurnId"] != *turn
+        });
+        if different_turn
+            || previous["lastSeq"]
+                .as_u64()
+                .is_some_and(|last| sequence <= last)
+        {
+            return false;
+        }
+    }
     let child_state = if kind == "finished" {
         data.get("state")
             .and_then(serde_json::Value::as_str)
@@ -334,21 +350,42 @@ fn update_subagent_live_event(viewer: &mut SubagentViewer, event: &serde_json::V
             .and_then(serde_json::Value::as_str)
             .unwrap_or("running")
     };
-    let row = serde_json::json!({
-        "taskId": task_id,
-        "taskText": data.get("taskText").cloned().unwrap_or(serde_json::Value::Null),
-        "parentSessionId": viewer.parent_session_id,
-        "parentTurnId": event.get("parentTurnId").cloned().unwrap_or(serde_json::Value::Null),
-        "parentCallId": parent_call_id,
-        "taskIndex": data.get("taskIndex").cloned().unwrap_or(serde_json::Value::Null),
-        "taskCount": data.get("taskCount").cloned().unwrap_or(serde_json::Value::Null),
-        "childSessionId": child_session_id,
-        "readOnly": true,
-        "state": child_state,
-        "lastSeq": data.get("seq").cloned().unwrap_or(serde_json::Value::Null),
-        "parentTaskId":data.get("parentTaskId").cloned().unwrap_or(serde_json::Value::Null),
-        "depth":data.get("depth").cloned().unwrap_or(serde_json::Value::Null),
+    let mut row = previous.cloned().unwrap_or_else(|| {
+        serde_json::json!({
+            "taskId": task_id,
+            "taskText": data.get("taskText").cloned().unwrap_or(serde_json::Value::Null),
+            "parentSessionId": viewer.parent_session_id,
+            "parentTurnId": event.get("parentTurnId").cloned().unwrap_or(serde_json::Value::Null),
+            "parentCallId": parent_call_id,
+            "taskIndex": data.get("taskIndex").cloned().unwrap_or(serde_json::Value::Null),
+            "taskCount": data.get("taskCount").cloned().unwrap_or(serde_json::Value::Null),
+            "childSessionId": child_session_id,
+            "readOnly": true,
+            "state": child_state,
+            "parentTaskId":data.get("parentTaskId").cloned().unwrap_or(serde_json::Value::Null),
+            "depth":data.get("depth").cloned().unwrap_or(serde_json::Value::Null),
+        })
     });
+    row["state"] = serde_json::json!(child_state);
+    row["lastSeq"] = serde_json::json!(sequence);
+    if kind == "finished" || (kind == "tool_end" && data["isError"].as_bool() != Some(true)) {
+        let mut handoff = super::projection::ChildHandoff::from_row(&row);
+        if kind == "finished" {
+            handoff.finish(
+                child_state,
+                data["result"].as_str().unwrap_or_default(),
+                data["error"].as_str().unwrap_or_default(),
+                data["resultTruncated"].as_bool() == Some(true)
+                    || data["errorTruncated"].as_bool() == Some(true),
+            );
+        } else {
+            handoff.record_evidence(
+                data["summary"].as_str().unwrap_or_default(),
+                data["text"].as_str().unwrap_or_default(),
+            );
+        }
+        row["handoff"] = serde_json::json!(handoff);
+    }
     if let Some(index) = child_index {
         viewer.children[index] = row;
     } else if kind == "started" && viewer.children.len() < 100 {
@@ -3926,6 +3963,10 @@ impl DevTuiState {
                     });
                     if let Some(selected) = selected {
                         viewer.selected_child = selected;
+                        let child = &mut viewer.children[selected];
+                        if child["handoff"].is_null() && target.handoff.lines().next().is_some() {
+                            child["handoff"] = serde_json::json!(target.handoff);
+                        }
                         open_selected_child = true;
                     } else {
                         viewer.error =
@@ -23715,20 +23756,34 @@ mod tests {
         assert_eq!(viewer.children.len(), 1);
         assert_eq!(viewer.live_events.len(), 1);
 
+        let mut completed_tool = event.clone();
+        completed_tool["data"]["kind"] = serde_json::json!("tool_end");
+        completed_tool["data"]["seq"] = serde_json::json!(2);
+        completed_tool["data"]["summary"] = serde_json::json!("Unit checks passed");
+        assert!(update_subagent_live_event(&mut viewer, &completed_tool));
+
         let finished = serde_json::json!({
             "parentSessionId":"parent-session",
+            "parentTurnId":"turn-1",
             "data":{
                 "kind":"finished",
                 "taskId":"task-1",
                 "parentCallId":"call-1",
                 "childSessionId":"child-1",
-                "seq":2,
-                "state":"completed"
+                "seq":3,
+                "state":"failed",
+                "result":"Prepared the fixture",
+                "error":"The integration service is unavailable"
             }
         });
         assert!(update_subagent_live_event(&mut viewer, &finished));
-        assert_eq!(viewer.children[0]["state"], "completed");
-        assert_eq!(viewer.live_events.len(), 2);
+        assert!(!update_subagent_live_event(&mut viewer, &completed_tool));
+        assert_eq!(viewer.children[0]["state"], "failed");
+        let handoff = super::super::projection::ChildHandoff::from_row(&viewer.children[0]);
+        assert_eq!(handoff.result, "Prepared the fixture");
+        assert_eq!(handoff.evidence, "Unit checks passed");
+        assert_eq!(handoff.blocker, "The integration service is unavailable");
+        assert_eq!(viewer.live_events.len(), 3);
     }
 
     #[test]

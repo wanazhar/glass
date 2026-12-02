@@ -767,8 +767,9 @@ impl PrismPool {
         let name = format!("{}.png", crate::attachments::sanitize_filename(caption));
         match self.keep_attachment(scope, &name, Some("image/png"), &bytes) {
             Ok(_) => ToolOutcome::ok(
-                "Captured the screen; the image shows inline in your reply. Describe what it shows in a line or two.",
-            ),
+                "Captured the screen. It is attached to your reply and shows inline in the chat, so do not paste a path or say \"attached above\". If the image is in this result, describe what it shows in a line; if it is not, say it is the current screen without describing it.",
+            )
+            .with_image("image/png", &bytes),
             Err(error) => ToolOutcome::error(error),
         }
     }

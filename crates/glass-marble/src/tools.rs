@@ -549,6 +549,8 @@ fn search_skips(name: &str) -> bool {
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
+    /// Images the model sees with the result, as (media type, base64).
+    pub images: Vec<(String, String)>,
 }
 
 impl ToolOutcome {
@@ -556,6 +558,7 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: false,
+            images: Vec::new(),
         }
     }
 
@@ -563,7 +566,19 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: true,
+            images: Vec::new(),
         }
+    }
+
+    /// Show the model an image with this result. Core takes inline images up
+    /// to 512 KiB encoded; a larger one stays in the reply only.
+    pub fn with_image(mut self, media: &str, bytes: &[u8]) -> Self {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        if data.len() <= 512 * 1024 {
+            self.images.push((media.to_owned(), data));
+        }
+        self
     }
 }
 

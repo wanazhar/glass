@@ -591,6 +591,21 @@ impl MarbleServer {
         }
     }
 
+    /// Like [`Self::core_call`], inside a throwaway Core session.
+    fn core_session_call(&self, method: &str) -> Option<Value> {
+        let binary = self.core_binary.as_ref()?;
+        let storage =
+            std::env::temp_dir().join(format!("glass-marble-core-ops-{}", std::process::id()));
+        let cwd = std::env::current_dir().ok()?;
+        match crate::core_ops::call_in_session(binary, &cwd, &storage, method, json!({})) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                tracing::warn!(%error, method, "Core session request failed");
+                None
+            }
+        }
+    }
+
     /// Route corrections through the engine lanes instead of one channel.
     pub fn with_steer_sink(mut self, steer: SteerSink) -> Self {
         self.steer = steer;
@@ -2507,6 +2522,9 @@ impl MarbleServer {
     }
 
     fn conversation_stats(&self, id: &str) -> Response {
+        // Core reports the session's model and window; token counts come from
+        // the `usage` events Core sent for this chat's turns.
+        let session = self.core_session_call("session/validate");
         let state = self.lock_state();
         let Some(conv) = state.conversations.iter().find(|c| c.id == id) else {
             return Response::error(404, "unknown_conversation");
@@ -2541,7 +2559,12 @@ impl MarbleServer {
             json!({
                 "conversationId": conv.id,
                 "marbleId": conv.marble_id.as_deref().unwrap_or("marble"),
-                "model": state.model.as_str(),
+                "model": session
+                    .as_ref()
+                    .and_then(|session| session["model"].as_str())
+                    .unwrap_or(state.model.as_str()),
+                "contextWindow": session.as_ref().map(|session| session["contextWindow"].clone()),
+                "imageInput": session.as_ref().map(|session| session["imageInput"].clone()),
                 "turns": turns,
                 "messages": messages,
                 "toolCalls": tool_calls,
@@ -2830,7 +2853,11 @@ impl MarbleServer {
     fn auth_status_response(&self) -> Response {
         if let Some(status) = self.core_call("auth/status", json!({})) {
             let ready = status["credentialReady"].as_bool().unwrap_or(false);
-            return Response::json(200, json!({"ready": ready, "core": status}));
+            let session = self.core_session_call("session/validate");
+            return Response::json(
+                200,
+                json!({"ready": ready, "core": status, "session": session}),
+            );
         }
         let openai_compat = std::env::var("MARBLE_OPENAI_COMPAT_API_KEY")
             .ok()

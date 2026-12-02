@@ -504,6 +504,9 @@ pub fn tool_result(v: &Value, enabled: bool) -> Result<crate::agent::HostToolOut
             match block["type"].as_str() {
                 Some("text") if block["text"].is_string() => {}
                 Some("json") if block.get("value").is_some() => {}
+                Some("image") if !enabled => {
+                    *block = json!({"type":"text","text":"[An image was returned here, but this model cannot view images. The person still sees it; mention it without describing it.]"});
+                }
                 Some("image") => {
                     let record = image(block, enabled)?;
                     let reference =

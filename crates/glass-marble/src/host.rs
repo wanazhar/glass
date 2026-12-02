@@ -168,6 +168,11 @@ pub fn answer_tool(
             // stopped; `pump` then aborts the task as usual.
             let outcome =
                 ToolOutcome::error(format!("marble stopped {}: {STOPPED_TOOL}", call.name));
+            // The body may still be finishing, so Core records the outcome as
+            // unknown rather than assuming nothing happened.
+            client
+                .acknowledge_cancel(&call.session_id, request_id.clone(), "unknown")
+                .map_err(MarbleError::Io)?;
             answer(client, request_id, &outcome)?;
             Ok(ToolAnswer::Stopped(outcome))
         }
@@ -188,8 +193,30 @@ fn answer(
     request_id: Value,
     outcome: &ToolOutcome,
 ) -> Result<(), MarbleError> {
+    if outcome.images.is_empty() {
+        return client
+            .tool_result(request_id, &outcome.text, outcome.is_error)
+            .map_err(MarbleError::Io);
+    }
+    let mut content = vec![glass_runtime_client::protocol::ContentBlock::Text {
+        text: outcome.text.clone(),
+    }];
+    content.extend(outcome.images.iter().map(|(media, data)| {
+        glass_runtime_client::protocol::ContentBlock::Image {
+            media_type: media.clone(),
+            data: data.clone(),
+        }
+    }));
     client
-        .tool_result(request_id, &outcome.text, outcome.is_error)
+        .structured_result(
+            request_id,
+            &glass_runtime_client::ToolResult {
+                text: Some(outcome.text.clone()),
+                content,
+                structured_content: None,
+                is_error: outcome.is_error,
+            },
+        )
         .map_err(MarbleError::Io)
 }
 

@@ -177,6 +177,31 @@ pub fn execute(call: &glass_mod_api::ToolCall) -> crate::tools::Outcome {
     }
 }
 
+/// Read at most `MAX_FETCH_BYTES` of a body, gunzipping it when the server
+/// compressed it, and say whether the page was cut short instead of failing.
+fn read_capped(reader: impl std::io::Read, gzip_header: bool) -> Result<(Vec<u8>, bool), String> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    reader
+        .take(MAX_FETCH_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("web_fetch could not read response body: {error}"))?;
+    let mut truncated = raw.len() as u64 > MAX_FETCH_BYTES;
+    raw.truncate(MAX_FETCH_BYTES as usize);
+    if gzip_header || raw.starts_with(&[0x1f, 0x8b]) {
+        let mut plain = Vec::new();
+        let read = flate2::read::MultiGzDecoder::new(raw.as_slice())
+            .take(MAX_FETCH_BYTES + 1)
+            .read_to_end(&mut plain);
+        if read.is_ok() || !plain.is_empty() {
+            truncated |= plain.len() as u64 > MAX_FETCH_BYTES;
+            plain.truncate(MAX_FETCH_BYTES as usize);
+            return Ok((plain, truncated));
+        }
+    }
+    Ok((raw, truncated))
+}
+
 pub fn fetch(arguments: &Value) -> Result<String, String> {
     let raw_url = required_string(arguments, "url")?;
     let url = validate_http_url(raw_url)?;
@@ -246,13 +271,23 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
         ));
     }
 
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_FETCH_BYTES)
-        .read_to_vec()
-        .map_err(|error| format!("web_fetch could not read response body: {error}"))?;
-    let (source, decode_warning) = decode_response(&bytes, &content_type);
+    let gzip = response
+        .headers()
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("gzip"));
+    let (bytes, truncated) = read_capped(response.body_mut().as_reader(), gzip)?;
+    let (source, mut decode_warning) = decode_response(&bytes, &content_type);
+    if truncated {
+        let note = format!(
+            "page is larger than {} KiB; read the first part only",
+            MAX_FETCH_BYTES / 1024
+        );
+        decode_warning = Some(match decode_warning {
+            Some(warning) => format!("{warning}; {note}"),
+            None => note,
+        });
+    }
     let text = if media_type == "text/html" || media_type == "application/xhtml+xml" {
         html_to_text(&source)
     } else {
@@ -734,6 +769,21 @@ fn html_to_text(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fetch_bodies_are_gunzipped_and_cut_at_the_limit_instead_of_failing() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"<p>Swift 6.2 released</p>").unwrap();
+        let packed = gz.finish().unwrap();
+        let (plain, cut) = super::read_capped(packed.as_slice(), false).unwrap();
+        assert_eq!(plain, b"<p>Swift 6.2 released</p>");
+        assert!(!cut);
+        let big = vec![b'a'; super::MAX_FETCH_BYTES as usize + 10];
+        let (body, cut) = super::read_capped(big.as_slice(), false).unwrap();
+        assert_eq!(body.len() as u64, super::MAX_FETCH_BYTES);
+        assert!(cut);
+    }
+
     use super::*;
 
     #[test]

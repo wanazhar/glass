@@ -2592,6 +2592,7 @@ impl PrismPool {
                     .is_some_and(|ticket| ticket.mode == routing::RouteMode::Handoff);
                 let (snapshot, removed) = {
                     let mut state = self.lock_state();
+                    state.reply_attachments.remove(&reply.task_id);
                     if group.is_some() && cancel_requested() {
                         reply.cancelled = true;
                     }

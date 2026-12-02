@@ -1244,13 +1244,18 @@ fn run_command(
                         ..Default::default()
                     });
                 }
-                if !reply.text.trim().is_empty() {
+                let attachments = guard
+                    .reply_attachments
+                    .remove(&reply.task_id)
+                    .unwrap_or_default();
+                if !reply.text.trim().is_empty() || !attachments.is_empty() {
                     guard.push_transcript(TranscriptEntry {
                         conversation_id: reply.conversation_id.clone(),
                         kind: "assistant".into(),
                         text: reply.text.clone(),
                         task_id: reply.task_id.clone(),
                         at: now,
+                        attachments,
                         ..Default::default()
                     });
                 }

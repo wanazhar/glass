@@ -429,6 +429,11 @@ pub struct ClientSend {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductState {
+    /// Images and files tools attached to a running task's reply, until the
+    /// reply row is written.
+    #[serde(skip)]
+    pub reply_attachments:
+        std::collections::BTreeMap<String, Vec<crate::attachments::AttachmentRecord>>,
     /// Lessons each Marble learned about its tools, by Marble id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tool_tips: std::collections::BTreeMap<String, Vec<ToolTip>>,

@@ -140,10 +140,18 @@ def run_case(host, role, case, timeout):
     while time.time() - started < timeout:
         time.sleep(5)
         state = host.state()
-        rows = [row for row in state.get("transcript", []) if row.get("conversationId") == conversation]
+        transcript = state.get("transcript", [])
+        own = [row for row in transcript if row.get("conversationId") == conversation]
+        # A hand-off or delegated reply lands here, but the Marble that wrote it
+        # ran its tools in its own thread; credit them to this chat.
+        task_ids = {row.get("taskId") for row in own}
+        rows = own + [
+            row for row in transcript
+            if row.get("conversationId") != conversation and row.get("taskId") in task_ids
+        ]
         busy = [
             t for t in state.get("tasks", [])
-            if t.get("conversationId") == conversation
+            if (t.get("conversationId") == conversation or t.get("id") in task_ids)
             and t.get("status") in ("queued", "running", "waiting", "pending")
         ]
         if not busy and any(row.get("kind") == "assistant" for row in rows) and time.time() - started > 15:

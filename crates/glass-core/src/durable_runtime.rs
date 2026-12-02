@@ -825,6 +825,15 @@ impl Host {
     }
 }
 const LIVE_SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// Reasoning kept in each live save; the full tail is kept for interruptions.
+const LIVE_REASONING_TAIL: usize = 8 * 1024;
+fn live_tail(text: &str) -> &str {
+    let mut at = text.len().saturating_sub(LIVE_REASONING_TAIL);
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    &text[at..]
+}
 fn trim_tail(text: &mut String) {
     if text.len() > 64 * 1024 {
         let mut at = text.len() - 64 * 1024;
@@ -1044,8 +1053,19 @@ impl Context {
             // Stream every 100 ms, but journal the recovery tail at most once
             // a second: each save holds the whole tail, so saving per delta
             // grows a long turn's journal by gigabytes.
-            if partial.saved.elapsed() < LIVE_SAVE_INTERVAL && self.buffer.borrow().is_empty() {
+            if partial.saved.elapsed() < LIVE_SAVE_INTERVAL {
                 partial.at = Instant::now();
+                let ops: Vec<_> = std::mem::take(&mut *self.buffer.borrow_mut())
+                    .iter()
+                    .map(|record| Op::Entry {
+                        conversation: self.conversation.clone(),
+                        record: record.to_json(),
+                    })
+                    .collect();
+                if !ops.is_empty() && commit(&self.store, ops).is_err() {
+                    self.store.borrow_mut().poison();
+                    return false;
+                }
                 let text = std::mem::take(&mut partial.pending_text);
                 let reasoning = std::mem::take(&mut partial.pending_reasoning);
                 if !text.is_empty() {
@@ -1080,7 +1100,7 @@ impl Context {
                 record: record.to_json(),
             })
             .collect();
-        ops.push(Op::Document{conversation:self.conversation.clone(),kind:"gc.live".into(),version:1,expected_revision:current,value:json!({"taskId":self.task,"kind":kind,"data":data,"text":partial.text,"reasoning":partial.reasoning}),history:false,fork:"initial".into(),initial:Value::Null});
+        ops.push(Op::Document{conversation:self.conversation.clone(),kind:"gc.live".into(),version:1,expected_revision:current,value:json!({"taskId":self.task,"kind":kind,"data":data,"text":partial.text,"reasoning":live_tail(&partial.reasoning)}),history:false,fork:"initial".into(),initial:Value::Null});
         let result = commit(&self.store, ops);
         if result.is_err() {
             self.store.borrow_mut().poison();
@@ -1870,10 +1890,22 @@ mod tests {
         let before = host.store.borrow().state.sequence;
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(110));
+            context
+                .buffer
+                .borrow_mut()
+                .push(Record::Reasoning("thinking ".into()));
             context.publish("reasoning", json!({"text":"thinking "}), &json!("turn-1"));
         }
-        let saves = host.store.borrow().state.sequence - before;
-        assert!((1..=4).contains(&saves), "{saves} saves for 20 deltas");
+        let store = host.store.borrow();
+        let saves = store
+            .state
+            .documents
+            .get("root:gc.live")
+            .map_or(0, |doc| doc.revision);
+        assert!((1..=4).contains(&saves), "{saves} live saves for 20 deltas");
+        assert_eq!(store.records("root").unwrap().len(), 20);
+        assert!(store.state.sequence > before);
+        drop(store);
         drop(context);
         drop(host);
         std::fs::remove_dir_all(dir).unwrap();

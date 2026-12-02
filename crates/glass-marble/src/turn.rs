@@ -14,11 +14,14 @@ use std::time::{Duration, Instant};
 pub(crate) const REPEAT_LIMIT: usize = 3;
 /// This many failed tool calls in a row, with none succeeding, is no progress.
 pub(crate) const NO_PROGRESS_LIMIT: usize = 6;
+/// Rounds of calls that all failed before a failure run counts as no
+/// progress, so the model can react to the errors it was shown first.
+pub(crate) const NO_PROGRESS_ROUNDS: usize = 3;
 
 /// What the model is told about how long it may work, every turn.
 pub fn budget_note() -> String {
     format!(
-        "Working time: there is no tool-call or time limit. Keep going on your own through routine steps without asking permission. Finish only when the goal is met and you have checked the result yourself (re-read what you wrote, re-run the command, open the file or page); never report success you have not verified. If you are blocked on something only the person can give, say exactly what it is, ask once, clearly, and stop; if you repeat the same call {REPEAT_LIMIT} times or {NO_PROGRESS_LIMIT} calls in a row fail, the turn pauses, so change approach instead. If the provider rate-limits you, the turn waits and resumes by itself. Keep your plan and progress in your state notes and todo: long work is compacted in the background and they carry over. Asking, handing off and delegating return at once and never wait.\n"
+        "Working time: there is no tool-call or time limit. Keep going on your own through routine steps without asking permission. Finish only when the goal is met and you have checked the result yourself (re-read what you wrote, re-run the command, open the file or page); never report success you have not verified. If you are blocked on something only the person can give, say exactly what it is, ask once, clearly, and stop; if you repeat the same call {REPEAT_LIMIT} times or {NO_PROGRESS_LIMIT} calls in a row fail over {NO_PROGRESS_ROUNDS} rounds, the turn pauses, so change approach instead. If the provider rate-limits you, the turn waits and resumes by itself. Keep your plan and progress in your state notes and todo: long work is compacted in the background and they carry over. Asking, handing off and delegating return at once and never wait.\n"
     )
 }
 

@@ -275,6 +275,10 @@ pub(crate) struct RunBudget {
     failures: usize,
     /// Calls started and not yet ended; a parallel batch is judged whole.
     running: HashSet<String>,
+    /// Whether a call in the running batch has succeeded.
+    batch_worked: bool,
+    /// Finished batches in a row in which every call failed.
+    failed_batches: usize,
     /// Text the turn streamed before it stopped, so a capped reply keeps it.
     findings: String,
     /// The turn handed off or delegated, so it ends without a reply.
@@ -291,6 +295,8 @@ impl RunBudget {
             last_call: None,
             failures: 0,
             running: HashSet::new(),
+            batch_worked: false,
+            failed_batches: 0,
             findings: String::new(),
             routed: false,
         }
@@ -310,6 +316,9 @@ impl RunBudget {
                 .unwrap_or_default();
             if event.kind == "tool_start" {
                 self.tools.insert(id.to_owned());
+                if self.running.is_empty() {
+                    self.batch_worked = false;
+                }
                 self.running.insert(id.to_owned());
                 // Core reports native calls with a `title` instead of raw
                 // arguments, and a host call can be announced before its
@@ -333,10 +342,15 @@ impl RunBudget {
                     self.failures += 1;
                 } else {
                     self.failures = 0;
+                    self.failed_batches = 0;
+                    self.batch_worked = true;
                     let label = crate::toolbook::label(tool);
                     if !tool.is_empty() && !self.completed.iter().any(|known| *known == label) {
                         self.completed.push(label);
                     }
+                }
+                if self.running.is_empty() && !self.batch_worked {
+                    self.failed_batches += 1;
                 }
             }
         }
@@ -352,13 +366,17 @@ impl RunBudget {
         {
             return Some("the same tool call repeated without new results".into());
         }
-        // A call still running in the same batch may be the one that works.
-        (self.running.is_empty() && self.failures >= crate::turn::NO_PROGRESS_LIMIT).then(|| {
-            format!(
-                "{} tool calls in a row failed without progress",
-                crate::turn::NO_PROGRESS_LIMIT
-            )
-        })
+        // A call still running in the same batch may be the one that works,
+        // and the model gets rounds to react to errors before the turn pauses.
+        (self.running.is_empty()
+            && self.failures >= crate::turn::NO_PROGRESS_LIMIT
+            && self.failed_batches >= crate::turn::NO_PROGRESS_ROUNDS)
+            .then(|| {
+                format!(
+                    "{} tool calls in a row failed without progress",
+                    crate::turn::NO_PROGRESS_LIMIT
+                )
+            })
     }
 
     pub(crate) fn reply(&self) -> Option<String> {
@@ -3062,8 +3080,19 @@ mod tests {
             budget.exceeded().is_none(),
             "the batch ended with a success"
         );
-        let next = crate::turn::NO_PROGRESS_LIMIT + 1;
-        for id in next..next + crate::turn::NO_PROGRESS_LIMIT {
+        let first = crate::turn::NO_PROGRESS_LIMIT + 1;
+        for id in first..first + crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_start", id, false));
+        }
+        for id in first..first + crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(
+            budget.exceeded().is_none(),
+            "one failed round leaves the model room to change approach"
+        );
+        let next = first + crate::turn::NO_PROGRESS_LIMIT;
+        for id in next..next + crate::turn::NO_PROGRESS_ROUNDS {
             budget.observe(&event("tool_start", id, false));
             budget.observe(&event("tool_end", id, true));
         }

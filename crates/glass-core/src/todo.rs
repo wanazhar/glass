@@ -141,6 +141,8 @@ struct NewTask {
     #[serde(default)]
     workspace_task: Option<u32>,
 }
+/// Returned with every malformed checklist call so the model can retry correctly.
+const CHECKLIST_USAGE: &str = r#"Correct shape: {"todo":{"ops":[{"op":"init","items":[{"title":"Gather sources","phase":"Research"}]},{"op":"update","id":"T1","status":"completed"}]}}. init and add take only items (put phase on each item); update takes id plus title, phase, status, blocker or owner; remove takes id."#;
 fn default_phase() -> String {
     "Tasks".into()
 }
@@ -257,8 +259,8 @@ impl Board {
     }
     fn apply_checked(&mut self, call: &ToolCall) -> Result<String, String> {
         let raw = call.arg_raw("todo").ok_or("Expected todo namespace")?;
-        let request: Request =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid checklist arguments: {e}"))?;
+        let request: Request = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid checklist arguments: {e}. {CHECKLIST_USAGE}"))?;
         if request.ops.len() > 256 {
             return Err("At most 256 checklist operations per batch".into());
         }
@@ -1026,6 +1028,16 @@ mod tests {
             name: "state".into(),
             arguments: value.to_string(),
         }
+    }
+    #[test]
+    fn misplaced_fields_get_the_correct_shape_back() {
+        let mut board = Board::default();
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"init","phase":"Research","items":[{"title":"Look"}]}]}}),
+        ));
+        assert!(out.body.starts_with("error:"));
+        assert!(out.body.contains("unknown field `phase`"));
+        assert!(out.body.contains("put phase on each item"));
     }
     #[test]
     fn atomic_batches_ids_receipts_and_guards() {

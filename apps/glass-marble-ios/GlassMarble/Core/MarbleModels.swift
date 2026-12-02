@@ -132,7 +132,7 @@ struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var expiresAtMs: Double?
     var maxBytes: Int?
     var id: String { ticket }
-    var host: String { URL(string: destination)?.host() ?? destination }
+    var host: String { URLComponents(string: destination)?.host ?? destination }
 }
 
 struct MarbleHumanInputError: LocalizedError {

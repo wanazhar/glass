@@ -109,7 +109,7 @@ pub(crate) struct ParentContext<'a> {
 
 /// Keeps a helper on its own brief: the parent asked for one part of the
 /// work and combines the parts itself.
-const CHILD_SCOPE: &str = "\n\n[GC delegated task] You are a helper working one part of your parent's request; the message below is your whole brief. Answer only that brief, then reply with your findings and their sources. Stop as soon as the brief is answered and checked; your parent combines the parts and covers the rest.";
+const CHILD_SCOPE: &str = "\n\n[GC delegated task] You are a helper working one part of your parent's request; the message below is your whole brief. Answer only that brief, then reply with your findings and the full URL of each source. Stop as soon as the brief is answered and checked; your parent combines the parts and covers the rest.";
 const CHILD_LINK_DIR: &str = "subagent-links";
 const MAX_CHILD_EVENT_TEXT_BYTES: usize = 4 * 1024;
 

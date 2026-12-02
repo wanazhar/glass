@@ -112,7 +112,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "Run up to your pebble limit of focused helpers in parallel; each has your tools and no more.",
             "Independent lookups or comparing several sources at once. Not for one quick lookup or a step that needs the previous one.",
             json!({"tasks": [{"task": "Read source A and list its ex-dates"}, {"task": "Read source B and list its ex-dates"}]}),
-            "Each pebble's report comes back to you; combine them in your reply.",
+            "Each pebble's report comes back to you; combine them in your reply and link every source URL they used.",
         ),
         "desktop_status" => info(
             name,

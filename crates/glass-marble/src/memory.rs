@@ -283,15 +283,29 @@ pub(crate) struct KnowledgeTurn<'a> {
 }
 
 pub(crate) fn extract_action(text: String) -> (Option<AgentKnowledgeAction>, String) {
-    if let Some((line, answer)) = text.trim_start().split_once('\n')
-        && let Some(payload) = line
-            .strip_prefix("[[KNOWLEDGE ")
-            .and_then(|line| line.strip_suffix("]]"))
-        && let Ok(action) = serde_json::from_str(payload)
-    {
-        return (Some(action), answer.trim().to_owned());
+    // The control line is meant to lead the reply, but models also put it
+    // last or mid-reply; wherever it is, it is never shown to the person.
+    let mut action = None;
+    let mut found = false;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let Some(payload) = line.trim().strip_prefix("[[KNOWLEDGE ") else {
+                return true;
+            };
+            found = true;
+            if action.is_none() {
+                action = payload
+                    .strip_suffix("]]")
+                    .and_then(|payload| serde_json::from_str(payload).ok());
+            }
+            false
+        })
+        .collect();
+    if !found {
+        return (None, text);
     }
-    (None, text)
+    (action, kept.join("\n").trim().to_owned())
 }
 
 /// Something Marble noticed and wants permission to keep.
@@ -1121,6 +1135,23 @@ pub fn detect(text: &str) -> Option<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_knowledge_line_anywhere_in_the_reply_is_taken_out() {
+        let reply = "Answer first.\n\n[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"likes tables\"}]]\nWant more?";
+        let (action, text) = extract_action(reply.into());
+        assert!(matches!(
+            action,
+            Some(AgentKnowledgeAction::Remember { .. })
+        ));
+        assert_eq!(text, "Answer first.\n\nWant more?");
+        let (action, text) = extract_action("[[KNOWLEDGE {broken]]\nHi".into());
+        assert!(action.is_none());
+        assert_eq!(text, "Hi");
+        let (action, text) = extract_action("No controls here.".into());
+        assert!(action.is_none());
+        assert_eq!(text, "No controls here.");
+    }
 
     #[test]
     fn context_scopes_shared_and_owned_facts_to_the_speaker() {

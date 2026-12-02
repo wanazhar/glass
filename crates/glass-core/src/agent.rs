@@ -3794,6 +3794,9 @@ impl<'a> Agent<'a> {
         {
             self.session.append(Record::System(reminder.into()));
         }
+        if let Some(check) = crate::guidance::goal_check(&self.session.records) {
+            self.session.append(Record::System(check.into()));
+        }
     }
 
     /// The system prompt to send with a request.

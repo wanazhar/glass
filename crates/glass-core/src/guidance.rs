@@ -94,6 +94,28 @@ pub fn progress_reminder(
     }
 }
 
+/// Tool results between goal checks on one request.
+const GOAL_CHECK_EVERY: usize = 30;
+
+/// A periodic nudge on long requests to compare the work with the goal, so an
+/// open-ended search ends when it has the answer instead of when a cap would.
+pub fn goal_check(records: &[crate::session::Record]) -> Option<&'static str> {
+    use crate::session::Record;
+    let mut completed = 0;
+    for record in records.iter().rev() {
+        match record {
+            Record::User(_) => break,
+            Record::System(text) if text.starts_with("[GC goal check]") => break,
+            Record::ToolResult { name, .. } if name == "state" => {}
+            Record::ToolResult { .. } => completed += 1,
+            _ => {}
+        }
+    }
+    (completed >= GOAL_CHECK_EVERY).then_some(
+        "[GC goal check] You have made many tool calls on this request. Compare what you have with the goal now. If it is met, verify it once and answer. If not, name the specific gap and make only the calls that close it. Stop gathering when new calls only repeat or confirm what you already have.",
+    )
+}
+
 const RECIPES: &[(&str, &str)] = &[
     (
         "checklist",
@@ -337,6 +359,28 @@ mod tests {
         assert!(progress_reminder(&records, &board).is_none());
         records.push(Record::User("next".into()));
         assert!(progress_reminder(&records, &board).is_none());
+    }
+
+    #[test]
+    fn long_requests_get_a_goal_check_every_thirty_results() {
+        use crate::session::Record;
+        let result = |i: usize| Record::ToolResult {
+            name: "web_search".into(),
+            call_id: i.to_string(),
+            body: "ok".into(),
+            is_error: None,
+        };
+        let mut records = vec![Record::User("find it".into())];
+        records.extend((0..29).map(result));
+        assert!(goal_check(&records).is_none());
+        records.push(result(29));
+        let check = goal_check(&records).unwrap();
+        records.push(Record::System(check.into()));
+        assert!(goal_check(&records).is_none());
+        records.extend((0..30).map(result));
+        assert!(goal_check(&records).is_some());
+        records.push(Record::User("next".into()));
+        assert!(goal_check(&records).is_none());
     }
 
     #[test]

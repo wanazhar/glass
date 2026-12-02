@@ -2534,6 +2534,55 @@ fn handle_git_history_key(
     modifiers: KeyModifiers,
 ) {
     let history = &mut state.git_history;
+    if let Some(review) = &mut history.comparison {
+        if let Some(source) = &mut review.source {
+            let delta: i16 = match code {
+                KeyCode::Esc => {
+                    review.source = None;
+                    return;
+                }
+                KeyCode::Up | KeyCode::Char('k') => -1,
+                KeyCode::Down | KeyCode::Char('j') => 1,
+                KeyCode::PageUp => -10,
+                KeyCode::PageDown => 10,
+                _ => 0,
+            };
+            let limit = source
+                .result
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .map_or(0, |text| {
+                    text.lines()
+                        .count()
+                        .saturating_sub(1)
+                        .min(u16::MAX as usize) as u16
+                });
+            source.scroll = source.scroll.saturating_add_signed(delta).min(limit);
+            return;
+        }
+        match code {
+            KeyCode::Esc => {
+                history.comparison = None;
+                history.error = None;
+            }
+            KeyCode::Tab => review.next_pane(),
+            KeyCode::Up | KeyCode::Char('k') => review.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => review.move_selection(1),
+            KeyCode::PageUp => review.move_selection(-10),
+            KeyCode::PageDown => review.move_selection(10),
+            KeyCode::Enter => {
+                review.open_checkout = None;
+                state.select_git_branch_comparison(worker);
+            }
+            KeyCode::Char('o') if modifiers.is_empty() => state.open_git_branch_comparison_file(),
+            KeyCode::Char('s') if modifiers.is_empty() => {
+                review.open_checkout = None;
+                state.view_git_branch_comparison_source(worker);
+            }
+            _ => {}
+        }
+        return;
+    }
     match code {
         KeyCode::Esc => state.close_git_history(),
         KeyCode::Tab => history.branch_pane = !history.branch_pane,
@@ -2544,6 +2593,16 @@ fn handle_git_history_key(
         KeyCode::F(5) => state.refresh_git_history(worker),
         KeyCode::Enter => state.select_git_history(worker),
         KeyCode::Char('c') if history.branch_pane => state.compare_git_history_branch(worker),
+        KeyCode::Char('b') if history.branch_pane => {
+            history.comparison_base = history.selected_branch().map(|branch| branch.name.clone());
+            history.error = None;
+        }
+        KeyCode::Char('v') if history.branch_pane => {
+            history.error = None;
+            state.start_git_branch_comparison(worker);
+        }
+        KeyCode::Char('j') if history.branch_pane => history.move_selection(1),
+        KeyCode::Char('k') if history.branch_pane => history.move_selection(-1),
         KeyCode::Backspace if !history.branch_pane => {
             history.filter.pop();
             history.selection = 0;

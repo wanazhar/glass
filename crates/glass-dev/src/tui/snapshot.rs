@@ -78,7 +78,18 @@ enum ActorRequest {
     CommitReview {
         head: String,
         base: Option<String>,
+        paths: Vec<String>,
         reply: Sender<Result<crate::git::GitCommitReview, String>>,
+    },
+    BranchComparison {
+        base: String,
+        target: String,
+        reply: Sender<Result<crate::git::GitBranchComparison, String>>,
+    },
+    ComparisonSource {
+        commit: String,
+        path: String,
+        reply: Sender<Result<String, String>>,
     },
     Screenshot {
         id: u64,
@@ -762,12 +773,50 @@ impl SnapshotWorker {
         &self,
         head: String,
         base: Option<String>,
+        paths: Vec<String>,
     ) -> Result<Receiver<Result<crate::git::GitCommitReview, String>>, String> {
         let (reply, result) = channel();
         self.requests
-            .send(ActorRequest::CommitReview { head, base, reply })
+            .send(ActorRequest::CommitReview {
+                head,
+                base,
+                paths,
+                reply,
+            })
             .map_err(|_| "snapshot worker stopped".to_string())?;
         Ok(result)
+    }
+
+    pub(super) fn submit_branch_comparison(
+        &self,
+        base: String,
+        target: String,
+    ) -> Result<Receiver<Result<crate::git::GitBranchComparison, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::BranchComparison {
+                base,
+                target,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn submit_comparison_source(
+        &self,
+        commit: String,
+        path: String,
+    ) -> Result<Receiver<Result<String, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::ComparisonSource {
+                commit,
+                path,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_owned())?;
+        Ok(receipt)
     }
 
     pub fn try_job_result(&self) -> Result<Option<ToolJobResult>, String> {
@@ -1037,7 +1086,12 @@ fn worker_loop(
                     });
                 let _ = reply.send(result);
             }
-            ActorRequest::CommitReview { head, base, reply } => {
+            ActorRequest::CommitReview {
+                head,
+                base,
+                paths,
+                reply,
+            } => {
                 let result = workspace
                     .lock()
                     .map(|locked| locked.git().cloned())
@@ -1045,10 +1099,45 @@ fn worker_loop(
                     .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
                     .and_then(|git| {
                         match base {
-                            Some(base) => git.compare_history_tips(&base, &head),
+                            Some(base) if paths.is_empty() => {
+                                git.compare_history_tips(&base, &head)
+                            }
+                            Some(base) => git.compare_history_paths(&base, &head, &paths),
                             None => git.commit_review(&head),
                         }
                         .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::BranchComparison {
+                base,
+                target,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.branch_comparison(&base, &target)
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::ComparisonSource {
+                commit,
+                path,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.comparison_source(&commit, &path)
+                            .map_err(|error| error.to_string())
                     });
                 let _ = reply.send(result);
             }

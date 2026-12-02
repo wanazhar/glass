@@ -1,6 +1,6 @@
 use std::sync::mpsc::Receiver;
 
-use crate::git::GitHistory;
+use crate::git::{GitBranchComparison, GitHistory};
 
 #[derive(Default)]
 pub(super) struct HistoryBrowser {
@@ -15,9 +15,71 @@ pub(super) struct HistoryBrowser {
     pub data: Option<GitHistory>,
     pub pending: Option<Receiver<Result<GitHistory, String>>>,
     pub error: Option<String>,
+    pub comparison_base: Option<String>,
+    pub comparison: Option<BranchReview>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ComparisonPane {
+    #[default]
+    Files,
+    Target,
+    Base,
+}
+
+pub(super) struct BranchReview {
+    pub base_label: String,
+    pub target_label: String,
+    pub target: String,
+    pub pane: ComparisonPane,
+    pub selection: usize,
+    pub pending: Option<Receiver<Result<GitBranchComparison, String>>>,
+    pub result: Option<Result<GitBranchComparison, String>>,
+    pub source: Option<CommittedSource>,
+    pub open_checkout: Option<String>,
+}
+
+pub(super) struct CommittedSource {
+    pub path: String,
+    pub commit: String,
+    pub scroll: u16,
+    pub pending: Option<Receiver<Result<String, String>>>,
+    pub result: Option<Result<String, String>>,
+}
+
+impl BranchReview {
+    pub fn next_pane(&mut self) {
+        self.open_checkout = None;
+        self.pane = match self.pane {
+            ComparisonPane::Files => ComparisonPane::Target,
+            ComparisonPane::Target => ComparisonPane::Base,
+            ComparisonPane::Base => ComparisonPane::Files,
+        };
+        self.selection = 0;
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        self.open_checkout = None;
+        if let Some(Ok(result)) = &self.result {
+            let rows = match self.pane {
+                ComparisonPane::Files => result.files.len() + 1,
+                ComparisonPane::Target => result.target_commits.len(),
+                ComparisonPane::Base => result.base_commits.len(),
+            };
+            self.selection = self
+                .selection
+                .saturating_add_signed(delta)
+                .min(rows.saturating_sub(1));
+        }
+    }
 }
 
 impl HistoryBrowser {
+    pub fn selected_branch(&self) -> Option<&crate::git::GitBranch> {
+        self.branch
+            .checked_sub(1)
+            .and_then(|index| self.data.as_ref()?.branches.get(index))
+    }
     pub fn commit_indices(&self) -> Vec<usize> {
         let filter = self.filter.to_lowercase();
         self.data.as_ref().map_or_else(Vec::new, |data| {

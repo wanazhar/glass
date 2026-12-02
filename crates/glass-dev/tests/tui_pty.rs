@@ -6321,6 +6321,118 @@ fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
 }
 
 #[test]
+fn git_branch_comparison_reviews_diverged_branches_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    let ancestor = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-c", "00-base"]);
+    std::fs::write(root.join("base-only.txt"), "BASE_ONLY_CONTENT\n").unwrap();
+    git(&["add", "base-only.txt"]);
+    git(&["commit", "-qm", "base exclusive commit"]);
+    git(&["switch", "-c", "01-target", &ancestor]);
+    std::fs::write(root.join("feature.txt"), "TARGET_FEATURE_CONTENT\n").unwrap();
+    std::fs::write(root.join("support.txt"), "TARGET_SUPPORT_CONTENT\n").unwrap();
+    git(&["add", "feature.txt", "support.txt"]);
+    git(&["commit", "-qm", "target exclusive commit"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("feature.txt"), "WORKTREE_FEATURE_CONTENT\n").unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("target exclusive commit", Duration::from_secs(8)));
+    session.send_slowly(b"\tjbjv", Duration::from_millis(65));
+    assert!(
+        session.wait_for_screen("00-base ← 01-target", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("Base only 1 · Target only 1", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("feature.txt", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("base-only.txt")
+    );
+    session.send(b"\t");
+    assert!(session.wait_for_screen("target exclusive commit", Duration::from_secs(5)));
+    session.send(b"\t");
+    assert!(session.wait_for_screen("base exclusive commit", Duration::from_secs(5)));
+    session.send_slowly(b"\t\r", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("+TARGET_FEATURE_CONTENT", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("+TARGET_SUPPORT_CONTENT", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("BASE_ONLY_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send_slowly(b"j\r", Duration::from_millis(70));
+    assert!(session.wait_for_screen("+TARGET_FEATURE_CONTENT", Duration::from_secs(8)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("TARGET_SUPPORT_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send(b"s");
+    assert!(session.wait_for_screen("COMMITTED SOURCE", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("TARGET_FEATURE_CONTENT", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("WORKTREE_FEATURE_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send(b"o");
+    assert!(
+        session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("WORKTREE_FEATURE_CONTENT", Duration::from_secs(5)));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
 fn code_search_jumps_to_the_exact_source_line_and_keeps_results_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

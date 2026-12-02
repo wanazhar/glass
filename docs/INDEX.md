@@ -82,6 +82,7 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 |---|---|---|
 | Trying Glass for the first time | [Getting started](getting-started.md) | [Installation](installation.md), [CLI](cli.md) |
 | Developing a project in the terminal | [Development Runtime](development-runtime.md) | [Development TUI](architecture/development-tui.md), [daemon](daemon.md) |
+| Comparing Git branches and reviewing their changes | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md) |
 | Editing, reviewing, or replacing text across source files | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md), [MCP tool catalog](mcp-tools.md) |
 | Launching or delegating to coding harnesses | [Development Runtime](development-runtime.md) | [CLI](cli.md), [Glass Core resident harness](glass-core-harness.md) |
 | Running resident agents and inspecting GC durable tasks | [Glass Core resident harness](glass-core-harness.md) | [CLI](cli.md), [Development Runtime](development-runtime.md), [daemon](daemon.md) |

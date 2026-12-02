@@ -164,7 +164,7 @@ a second keybinding or state owner.
 | Browser | embedded `BrowserWorkspaceController`: connection, target, semantic entities, workflow, visual path | detached/no page/loading/failed/recovery/semantic-only states stay visible |
 | Terminal | managed process rows with health, PID, command and detected URL | `s` starts the detected suite; `a` opens actions; no process is an empty state |
 | Tasks | workspace task records and evidence, with Core task state where reported | `/` Glass task actions show task creation and controls; the full task command group is available from `Ctrl-K` |
-| Git | branch/change rows, selected file and inline diff | opening Git loads the selected diff; loading is visible and off-thread |
+| Git | branch/change rows, selected file and inline diff, branch comparison | opening Git loads the selected diff; loading is visible and off-thread |
 | Debug | configured debugger sessions and test evidence | no sessions is one start panel; use the Debug actions from `/` or `Ctrl-K` |
 | More | Core readiness, kernels, experiments/replay, harnesses and routes | `j/k` or click selects a route; Enter/double-click runs it; results stay on More |
 
@@ -223,6 +223,17 @@ buffer or its selected range; up to eight additional files share a 64 KiB
 payload bound. The chips identify attached paths, and `Ctrl-Shift-X` removes
 the focused attached file or toggles the focused file context. The ordinary
 Agent composer never attaches the last viewed file.
+
+In Git History, press **Tab** to see local branches. Select the base and press
+**b**, then select the target and press **v**. HEAD is the default base. The
+comparison shows commits unique to either branch and the target changes
+from their common ancestor. Use **Tab** to switch between files, target
+commits, and base commits. **Enter** opens the selected diff, and the **All
+files** row opens the cumulative diff. Press **o** on a file to open its
+checked-out copy in Code when present. Press **s** to read the committed
+version, or the common-ancestor version for a deleted file. Comparing a
+branch leaves the checkout and index untouched. Use **c** in Branches for a direct diff
+between HEAD and the selected tip.
 
 In Code, open **Find Source** with **Ctrl-Shift-F**. Enter a pattern, use
 **Tab** to set a file or directory scope, and use **Ctrl-R** to toggle regex
@@ -346,6 +357,7 @@ mouse, paste, or surface input while a higher-priority overlay is active.
 | `Ctrl-Shift-A` on Code | attach the focused buffer or selected range to the Code composer |
 | `Ctrl-Shift-X` in the Code composer | remove or restore the selected Code context chip |
 | `[` / `]` | cycle Agent session or Code buffer |
+| `l` on Git | open History. In Branches, `b` sets the base and `v` reviews the selected target |
 | `T` on Browser | queue browser target picker; Browser Enter activates selected semantic entity |
 | `Alt-Left` / `Alt-Right` on Browser | guarded browser Back/Forward |
 | `Ctrl-R` on Browser | guarded browser reload |

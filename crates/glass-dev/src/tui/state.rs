@@ -12516,6 +12516,7 @@ impl DevTuiState {
         let history = &mut self.git_history;
         history.open = false;
         history.pending = None;
+        history.comparison = None;
         if let Some(origin) = history.origin.take() {
             self.surface = origin;
         }
@@ -12536,7 +12537,42 @@ impl DevTuiState {
 
     pub(super) fn poll_git_history(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
+        if let Some(path) = self
+            .git_history
+            .comparison
+            .as_mut()
+            .and_then(|review| review.open_checkout.take())
+        {
+            return self.try_open_git_comparison_checkout(path);
+        }
         let history = &mut self.git_history;
+        if let Some(source) = history
+            .comparison
+            .as_mut()
+            .and_then(|review| review.source.as_mut())
+            && let Some(pending) = &source.pending
+        {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Git source worker stopped".into()),
+            };
+            source.pending = None;
+            source.result = Some(result);
+            return true;
+        }
+        if let Some(review) = &mut history.comparison
+            && let Some(pending) = &review.pending
+        {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Git history worker stopped".into()),
+            };
+            review.pending = None;
+            review.result = Some(result);
+            return true;
+        }
         let Some(pending) = &history.pending else {
             return false;
         };
@@ -12614,6 +12650,179 @@ impl DevTuiState {
         }
     }
 
+    pub(super) fn start_git_branch_comparison(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        use super::git_history::BranchReview;
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else { return };
+        let base = match history.comparison_base.as_deref() {
+            Some(name) => data
+                .branches
+                .iter()
+                .find(|branch| branch.name == name)
+                .map(|branch| (branch.name.clone(), branch.commit.clone())),
+            None => data.head.as_ref().map(|head| ("HEAD".into(), head.clone())),
+        };
+        let Some((base_label, base)) = base else {
+            history.error = Some("Choose a comparison base from the current branches".into());
+            return;
+        };
+        let target = history
+            .selected_branch()
+            .map(|branch| (branch.name.clone(), branch.commit.clone()))
+            .or_else(|| data.head.as_ref().map(|head| ("HEAD".into(), head.clone())));
+        let Some((target_label, target)) = target else {
+            history.error = Some("Choose a comparison target".into());
+            return;
+        };
+        let (pending, result) = match worker.submit_branch_comparison(base, target.clone()) {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        history.comparison = Some(BranchReview {
+            base_label,
+            target_label,
+            target,
+            pane: Default::default(),
+            selection: 0,
+            pending,
+            result,
+            source: None,
+            open_checkout: None,
+        });
+    }
+
+    pub(super) fn select_git_branch_comparison(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+    ) {
+        use super::git_history::ComparisonPane;
+        let Some(review) = &self.git_history.comparison else {
+            return;
+        };
+        let Some(Ok(result)) = &review.result else {
+            return;
+        };
+        match review.pane {
+            ComparisonPane::Files => {
+                let paths = review
+                    .selection
+                    .checked_sub(1)
+                    .and_then(|index| result.files.get(index))
+                    .map_or_else(Vec::new, |file| {
+                        file.old_path
+                            .iter()
+                            .cloned()
+                            .chain([file.path.clone()])
+                            .collect()
+                    });
+                self.open_git_review(
+                    worker,
+                    review.target.clone(),
+                    Some(result.merge_base.clone()),
+                    paths,
+                );
+            }
+            pane => {
+                let commits = if pane == ComparisonPane::Target {
+                    &result.target_commits
+                } else {
+                    &result.base_commits
+                };
+                if let Some(commit) = commits.get(review.selection) {
+                    self.open_git_commit_review(worker, commit.id.clone(), None);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_git_branch_comparison_file(&mut self) {
+        use super::git_history::ComparisonPane;
+        let Some(review) = &self.git_history.comparison else {
+            return;
+        };
+        if review.pane != ComparisonPane::Files {
+            return;
+        }
+        let Some(file) = review
+            .selection
+            .checked_sub(1)
+            .and_then(|index| review.result.as_ref()?.as_ref().ok()?.files.get(index))
+        else {
+            self.git_history.error = Some("Select a file to open its checked-out source".into());
+            return;
+        };
+        let path = file.path.clone();
+        self.git_history.error = None;
+        self.try_open_git_comparison_checkout(path);
+    }
+
+    fn try_open_git_comparison_checkout(&mut self, path: String) -> bool {
+        match self.focus_source_location(&path, 1) {
+            Ok(()) => {
+                self.close_git_history();
+                self.surface = DevSurface::Code;
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                if let Some(review) = &mut self.git_history.comparison {
+                    review.open_checkout = Some(path);
+                }
+                false
+            }
+            Err(error) => {
+                self.git_history.error =
+                    Some(format!("Could not open {path} in the checkout: {error}"));
+                true
+            }
+        }
+    }
+
+    pub(super) fn view_git_branch_comparison_source(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+    ) {
+        use super::git_history::{CommittedSource, ComparisonPane};
+        let Some(review) = &mut self.git_history.comparison else {
+            return;
+        };
+        if review.pane != ComparisonPane::Files {
+            return;
+        }
+        let Some(Ok(result)) = &review.result else {
+            return;
+        };
+        let Some(file) = review
+            .selection
+            .checked_sub(1)
+            .and_then(|index| result.files.get(index))
+        else {
+            self.git_history.error = Some("Select a file to inspect its committed source".into());
+            return;
+        };
+        let commit = if file.status.starts_with('D') {
+            &result.merge_base
+        } else {
+            &review.target
+        }
+        .clone();
+        let path = file.path.clone();
+        let (pending, result) = match worker.submit_comparison_source(commit.clone(), path.clone())
+        {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        review.source = Some(CommittedSource {
+            path,
+            commit,
+            scroll: 0,
+            pending,
+            result,
+        });
+    }
+
     /// Load the current Git diff without blocking key handling.
     pub(super) fn open_thread_git_review(&mut self, worker: &super::snapshot::SnapshotWorker) {
         let Some(head) = self
@@ -12634,8 +12843,18 @@ impl DevTuiState {
         head: String,
         base: Option<String>,
     ) {
+        self.open_git_review(worker, head, base, Vec::new());
+    }
+
+    fn open_git_review(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        head: String,
+        base: Option<String>,
+        paths: Vec<String>,
+    ) {
         let comparison = base.is_some();
-        let (pending, result) = match worker.submit_commit_review(head.clone(), base) {
+        let (pending, result) = match worker.submit_commit_review(head.clone(), base, paths) {
             Ok(pending) => (Some(pending), None),
             Err(error) => (None, Some(Err(error))),
         };

@@ -5454,8 +5454,12 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     };
+    if let Some(review) = &history.comparison {
+        render_git_branch_comparison(frame, history, review, modal);
+        return;
+    }
     let title = if history.branch_pane {
-        " GIT BRANCHES · Enter history · c compare with HEAD · Tab commits "
+        " GIT BRANCHES · b set base · v review target · Tab commits "
     } else {
         " GIT HISTORY · Enter diff · Tab branches · F5 refresh "
     };
@@ -5464,11 +5468,10 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let mut lines = Vec::new();
     let scope = history.tip.as_deref().unwrap_or("HEAD");
     let heading = if history.branch_pane {
-        history
-            .path
-            .as_deref()
-            .unwrap_or("Local branches")
-            .to_owned()
+        format!(
+            "Base {} · Enter history · c diff against HEAD",
+            history.comparison_base.as_deref().unwrap_or("HEAD")
+        )
     } else {
         let path = history.path.as_deref().unwrap_or("Repository");
         format!("{scope} · {path} · Filter {}", history.filter)
@@ -5580,6 +5583,131 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         Paragraph::new(lines)
             .style(Style::default().bg(PANEL_BACKGROUND))
             .block(block),
+        modal,
+    );
+}
+
+fn render_git_branch_comparison(
+    frame: &mut Frame<'_>,
+    history: &super::git_history::HistoryBrowser,
+    review: &super::git_history::BranchReview,
+    modal: Rect,
+) {
+    use super::git_history::ComparisonPane::*;
+    if let Some(source) = &review.source {
+        let title = format!(" COMMITTED SOURCE · {} · Esc back ", &source.commit[..12]);
+        let body = match &source.result {
+            Some(Ok(text)) => file_view::render_editor(&source.path, text, None),
+            Some(Err(error)) => Text::from(format!("Could not open {}: {error}", source.path)),
+            None => Text::from("Loading committed source…"),
+        };
+        frame.render_widget(Clear, modal);
+        frame.render_widget(
+            Paragraph::new(body)
+                .scroll((source.scroll, 0))
+                .style(Style::default().bg(PANEL_BACKGROUND))
+                .block(surface_block(title, ACCENT_BRIGHT)),
+            modal,
+        );
+        return;
+    }
+    let block = surface_block(" BRANCH COMPARISON ", ACCENT_BRIGHT);
+    let inner = block.inner(modal);
+    let label = format!("{} ← {}", review.base_label, review.target_label);
+    let mut lines = vec![palette_fixed_line(
+        label,
+        inner.width,
+        Style::default().fg(ACCENT_BRIGHT),
+    )];
+    match &review.result {
+        None => lines.push(Line::from("Loading branch comparison…")),
+        Some(Err(error)) => lines.push(palette_fixed_line(
+            error,
+            inner.width,
+            Style::default().fg(ERROR),
+        )),
+        Some(Ok(result)) => {
+            lines.push(Line::from(format!(
+                "Base only {} · Target only {}",
+                result.base_count, result.target_count
+            )));
+            let title = match review.pane {
+                Files => format!(
+                    "Changed files{} · Enter diff · o checkout · s committed source",
+                    if result.files_truncated {
+                        " (first 500)"
+                    } else {
+                        ""
+                    }
+                ),
+                Target => format!(
+                    "Target commits · showing {} · Enter diff",
+                    result.target_commits.len()
+                ),
+                Base => format!(
+                    "Base commits · showing {} · Enter diff",
+                    result.base_commits.len()
+                ),
+            };
+            lines.push(Line::from(title));
+            lines.push(Line::from("Tab switches files and commits · Esc back"));
+            if review.open_checkout.is_some() {
+                lines.push(Line::from("Opening checked-out source…"));
+            }
+            if let Some(error) = &history.error {
+                lines.push(palette_fixed_line(
+                    error,
+                    inner.width,
+                    Style::default().fg(ERROR),
+                ));
+            }
+            let rows: Vec<String> = match review.pane {
+                Files => std::iter::once("All files · cumulative diff from merge base".into())
+                    .chain(result.files.iter().map(|file| {
+                        if let Some(old) = &file.old_path {
+                            format!("{}  {old} → {}", file.status, file.path)
+                        } else {
+                            format!("{}  {}", file.status, file.path)
+                        }
+                    }))
+                    .collect(),
+                pane => (if pane == Target {
+                    &result.target_commits
+                } else {
+                    &result.base_commits
+                })
+                .iter()
+                .map(|commit| format!("{}  {}", &commit.id[..12], commit.subject))
+                .collect(),
+            };
+            if rows.is_empty() {
+                lines.push(Line::from("No unique commits on this side"));
+            }
+            let visible = usize::from(inner.height).saturating_sub(lines.len());
+            let start = review.selection.saturating_sub(visible.saturating_sub(1));
+            for (index, row) in rows.into_iter().enumerate().skip(start).take(visible) {
+                let row: String = row
+                    .chars()
+                    .map(|ch| if ch.is_control() { ' ' } else { ch })
+                    .collect();
+                let selected = index == review.selection;
+                lines.push(palette_fixed_line(
+                    format!("{} {row}", if selected { "▸" } else { " " }),
+                    inner.width,
+                    if selected {
+                        Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    } else {
+                        Style::default().fg(TEXT)
+                    },
+                ));
+            }
+        }
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .style(Style::default().bg(PANEL_BACKGROUND)),
         modal,
     );
 }

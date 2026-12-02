@@ -167,6 +167,22 @@ pub(crate) struct GitHistoryCommit {
     pub subject: String,
 }
 
+pub(crate) struct GitBranchComparison {
+    pub merge_base: String,
+    pub base_count: usize,
+    pub target_count: usize,
+    pub base_commits: Vec<GitHistoryCommit>,
+    pub target_commits: Vec<GitHistoryCommit>,
+    pub files: Vec<GitBranchChange>,
+    pub files_truncated: bool,
+}
+
+pub(crate) struct GitBranchChange {
+    pub status: String,
+    pub path: String,
+    pub old_path: Option<String>,
+}
+
 pub(crate) fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -656,30 +672,172 @@ impl GitService {
         base: &str,
         head: &str,
     ) -> GitResult<GitCommitReview> {
+        self.compare_history_paths(base, head, &[])
+    }
+
+    pub(crate) fn compare_history_paths(
+        &self,
+        base: &str,
+        head: &str,
+        paths: &[String],
+    ) -> GitResult<GitCommitReview> {
         if !is_commit_id(base) || !is_commit_id(head) {
             return Err(GitError::InvalidInput(
                 "invalid branch comparison commit ID".into(),
             ));
         }
-        let diff = self
-            .run(
-                &[
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-color",
-                    "--binary",
-                    base,
-                    head,
-                    "--",
-                ],
-                "compare branch tips",
-            )?
-            .stdout;
+        let scoped = paths
+            .iter()
+            .map(|path| validate_relative_path(path).map(|path| format!(":(literal){path}")))
+            .collect::<GitResult<Vec<_>>>()?;
+        let mut args = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--binary",
+            base,
+            head,
+            "--",
+        ];
+        args.extend(scoped.iter().map(String::as_str));
+        let diff = self.run(&args, "compare branch tips")?.stdout;
         Ok(GitCommitReview {
             base: Some(base.into()),
             diff,
         })
+    }
+
+    pub(crate) fn branch_comparison(
+        &self,
+        base: &str,
+        target: &str,
+    ) -> GitResult<GitBranchComparison> {
+        if !is_commit_id(base) || !is_commit_id(target) {
+            return Err(GitError::InvalidInput(
+                "invalid branch comparison commit ID".into(),
+            ));
+        }
+        let ancestry = self.run(
+            &["merge-base", "--all", base, target],
+            "find the comparison merge base",
+        )?;
+        let merge_base = ancestry.stdout.trim();
+        if !is_commit_id(merge_base) {
+            return Err(GitError::InvalidInput(
+                "Comparison requires a unique merge base".into(),
+            ));
+        }
+        let range = format!("{base}...{target}");
+        let counts = self.run(
+            &["rev-list", "--left-right", "--count", &range, "--"],
+            "count unique branch commits",
+        )?;
+        let invalid = || GitError::InvalidInput("unexpected Git branch comparison output".into());
+        let mut counts = counts.stdout.split_whitespace();
+        let base_count = counts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(invalid)?;
+        let target_count = counts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(invalid)?;
+        let list = |side| {
+            let limit = format!("--max-count={HISTORY_LIMIT}");
+            let result = self.run(
+                &[
+                    "log",
+                    side,
+                    &limit,
+                    "--no-notes",
+                    "--no-show-signature",
+                    "--format=%H%x09%s",
+                    &range,
+                    "--",
+                ],
+                "list unique branch commits",
+            )?;
+            result
+                .stdout
+                .lines()
+                .map(|line| {
+                    let (id, subject) = line
+                        .split_once('\t')
+                        .filter(|(id, _)| is_commit_id(id))
+                        .ok_or_else(invalid)?;
+                    Ok(GitHistoryCommit {
+                        id: id.into(),
+                        graph: Vec::new(),
+                        subject: subject
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(300)
+                            .collect(),
+                    })
+                })
+                .collect::<GitResult<Vec<_>>>()
+        };
+        let files = self.run(
+            &[
+                "diff",
+                "--name-status",
+                "-z",
+                "--find-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_base,
+                target,
+                "--",
+            ],
+            "list changed branch files",
+        )?;
+        let mut entries = files.stdout.split_terminator('\0');
+        let mut changes = Vec::new();
+        const MAX_COMPARISON_FILES: usize = 500;
+        while let Some(status) = entries.next() {
+            let first = entries.next().ok_or_else(invalid)?;
+            let renamed = status.starts_with(['R', 'C']);
+            let path = if renamed {
+                entries.next().ok_or_else(invalid)?
+            } else {
+                first
+            };
+            changes.push(GitBranchChange {
+                status: status.into(),
+                path: path.into(),
+                old_path: renamed.then(|| first.to_owned()),
+            });
+            if changes.len() == MAX_COMPARISON_FILES {
+                break;
+            }
+        }
+        Ok(GitBranchComparison {
+            merge_base: merge_base.into(),
+            base_count,
+            target_count,
+            base_commits: list("--left-only")?,
+            target_commits: list("--right-only")?,
+            files: changes,
+            files_truncated: entries.next().is_some(),
+        })
+    }
+
+    pub(crate) fn comparison_source(&self, commit: &str, path: &str) -> GitResult<String> {
+        if !is_commit_id(commit) {
+            return Err(GitError::InvalidInput("invalid source commit ID".into()));
+        }
+        let path = validate_relative_path(path)?;
+        let object = format!("{commit}:{path}");
+        let content = self
+            .run(&["cat-file", "blob", &object], "read committed source")?
+            .stdout;
+        if content.len() > crate::development::MAX_BUFFER_BYTES || content.contains('\0') {
+            return Err(GitError::InvalidInput(
+                "Committed source preview requires a bounded text file".into(),
+            ));
+        }
+        Ok(content)
     }
 
     pub(crate) fn create_branch(&self, name: &str, start_point: Option<&str>) -> GitResult<()> {

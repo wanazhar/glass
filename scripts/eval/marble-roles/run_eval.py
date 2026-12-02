@@ -132,7 +132,11 @@ def run_case(host, role, case, timeout):
         time.sleep(5)
         state = host.state()
         rows = [row for row in state.get("transcript", []) if row.get("conversationId") == conversation]
-        busy = [t for t in state.get("tasks", []) if t.get("status") in ("queued", "running", "waiting", "pending")]
+        busy = [
+            t for t in state.get("tasks", [])
+            if t.get("conversationId") == conversation
+            and t.get("status") in ("queued", "running", "waiting", "pending")
+        ]
         if not busy and any(row.get("kind") == "assistant" for row in rows) and time.time() - started > 15:
             break
     result = score(case, role, rows)

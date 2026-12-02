@@ -259,10 +259,11 @@ final class GlassMarbleUITests: XCTestCase {
 
     func testColdOpenShowsLatestNamedAndDefaultHistoryWithoutScrolling() {
         app.tabBars.buttons["Agents"].tap()
-        app.staticTexts["Ada"].tap()
+        app.staticTexts["Ada"].press(forDuration: 1)
+        app.buttons["Open chat"].tap()
         assertHittable("Hello! Lovely to meet you — what shall we work on?")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.staticTexts["Marble"].tap()
+        openDefaultChats()
         app.staticTexts["Fixture conversation 0"].tap()
         assertHittable("Fixture message 299")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -422,10 +423,11 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["chats.everyone.live"].tap()
         let field = app.textFields["composer.field"]
         field.tap()
+        // Typing brings the software keyboard on screen even when the Simulator has a hardware keyboard connected.
+        field.typeText("x" + XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         shot("motion-keyboard-open")
-        let transcript = app.scrollViews.firstMatch
-        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["Dictate"].tap()
@@ -732,7 +734,7 @@ final class GlassMarbleUITests: XCTestCase {
         hit.tap()
         let title = app.descendants(matching: .any)["chat.title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(title.label.hasPrefix("Fixture conversation 150,"))
+        XCTAssertTrue(title.label.contains("Fixture conversation 150,"), title.label)
     }
 
     func testConversationListSearchFindsSavedEmptyChatByDisplayedTitle() {

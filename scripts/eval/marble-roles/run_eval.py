@@ -31,7 +31,7 @@ CASES = [
     {
         "id": "screenshot",
         "prompt": "Take a screenshot of the desktop and show me.",
-        "tools": [r"^desktop_screenshot$", r"^browser.*screenshot"],
+        "tools": [r"^glass\.screen\.capture$", r"^desktop_screenshot$", r"^browser.*screenshot"],
         "rendered": "image",
     },
     {

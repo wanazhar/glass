@@ -361,6 +361,7 @@ struct MarbleChatView: View {
                 onSend: send,
                 onSendWithAttachments: sendWithAttachments,
                 onSteer: steer,
+                onSteerWithAttachments: steerWithAttachments,
                 onStop: { Task { await store.cancelActiveTask() } }
             )
         }
@@ -458,10 +459,15 @@ struct MarbleChatView: View {
 
     /// Queue a follow-up to run right after the active turn finishes.
     private func steer(_ text: String) async -> Bool {
+        await steerWithAttachments(text, [])
+    }
+
+    private func steerWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) async -> Bool {
         return await store.queueFollowUp(
             text,
             conversationId: store.selectedConversationId ?? conversationId,
-            marbleId: agent?.id
+            marbleId: conversationId.flatMap { store.state.conversation($0)?.marbleId },
+            attachments: attachments
         )
     }
 }

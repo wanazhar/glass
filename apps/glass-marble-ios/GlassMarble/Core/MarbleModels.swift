@@ -784,6 +784,49 @@ struct MarbleAccepted: Decodable, Equatable {
     var marbleName: String?
     var entry_id: String? = nil
     var client_message_id: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case accepted, queued, queueId, id, position, requestId, conversationId, taskId, marbleName, entry_id, client_message_id
+    }
+
+    init(
+        accepted: Bool,
+        queued: Bool? = nil,
+        queueId: String? = nil,
+        position: Int? = nil,
+        requestId: String = "",
+        conversationId: String = "",
+        taskId: String = "",
+        marbleName: String? = nil,
+        entry_id: String? = nil,
+        client_message_id: String? = nil
+    ) {
+        self.accepted = accepted
+        self.queued = queued
+        self.queueId = queueId
+        self.position = position
+        self.requestId = requestId
+        self.conversationId = conversationId
+        self.taskId = taskId
+        self.marbleName = marbleName
+        self.entry_id = entry_id
+        self.client_message_id = client_message_id
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued)
+        accepted = try c.decodeIfPresent(Bool.self, forKey: .accepted) ?? (queued == true)
+        queueId = try c.decodeIfPresent(String.self, forKey: .queueId)
+            ?? (try c.decodeIfPresent(String.self, forKey: .id))
+        position = try c.decodeIfPresent(Int.self, forKey: .position)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        marbleName = try c.decodeIfPresent(String.self, forKey: .marbleName)
+        entry_id = try c.decodeIfPresent(String.self, forKey: .entry_id)
+        client_message_id = try c.decodeIfPresent(String.self, forKey: .client_message_id)
+    }
 }
 
 struct MarbleHealth: Decodable, Equatable {

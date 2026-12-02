@@ -1892,5 +1892,19 @@ final class MarbleQueuedFollowUpTests: XCTestCase {
         XCTAssertEqual(queued.marbleId, "engineer")
         XCTAssertEqual(queued.conversationId, "conv-eng")
         XCTAssertEqual(queued.text, "Follow up right after")
+
+        let pausedJSON = """
+        {
+          "ok": true,
+          "queued": true,
+          "position": 1,
+          "id": "paused-9"
+        }
+        """
+        let paused = try JSONDecoder().decode(MarbleAccepted.self, from: Data(pausedJSON.utf8))
+        XCTAssertTrue(paused.accepted)
+        XCTAssertEqual(paused.queued, true)
+        XCTAssertEqual(paused.queueId, "paused-9")
+        XCTAssertEqual(paused.position, 1)
     }
 }

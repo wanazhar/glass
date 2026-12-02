@@ -764,8 +764,9 @@ struct ComposerBar: View {
     var attachmentScopeId: String? = nil
     var onSend: (String) -> Bool
     var onSendWithAttachments: ((String, [MarbleAttachment]) -> Bool)? = nil
-    /// Correct the running turn instead of starting a new one.
+    /// Correct or queue a follow-up behind the running turn.
     var onSteer: (String) async -> Bool = { _ in false }
+    var onSteerWithAttachments: ((String, [MarbleAttachment]) async -> Bool)? = nil
     var onStop: () -> Void
 
     private var action: MarbleSteer.Action {
@@ -1178,8 +1179,21 @@ struct ComposerBar: View {
         }
         Task {
             defer { submitting = false }
-            let accepted = await onSteer(sent)
+            let accepted: Bool
+            if let onSteerWithAttachments {
+                for (id, data) in pendingImageData {
+                    store.cacheAttachmentImage(id: id, data: data)
+                }
+                accepted = await onSteerWithAttachments(sent, attached)
+            } else {
+                accepted = await onSteer(sent)
+            }
             draft = MarbleDraft.draft(after: sent, current: draft, accepted: accepted)
+            if accepted {
+                pendingAttachments = []
+                pendingImageData = [:]
+                attachmentError = nil
+            }
         }
     }
 

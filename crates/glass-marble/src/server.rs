@@ -1782,7 +1782,7 @@ impl MarbleServer {
                 .expect("the user entry was just mirrored");
             entry.thread_id = thread.clone();
             entry.routing = Some(routing);
-            entry.attachments = attachments;
+            entry.attachments = attachments.clone();
             if let Some(client) = &client {
                 entry.id = client.entry_id.clone();
                 entry.client_message_id = Some(client.id.clone());
@@ -1801,7 +1801,14 @@ impl MarbleServer {
             "everyone",
             json!({"kind": "user", "thread_id":thread}),
         );
-        self.dispatch_everyone(&text, ids, thread.as_deref(), &entry_id, device_time_zone)
+        self.dispatch_everyone(
+            &text,
+            ids,
+            thread.as_deref(),
+            &entry_id,
+            device_time_zone,
+            &attachments,
+        )
     }
 
     /// Reserve replies before dispatch; busy named engines drain their queue.
@@ -1812,6 +1819,7 @@ impl MarbleServer {
         thread: Option<&str>,
         entry_id: &str,
         device_time_zone: Option<&str>,
+        attachments: &[crate::attachments::AttachmentRecord],
     ) -> Response {
         if ids.is_empty() {
             let mut guard = self.lock_state();
@@ -1885,6 +1893,7 @@ impl MarbleServer {
                 let mut request = TurnRequest::new(Some(conversation.clone()), text.to_string());
                 request.thread_id = thread.map(str::to_string);
                 request.device_time_zone = device_time_zone.map(str::to_owned);
+                request.attachments = attachments.to_vec();
                 let key = format!("queued-{}", request.request_id);
                 let mut state = self.lock_state();
                 crate::everyone::ensure_session(&mut state, &conversation);
@@ -1910,6 +1919,7 @@ impl MarbleServer {
                             .unwrap();
                         queued.thread_id = thread.map(str::to_string);
                         queued.device_time_zone = device_time_zone.map(str::to_owned);
+                        queued.attachments = attachments.to_vec();
                         entry.id
                     }
                     Err(error) => {
@@ -2543,10 +2553,24 @@ impl MarbleServer {
                 ..Default::default()
             });
             let record = state.conversation_mut(id);
+            let combined_summary = if record.compaction_summary.trim().is_empty() {
+                summary
+            } else if summary.trim().is_empty() {
+                record.compaction_summary.clone()
+            } else {
+                const MAX_COMBINED_SUMMARY: usize = 10_000;
+                let joined = format!("{}\n{}", record.compaction_summary.trim(), summary.trim());
+                if joined.chars().count() > MAX_COMBINED_SUMMARY {
+                    joined.chars().take(MAX_COMBINED_SUMMARY).collect()
+                } else {
+                    joined
+                }
+            };
             record.engine_conversation_id.clear();
             record.needs_engine_session = true;
+            record.compaction_summary = combined_summary.clone();
             record.seed_context =
-                crate::state::format_seed_context(&retained_entries, Some(&summary));
+                crate::state::format_seed_context(&retained_entries, Some(&combined_summary));
             state.bump();
             drop_count
         };
@@ -2590,7 +2614,13 @@ impl MarbleServer {
             record.updated_at = now;
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
-            record.seed_context = crate::state::format_seed_context(&copied, None);
+            record.compaction_summary = source.compaction_summary.clone();
+            let summary_opt = if source.compaction_summary.trim().is_empty() {
+                None
+            } else {
+                Some(source.compaction_summary.as_str())
+            };
+            record.seed_context = crate::state::format_seed_context(&copied, summary_opt);
             let snapshot = record.clone();
             for entry in copied {
                 state.push_transcript(entry);
@@ -4327,6 +4357,7 @@ impl MarbleServer {
             request.device_time_zone = entry.device_time_zone;
             request.client_message = entry.client_message;
             request.thread_id = entry.thread_id;
+            request.attachments = entry.attachments;
             if let Some(routine_id) = entry.routine_id {
                 // A held firing resumes as a firing: it goes back in the routine
                 // lane, and its run was counted when admission held it, so only
@@ -4938,6 +4969,10 @@ impl MarbleServer {
                                         "queued": true,
                                     }),
                                 );
+                                // If the agent finished between `marble_busy` and
+                                // `enqueue_marble`, drain immediately so the
+                                // follow-up is never stranded behind an idle agent.
+                                pool.resume_held();
                                 Response::json(
                                     202,
                                     json!({

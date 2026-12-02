@@ -1389,14 +1389,14 @@ impl Conversation {
                     }
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
-                    record.seed_context.clear();
                     crate::store::persist_optional(self.store.as_ref(), &state);
                 }
                 (engine_id, seed)
             }
-            Some(record) if !record.engine_conversation_id.is_empty() => {
-                (record.engine_conversation_id.clone(), String::new())
-            }
+            Some(record) if !record.engine_conversation_id.is_empty() => (
+                record.engine_conversation_id.clone(),
+                record.seed_context.clone(),
+            ),
             _ => (conversation_id.to_string(), String::new()),
         };
         self.set_active(conversation_id, "");
@@ -1579,6 +1579,10 @@ impl Conversation {
             record.checkpoints.insert(task_id.clone(), checkpoint);
             if retrying {
                 record.retry_task_id.clear();
+            }
+            if !seed_context.is_empty() {
+                record.seed_context.clear();
+                crate::store::persist_optional(self.store.as_ref(), &state);
             }
         }
         self.set_active(conversation_id, &task_id);

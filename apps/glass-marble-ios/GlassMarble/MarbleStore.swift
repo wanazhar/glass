@@ -1307,17 +1307,20 @@ final class MarbleStore: ObservableObject {
         _ text: String,
         conversationId: String?,
         marbleId: String? = nil,
-        threadId: String? = nil
+        threadId: String? = nil,
+        attachments: [MarbleAttachment] = []
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, !trimmed.isEmpty else { return false }
+        guard let client, !trimmed.isEmpty || !attachments.isEmpty else { return false }
+        let sendText = trimmed.isEmpty ? "See attached." : trimmed
         do {
             let reply = try await client.sendFollowUp(
-                text: trimmed,
+                text: sendText,
                 conversationId: conversationId,
                 marbleId: marbleId,
                 threadId: threadId,
-                clientMessageId: UUID()
+                clientMessageId: UUID(),
+                attachmentIds: attachments.isEmpty ? nil : attachments.map(\.id)
             )
             guard reply.accepted || reply.queued == true else {
                 errorMessage = "The follow-up wasn’t accepted."

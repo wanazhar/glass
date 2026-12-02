@@ -852,6 +852,14 @@ struct MarbleChatScreen: View {
                         marbleId: marble.id
                     )
                 },
+                onSteerWithAttachments: { text, attachments in
+                    await store.queueFollowUp(
+                        text,
+                        conversationId: marble.conversationId.isEmpty ? nil : marble.conversationId,
+                        marbleId: marble.id,
+                        attachments: attachments
+                    )
+                },
                 onStop: {
                     Task {
                         if let active, store.isTaskWorking(active) {

@@ -117,6 +117,10 @@ pub struct ConversationRecord {
     /// Core session created after rewind, compaction, or fork.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub seed_context: String,
+    /// Cumulative summary of compacted earlier turns so repeated compactions
+    /// never lose facts preserved by earlier compactions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub compaction_summary: String,
 }
 
 /// Format retained/copied transcript entries (plus an optional compaction

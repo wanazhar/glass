@@ -450,25 +450,18 @@ final class MarbleStore: ObservableObject {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    static func stopTurnFromLiveActivity(taskID: String, hostID: String) async throws {
+    static func stopTurnsFromLiveActivity(taskIDs: [String], hostID: String) async throws {
         let store = liveActivityStore
         let endpoint = store?.endpoint ?? MarblePreferences.baseURL.map {
             MarbleEndpoint(baseURL: $0, token: MarblePreferences.token)
         }
-        guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID,
-              let activity = Activity<MarbleWorkActivityAttributes>.activities.first(where: {
-                  $0.attributes.hostID == hostID && $0.content.state.taskID == taskID
-              }) else { return }
+        guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID else { return }
         let client = store?.client ?? MarbleClient(endpoint: endpoint)
-        do {
-            try await client.cancel(taskId: taskID)
-            if let store, store.streamConnectedAt != nil { return }
-        } catch MarbleClientError.conflict("turn_settled") {
-            // The turn finished between displaying the button and receiving the tap.
-        } catch MarbleClientError.notFound {
-            // The host no longer has this turn.
-        }
-        if activity.content.state.taskID == taskID {
+        try await MarbleWorkActivityChange.stop(taskIDs: taskIDs) { try await client.cancel(taskId: $0) }
+        if let store, store.streamConnectedAt != nil { return }
+        let stopped = Set(taskIDs)
+        for activity in Activity<MarbleWorkActivityAttributes>.activities
+            where activity.attributes.hostID == hostID && stopped.isSuperset(of: activity.content.state.listedTaskIDs) {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
@@ -477,7 +470,7 @@ final class MarbleStore: ObservableObject {
         guard let endpoint, !needsToken, !connectionPaused else { return }
         let running = state.tasks.filter { $0.isRunning && !workProgress.isFinished($0.id) }
         let now = Date.now
-        let content = running.sorted { $0.at > $1.at }.map { task -> MarbleWorkActivity.State in
+        let content = running.sorted { ($0.at, $0.id) < ($1.at, $1.id) }.map { task -> MarbleWorkActivity.State in
             let agent = prism.marbles.first { $0.id == task.marbleId || activeTaskIds(for: $0).contains(task.id) }
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))

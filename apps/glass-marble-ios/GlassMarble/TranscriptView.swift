@@ -223,9 +223,6 @@ struct MarbleEntryView: View {
             if !tools.isEmpty {
                 MarbleToolTimeline(tools: tools)
             } else {
-                if isUser, !entry.attachments.isEmpty {
-                    MarbleEntryAttachmentsStrip(attachments: entry.attachments)
-                }
                 entryContent(isFailure: failure)
             }
             if isUser, let routing = entry.routing, !routing.names.isEmpty {
@@ -349,20 +346,27 @@ struct MarbleEntryView: View {
     @ViewBuilder
     private var message: some View {
         if isUser {
-            Text(entry.text)
-                .font(.body)
-                .foregroundStyle(MarbleTheme.ink)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(
-                    MarbleTheme.wash,
-                    in: MarbleTheme.panel
-                )
-                .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: MarbleTranscriptSpacing.progress) {
+                if !entry.attachments.isEmpty {
+                    MarbleEntryAttachmentsStrip(attachments: entry.attachments)
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .font(.body)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(
+                            MarbleTheme.wash,
+                            in: MarbleTheme.panel
+                        )
+                        .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
         } else if entry.kind == "pending" {
             if !store.isRunSettled(entry.taskId) {
                 MarbleThinkingBubble(name: resolvedAuthor,

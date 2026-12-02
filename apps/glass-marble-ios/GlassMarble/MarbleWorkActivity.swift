@@ -15,14 +15,12 @@ final class MarbleWorkActivity {
     }
 
     private var hostID: String?
-    private var presentations: [String: Presentation] = [:]
+    private var presentation: Presentation?
     private var dismissedTasks: Set<String> = []
     private var updateTask: Task<Void, Never>?
 
     var hasActivity: Bool {
-        presentations.values.contains {
-            $0.activity.activityState == .active || $0.activity.activityState == .stale
-        }
+        presentation?.activity.activityState == .active || presentation?.activity.activityState == .stale
     }
 
     static func hostID(_ url: URL) -> String {
@@ -36,9 +34,9 @@ final class MarbleWorkActivity {
                 $0.activityState == .active || $0.activityState == .stale
             }
             for activity in activities {
-                let id = activity.content.state.taskID
-                if activity.attributes.hostID == hostID && presentations[id] == nil {
-                    presentations[id] = Presentation(activity: activity, content: activity.content)
+                if activity.attributes.hostID == hostID,
+                   activity.content.state.aggregateTaskIDs != nil, presentation == nil {
+                    presentation = Presentation(activity: activity, content: activity.content)
                 } else {
                     enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
                 }
@@ -48,58 +46,55 @@ final class MarbleWorkActivity {
 
         let running = Set(states.map(\.taskID))
         dismissedTasks.formIntersection(running)
-        for (id, presentation) in presentations {
-            let activity = presentation.activity
-            if !running.contains(id) {
-                presentations.removeValue(forKey: id)
-                enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
-            } else if activity.activityState == .dismissed || activity.activityState == .ended {
-                presentations.removeValue(forKey: id)
-                dismissedTasks.insert(id)
-            }
+        if let presentation, !hasActivity {
+            dismissedTasks.formUnion(running.intersection(presentation.content.state.listedTaskIDs))
+            self.presentation = nil
         }
-        let now = Date.now
-        for var state in states {
-            // The Island can choose either activity. Give each one the same view of the other turns.
+
+        let aggregate = states.first.map { primary in
+            var state = primary
+            state.aggregateTaskIDs = states.map(\.taskID)
             if states.count > 1 {
-                let id = state.taskID
-                let peers = states.lazy.filter { $0.taskID != id }.prefix(2)
+                let peers = states.dropFirst().prefix(2)
                 state.concurrentWork = .init(
                     names: peers.map(\.agentName),
                     count: states.count - 1,
                     peers: peers.map { .init(name: $0.agentName, glyph: $0.glyph, hue: $0.hue) }
                 )
             }
-            let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(45))
-            if var presentation = presentations[state.taskID] {
-                if presentation.content.state == state {
-                    guard streamIsLive, (presentation.content.staleDate ?? now).timeIntervalSince(now) <= 25 else {
-                        continue
-                    }
-                }
-                presentation.content = content
-                presentations[state.taskID] = presentation
-                let activity = presentation.activity
-                enqueue { await activity.update(content) }
-            } else if canStart, !dismissedTasks.contains(state.taskID), ActivityAuthorizationInfo().areActivitiesEnabled {
-                do {
-                    let activity = try LiveActivity.request(
-                        attributes: .init(hostID: hostID), content: content, pushType: nil
-                    )
-                    presentations[state.taskID] = Presentation(activity: activity, content: content)
-                } catch {
-                    Self.log.debug("Could not start work Live Activity: \(error.localizedDescription, privacy: .public)")
-                }
+            return state
+        }
+        let change = MarbleWorkActivityChange.between(presentation?.content.state, aggregate)
+        guard let aggregate else {
+            if change == .end { end() }
+            return
+        }
+        let now = Date.now
+        let content = ActivityContent(state: aggregate, staleDate: now.addingTimeInterval(45))
+        if var presentation {
+            guard change == .update ||
+                (streamIsLive && (presentation.content.staleDate ?? now).timeIntervalSince(now) <= 25) else { return }
+            presentation.content = content
+            self.presentation = presentation
+            let activity = presentation.activity
+            enqueue { await activity.update(content) }
+        } else if change == .start, canStart, !running.isSubset(of: dismissedTasks),
+                  ActivityAuthorizationInfo().areActivitiesEnabled {
+            do {
+                let activity = try LiveActivity.request(attributes: .init(hostID: hostID), content: content, pushType: nil)
+                presentation = Presentation(activity: activity, content: content)
+            } catch {
+                Self.log.debug("Could not start work Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
 
     func end() {
-        for presentation in presentations.values {
+        if let presentation {
             let activity = presentation.activity
             enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
         }
-        presentations.removeAll()
+        presentation = nil
         dismissedTasks.removeAll()
     }
 

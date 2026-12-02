@@ -91,9 +91,6 @@ struct MarbleWorkWidget: Widget {
         if context.isStale {
             return "\(context.state.agentName)"
         }
-        if context.state.phase == .stopping {
-            return "Stopping \(context.state.agentName)…"
-        }
         if let work = concurrentWork(context), !work.names.isEmpty {
             let total = work.count + 1
             if total == 2, let peer = work.names.first {
@@ -101,6 +98,9 @@ struct MarbleWorkWidget: Widget {
             }
             let others = work.count
             return "\(context.state.agentName) + \(others) others are working…"
+        }
+        if context.state.phase == .stopping {
+            return "Stopping \(context.state.agentName)…"
         }
         return "\(context.state.agentName) is working…"
     }
@@ -177,7 +177,7 @@ struct MarbleWorkWidget: Widget {
     }
 
     private func compactStop(_ context: Context) -> some View {
-        Button(intent: MarbleStopTurnIntent(taskID: context.state.taskID, hostID: context.attributes.hostID)) {
+        Button(intent: MarbleStopTurnIntent(taskIDs: context.state.listedTaskIDs, hostID: context.attributes.hostID)) {
             Text("Stop")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
@@ -187,7 +187,7 @@ struct MarbleWorkWidget: Widget {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .disabled(context.state.phase == .stopping && !context.isStale)
+        .disabled(context.state.phase == .stopping && context.state.listedTaskIDs.count == 1 && !context.isStale)
     }
 }
 

@@ -438,7 +438,13 @@ final class MarbleEvidenceTests: XCTestCase {
         tab("Chats").tap()
         button("New chat").tap()
         let agent = app.staticTexts[name].firstMatch
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for _ in 0..<6 where !agent.isHittable {
+            let notNow = springboard.buttons["Not Now"].firstMatch
+            if notNow.exists {
+                notNow.tap()
+                continue
+            }
             app.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(agent.isHittable)
@@ -551,6 +557,39 @@ final class MarbleEvidenceTests: XCTestCase {
         }
         XCTAssertTrue(app.keyboards.firstMatch.isHittable)
         shot("photo-and-pdf-real-model-reply-keyboard")
+    }
+
+    func testSentPhotosFitPortraitAndLandscape() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a local host and portrait and landscape photo fixtures")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat()
+        button("composer.attach").tap()
+        button("Photo Library").tap()
+        let photos = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info"))
+        for index in 0..<2 {
+            let photo = photos.element(boundBy: index)
+            check(photo)
+            photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        button("Add").tap()
+        let chips = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
+        check(chips.element(boundBy: 1))
+        button("composer.send").tap()
+        let images = app.images.matching(identifier: "transcript.attachment-image")
+        check(images.element(boundBy: 1), timeout: 15)
+        let frames = (0..<2).map { images.element(boundBy: $0).frame }
+        let portrait = frames.min { $0.width / $0.height < $1.width / $1.height }!
+        let landscape = frames.max { $0.width / $0.height < $1.width / $1.height }!
+        XCTAssertLessThan(portrait.width, portrait.height)
+        XCTAssertGreaterThan(landscape.width, landscape.height)
+        XCTAssertEqual(portrait.maxX, landscape.maxX, accuracy: 1)
+        for frame in frames {
+            XCTAssertLessThanOrEqual(max(frame.width, frame.height), 221)
+            XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        }
+        shot("portrait-and-landscape-sent")
     }
 
     func testComposerCameraAndPaste() throws {

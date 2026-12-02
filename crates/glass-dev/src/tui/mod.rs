@@ -2377,20 +2377,93 @@ fn handle_code_search_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    let search = &mut state.code_search;
+    if search.apply_pending.is_some() {
+        return;
+    }
+    if let Some(preview) = &search.preview {
+        match code {
+            KeyCode::Esc => {
+                search.preview = None;
+                search.error = None;
+            }
+            KeyCode::Left | KeyCode::Right => {
+                let delta = if code == KeyCode::Left { -1 } else { 1 };
+                search.replacement_file = search
+                    .replacement_file
+                    .saturating_add_signed(delta)
+                    .min(preview.files.len().saturating_sub(1));
+                search.replacement_scroll = 0;
+                search.replacement_column = 0;
+            }
+            KeyCode::Char('h') => {
+                search.replacement_column = search.replacement_column.saturating_sub(16)
+            }
+            KeyCode::Char('l') => {
+                let width = preview
+                    .files
+                    .get(search.replacement_file)
+                    .map_or(0, |file| {
+                        file.diff
+                            .lines()
+                            .map(|line| line.chars().count())
+                            .max()
+                            .unwrap_or(0)
+                    });
+                search.replacement_column =
+                    (search.replacement_column + 16).min(width.saturating_sub(1));
+            }
+            KeyCode::Up | KeyCode::PageUp => {
+                search.replacement_scroll = search
+                    .replacement_scroll
+                    .saturating_sub(if code == KeyCode::Up { 1 } else { 8 })
+            }
+            KeyCode::Down | KeyCode::PageDown => {
+                let count = preview
+                    .files
+                    .get(search.replacement_file)
+                    .map_or(0, |file| file.diff.lines().count());
+                search.replacement_scroll = (search.replacement_scroll
+                    + if code == KeyCode::Down { 1 } else { 8 })
+                .min(count.saturating_sub(1));
+            }
+            KeyCode::Char('a') if modifiers.is_empty() => state.apply_code_replacement(worker),
+            _ => {}
+        }
+        return;
+    }
+    if search.preview_pending.is_some() {
+        if code == KeyCode::Esc {
+            search.preview_pending = None;
+        }
+        return;
+    }
     if code == KeyCode::Esc || transcript_search_shortcut(code, modifiers) {
         state.code_search.open = false;
         return;
     }
-    let search = &mut state.code_search;
     match code {
         KeyCode::Up => search.move_selection(-1),
         KeyCode::Down => search.move_selection(1),
         KeyCode::PageUp => search.move_selection(-5),
         KeyCode::PageDown => search.move_selection(5),
+        KeyCode::Enter if search.editing_replacement && search.pending.is_none() => {
+            state.preview_code_replacement(worker)
+        }
         KeyCode::Enter if search.results.is_some() => state.jump_to_code_match(),
         KeyCode::Enter | KeyCode::F(5) => state.submit_code_search(worker),
         _ if search.pending.is_some() => {}
-        KeyCode::Tab => search.editing_scope = !search.editing_scope,
+        KeyCode::Tab => {
+            if search.editing_replacement {
+                search.editing_replacement = false;
+            } else {
+                search.editing_scope = !search.editing_scope;
+            }
+        }
+        KeyCode::Char('t' | 'T') if modifiers.contains(KeyModifiers::CONTROL) => {
+            search.editing_replacement = !search.editing_replacement;
+            search.error = None;
+        }
         KeyCode::Backspace => search.edit(|text| {
             text.pop();
         }),
@@ -2499,7 +2572,11 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         }
         Some(overlay::ActiveOverlay::GitHistory) => {}
         Some(overlay::ActiveOverlay::CodeSearch) => {
-            if state.code_search.pending.is_none() {
+            if state.code_search.pending.is_none()
+                && state.code_search.preview.is_none()
+                && state.code_search.preview_pending.is_none()
+                && state.code_search.apply_pending.is_none()
+            {
                 state
                     .code_search
                     .edit(|query| append_filter_text(query, text));

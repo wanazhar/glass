@@ -55,6 +55,17 @@ enum ActorRequest {
         regex: bool,
         reply: Sender<Result<super::code_search::SearchResults, String>>,
     },
+    PreviewCodeReplacement {
+        pattern: String,
+        scope: String,
+        regex: bool,
+        replacement: String,
+        reply: Sender<Result<super::code_search::ReplacementPreview, String>>,
+    },
+    ApplyCodeReplacement {
+        preview: Arc<super::code_search::ReplacementPreview>,
+        reply: Sender<Result<usize, String>>,
+    },
     GitRecovery {
         path: Option<String>,
         reply: Sender<Result<crate::git::GitRecovery, String>>,
@@ -693,6 +704,37 @@ impl SnapshotWorker {
         Ok(receiver)
     }
 
+    pub(super) fn preview_code_replacement(
+        &self,
+        pattern: String,
+        scope: String,
+        regex: bool,
+        replacement: String,
+    ) -> Result<Receiver<Result<super::code_search::ReplacementPreview, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::PreviewCodeReplacement {
+                pattern,
+                scope,
+                regex,
+                replacement,
+                reply,
+            })
+            .map_err(|_| "Snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
+    pub(super) fn apply_code_replacement(
+        &self,
+        preview: Arc<super::code_search::ReplacementPreview>,
+    ) -> Result<Receiver<Result<usize, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::ApplyCodeReplacement { preview, reply })
+            .map_err(|_| "Snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
     pub(super) fn submit_git_recovery(
         &self,
         path: Option<String>,
@@ -938,6 +980,36 @@ fn worker_loop(
                     .map_err(|error| error.to_string())
                     .and_then(|value| {
                         serde_json::from_value(value).map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::PreviewCodeReplacement {
+                pattern,
+                scope,
+                regex,
+                replacement,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut locked| {
+                        super::code_search::preview_replacement(
+                            locked.project_mut(),
+                            &pattern,
+                            &scope,
+                            regex,
+                            &replacement,
+                        )
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::ApplyCodeReplacement { preview, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut locked| {
+                        super::code_search::apply_replacement(locked.project_mut(), &preview)
                     });
                 let _ = reply.send(result);
             }

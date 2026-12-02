@@ -6367,6 +6367,61 @@ fn code_search_jumps_to_the_exact_source_line_and_keeps_results_in_real_pty() {
 }
 
 #[test]
+fn code_replace_previews_multiple_files_before_applying_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("a-first.txt"), "old_marker stays here\n").unwrap();
+    std::fs::write(root.join("b-second.txt"), "old_marker twice old_marker\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[70;6u");
+    assert!(session.wait_for_screen("FIND SOURCE", Duration::from_secs(8)));
+    session.send_slowly(b"old_marker\x14new_value\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("REPLACE PREVIEW", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("+new_value stays here", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[C");
+    assert!(
+        session.wait_for_screen("+new_value twice new_value", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a-first.txt")).unwrap(),
+        "old_marker stays here\n"
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Replaced in 2 editor buffers", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b-second.txt")).unwrap(),
+        "old_marker twice old_marker\n"
+    );
+    session.send_slowly(b":open a-first.txt\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("new_value stays here", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
 fn project_message_search_jumps_to_a_saved_thread_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

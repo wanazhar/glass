@@ -1052,6 +1052,23 @@ fn list_tool_files(workspace: &ProjectWorkspace, call: &ToolCall) -> Development
     }))
 }
 
+pub(crate) fn editor_search_expression(
+    pattern: &str,
+    regex: bool,
+    ignore_case: bool,
+) -> DevelopmentResult<regex::Regex> {
+    let expression = if regex {
+        pattern.to_owned()
+    } else {
+        regex::escape(pattern)
+    };
+    regex::RegexBuilder::new(&expression)
+        .case_insensitive(ignore_case)
+        .size_limit(1024 * 1024)
+        .build()
+        .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))
+}
+
 pub(crate) fn grep_tool_files(
     workspace: &mut ProjectWorkspace,
     call: &ToolCall,
@@ -1077,18 +1094,7 @@ pub(crate) fn grep_tool_files(
     let needle = (!editor_search && ignore_case).then(|| pattern.to_lowercase());
     let use_regex = editor_search && call.arguments["regex"].as_bool() == Some(true);
     let editor_pattern = if editor_search {
-        let expression = if use_regex {
-            pattern.to_owned()
-        } else {
-            regex::escape(pattern)
-        };
-        Some(
-            regex::RegexBuilder::new(&expression)
-                .case_insensitive(ignore_case)
-                .size_limit(1024 * 1024)
-                .build()
-                .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?,
-        )
+        Some(editor_search_expression(pattern, use_regex, ignore_case)?)
     } else {
         None
     };

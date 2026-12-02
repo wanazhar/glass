@@ -6355,9 +6355,91 @@ impl DevTuiState {
         }
     }
 
+    pub(super) fn preview_code_replacement(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        if search.query.is_empty() {
+            search.error = Some("Enter a search pattern before previewing replacements".into());
+            return;
+        }
+        search.error = None;
+        match worker.preview_code_replacement(
+            search.query.clone(),
+            search.scope.clone(),
+            search.regex,
+            search.replacement.clone(),
+        ) {
+            Ok(pending) => search.preview_pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
+    pub(super) fn apply_code_replacement(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        let Some(preview) = search
+            .preview
+            .as_ref()
+            .filter(|preview| !preview.files.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        search.error = None;
+        match worker.apply_code_replacement(preview) {
+            Ok(pending) => search.apply_pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
     pub(super) fn poll_code_search(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
         let search = &mut self.code_search;
+        if let Some(pending) = &search.apply_pending {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Source replacement worker stopped".into()),
+            };
+            search.apply_pending = None;
+            match result {
+                Ok(count) => {
+                    search.preview = None;
+                    search.invalidate();
+                    search.open = false;
+                    let focused = self.workspace.lock().ok().and_then(|workspace| {
+                        workspace
+                            .project()
+                            .buffers()
+                            .position(|buffer| buffer.path == self.focused_editor_path)
+                    });
+                    if let Some(index) = focused {
+                        self.editor_buffer_index = index;
+                    }
+                    self.refresh_editor_projection();
+                    self.status =
+                        format!("Replaced in {count} editor buffers · save to write changes");
+                }
+                Err(error) => search.error = Some(error),
+            }
+            return true;
+        }
+        if let Some(pending) = &search.preview_pending {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Source replacement worker stopped".into()),
+            };
+            search.preview_pending = None;
+            match result {
+                Ok(preview) => {
+                    search.preview = Some(std::sync::Arc::new(preview));
+                    search.replacement_file = 0;
+                    search.replacement_scroll = 0;
+                    search.replacement_column = 0;
+                }
+                Err(error) => search.error = Some(error),
+            }
+            return true;
+        }
         let Some(pending) = &search.pending else {
             return false;
         };

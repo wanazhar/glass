@@ -1365,8 +1365,79 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     };
+    if let Some(preview) = &search.preview {
+        let block = surface_block(" REPLACE PREVIEW ", ACCENT_BRIGHT);
+        let inner = block.inner(modal);
+        let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
+        if preview.files_skipped > 0 {
+            lines.push(Line::from(format!(
+                "{} unreadable files skipped",
+                preview.files_skipped
+            )));
+        }
+        if let Some(error) = &search.error {
+            lines.push(palette_fixed_line(
+                error,
+                inner.width,
+                Style::default().fg(WARNING),
+            ));
+        } else if search.apply_pending.is_some() {
+            lines.push(Line::from("Applying reviewed replacements…"));
+        }
+        if let Some(file) = preview.files.get(search.replacement_file) {
+            lines.push(palette_fixed_line(
+                format!(
+                    "{}/{}  {}",
+                    search.replacement_file + 1,
+                    preview.files.len(),
+                    file.path
+                ),
+                inner.width,
+                Style::default().fg(ACCENT_BRIGHT),
+            ));
+            lines.push(Line::from(format!(
+                "h/l horizontal · column {}",
+                search.replacement_column + 1
+            )));
+            lines.push(Line::from("Apply updates buffers · save to write to disk"));
+            let visible = usize::from(inner.height).saturating_sub(lines.len());
+            for line in file
+                .diff
+                .lines()
+                .skip(search.replacement_scroll)
+                .take(visible)
+            {
+                let color = match line.as_bytes().first() {
+                    Some(b'+') => SUCCESS,
+                    Some(b'-') => WARNING,
+                    _ => MUTED,
+                };
+                let text: String = line
+                    .chars()
+                    .skip(search.replacement_column)
+                    .take(usize::from(inner.width))
+                    .map(|ch| if ch.is_control() { ' ' } else { ch })
+                    .collect();
+                lines.push(palette_fixed_line(
+                    text,
+                    inner.width,
+                    Style::default().fg(color),
+                ));
+            }
+        } else {
+            lines.push(Line::from("No replacements change the matching files"));
+        }
+        frame.render_widget(Clear, modal);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().bg(PANEL_BACKGROUND))
+                .block(block),
+            modal,
+        );
+        return;
+    }
     let block = surface_block(
-        " FIND SOURCE · Tab scope · Ctrl-R regex · F5 refresh ",
+        " FIND SOURCE · Tab scope · Ctrl-R regex · Ctrl-T replace ",
         ACCENT_BRIGHT,
     );
     let inner = block.inner(modal);
@@ -1378,8 +1449,14 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         &search.scope
     };
     for (focused, field) in [
-        (!search.editing_scope, format!("{mode} · {}", search.query)),
-        (search.editing_scope, format!("Scope · {scope}")),
+        (
+            !search.editing_replacement && !search.editing_scope,
+            format!("{mode} · {}", search.query),
+        ),
+        (
+            !search.editing_replacement && search.editing_scope,
+            format!("Scope · {scope}"),
+        ),
     ] {
         let indicator = if focused { "▏" } else { "" };
         lines.push(palette_fixed_line(
@@ -1388,10 +1465,21 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Style::default().fg(if focused { ACCENT_BRIGHT } else { MUTED }),
         ));
     }
+    if search.editing_replacement {
+        lines.push(palette_fixed_line(
+            format!("Replace · {}▏", search.replacement),
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
+    }
     let detail = if let Some(error) = &search.error {
         error.lines().next().unwrap_or("Search failed").to_string()
     } else if search.pending.is_some() {
         "Searching project files…".into()
+    } else if search.preview_pending.is_some() {
+        "Building replacement preview…".into()
+    } else if search.editing_replacement {
+        "Enter previews literal replacement".into()
     } else if let Some(results) = &search.results {
         let suffix = if results.truncated { " · limited" } else { "" };
         let skipped = if results.files_skipped > 0 {
@@ -1412,7 +1500,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         Style::default().fg(MUTED),
     ));
     if let Some(results) = &search.results {
-        let visible = usize::from(inner.height.saturating_sub(3)) / 2;
+        let visible = usize::from(inner.height).saturating_sub(lines.len()) / 2;
         let start = search.selection.saturating_sub(visible.saturating_sub(1));
         for (index, hit) in results.matches.iter().enumerate().skip(start).take(visible) {
             let selected = index == search.selection;

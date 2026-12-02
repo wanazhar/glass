@@ -224,6 +224,18 @@ payload bound. The chips identify attached paths, and `Ctrl-Shift-X` removes
 the focused attached file or toggles the focused file context. The ordinary
 Agent composer never attaches the last viewed file.
 
+In Code, open **Find Source** with **Ctrl-Shift-F**. Enter a pattern, use
+**Tab** to set a file or directory scope, and use **Ctrl-R** to toggle regex
+matching. Press **Ctrl-T** to enter replacement text and **Enter** to preview
+the changed files. Replacement text is literal even when the search uses a
+regex. The preview includes unsaved edits from open buffers.
+
+Use the left and right arrows to switch files, the up and down arrows to
+scroll the diff, and **h/l** to see long lines. Press **a** to apply the preview
+to editor buffers. Apply checks every file against the preview first and
+reports stale content before making edits. Save the buffers to write changes
+to disk. **Esc** returns to search without applying.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

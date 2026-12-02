@@ -12,6 +12,8 @@ on:
       - "feat/**"
     paths:
       - "crates/glass-marble/**"
+      - "docs/marble.md"
+      - "scripts/check-marble-core-matrix.py"
       - "crates/glass-runtime-client/**"
       - "apps/glass-marble-ios/**"
       - "Cargo.toml"
@@ -20,6 +22,8 @@ on:
   pull_request:
     paths:
       - "crates/glass-marble/**"
+      - "docs/marble.md"
+      - "scripts/check-marble-core-matrix.py"
       - "crates/glass-runtime-client/**"
       - "apps/glass-marble-ios/**"
       - "Cargo.toml"
@@ -59,6 +63,8 @@ jobs:
         run: cargo clippy -p glass-marble --all-targets --locked -- -D warnings
       - name: Test against the offline fake Core
         run: cargo test -p glass-marble --locked
+      - name: Check the Core capability matrix against the code
+        run: python3 scripts/check-marble-core-matrix.py
 
   ios:
     name: Marble iOS

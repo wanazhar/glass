@@ -166,8 +166,7 @@ final class MarbleClient: @unchecked Sendable {
                 conversationId: conversationId,
                 threadId: threadId,
                 clientMessageId: clientMessageId,
-                attachmentIds: attachmentIds,
-                client: .marbleIOS
+                attachmentIds: attachmentIds
             )
         )
         return try await fetch(
@@ -682,8 +681,7 @@ final class MarbleClient: @unchecked Sendable {
             conversationId: nil,
             threadId: threadId,
             clientMessageId: clientMessageId,
-            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds,
-            client: .marbleIOS
+            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds
         ))
     }
 

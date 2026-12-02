@@ -1267,14 +1267,6 @@ public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct MarbleClientRenderCapability: Encodable, Equatable, Sendable {
-    public var schema: Int = 1
-    public var name: String = "glass-marble-ios"
-    public var components: [String] = ["keyValue", "table", "callout", "checklist"]
-
-    public static let marbleIOS = MarbleClientRenderCapability()
-}
-
 public enum MarbleActivityFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "all"
     case approvals = "approvals"
@@ -1375,22 +1367,19 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
     public var threadId: String?
     public var clientMessageId: UUID?
     public var attachmentIds: [String]?
-    public var client: MarbleClientRenderCapability?
 
     enum CodingKeys: String, CodingKey {
-        case text, conversationId, attachmentIds, client
+        case text, conversationId, attachmentIds
         case threadId = "thread_id"
         case clientMessageId = "client_message_id"
     }
 
     public init(text: String, conversationId: String?, threadId: String? = nil,
-                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil,
-                client: MarbleClientRenderCapability? = nil) {
+                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil) {
         self.text = text
         self.conversationId = conversationId
         self.threadId = threadId
         self.clientMessageId = clientMessageId
         self.attachmentIds = attachmentIds?.isEmpty == false ? attachmentIds : nil
-        self.client = client
     }
 }

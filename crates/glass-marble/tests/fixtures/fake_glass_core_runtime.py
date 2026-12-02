@@ -509,6 +509,12 @@ def main():
                 save_history()
                 reply(identifier, {"conversationId": conversation_id, "sequence": CONVERSATION_SEQ})
         elif method == "durable/configure":
+            forgotten = os.path.join(STORAGE_DIR or ".", "fixture-forgot-conversation")
+            if "--forget-once" in sys.argv and not os.path.exists(forgotten):
+                with open(forgotten, "w", encoding="utf-8") as handle:
+                    handle.write(params["conversationId"])
+                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "unknown conversation"}})
+                continue
             HISTORY.setdefault("agents", {}).setdefault(params["conversationId"], {}).update(params["agent"])
             save_history()
             if STORAGE_DIR:

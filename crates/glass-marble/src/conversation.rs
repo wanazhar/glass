@@ -1861,15 +1861,46 @@ impl Conversation {
         }
         let configure = self.client.request(
             "durable/configure",
-            value!({"conversationId":engine_id, "agent":agent}),
+            value!({"conversationId":engine_id, "agent":agent.clone()}),
         );
         let configure_id = self.issue(configure)?;
-        self.pump(
+        match self.pump(
             &configure_id,
             Instant::now() + TURN_TIMEOUT,
             None,
             &mut |_| {},
-        )?;
+        ) {
+            Err(error)
+                if forked.is_none() && error.to_string().contains("unknown conversation") =>
+            {
+                // Core lost this chat's session (its data was removed or
+                // reset); start a fresh one rather than failing every turn.
+                tracing::warn!(conversation = %engine_id, "Core has no session for this chat; starting a new one");
+                engine_id = self.create_for_turn_using_model(chat_model.clone())?;
+                if let Some(product) = &self.product {
+                    let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                    state
+                        .conversation_mut(conversation_id)
+                        .engine_conversation_id
+                        .clone_from(&engine_id);
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+                let configure = self.client.request(
+                    "durable/configure",
+                    value!({"conversationId":engine_id, "agent":agent}),
+                );
+                let configure_id = self.issue(configure)?;
+                self.pump(
+                    &configure_id,
+                    Instant::now() + TURN_TIMEOUT,
+                    None,
+                    &mut |_| {},
+                )?;
+            }
+            result => {
+                result?;
+            }
+        }
         let snapshot = self.inspect_conversation(&engine_id)?;
         let checkpoint = snapshot["sequence"]
             .as_u64()

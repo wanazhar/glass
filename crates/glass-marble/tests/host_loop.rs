@@ -1664,6 +1664,51 @@ fn a_generation_left_open_in_core_is_aborted_before_the_next_turn() {
 }
 
 #[test]
+fn a_chat_whose_core_session_is_gone_gets_a_fresh_one() {
+    if !python3_available() {
+        return;
+    }
+    let root = workspace("forgotten-session");
+    let script = write_fake_runtime(&root);
+    let storage_dir = root.join("sessions");
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--forget-once");
+    let mut conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        EventBus::default(),
+    )
+    .unwrap();
+
+    let reply = run_turn(
+        &turn("after the data was reset", None),
+        &mut conversation,
+        TurnOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reply.text, "handled after the data was reset");
+    fn contains(dir: &std::path::Path, name: &str) -> bool {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let path = entry.path();
+                path.file_name().is_some_and(|file| file == name)
+                    || (path.is_dir() && contains(&path, name))
+            })
+    }
+    assert!(contains(&root, "fixture-forgot-conversation"));
+
+    let _ = conversation.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_cancelled_turn_leaves_no_stale_reply_for_the_next_turn() {
     if !python3_available() {
         return;

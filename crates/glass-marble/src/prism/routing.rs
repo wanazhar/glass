@@ -669,11 +669,15 @@ impl PrismPool {
             .entry(scope.task_id.clone())
             .or_default()
             .push(record.clone());
-        self.lock_state()
-            .reply_attachments
-            .entry(scope.task_id.clone())
-            .or_default()
-            .push(record.clone());
+        {
+            let mut state = self.lock_state();
+            state.attachments.push(record.clone());
+            state
+                .reply_attachments
+                .entry(scope.task_id.clone())
+                .or_default()
+                .push(record.clone());
+        }
         self.events.publish(
             &scope.conversation_id,
             &scope.task_id,

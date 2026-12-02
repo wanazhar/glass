@@ -406,6 +406,7 @@ pub fn manual(input: &ManualInput<'_>) -> String {
     if input.pebbles > 0 {
         out.push_str(&format!("You can run up to {} pebbles (helpers with your tools) at once with the subagent tool; pebbles cannot run pebbles. Use them for independent lookups or comparing sources, not for a single quick step.\n", input.pebbles));
     }
+    out.push_str("Memory: your saved notes and tool tips belong to you, not to this chat. They carry over to every chat, restart, hand-off and pebble. When you learn how a tool must be used, save the lesson with glass.tools.tip, for example \"a screenshot only counts once it is attached in the chat\".\n");
     if !input.tips.is_empty() {
         out.push_str("Tool tips you learned earlier:\n");
         for tip in input.tips {
@@ -527,5 +528,26 @@ mod tests {
             pebbles: 0,
         });
         assert!(!text.contains("Other Marbles you can ask"));
+    }
+
+    #[test]
+    fn learned_tips_reach_every_later_manual() {
+        let tools = effective_tools(&card(&[], &[]), false, &[]);
+        let tips =
+            ["glass.screen.capture: a screenshot only counts once it is attached".to_string()];
+        let text = manual(&ManualInput {
+            name: "Researcher",
+            is_lead: false,
+            tools: &tools,
+            others: &[],
+            tips: &tips,
+            budget: "",
+            group_round: false,
+            pebbles: 2,
+        });
+        assert!(text.contains("carry over to every chat, restart, hand-off and pebble"));
+        assert!(
+            text.contains("- glass.screen.capture: a screenshot only counts once it is attached")
+        );
     }
 }

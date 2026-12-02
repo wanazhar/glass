@@ -1574,6 +1574,17 @@ impl ProductState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tool_tips_belong_to_the_marble_and_survive_a_restart() {
+        let mut state = super::ProductState::default();
+        assert!(state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 1));
+        assert!(!state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 2));
+        let saved = serde_json::to_string(&state).unwrap();
+        let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
+        assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
     fn row(id: &str, kind: &str, task: &str) -> super::TranscriptEntry {
         super::TranscriptEntry {
             id: id.into(),

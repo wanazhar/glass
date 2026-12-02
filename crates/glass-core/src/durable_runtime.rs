@@ -1050,22 +1050,13 @@ impl Context {
             if partial.at.elapsed() < Duration::from_millis(100) {
                 return false;
             }
-            // Stream every 100 ms, but journal the recovery tail at most once
-            // a second: each save holds the whole tail, so saving per delta
-            // grows a long turn's journal by gigabytes.
+            // Stream every 100 ms, but journal at most once a second: each
+            // save holds the whole tail and each commit line carries its own
+            // hash chain, so saving per delta grows a long turn's journal by
+            // gigabytes. Buffered reasoning waits for the next save, the next
+            // non-reasoning record, or the turn's settlement.
             if partial.saved.elapsed() < LIVE_SAVE_INTERVAL {
                 partial.at = Instant::now();
-                let ops: Vec<_> = std::mem::take(&mut *self.buffer.borrow_mut())
-                    .iter()
-                    .map(|record| Op::Entry {
-                        conversation: self.conversation.clone(),
-                        record: record.to_json(),
-                    })
-                    .collect();
-                if !ops.is_empty() && commit(&self.store, ops).is_err() {
-                    self.store.borrow_mut().poison();
-                    return false;
-                }
                 let text = std::mem::take(&mut partial.pending_text);
                 let reasoning = std::mem::take(&mut partial.pending_reasoning);
                 if !text.is_empty() {
@@ -1896,15 +1887,22 @@ mod tests {
                 .push(Record::Reasoning("thinking ".into()));
             context.publish("reasoning", json!({"text":"thinking "}), &json!("turn-1"));
         }
-        let store = host.store.borrow();
-        let saves = store
+        let saves = host
+            .store
+            .borrow()
             .state
             .documents
             .get("root:gc.live")
             .map_or(0, |doc| doc.revision);
         assert!((1..=4).contains(&saves), "{saves} live saves for 20 deltas");
+        context.finish("completed", None, &json!("turn-1")).unwrap();
+        let store = host.store.borrow();
         assert_eq!(store.records("root").unwrap().len(), 20);
-        assert!(store.state.sequence > before);
+        let commits = store.state.sequence - before;
+        assert!(
+            commits <= saves + 1,
+            "{commits} journal commits for 20 deltas"
+        );
         drop(store);
         drop(context);
         drop(host);

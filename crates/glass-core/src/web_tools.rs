@@ -321,7 +321,38 @@ pub fn search(arguments: &Value) -> Result<String, String> {
         .and_then(Value::as_u64)
         .unwrap_or(8)
         .clamp(1, MAX_SEARCH_RESULTS);
-    exa_search(query, count)
+    retry_rate_limited(&SEARCH_BACKOFF, std::thread::sleep, || {
+        exa_search(query, count)
+    })
+}
+
+/// Waits before each retry of a rate-limited search; the search service's
+/// limit is a short burst window, so a brief backoff lets the call through.
+const SEARCH_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(8),
+    Duration::from_secs(20),
+];
+
+fn retry_rate_limited(
+    backoff: &[Duration],
+    mut sleep: impl FnMut(Duration),
+    mut call: impl FnMut() -> Result<String, String>,
+) -> Result<String, String> {
+    let mut waits = backoff.iter();
+    loop {
+        match call() {
+            Err(error) if error.contains("HTTP 429") => match waits.next() {
+                Some(wait) => sleep(*wait),
+                None => {
+                    return Err(format!(
+                        "{error}\nWeb search is still rate-limited after backing off. Read pages you already know with web_fetch, or search again later."
+                    ));
+                }
+            },
+            other => return other,
+        }
+    }
 }
 
 fn exa_search(query: &str, count: u64) -> Result<String, String> {
@@ -1099,6 +1130,45 @@ mod tests {
             canonical_search_url("https://example.test/article?id=1"),
             canonical_search_url("https://example.test/article?id=2")
         );
+    }
+
+    #[test]
+    fn rate_limited_search_backs_off_and_resumes() {
+        let mut waited = Vec::new();
+        let mut attempts = 0;
+        let result = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |wait| waited.push(wait),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err("Exa MCP returned HTTP 429: slow down".into())
+                } else {
+                    Ok("results".into())
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), "results");
+        assert_eq!(waited, SEARCH_BACKOFF[..2]);
+        let mut attempts = 0;
+        let error = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |_| {},
+            || {
+                attempts += 1;
+                Err("Exa MCP returned HTTP 429: slow down".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, SEARCH_BACKOFF.len() + 1);
+        assert!(error.contains("still rate-limited after backing off"));
+        let error = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |_| panic!("no wait"),
+            || Err("Exa MCP returned HTTP 500".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error, "Exa MCP returned HTTP 500");
     }
 
     #[test]

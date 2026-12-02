@@ -17,6 +17,7 @@ mod overlay;
 mod parse;
 mod playbooks;
 mod pointer;
+mod project_search;
 mod projection;
 /// Rendering primitives and frame composition for the development TUI.
 pub mod render;
@@ -819,7 +820,21 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     {
                         state.open_thread_git_review(&worker);
                     } else if active_overlay == Some(overlay::ActiveOverlay::TranscriptSearch) {
-                        handle_transcript_search_key(&mut state, key.code, key.modifiers);
+                        if state.project_search.open {
+                            handle_project_search_key(&mut state, key.code, key.modifiers);
+                        } else if project_search_shortcut(key.code, key.modifiers) {
+                            state.open_project_search(&worker);
+                        } else {
+                            handle_transcript_search_key(&mut state, key.code, key.modifiers);
+                        }
+                    } else if state.surface == DevSurface::Agent
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::Composer)
+                        )
+                        && project_search_shortcut(key.code, key.modifiers)
+                    {
+                        state.open_project_search(&worker);
                     } else if state.surface == DevSurface::Agent
                         && matches!(
                             active_overlay,
@@ -1713,6 +1728,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
+        render_requested |= state.poll_project_search();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
             render_requested |= state.tick_editor_reconcile();
             last_editor_reconcile = Instant::now();
@@ -2113,6 +2129,39 @@ fn handle_transcript_search_key(state: &mut DevTuiState, code: KeyCode, modifier
     }
 }
 
+fn project_search_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(code, KeyCode::Char('f' | 'F'))
+        && modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+fn handle_project_search_key(state: &mut DevTuiState, code: KeyCode, modifiers: KeyModifiers) {
+    if project_search_shortcut(code, modifiers) || code == KeyCode::Esc {
+        state.project_search.open = false;
+        return;
+    }
+    match code {
+        KeyCode::Enter => state.jump_to_project_result(),
+        KeyCode::Up => state.move_project_search(-1),
+        KeyCode::Down => state.move_project_search(1),
+        KeyCode::PageUp => state.move_project_search(-8),
+        KeyCode::PageDown => state.move_project_search(8),
+        KeyCode::Backspace => state.edit_project_search(|query| {
+            query.pop();
+        }),
+        KeyCode::Char('u' | 'U') if modifiers.contains(KeyModifiers::CONTROL) => {
+            state.edit_project_search(String::clear)
+        }
+        KeyCode::Char(character)
+            if matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+        {
+            state.edit_project_search(|query| {
+                append_filter_text(query, character.encode_utf8(&mut [0; 4]));
+            })
+        }
+        _ => {}
+    }
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
     let overlay = overlay::active_overlay(state);
     if let Some(picker) = active_conversation_picker(overlay) {
@@ -2120,6 +2169,9 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::TranscriptSearch) if state.project_search.open => {
+            state.edit_project_search(|query| append_filter_text(query, text));
+        }
         Some(overlay::ActiveOverlay::TranscriptSearch) => {
             state.edit_transcript_query(|query| append_filter_text(query, text));
         }

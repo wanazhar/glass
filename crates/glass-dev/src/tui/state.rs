@@ -1918,6 +1918,7 @@ pub struct DevTuiState {
     pub file_picker_selection: usize,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
+    pub(super) project_search: super::project_search::ProjectSearch,
     pub transcript_navigation_focus: bool,
     pub transcript_expanded: bool,
     pub expanded_tool_call_id: Option<String>,
@@ -2499,6 +2500,7 @@ impl DevTuiState {
             file_picker_selection: 0,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
+            project_search: super::project_search::ProjectSearch::default(),
             transcript_navigation_focus: false,
             transcript_expanded: false,
             expanded_tool_call_id: None,
@@ -5311,6 +5313,14 @@ impl DevTuiState {
                 .map(|conversation| conversation.items.as_slice())
                 .filter(|entries| !entries.is_empty())
         };
+        let cached = cached.or_else(|| {
+            let owner = self.project_search.preview_owner.as_ref()?;
+            if self.selected_agent.as_ref() == Some(owner) {
+                self.project_search.archives.get(owner).map(Vec::as_slice)
+            } else {
+                None
+            }
+        });
         if !has_selected_pending {
             if let Some(entries) = cached {
                 return Cow::Borrowed(entries);
@@ -5836,10 +5846,16 @@ impl DevTuiState {
         let Some(hit) = search.hits.get(search.selection) else {
             return;
         };
-        self.transcript_selection = hit.entry;
+        let entry = hit.entry;
+        self.transcript_search.open = false;
+        self.focus_search_entry(entry);
+        self.status = format!("Transcript entry {} · Ctrl-Shift-F results", entry + 1);
+    }
+
+    fn focus_search_entry(&mut self, entry: usize) {
+        self.transcript_selection = entry;
         self.transcript_navigation_focus = true;
         self.reasoning_view_open = false;
-        self.transcript_search.open = false;
         let (width, height) = super::render::agent_conversation_viewport_size(self);
         let entries = self.conversation_entries_cow();
         let mut transcript = self.sync_core_transcript(&entries);
@@ -5847,10 +5863,123 @@ impl DevTuiState {
         transcript.focus_entry(self.transcript_selection, height);
         drop(transcript);
         drop(entries);
-        self.status = format!(
-            "Transcript entry {} · Ctrl-Shift-F results",
-            self.transcript_selection + 1
-        );
+    }
+
+    pub(super) fn open_project_search(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        self.transcript_search.open = false;
+        self.project_search.open = true;
+        if self.project_search.pending.is_none() {
+            match worker.project_search_archives() {
+                Ok(pending) => {
+                    self.project_search.pending = Some(pending);
+                    self.project_search.error = None;
+                }
+                Err(error) => self.project_search.error = Some(error),
+            }
+        }
+        self.refresh_project_search();
+    }
+
+    pub(super) fn poll_project_search(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.project_search.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Saved conversation reader stopped".into()),
+        };
+        self.project_search.pending = None;
+        match result {
+            Ok(archives) => self.project_search.archives = archives,
+            Err(error) => self.project_search.error = Some(error),
+        }
+        self.refresh_project_search();
+        true
+    }
+
+    pub(super) fn edit_project_search(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.project_search.query);
+        self.project_search.hits.clear();
+        self.project_search.selection = 0;
+        self.refresh_project_search();
+    }
+
+    fn refresh_project_search(&mut self) {
+        use super::project_search::{MAX_RESULTS, ProjectHit, message_hits};
+        let search = &self.project_search;
+        if !search.open {
+            return;
+        }
+        let selected = search.hits.get(search.selection);
+        let mut hits = Vec::new();
+        if !search.query.trim().is_empty() {
+            for thread in &self.thread_picker_items {
+                let live = self
+                    .agent_conversations
+                    .get(&thread.agent_id)
+                    .map(|conversation| conversation.items.as_slice())
+                    .filter(|items| !items.is_empty());
+                let entries = live
+                    .or_else(|| search.archives.get(&thread.agent_id).map(Vec::as_slice))
+                    .unwrap_or_default();
+                hits.extend(
+                    message_hits(entries, &search.query)
+                        .take(MAX_RESULTS - hits.len())
+                        .map(|hit| ProjectHit {
+                            agent_id: thread.agent_id.clone(),
+                            title: thread.title.clone(),
+                            hit,
+                        }),
+                );
+                if hits.len() == MAX_RESULTS {
+                    break;
+                }
+            }
+        }
+        let selection = match selected {
+            Some(previous) => hits
+                .iter()
+                .position(|row| {
+                    row.agent_id == previous.agent_id && row.hit.same_entry(&previous.hit)
+                })
+                .unwrap_or(NO_CONVERSATION_SELECTION),
+            None if search.selection == NO_CONVERSATION_SELECTION => NO_CONVERSATION_SELECTION,
+            None => search.selection.min(hits.len().saturating_sub(1)),
+        };
+        self.project_search.hits = hits;
+        self.project_search.selection = selection;
+    }
+
+    pub(super) fn move_project_search(&mut self, delta: isize) {
+        let search = &mut self.project_search;
+        search.selection = if search.selection == NO_CONVERSATION_SELECTION {
+            0
+        } else {
+            search
+                .selection
+                .saturating_add_signed(delta)
+                .min(search.hits.len().saturating_sub(1))
+        };
+    }
+
+    pub(super) fn jump_to_project_result(&mut self) {
+        self.refresh_project_search();
+        let search = &self.project_search;
+        let Some(row) = search.hits.get(search.selection) else {
+            return;
+        };
+        let owner = row.agent_id.clone();
+        let entry = row.hit.entry;
+        if !self.select_agent(Some(owner.clone())) {
+            return;
+        }
+        self.project_search.preview_owner = Some(owner);
+        self.project_search.open = false;
+        self.surface = DevSurface::Agent;
+        self.focus_search_entry(entry);
+        self.status = "Project match · Ctrl-Alt-F returns to results".into();
     }
 
     pub fn move_transcript_selection(&mut self, delta: i32) {
@@ -14637,6 +14766,7 @@ impl DevTuiState {
         self.task_attention_items
             .clone_from(&snapshot.task_attention_items);
         self.refresh_attention_items();
+        self.refresh_project_search();
         self.refresh_transcript_search();
     }
 

@@ -940,6 +940,67 @@ impl AgentRegistry {
             })
     }
 
+    pub(crate) fn project_search_journals(
+        &self,
+    ) -> DevelopmentResult<Vec<(AgentId, String, PathBuf)>> {
+        let threads: BTreeMap<_, _> = self
+            .thread_store
+            .list()?
+            .into_iter()
+            .map(|thread| (thread.thread_id.clone(), thread))
+            .collect();
+        let directory = self.sessions_dir.canonicalize().ok();
+        Ok(self
+            .records
+            .iter()
+            .filter_map(|(id, record)| {
+                let run = threads.get(&record.thread_id)?.runs.last()?;
+                let session = run.core_session_id.as_ref()?;
+                if run.engine != "glass-core" {
+                    return None;
+                }
+                let path = run
+                    .core_session_path
+                    .clone()
+                    .or_else(|| legacy_glass_session_path(&self.root, session))?;
+                if path.extension()?.to_str()? != "jsonl"
+                    || !std::fs::symlink_metadata(&path).ok()?.file_type().is_file()
+                {
+                    return None;
+                }
+                let path = path.canonicalize().ok()?;
+                if path.parent() != directory.as_deref() {
+                    let metadata = path.with_extension("meta.json");
+                    let meta = std::fs::symlink_metadata(&metadata).ok()?;
+                    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+                        return None;
+                    }
+                    use std::io::Read;
+                    let mut options = std::fs::OpenOptions::new();
+                    options.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                    }
+                    let file = options.open(metadata).ok()?;
+                    if !file.metadata().ok()?.is_file() {
+                        return None;
+                    }
+                    let mut bytes = Vec::new();
+                    file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+                    let meta: Value = serde_json::from_slice(&bytes).ok()?;
+                    if Path::new(meta["workspace"].as_str()?).canonicalize().ok()?
+                        != record.snapshot.worktree
+                    {
+                        return None;
+                    }
+                }
+                Some((id.clone(), session.clone(), path))
+            })
+            .collect())
+    }
+
     /// Process-local pending secret prompts for the resident TUI only.
     pub(crate) fn pending_secret_inputs(
         &mut self,

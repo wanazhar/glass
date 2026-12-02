@@ -1355,8 +1355,14 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
         width,
         height,
     };
+    let project = state.project_search.open;
+    let title = if project {
+        " FIND PROJECT MESSAGES · Enter jump · Esc "
+    } else {
+        " FIND IN TRANSCRIPT · Enter jump · Esc "
+    };
     let block = Block::default()
-        .title(" FIND IN TRANSCRIPT · Enter jump · Esc ")
+        .title(title)
         .title_style(
             Style::default()
                 .fg(ACCENT_BRIGHT)
@@ -1368,38 +1374,47 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
         .bg(PANEL_BACKGROUND)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
-    let search = &state.transcript_search;
+    let (query, selection, len) = if project {
+        let search = &state.project_search;
+        (&search.query, search.selection, search.hits.len())
+    } else {
+        let search = &state.transcript_search;
+        (&search.query, search.selection, search.hits.len())
+    };
     let mut lines = vec![palette_fixed_line(
-        format!("Find · {}▏", search.query),
+        format!("Find · {query}▏"),
         inner.width,
         Style::default().fg(ACCENT_BRIGHT),
     )];
-    let detail = if search.query.trim().is_empty() {
-        "Type to find text in this conversation".into()
-    } else if search.hits.is_empty() {
+    let detail = if query.trim().is_empty() {
+        if project {
+            "Type to find messages in project threads".into()
+        } else {
+            "Type to find text in this conversation".into()
+        }
+    } else if len == 0 && project && state.project_search.pending.is_some() {
+        "Reading saved conversations…".into()
+    } else if len == 0 && project && state.project_search.error.is_some() {
+        "Saved conversations unavailable · no live matches".into()
+    } else if len == 0 {
         "No matching transcript entries".into()
-    } else if search.hits.get(search.selection).is_none() {
+    } else if selection >= len {
         "↑/↓ select a result".into()
+    } else if project && len == super::project_search::MAX_RESULTS {
+        format!("{}/{} matches · narrow to see more", selection + 1, len)
     } else {
-        format!(
-            "{}/{} matches · ↑/↓ select",
-            search.selection + 1,
-            search.hits.len()
-        )
+        format!("{}/{} matches · ↑/↓ select", selection + 1, len)
     };
     lines.push(palette_fixed_line(
         detail,
         inner.width,
         Style::default().fg(MUTED),
     ));
-    let visible = usize::from(inner.height.saturating_sub(2));
-    let selected = search
-        .hits
-        .get(search.selection)
-        .map_or(0, |_| search.selection);
+    let visible = usize::from(inner.height.saturating_sub(2)) / if project { 2 } else { 1 };
+    let selected = if selection < len { selection } else { 0 };
     let start = selected.saturating_sub(visible.saturating_sub(1));
-    for (index, hit) in search.hits.iter().enumerate().skip(start).take(visible) {
-        let (marker, style) = if index == search.selection {
+    for index in start..start.saturating_add(visible).min(len) {
+        let (marker, style) = if index == selection {
             (
                 "▸ ",
                 Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND),
@@ -1407,11 +1422,26 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
         } else {
             ("  ", Style::default().fg(TEXT))
         };
-        lines.push(palette_fixed_line(
-            format!("{marker}{} · {}", hit.entry + 1, hit.preview),
-            inner.width,
-            style,
-        ));
+        if project {
+            let row = &state.project_search.hits[index];
+            lines.push(palette_fixed_line(
+                format!("{marker}{}", row.title),
+                inner.width,
+                style,
+            ));
+            lines.push(palette_fixed_line(
+                &row.hit.preview,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        } else {
+            let hit = &state.transcript_search.hits[index];
+            lines.push(palette_fixed_line(
+                format!("{marker}{} · {}", hit.entry + 1, hit.preview),
+                inner.width,
+                style,
+            ));
+        }
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(lines).block(block), modal);

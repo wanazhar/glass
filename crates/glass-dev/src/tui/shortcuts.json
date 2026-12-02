@@ -18,6 +18,10 @@
       "text": "Ctrl-Shift-F  find in the Agent transcript"
     },
     {
+      "keys": ["Ctrl-Alt-F"],
+      "text": "Ctrl-Alt-F  find messages across project threads"
+    },
+    {
       "keys": ["Ctrl-Shift-D"],
       "text": "Ctrl-Shift-D  review the selected thread's recorded commit"
     },

@@ -42,6 +42,7 @@ pub enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    ProjectSearch(Sender<Result<super::project_search::Archives, String>>),
     CommitReview {
         head: String,
         reply: Sender<Result<crate::git::GitCommitReview, String>>,
@@ -609,6 +610,16 @@ impl SnapshotWorker {
         Ok(id)
     }
 
+    pub(super) fn project_search_archives(
+        &self,
+    ) -> Result<Receiver<Result<super::project_search::Archives, String>>, String> {
+        let (send, receive) = channel();
+        self.requests
+            .send(ActorRequest::ProjectSearch(send))
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(receive)
+    }
+
     pub(super) fn submit_commit_review(
         &self,
         head: String,
@@ -752,6 +763,16 @@ fn worker_loop(
                     tool,
                     result,
                 });
+            }
+            ActorRequest::ProjectSearch(reply) => {
+                let sources = workspace
+                    .lock()
+                    .and_then(|mut workspace| workspace.agents().project_search_journals());
+                let _ = reply.send(
+                    sources
+                        .map(super::project_search::read_archives)
+                        .map_err(|error| error.to_string()),
+                );
             }
             ActorRequest::CommitReview { head, reply } => {
                 let result = workspace

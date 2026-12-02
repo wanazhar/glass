@@ -5791,6 +5791,62 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn project_message_search_jumps_to_a_saved_thread_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    seed_project_threads(&root);
+    let registry_path = root.join(".glass/threads/registry.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
+    let sessions = root.join(".glass/agent-sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let path = sessions.join("search-fixture.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"k\":\"reasoning\",\"t\":\"distinctive private note\"}\n",
+            "{\"k\":\"assistant\",\"t\":\"a distinctive project message\"}\n",
+        ),
+    )
+    .unwrap();
+    let run = &mut registry["threads"][1]["runs"][0];
+    run["coreSessionId"] = serde_json::json!("search-fixture");
+    run["coreSessionPath"] = serde_json::json!(path);
+    std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    session.send(b"\x1b[102;7u");
+    assert!(session.wait_for_screen("FIND PROJECT MESSAGES", Duration::from_secs(5)));
+    session.send(b"distinctive");
+    assert!(
+        session.wait_for_screen("1/1 matches", Duration::from_secs(5)),
+        "{}",
+        session.terminal.screen().contents()
+    );
+    assert!(
+        session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Second thread")
+    );
+    session.send(b"\r");
+    assert!(session.wait_for_screen_without("FIND PROJECT MESSAGES", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("a distinctive project message", Duration::from_secs(5)));
+    session.send(b"\x1b[102;7u");
+    assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+    assert!(session.terminal.screen().contents().contains("distinctive"));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_thread_picker_is_discoverable_at_desktop_and_compact_sizes() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

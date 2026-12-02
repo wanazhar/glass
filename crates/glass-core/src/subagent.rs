@@ -107,6 +107,9 @@ pub(crate) struct ParentContext<'a> {
     pub native: Option<(std::collections::HashSet<String>, bool)>,
 }
 
+/// Keeps a helper on its own brief: the parent asked for one part of the
+/// work and combines the parts itself.
+const CHILD_SCOPE: &str = "\n\n[GC delegated task] You are a helper working one part of your parent's request; the message below is your whole brief. Answer only that brief, then reply with your findings and their sources. Stop as soon as the brief is answered and checked; your parent combines the parts and covers the rest.";
 const CHILD_LINK_DIR: &str = "subagent-links";
 const MAX_CHILD_EVENT_TEXT_BYTES: usize = 4 * 1024;
 
@@ -471,7 +474,8 @@ pub fn run_task_observed(
             let mods=crate::mods::load(&cfg.mods)?;
             let mut registry=ext::Registry::load(&cfg.extensions,&run_workspace,&cfg.model);
             if let Some(hub)=parent_hub.clone(){registry.set_subagent(move ||hub.extension_runner("main"));}
-            let base = task_prompt(&task, parent_prompt.as_deref());
+            let mut base = task_prompt(&task, parent_prompt.as_deref());
+            base.push_str(CHILD_SCOPE);
             let text_buffer = std::cell::RefCell::new(String::new());
             let tool_call_ids = std::cell::RefCell::new(ChildToolCallIds::default());
             let mut agent = Agent::new(
@@ -1358,6 +1362,7 @@ mod tests {
                 req: &crate::provider::Request<'_>,
             ) -> Result<Box<dyn Iterator<Item = crate::provider::Event> + '_>, crate::provider::Error>
             {
+                assert!(req.system.contains("[GC delegated task]"));
                 let names = req.tools.iter().map(|(name, _, _)| name.clone()).collect();
                 self.0.lock().unwrap().push(names);
                 Ok(Box::new(

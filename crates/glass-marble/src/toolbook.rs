@@ -404,7 +404,7 @@ pub fn manual(input: &ManualInput<'_>) -> String {
         out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
     }
     if input.pebbles > 0 {
-        out.push_str(&format!("You can run up to {} pebbles (helpers with your tools) at once with the subagent tool; pebbles cannot run pebbles. Use them for independent lookups or comparing sources, not for a single quick step.\n", input.pebbles));
+        out.push_str(&format!("You can run up to {} pebbles (helpers with your tools) at once with the subagent tool; pebbles cannot run pebbles. Use them for independent lookups or comparing sources, not for a single quick step. Give each pebble one narrow question and say what answer ends it, for example \"find the exchange notice for TOVX's reverse split and quote its ex-date and source URL\".\n", input.pebbles));
     }
     out.push_str("Memory: your saved notes and tool tips belong to you, not to this chat. They carry over to every chat, restart, hand-off and pebble. When you learn how a tool must be used, save the lesson with glass.tools.tip, for example \"a screenshot only counts once it is attached in the chat\".\n");
     if !input.tips.is_empty() {

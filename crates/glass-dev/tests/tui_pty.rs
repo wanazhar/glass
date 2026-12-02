@@ -5649,6 +5649,75 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
 }
 
 #[test]
+fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a-first.txt"), "recorded change marker\n").unwrap();
+    git(&["add", "--", "a-first.txt"]);
+    git(&["commit", "-m", "recorded fixture change"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a-first.txt"), "unrelated dirty marker\n").unwrap();
+    seed_project_threads(&root);
+    let path = root.join(".glass/threads/registry.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    registry["threads"][1]["lastGitCommit"] = serde_json::Value::String(head.clone());
+    std::fs::write(path, serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    for (cols, rows) in [(80, 24), (50, 16)] {
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, cols, rows, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_ctrl_shift_t(&mut session);
+        assert!(session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)));
+        session.send(b"/SECOND");
+        assert!(session.wait_for_screen("Filter 1/3", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen_without("PROJECT THREADS", Duration::from_secs(5)));
+        session.send(b"preserved review draft");
+        assert!(session.wait_for_composer_text("preserved review draft", Duration::from_secs(5)));
+        session.send(b"\x1b[68;6u"); // Ctrl-Shift-D
+        assert!(session.wait_for_screen("THREAD DIFF", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("recorded change marker", Duration::from_secs(5)));
+        assert!(session.wait_for_screen(
+            &format!("Base {} · Head {}", &base[..12], &head[..12]),
+            Duration::from_secs(5)
+        ));
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("unrelated dirty marker")
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen_without("THREAD DIFF", Duration::from_secs(5)));
+        assert!(session.wait_for_composer_text("preserved review draft", Duration::from_secs(5)));
+        session.kill();
+    }
+    let _ = std::fs::remove_file(fake_core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_thread_picker_is_discoverable_at_desktop_and_compact_sizes() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

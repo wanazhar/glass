@@ -1858,6 +1858,15 @@ fn tool_evidence(call: &ToolCall, result: &DevelopmentResult<Value>) -> Value {
         "ok": result.is_ok(),
         "error": result.as_ref().err().map(|error| redact_text(&error.to_string())),
     });
+    if call.name == "glass.git.commit"
+        && let Ok(result) = result
+        && let Some(id) = result
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| crate::git::is_commit_id(id))
+    {
+        evidence["commitId"] = Value::from(id);
+    }
     if browser && let Ok(result) = result {
         if let Some(backend) = result.get("backend").and_then(Value::as_str)
             && matches!(backend, "native" | "chromium")
@@ -3540,6 +3549,21 @@ mod tests {
         assert_eq!(events[0]["parentTurnId"], "turn-5");
         assert_eq!(events[0]["toolName"], "run_subagents");
         assert_eq!(events[0]["callId"], "call-8");
+    }
+
+    #[test]
+    fn commit_evidence_records_only_the_confirmed_commit_id() {
+        let call = ToolCall {
+            id: "call-commit".into(),
+            name: "glass.git.commit".into(),
+            arguments: json!({"message":"working notes"}),
+        };
+        let id = "f".repeat(40);
+        let evidence = tool_evidence(&call, &Ok(json!({"id":id,"subject":"working notes"})));
+        assert_eq!(evidence["commitId"], id);
+        assert!(!evidence.to_string().contains("working notes"));
+        let invalid = tool_evidence(&call, &Ok(json!({"id":"HEAD"})));
+        assert!(invalid.get("commitId").is_none());
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub(crate) struct ThreadRecord {
     #[serde(default)]
     pub origin: CreationOrigin,
     pub runs: Vec<RunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_git_commit: Option<String>,
     #[cfg(unix)]
     #[serde(default)]
     pub send_attempts: Vec<SendAttemptRecord>,
@@ -285,6 +287,21 @@ impl ThreadStore {
 
     pub(crate) fn list(&self) -> DevelopmentResult<Vec<ThreadRecord>> {
         Ok(self.load()?.threads)
+    }
+
+    pub(crate) fn record_git_commit(&self, thread_id: &str, commit: &str) -> DevelopmentResult<()> {
+        if !crate::git::is_commit_id(commit) {
+            return Err(config("invalid recorded Git commit ID"));
+        }
+        self.mutate(|doc| {
+            let thread = doc
+                .threads
+                .iter_mut()
+                .find(|thread| thread.thread_id == thread_id)
+                .ok_or_else(|| config("Git commit thread was not found"))?;
+            thread.last_git_commit = Some(commit.to_owned());
+            Ok(())
+        })
     }
 
     pub(crate) fn send_attempts(
@@ -932,6 +949,13 @@ fn validate_id(id: &str, prefix: &str) -> DevelopmentResult<()> {
 
 fn validate_thread(thread: &ThreadRecord) -> DevelopmentResult<()> {
     validate_id(&thread.thread_id, "thread")?;
+    if thread
+        .last_git_commit
+        .as_deref()
+        .is_some_and(|id| !crate::git::is_commit_id(id))
+    {
+        return Err(config("invalid recorded Git commit ID"));
+    }
     if thread.title.len() > 256
         || thread.role.len() > 128
         || thread.title.chars().any(char::is_control)
@@ -1162,6 +1186,7 @@ mod tests {
             origin: crate::thread_store::CreationOrigin::Glass,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,

@@ -42,6 +42,10 @@ pub enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    CommitReview {
+        head: String,
+        reply: Sender<Result<crate::git::GitCommitReview, String>>,
+    },
     Screenshot {
         id: u64,
         columns: u16,
@@ -604,6 +608,17 @@ impl SnapshotWorker {
         Ok(id)
     }
 
+    pub(super) fn submit_commit_review(
+        &self,
+        head: String,
+    ) -> Result<Receiver<Result<crate::git::GitCommitReview, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CommitReview { head, reply })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
     pub fn try_job_result(&self) -> Result<Option<ToolJobResult>, String> {
         match self.job_results.try_recv() {
             Ok(result) => Ok(Some(result)),
@@ -736,6 +751,15 @@ fn worker_loop(
                     tool,
                     result,
                 });
+            }
+            ActorRequest::CommitReview { head, reply } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| git.commit_review(&head).map_err(|error| error.to_string()));
+                let _ = reply.send(result);
             }
             ActorRequest::RefreshConversation => {
                 conversation_requested.store(false, Ordering::Release);
@@ -1599,6 +1623,7 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

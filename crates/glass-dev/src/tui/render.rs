@@ -4854,6 +4854,42 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
 }
 
 fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    if let Some(review) = &state.thread_git_review {
+        let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(area);
+        let head = &review.head[..12];
+        let (base, diff) = match &review.result {
+            Some(Ok(result)) => (
+                result.base.as_deref().map_or("empty tree", |id| &id[..12]),
+                if result.diff.is_empty() {
+                    Text::from("This commit has no changes")
+                } else {
+                    file_view::render_diff("Commit changes", &result.diff)
+                },
+            ),
+            Some(Err(error)) => (
+                "unavailable",
+                Text::from(format!("Could not load commit: {error}")),
+            ),
+            None => ("…", Text::from("Loading recorded commit…")),
+        };
+        frame.render_widget(
+            Paragraph::new(format!("Base {base} · Head {head}"))
+                .style(Style::default().fg(ACCENT_BRIGHT)),
+            rows[0],
+        );
+        let scroll = review
+            .scroll
+            .min(diff.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16);
+        frame.render_widget(
+            Paragraph::new(diff)
+                .style(Style::default().bg(PANEL_INSET))
+                .scroll((scroll, 0))
+                .block(surface_block(" THREAD DIFF · Esc return ", ACCENT_BRIGHT))
+                .wrap(Wrap { trim: false }),
+            rows[1],
+        );
+        return;
+    }
     if !state.snapshot_ready {
         render_panel(frame, area, " DIFF ", "Loading workspace snapshot…", PURPLE);
         return;
@@ -4948,6 +4984,10 @@ pub(super) fn git_file_hit_at(
 }
 
 fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    if state.thread_git_review.is_some() {
+        render_git_diff_panel(frame, state, area);
+        return;
+    }
     let geometry = git_surface_geometry(state, area);
     let branch = if state.snapshot_ready {
         state.git_branch.as_str()

@@ -18,6 +18,10 @@
       "text": "Ctrl-Shift-F  find in the Agent transcript"
     },
     {
+      "keys": ["Ctrl-Shift-D"],
+      "text": "Ctrl-Shift-D  review the selected thread's recorded commit"
+    },
+    {
       "keys": ["/", "Ctrl-K"],
       "text": "/  Core commands and Glass workspace actions · Ctrl-K Glass action palette"
     },

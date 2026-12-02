@@ -781,6 +781,43 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::ThreadGitReview) {
+                        if key.code == KeyCode::Esc {
+                            state.close_thread_git_review();
+                        } else if let Some(review) = &mut state.thread_git_review {
+                            let delta = match key.code {
+                                KeyCode::Up | KeyCode::Char('k') => -1,
+                                KeyCode::Down | KeyCode::Char('j') => 1,
+                                KeyCode::PageUp => -10,
+                                KeyCode::PageDown => 10,
+                                KeyCode::Home => i16::MIN,
+                                _ => 0,
+                            };
+                            if delta != 0 {
+                                let limit = review
+                                    .result
+                                    .as_ref()
+                                    .and_then(|result| result.as_ref().ok())
+                                    .map_or(0, |result| {
+                                        result.diff.lines().count().saturating_sub(1)
+                                    });
+                                review.scroll = review
+                                    .scroll
+                                    .saturating_add_signed(delta)
+                                    .min(limit.min(u16::MAX as usize) as u16);
+                            }
+                        }
+                    } else if state.surface == DevSurface::Agent
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::Composer)
+                        )
+                        && matches!(key.code, KeyCode::Char('d' | 'D'))
+                        && key
+                            .modifiers
+                            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    {
+                        state.open_thread_git_review(&worker);
                     } else if active_overlay == Some(overlay::ActiveOverlay::TranscriptSearch) {
                         handle_transcript_search_key(&mut state, key.code, key.modifiers);
                     } else if state.surface == DevSurface::Agent
@@ -1675,12 +1712,13 @@ pub(crate) fn run_with_browser_policy_and_resume(
             render_requested |= state.poll_composer_draft_io();
         }
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
+        render_requested |= state.poll_thread_git_review();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
             render_requested |= state.tick_editor_reconcile();
             last_editor_reconcile = Instant::now();
         }
         state.flush_pending_open_file();
-        if state.git_diff_requested {
+        if state.git_diff_requested && state.thread_git_review.is_none() {
             state.git_diff_requested = false;
             state.queue_git_diff(&mut worker);
         }
@@ -1867,6 +1905,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::SendAttemptRetryConfirmation => 28,
                 overlay::ActiveOverlay::SubagentsViewer => 31,
                 overlay::ActiveOverlay::TranscriptSearch => 6,
+                overlay::ActiveOverlay::ThreadGitReview => 5,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.

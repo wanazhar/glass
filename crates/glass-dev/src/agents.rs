@@ -211,6 +211,9 @@ pub struct AgentSnapshot {
     pub last_response_id: Option<String>,
     /// Bounded tool/runtime evidence values.
     pub evidence: Vec<Value>,
+    /// Most recent commit reported by this thread's governed Git route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_git_commit: Option<String>,
 }
 
 /// One ordered event emitted by an agent worker.
@@ -411,6 +414,7 @@ impl AgentRegistry {
                         last_error,
                         last_response_id: None,
                         evidence: Vec::new(),
+                        last_git_commit: thread.last_git_commit,
                     },
                     spec,
                     command: None,
@@ -645,6 +649,7 @@ impl AgentRegistry {
                 .unwrap_or(crate::thread_store::CreationOrigin::Glass),
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -697,6 +702,7 @@ impl AgentRegistry {
                     last_error: None,
                     last_response_id: None,
                     evidence: Vec::new(),
+                    last_git_commit: None,
                 },
                 spec,
                 command: None,
@@ -1971,6 +1977,22 @@ impl AgentRegistry {
             }
             WorkerEvent::Engine(id, value) => {
                 let event_type = value.get("type").and_then(Value::as_str);
+                if event_type == Some("glass_tool_evidence")
+                    && value.get("toolName").and_then(Value::as_str) == Some("glass.git.commit")
+                    && value.get("ok").and_then(Value::as_bool) == Some(true)
+                    && let Some(commit) = value.get("commitId").and_then(Value::as_str)
+                    && let Some(record) = self.records.get_mut(&id)
+                {
+                    match self
+                        .thread_store
+                        .record_git_commit(&record.thread_id, commit)
+                    {
+                        Ok(()) => record.snapshot.last_git_commit = Some(commit.to_owned()),
+                        Err(error) => {
+                            tracing::warn!(%error, "could not record Git review revision")
+                        }
+                    }
+                }
                 let response_failed_attempt = if event_type == Some("response") {
                     self.persist_send_attempt_response(&id, &value)?
                 } else {
@@ -2905,6 +2927,86 @@ mod tests {
 
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn governed_commit_evidence_survives_reopening_only_for_its_thread() {
+        let root = test_root();
+        let store = ThreadStore::open(&root).unwrap();
+        for role in ["owner", "other"] {
+            store
+                .create(ThreadRecord {
+                    thread_id: crate::thread_store::random_id("thread").unwrap(),
+                    title: role.into(),
+                    role: role.into(),
+                    created_at_ms: 1,
+                    origin: crate::thread_store::CreationOrigin::Glass,
+                    runs: vec![RunRecord {
+                        run_id: crate::thread_store::random_id("run").unwrap(),
+                        engine: "glass-core".into(),
+                        core_session_id: None,
+                        core_session_path: None,
+                        classification: RunClassification::Completed,
+                    }],
+                    last_git_commit: None,
+                    send_attempts: Vec::new(),
+                    #[cfg(windows)]
+                    send_attempts_opaque: None,
+                    composer_draft: None,
+                    follow_up_queue: None,
+                })
+                .unwrap();
+        }
+        let mut registry = AgentRegistry::new(&root).unwrap();
+        let agents = registry.list().unwrap();
+        let agent_for = |role| {
+            agents
+                .iter()
+                .find(|agent| agent.role == role)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (owner, other) = (agent_for("owner"), agent_for("other"));
+        let id = "a".repeat(40);
+        registry.apply_worker_event(WorkerEvent::Engine(owner.clone(), serde_json::json!({
+            "type": "glass_tool_evidence", "toolName": "glass.git.commit", "ok": true, "commitId": id
+        }))).unwrap();
+        registry
+            .apply_worker_event(WorkerEvent::Engine(
+                other.clone(),
+                serde_json::json!({
+                    "type": "glass_tool_evidence",
+                    "data": { "toolName": "glass.git.commit", "ok": true, "commitId": id }
+                }),
+            ))
+            .unwrap();
+        assert_eq!(
+            registry.records[&owner].snapshot.last_git_commit.as_deref(),
+            Some(id.as_str())
+        );
+        assert!(registry.records[&other].snapshot.last_git_commit.is_none());
+        drop(registry);
+
+        let mut reopened = AgentRegistry::new(&root).unwrap();
+        let rows = reopened.list().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|item| item.role == "owner")
+                .unwrap()
+                .last_git_commit
+                .as_deref(),
+            Some(id.as_str())
+        );
+        assert!(
+            rows.iter()
+                .find(|item| item.role == "other")
+                .unwrap()
+                .last_git_commit
+                .is_none()
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn test_root() -> PathBuf {
         let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
@@ -3440,6 +3542,7 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -3474,6 +3577,7 @@ mod tests {
                     last_error: None,
                     last_response_id: None,
                     evidence: Vec::new(),
+                    last_git_commit: None,
                 },
                 spec,
                 command: Some(command),
@@ -3730,6 +3834,7 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -4495,6 +4600,7 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

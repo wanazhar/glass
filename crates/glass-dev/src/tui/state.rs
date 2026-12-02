@@ -638,6 +638,14 @@ pub struct ThreadPickerItem {
     pub agent_id: crate::AgentId,
     pub title: String,
     pub status: String,
+    pub(super) last_git_commit: Option<String>,
+}
+
+pub(super) struct ThreadGitReview {
+    pub(super) head: String,
+    pub(super) scroll: u16,
+    pending: Option<std::sync::mpsc::Receiver<Result<crate::git::GitCommitReview, String>>>,
+    pub(super) result: Option<Result<crate::git::GitCommitReview, String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -687,6 +695,7 @@ pub(super) fn project_thread_picker_items(
         .iter()
         .map(|agent| ThreadPickerItem {
             agent_id: agent.id.clone(),
+            last_git_commit: agent.last_git_commit.clone(),
             title: project_thread_picker_title(&agent.role, &agent.id, &task_labels),
             status: format!(
                 "{} · {}",
@@ -2071,6 +2080,7 @@ pub struct DevTuiState {
     pub git_diff: String,
     pub git_diff_open: bool,
     pub git_diff_requested: bool,
+    pub(super) thread_git_review: Option<ThreadGitReview>,
     pub tests: String,
     pub kernels: String,
     pub debugger: String,
@@ -2627,6 +2637,7 @@ impl DevTuiState {
             git_diff: String::new(),
             git_diff_open: false,
             git_diff_requested: false,
+            thread_git_review: None,
             tests: String::new(),
             kernels: String::new(),
             debugger: String::new(),
@@ -11492,6 +11503,52 @@ impl DevTuiState {
     }
 
     /// Load the current Git diff without blocking key handling.
+    pub(super) fn open_thread_git_review(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(head) = self
+            .thread_picker_items
+            .iter()
+            .find(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
+            .and_then(|item| item.last_git_commit.clone())
+        else {
+            self.status = "This thread has no recorded Git commit".into();
+            return;
+        };
+        let (pending, result) = match worker.submit_commit_review(head.clone()) {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        self.thread_git_review = Some(ThreadGitReview {
+            head,
+            scroll: 0,
+            pending,
+            result,
+        });
+        self.surface = DevSurface::Git;
+    }
+
+    pub(super) fn poll_thread_git_review(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(review) = &mut self.thread_git_review else {
+            return false;
+        };
+        let Some(pending) = &review.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git review worker stopped".into()),
+        };
+        review.pending = None;
+        review.result = Some(result);
+        true
+    }
+
+    pub(super) fn close_thread_git_review(&mut self) {
+        self.thread_git_review = None;
+        self.surface = DevSurface::Agent;
+    }
+
     pub fn queue_git_diff(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
         let selected = self.selected_git_entry().map(|entry| {
             (
@@ -14370,7 +14427,10 @@ impl DevTuiState {
             self.selected_git_file = self
                 .selected_git_file
                 .min(self.git_entries.len().saturating_sub(1));
-            if self.surface == DevSurface::Git && !self.git_diff_requested {
+            if self.surface == DevSurface::Git
+                && self.thread_git_review.is_none()
+                && !self.git_diff_requested
+            {
                 let selected_path = self.selected_git_entry().map(|entry| entry.path.as_str());
                 if !self.git_diff_open || selected_path != self.git_diff_path.as_deref() {
                     self.request_selected_git_diff();
@@ -18409,6 +18469,7 @@ mod tests {
             origin: crate::thread_store::CreationOrigin::Glass,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -18505,6 +18566,7 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18585,6 +18647,7 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18686,6 +18749,7 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18842,6 +18906,7 @@ mod tests {
             }],
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -19006,6 +19071,7 @@ mod tests {
                     }],
                     composer_draft: None,
                     follow_up_queue: None,
+                    last_git_commit: None,
                     send_attempts: Vec::new(),
                     #[cfg(windows)]
                     send_attempts_opaque: None,
@@ -19156,6 +19222,7 @@ mod tests {
             created_at_ms: 1,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -19374,6 +19441,7 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

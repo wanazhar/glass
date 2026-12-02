@@ -2399,6 +2399,7 @@ mod tests {
                 last_error: None,
                 last_response_id: None,
                 evidence: Vec::new(),
+                last_git_commit: None,
             }
         }
     }

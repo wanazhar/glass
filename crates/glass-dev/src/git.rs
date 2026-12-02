@@ -120,6 +120,16 @@ pub struct GitCommit {
     pub subject: String,
 }
 
+/// Immutable comparison of one commit against its first parent.
+pub(crate) struct GitCommitReview {
+    pub base: Option<String>,
+    pub diff: String,
+}
+
+pub(crate) fn is_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitWorktree {
@@ -145,6 +155,7 @@ struct PushDestination {
     url: String,
 }
 
+#[derive(Clone)]
 pub struct GitService {
     root: PathBuf,
     timeout: Duration,
@@ -199,6 +210,58 @@ impl GitService {
             arguments.extend(["--", validated.as_str()]);
         }
         Ok(self.run(&arguments, "diff")?.stdout)
+    }
+
+    pub(crate) fn commit_review(&self, head: &str) -> GitResult<GitCommitReview> {
+        if !is_commit_id(head) {
+            return Err(GitError::InvalidInput(
+                "review requires a full commit ID".into(),
+            ));
+        }
+        let run = |arguments: &[&str], operation: &str| {
+            let mut command = git_command(&self.root);
+            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+            command.args(git_safety_overrides(arguments[0]));
+            run_git_command(command, arguments, self.timeout, operation)
+        };
+        let object = run(&["cat-file", "commit", head], "read review commit")?.stdout;
+        let base = object
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix("parent "))
+            .map(str::to_owned);
+        let diff = match base.as_deref() {
+            Some(base) if is_commit_id(base) => run(
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    base,
+                    head,
+                    "--",
+                ],
+                "compare review commit",
+            )?,
+            Some(_) => return Err(GitError::InvalidInput("invalid review parent ID".into())),
+            None => run(
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "-p",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    head,
+                    "--",
+                ],
+                "compare root review commit",
+            )?,
+        }
+        .stdout;
+        Ok(GitCommitReview { base, diff })
     }
 
     pub(crate) fn stage(&self, paths: &[String]) -> GitResult<()> {
@@ -433,8 +496,24 @@ impl GitService {
                 "commit message must contain 1..=16384 bytes".into(),
             ));
         }
-        self.run(&["commit", "-m", message], "commit")?;
-        self.commit_info("HEAD")
+        let result = self.run(&["commit", "-m", message], "commit")?;
+        // HEAD can advance independently in a shared checkout. The commit
+        // summary identifies the object created by this invocation.
+        let id = result
+            .stdout
+            .lines()
+            .find_map(|line| {
+                let (summary, _) = line.strip_prefix('[')?.split_once("] ")?;
+                summary
+                    .split_ascii_whitespace()
+                    .next_back()
+                    .filter(|id| is_commit_id(id))
+            })
+            .ok_or_else(|| GitError::Command {
+                operation: "identify created commit".into(),
+                detail: "Git committed the changes but returned no full commit ID".into(),
+            })?;
+        self.commit_info(id)
     }
 
     pub fn commit_info(&self, revision: &str) -> GitResult<GitCommit> {
@@ -640,7 +719,19 @@ fn run_git_at(
     let mut command = git_command(root);
     if let Some(verb) = arguments.first() {
         command.args(git_safety_overrides(verb));
+        if *verb == "commit" {
+            command.args(["-c", "core.abbrev=no"]);
+        }
     }
+    run_git_command(command, arguments, timeout, operation)
+}
+
+fn run_git_command(
+    mut command: Command,
+    arguments: &[&str],
+    timeout: Duration,
+    operation: &str,
+) -> GitResult<GitCommandResult> {
     let mut child = command
         .args(arguments)
         .stdin(Stdio::null())
@@ -1121,6 +1212,34 @@ mod tests {
                 .unwrap();
         }
         (root, service, origin, backup)
+    }
+
+    #[test]
+    fn commit_review_uses_recorded_parent_and_excludes_later_changes() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = root.join("notes.txt");
+        let write_commit = |text: &str| {
+            std::fs::write(&path, format!("{text}\n")).unwrap();
+            git.stage(&["notes.txt".into()]).unwrap();
+            git.commit(text).unwrap()
+        };
+        let first = write_commit("initial");
+        let recorded = write_commit("recorded");
+        write_commit("later");
+        std::fs::write(&path, "dirty\n").unwrap();
+
+        let review = git.commit_review(&recorded.id).unwrap();
+        assert_eq!(review.base.as_deref(), Some(first.id.as_str()));
+        assert!(review.diff.contains("-initial"));
+        assert!(review.diff.contains("+recorded"));
+        assert!(!review.diff.contains("later"));
+        assert!(!review.diff.contains("dirty"));
+        let root_review = git.commit_review(&first.id).unwrap();
+        assert!(root_review.base.is_none());
+        assert!(root_review.diff.contains("+initial"));
+        assert!(git.commit_review("HEAD").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

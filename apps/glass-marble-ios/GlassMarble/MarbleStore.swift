@@ -1987,6 +1987,62 @@ final class MarbleStore: ObservableObject {
     }
 
     /// Choose the model new conversations use; `nil` means the engine default.
+    @Published var availableModels: [MarbleModelList.Model] = []
+    @Published var providerStatus: MarbleAuthStatus?
+
+    func loadModels() async {
+        guard let client else { return }
+        if let list = try? await client.models() { availableModels = list.models }
+    }
+
+    func loadProviderStatus() async {
+        guard let client else { return }
+        providerStatus = try? await client.authStatus()
+    }
+
+    func conversationStats(_ id: String) async -> MarbleConversationStats? {
+        guard let client else { return nil }
+        do {
+            return try await client.conversationStats(id: id)
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    func compact(conversationId id: String) async {
+        guard let client else { return }
+        do {
+            try await client.compactConversation(id: id)
+        } catch {
+            presentError(error)
+        }
+        await refresh()
+    }
+
+    /// Returns the new chat's id.
+    func fork(conversationId id: String, from entryId: String?) async -> String? {
+        guard let client else { return nil }
+        do {
+            let created = try await client.forkConversation(id: id, entryId: entryId)
+            await refresh()
+            return created.id
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    func rewind(conversationId id: String, to entryId: String) async {
+        guard let client else { return }
+        do {
+            try await client.rewindConversation(id: id, entryId: entryId)
+        } catch {
+            presentError(error)
+        }
+        await refresh()
+    }
+
     func setModel(_ model: String?) async {
         guard let client else { return }
         do {

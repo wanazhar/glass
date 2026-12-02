@@ -340,6 +340,7 @@ struct MarbleChatView: View {
     @State private var renameDraft = ""
     @State private var confirmDelete = false
     @State private var exportURL: ExportFile?
+    @State private var showsInfo = false
 
     private var currentTitle: String {
         conversationId.flatMap { store.state.conversation($0) }?.title ?? ""
@@ -392,6 +393,19 @@ struct MarbleChatView: View {
                                 Label("Find in chat", systemImage: "magnifyingglass")
                             }
                         }
+                        if let conversationId {
+                            Button("Chat info", systemImage: "info.circle") { showsInfo = true }
+                            Button("Compact", systemImage: "rectangle.compress.vertical") {
+                                Task { await store.compact(conversationId: conversationId) }
+                            }
+                            Button("Fork chat", systemImage: "arrow.triangle.branch") {
+                                Task {
+                                    if let id = await store.fork(conversationId: conversationId, from: nil) {
+                                        navigation.openConversation(id)
+                                    }
+                                }
+                            }
+                        }
                         Button("Rename", systemImage: "pencil") { renameDraft = currentTitle; renaming = true }
                         if let conversationId {
                             let archived = store.state.conversation(conversationId)?.archived == true
@@ -435,6 +449,9 @@ struct MarbleChatView: View {
                 }
             }
         }
+        .sheet(isPresented: $showsInfo) {
+            if let conversationId { MarbleChatInfoView(conversationId: conversationId) }
+        }
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
                 .padding()
@@ -477,3 +494,44 @@ private struct ExportFile: Identifiable {
     var url: URL
     var id: String { url.absoluteString }
 }
+
+/// Chat info: model and usage for one chat, read from the host.
+struct MarbleChatInfoView: View {
+    let conversationId: String
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var stats: MarbleConversationStats?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: MarbleSectionHeader("Chat")) {
+                    MarbleValueRow("Model", value: stats?.model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
+                    MarbleValueRow("Turns", value: count(stats?.turns))
+                    MarbleValueRow("Messages", value: count(stats?.messages))
+                    MarbleValueRow("Tool calls", value: count(stats?.toolCalls))
+                    MarbleValueRow("Attachments", value: count(stats?.attachments))
+                }
+                .marbleRowBackground()
+                Section(header: MarbleSectionHeader("Tokens")) {
+                    MarbleValueRow("Input", value: count(stats?.inputTokens))
+                    MarbleValueRow("Output", value: count(stats?.outputTokens))
+                    MarbleValueRow("Cached", value: count(stats?.cacheReadTokens))
+                }
+                .marbleRowBackground()
+            }
+            .marbleFormBackground()
+            .navigationTitle("Chat info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .accessibilityIdentifier("chat.info")
+        }
+        .task { stats = await store.conversationStats(conversationId) }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func count(_ value: Int?) -> String {
+        value.map { $0.formatted() } ?? "–"
+    }
+}
+

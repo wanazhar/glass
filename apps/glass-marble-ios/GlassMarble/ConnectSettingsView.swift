@@ -524,6 +524,7 @@ struct AboutHostView: View {
                 }
                 MarbleHostVersionRow()
                 MarbleValueRow("Engine", value: store.engineHealth?.health ?? "unknown")
+                MarbleValueRow("Provider", value: providerText)
             }
             .marbleRowBackground()
             Section {
@@ -534,9 +535,16 @@ struct AboutHostView: View {
         .marbleFormBackground()
         .navigationTitle("About this host")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await store.loadProviderStatus() }
+    }
+
+    private var providerText: String {
+        guard let status = store.providerStatus else { return "Checking…" }
+        let name = status.core?.provider ?? "Provider"
+        return status.ready == true ? "\(name), signed in" : "\(name), needs a key"
     }
 }
-/// Free-text model choice: empty means the host uses its engine default.
+/// Model choice from Core's model list, or a custom id; empty means the engine default.
 private struct ModelPickerRow: View {
     @EnvironmentObject private var store: MarbleStore
     @State private var draft = ""
@@ -546,10 +554,15 @@ private struct ModelPickerRow: View {
         Section {
             Picker("Model", selection: Binding(get: { store.model }, set: choose)) {
                 Text("Engine default").tag("")
-                if !store.model.isEmpty {
+                if !store.model.isEmpty, !store.availableModels.contains(where: { $0.id == store.model }) {
                     Text(store.model)
                         .fixedSize(horizontal: false, vertical: true)
                         .tag(store.model)
+                }
+                ForEach(store.availableModels) { model in
+                    Text(model.id)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tag(model.id)
                 }
             }
             .pickerStyle(.inline)
@@ -557,6 +570,7 @@ private struct ModelPickerRow: View {
             .disabled(saving)
         }
         .marbleRowBackground()
+        .task { await store.loadModels() }
         Section {
             TextField("Model identifier", text: $draft)
                 .textInputAutocapitalization(.never)

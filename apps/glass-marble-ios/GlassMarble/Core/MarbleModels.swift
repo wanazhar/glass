@@ -94,6 +94,41 @@ struct MarbleToolDetails: Codable, Equatable {
     var elapsedMs: UInt64?
 }
 
+/// Usage for one chat, from `/api/conversations/{id}/stats`.
+struct MarbleConversationStats: Decodable, Equatable {
+    var model: String?
+    var turns: Int?
+    var messages: Int?
+    var toolCalls: Int?
+    var attachments: Int?
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var cacheReadTokens: Int?
+}
+
+/// Models Core reports for the configured provider.
+struct MarbleModelList: Decodable, Equatable {
+    struct Model: Decodable, Equatable, Identifiable {
+        var id: String
+        var active: Bool?
+        var imageInput: Bool?
+    }
+    var activeModel: String?
+    var models: [Model] = []
+}
+
+/// Provider credential status, as Core sees it.
+struct MarbleAuthStatus: Decodable, Equatable {
+    struct Core: Decodable, Equatable {
+        var credentialReady: Bool?
+        var provider: String?
+        var model: String?
+        var source: String?
+    }
+    var ready: Bool?
+    var core: Core?
+}
+
 struct MarbleEntry: Codable, Identifiable, Equatable {
     var serverID: String? = nil
     var clientMessageID: String? = nil

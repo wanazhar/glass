@@ -213,6 +213,23 @@ struct MarbleEntryView: View {
     var usesThreadActionsDialog = false
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
 
+    /// Rewind and fork from one message; Core keeps the context.
+    @ViewBuilder private var historyActions: some View {
+        if let id = entry.serverID, entry.kind == "user" || entry.kind == "assistant",
+           store.state.conversation(entry.conversationId) != nil {
+            Button("Rewind to here", systemImage: "arrow.uturn.backward") {
+                Task { await store.rewind(conversationId: entry.conversationId, to: id) }
+            }
+            Button("Fork from here", systemImage: "arrow.triangle.branch") {
+                Task {
+                    if let created = await store.fork(conversationId: entry.conversationId, from: id) {
+                        navigation.openConversation(created)
+                    }
+                }
+            }
+        }
+    }
+
     private var isUser: Bool { entry.kind == "user" }
     private var exactTime: String {
         guard let date = MarbleMessageTime.date(entry.at) else { return "" }
@@ -329,6 +346,7 @@ struct MarbleEntryView: View {
                     message.contextMenu {
                         Text(exactTime)
                         replyInThread
+                        historyActions
                     }
                 }
                 if let thread = store.threadSummary(for: entry) {
@@ -346,7 +364,10 @@ struct MarbleEntryView: View {
                 Text("Try again in a moment.")
             }
         } else if entry.at > 0 && (isUser || entry.kind == "assistant") {
-            message.contextMenu { Text(exactTime) }
+            message.contextMenu {
+                Text(exactTime)
+                historyActions
+            }
         } else {
             message
         }

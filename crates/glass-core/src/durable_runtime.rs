@@ -824,9 +824,9 @@ impl Host {
         result
     }
 }
-const LIVE_SAVE_INTERVAL: Duration = Duration::from_secs(1);
+const LIVE_SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// Reasoning kept in each live save; the full tail is kept for interruptions.
-const LIVE_REASONING_TAIL: usize = 8 * 1024;
+const LIVE_REASONING_TAIL: usize = 2 * 1024;
 fn live_tail(text: &str) -> &str {
     let mut at = text.len().saturating_sub(LIVE_REASONING_TAIL);
     while !text.is_char_boundary(at) {
@@ -1050,7 +1050,7 @@ impl Context {
             if partial.at.elapsed() < Duration::from_millis(100) {
                 return false;
             }
-            // Stream every 100 ms, but journal at most once a second: each
+            // Stream every 100 ms, but journal at most every two seconds: each
             // save holds the whole tail and each commit line carries its own
             // hash chain, so saving per delta grows a long turn's journal by
             // gigabytes. Buffered reasoning waits for the next save, the next

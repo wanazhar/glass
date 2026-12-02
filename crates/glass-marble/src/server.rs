@@ -830,6 +830,12 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/commands" {
             return self.commands_response();
         }
+        if head.method == "GET" && path == "/api/human-input" {
+            return Response::json(200, json!({"requests": crate::human::pending()}));
+        }
+        if head.method == "POST" && path == "/api/human-input" {
+            return Self::answer_human_input(body);
+        }
         if head.method == "POST" && path == "/api/commands/execute" {
             return self.execute_command(body);
         }
@@ -2890,6 +2896,27 @@ impl MarbleServer {
                 ]
             }),
         )
+    }
+
+    fn answer_human_input(body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let ticket = parsed["ticket"].as_str().unwrap_or_default();
+        let secret = if parsed["cancel"].as_bool() == Some(true) {
+            None
+        } else {
+            match parsed["secret"].as_str() {
+                Some(secret) => Some(secret.to_owned()),
+                None => return Response::error(400, "secret_or_cancel_required"),
+            }
+        };
+        match crate::human::answer(ticket, secret) {
+            Ok(()) => Response::json(200, json!({"ok": true})),
+            Err("unknown_request") => Response::error(404, "unknown_request"),
+            Err(error) => Response::error(400, error),
+        }
     }
 
     fn execute_command(&self, body: &str) -> Response {

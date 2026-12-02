@@ -119,6 +119,33 @@ struct MarbleModelList: Decodable, Equatable {
 
 /// Provider credential status, as Core sees it.
 /// A command the host can run in a chat, from Core's catalogue or Marble's own.
+/// A question Core asks the person mid-turn. Today it is always a masked
+/// secret for one HTTPS destination.
+struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
+    var ticket: String
+    var conversationId: String?
+    var kind: String?
+    var purpose: String
+    var destination: String
+    var tool: String?
+    var operation: String?
+    var expiresAtMs: Double?
+    var maxBytes: Int?
+    var id: String { ticket }
+    var host: String { URL(string: destination)?.host() ?? destination }
+}
+
+struct MarbleHumanInputError: LocalizedError {
+    var reason: String
+    var errorDescription: String? {
+        switch reason {
+        case "unknown_request": "This request already ended."
+        case "invalid_secret": "That secret is empty or too long."
+        default: reason.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+}
+
 struct MarbleCommand: Decodable, Identifiable, Equatable {
     var name: String
     var description: String?

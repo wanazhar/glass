@@ -187,7 +187,7 @@ code disagree, so this table cannot drift.
 
 | Capability | Core methods Marble calls | Marble host | Marble iOS |
 | --- | --- | --- | --- |
-| Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools` | — |
+| Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools` and `maskedSecretInput` | — |
 | Mixed tools: Core native tools plus `glass.*` host tools | `session/new` | Per-tool `tools.native` list and `tools.allowed` list per agent card; a read-only posture withholds Core write tools; posture, approvals and grants govern `glass.*` tools | Agent Profile shows the tools a Marble holds, by readable name |
 | Tool discovery and manuals | — | `glass.tools.list`, `glass.tools.describe` and `glass.tools.tip`; a manual generated from the agent's real tools is rebuilt every turn | Tool tips are listed and cleared in Agent Profile |
 | Durable turns and checkpoints | `durable/create`, `durable/configure`, `durable/submit`, `durable/run`, `durable/inspect` | Every chat owns a durable Core conversation; instructions are refreshed per turn | Transcript, crash recovery and retry |
@@ -199,7 +199,8 @@ code disagree, so this table cannot drift.
 | Compaction | — | Backend only: Core compacts in tiers (trim, summary, eviction of oversized tool output) when context fills, keeping state notes and the todo. `POST /api/conversations/{id}/compact` asks Core to compact before the chat's next turn without resetting it | Nothing is shown |
 | Long-running work | — | No tool-call or time limit; repeated identical calls and runs of failed calls pause the turn with the findings so far; provider rate limits wait and resume the same task | Plain status line while paused |
 | Models, auth and validation | `models/list`, `auth/status`, `session/validate` | `GET /api/models`, `GET /api/auth/status`, chat stats use Core validation | Settings → Models, model picker, host status |
-| Commands | `commands/list`, `commands/execute` | `GET /api/commands`, `POST /api/commands/execute` | Composer commands |
+| Commands | `commands/list`, `commands/execute` | `GET /api/commands`, `POST /api/commands/execute` | Chat options → Commands sheet |
+| Asking the person for a secret | answers `human/input/request`, honours `human/input/cancel` | Holds the request in memory, publishes `human_input` and `human_input_closed`, `GET`/`POST /api/human-input`; the secret is never saved or published | Native masked prompt naming the purpose and destination host, with Send and Decline |
 | Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.handoff` and `glass.marble.delegate` for Lead only; depth, cycle and busy guards | Plain routing lines in the transcript |
 | Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
 | Inline FIM completion | — | Not used in chat | — |

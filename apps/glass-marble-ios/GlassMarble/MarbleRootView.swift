@@ -77,6 +77,9 @@ struct MarbleRootView: View {
         }
         .marbleSurface()
         .tint(MarbleTheme.tint)
+        .sheet(item: $store.humanInput) { request in
+            MarbleHumanInputSheet(request: request)
+        }
         .alert("Couldn’t change host pause", isPresented: Binding(
             get: { store.hostPauseError != nil },
             set: { if !$0 { store.hostPauseError = nil } }
@@ -588,6 +591,76 @@ struct MarbleCommandsView: View {
                 commands = await store.commands()
                 loading = false
             }
+        }
+    }
+}
+
+/// Core asked for a secret mid-task. It goes only to the named destination
+/// and is never saved or shown in the chat.
+struct MarbleHumanInputSheet: View {
+    let request: MarbleHumanInputRequest
+    @EnvironmentObject private var store: MarbleStore
+    @State private var secret = ""
+    @State private var sending = false
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(request.purpose)
+                        .foregroundStyle(MarbleTheme.ink)
+                    LabeledContent("Sent only to", value: request.host)
+                    if let operation = request.operation, !operation.isEmpty {
+                        LabeledContent("For", value: operation)
+                    }
+                }
+                Section {
+                    SecureField("Secret", text: $secret)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused)
+                        .submitLabel(.send)
+                        .onSubmit(send)
+                } footer: {
+                    Text(problem ?? "Marble passes it straight to this request. It isn't saved or shown in the chat.")
+                        .foregroundStyle(problem == nil ? MarbleTheme.muted : MarbleTheme.problem)
+                }
+            }
+            .navigationTitle("Secret needed")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Decline") { answer(nil) }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Send", action: send)
+                            .disabled(secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled()
+    }
+
+    private func send() {
+        guard !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        answer(secret)
+    }
+
+    private func answer(_ value: String?) {
+        sending = true
+        Task {
+            problem = await store.answerHumanInput(request, secret: value)
+            sending = false
+            if problem == nil { secret = "" }
         }
     }
 }

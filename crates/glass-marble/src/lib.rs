@@ -21,6 +21,7 @@ pub mod events;
 pub mod everyone;
 pub mod failure;
 pub mod host;
+pub mod human;
 pub mod live;
 pub mod lock;
 pub mod memory;

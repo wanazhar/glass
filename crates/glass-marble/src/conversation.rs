@@ -909,7 +909,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &router, &events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -1272,7 +1272,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &self.router, &self.events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -2009,6 +2009,7 @@ impl Conversation {
                 }
             }
             self.drain_steering(&mut auxiliary);
+            self.answer_human_input();
             if let Some(token) = cancel
                 && token.is_requested()
                 && !cancelled
@@ -2173,7 +2174,7 @@ impl Conversation {
                     self.publish(&end.kind, end.data.clone());
                     sink(&end);
                 }
-                Incoming::Unknown(_) => {}
+                Incoming::Unknown(frame) => self.receive_human_frame(&frame),
             }
         }
     }
@@ -2273,6 +2274,44 @@ impl Conversation {
     /// Apply every queued correction to the turn that is running now. A request
     /// aimed at a different turn is rejected in a product event rather than
     /// silently steered into whatever happens to be active.
+    fn receive_human_frame(&mut self, frame: &Value) {
+        match frame["method"].as_str() {
+            Some("human/input/request") => {
+                let prompt = crate::human::open(
+                    frame["id"].clone(),
+                    &frame["params"],
+                    &self.active_conversation,
+                );
+                self.publish("human_input", prompt);
+            }
+            Some("human/input/cancel") => {
+                let params = &frame["params"];
+                let ticket = crate::human::ticket(
+                    params["sessionId"].as_str().unwrap_or_default(),
+                    params["requestId"].as_str().unwrap_or_default(),
+                );
+                if crate::human::close(&ticket) {
+                    self.publish(
+                        "human_input_closed",
+                        value!({"ticket": ticket, "status": "withdrawn"}),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_human_input(&mut self) {
+        for (ticket, request_id, answer) in crate::human::take_answered(&self.active_conversation) {
+            let (frame, status) = crate::human::reply(request_id, answer);
+            let delivered = self.client.send(frame).is_ok();
+            self.publish(
+                "human_input_closed",
+                value!({"ticket": ticket, "status": if delivered { status } else { "undelivered" }}),
+            );
+        }
+    }
+
     fn drain_steering(&mut self, auxiliary: &mut Vec<String>) {
         while let Some(request) = self
             .steering

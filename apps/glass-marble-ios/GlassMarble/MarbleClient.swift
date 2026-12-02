@@ -292,6 +292,27 @@ final class MarbleClient: @unchecked Sendable {
         return reply.commands
     }
 
+    func humanInputRequests() async throws -> [MarbleHumanInputRequest] {
+        struct Reply: Decodable { let requests: [MarbleHumanInputRequest] }
+        let reply: Reply = try await fetch(try makeRequest(path: "/api/human-input", method: "GET", body: nil))
+        return reply.requests
+    }
+
+    /// Send the person's secret, or decline when `secret` is nil.
+    func answerHumanInput(ticket: String, secret: String?) async throws {
+        var object: [String: Any] = ["ticket": ticket]
+        if let secret { object["secret"] = secret } else { object["cancel"] = true }
+        var request = try makeRequest(
+            path: "/api/human-input", method: "POST",
+            body: try JSONSerialization.data(withJSONObject: object))
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.data(for: request)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
+            let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            throw MarbleHumanInputError(reason: reply?["error"] as? String ?? "status \(status)")
+        }
+    }
+
     /// Run a command in a chat and return its outcome as plain text.
     func runCommand(name: String, conversationId: String) async throws -> String {
         let body = try JSONSerialization.data(withJSONObject: ["name": name, "conversationId": conversationId])

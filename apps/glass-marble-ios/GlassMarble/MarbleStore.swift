@@ -116,6 +116,7 @@ final class MarbleStore: ObservableObject {
     }
     @Published private(set) var activeTaskId: String?
     @Published var errorMessage: String?
+    @Published var humanInput: MarbleHumanInputRequest?
     /// Last accepted Prism change, shown inside the Prism sheet.
     @Published var prismNotice: String?
     @Published var needsToken = false
@@ -2007,6 +2008,31 @@ final class MarbleStore: ObservableObject {
         return (try? await client.commands()) ?? []
     }
 
+    func refreshHumanInput() async {
+        guard let client else { humanInput = nil; return }
+        let open = (try? await client.humanInputRequests()) ?? []
+        if let current = humanInput, open.contains(current) { return }
+        humanInput = open.first
+    }
+
+    /// Answer the open request; returns a problem to show, or nil once sent.
+    func answerHumanInput(_ request: MarbleHumanInputRequest, secret: String?) async -> String? {
+        guard let client else { return "Marble isn't connected to your host." }
+        do {
+            try await client.answerHumanInput(ticket: request.ticket, secret: secret)
+            humanInput = nil
+            await refreshHumanInput()
+            return nil
+        } catch {
+            if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
+                humanInput = nil
+                await refreshHumanInput()
+                return nil
+            }
+            return error.localizedDescription
+        }
+    }
+
     func runCommand(_ name: String, conversationId: String) async -> String {
         guard let client else { return "Marble isn't connected to your host." }
         do {
@@ -2871,6 +2897,8 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
         case "cancel_requested":
             errorMessage = nil
+        case "human_input", "human_input_closed":
+            Task { await refreshHumanInput() }
         case "turn_start":
             if !event.taskId.isEmpty && buffers.taskId != event.taskId {
                 buffers = LiveBuffers(taskId: event.taskId)

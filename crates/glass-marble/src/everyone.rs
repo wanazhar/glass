@@ -185,11 +185,21 @@ pub(crate) fn plan(state: &ProductState, text: &str) -> Route {
             mode: RoutingMode::Mentioned,
         };
     }
+    // Lead reads the request with its model and hands it off or splits it
+    // across the roster; the keyword scorer only serves rosters without Lead.
+    if !is_small_talk(&lowered) && roster.iter().any(|marble| marble.id == LEAD) {
+        return Route {
+            ids: vec![LEAD.into()],
+            mode: RoutingMode::Automatic,
+        };
+    }
     Route {
         ids: automatic_targets(&roster, &lowered),
         mode: RoutingMode::Automatic,
     }
 }
+
+const LEAD: &str = "lead";
 
 fn explicitly_asks_everyone(text: &str) -> bool {
     let text = text.trim_start();
@@ -840,6 +850,14 @@ mod tests {
     fn automatic_routing_picks_clear_specialists_and_honors_explicit_requests() {
         let mut state = ProductState::default();
         state.prism.install_template();
+        // Without Lead in Everyone, the keyword scorer picks the specialists.
+        if let Some(card) = state
+            .prism
+            .find_mut("lead")
+            .and_then(|lead| lead.card.as_mut())
+        {
+            card.in_everyone = false;
+        }
         let horticulturist = state
             .prism
             .add("Fern", "Botany and horticulture", "moon", 76, "", "")
@@ -870,7 +888,7 @@ mod tests {
         assert_eq!(route("@Shopper find a warranty").ids, ["shopper"]);
         assert_eq!(route("Everyone, what should we do?").mode, RoutingMode::All);
         let all = route("@everyone debug the Rust code");
-        assert_eq!(all.ids.len(), 9);
+        assert_eq!(all.ids.len(), 8);
         assert!(all.ids.iter().any(|id| id == "finance"));
         assert!(all.ids.iter().any(|id| id == "shopper"));
     }
@@ -1059,6 +1077,28 @@ mod claim_tests {
             assert_eq!(state.transcript[0].task_id, "task-1");
             assert!(state.transcript[1].task_id.is_empty());
         }
+    }
+
+    #[test]
+    fn everyone_sends_open_requests_to_lead_when_lead_is_on_the_roster() {
+        let mut state = ProductState::default();
+        for (name, role) in [("Lead", "Routes work"), ("Finance", "Financial analysis")] {
+            let added = state.prism.add(name, role, "circle", 180, "", "").unwrap();
+            let id = added.id.clone();
+            if let Some(m) = state.prism.find_mut(&id) {
+                m.id = name.to_lowercase();
+                m.card = Some(crate::prism::AgentCard {
+                    in_everyone: true,
+                    ..Default::default()
+                });
+            }
+        }
+        let route = plan(&state, "what's AAPL's dividend yield?");
+        assert_eq!(route.mode, RoutingMode::Automatic);
+        assert_eq!(route.ids, vec!["lead"]);
+        let route = plan(&state, "@Finance what's AAPL's dividend yield?");
+        assert_eq!(route.ids, vec!["finance"]);
+        assert_eq!(plan(&state, "hi").ids, vec![DEFAULT_SPEAKER]);
     }
 
     #[test]

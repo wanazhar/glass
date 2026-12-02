@@ -574,7 +574,7 @@ def main():
                 event("turn-1", "turn_start", {})
                 for index in range(int(count)):
                     call = "budget-" + str(index)
-                    event("turn-1", "tool_start", {"callId": call, "name": "read"})
+                    event("turn-1", "tool_start", {"callId": call, "name": "read", "title": "Read README.md"})
                     event("turn-1", "tool_end", {"callId": call, "isError": False})
                 continue
             if WAIT_FOR_STEER:

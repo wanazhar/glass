@@ -265,6 +265,7 @@ impl CancelToken<'_> {
 pub(crate) struct RunBudget {
     limit: usize,
     tools: HashSet<String>,
+    signed: HashSet<String>,
     completed: Vec<String>,
     stop: Option<(String, Instant)>,
     /// Last call signature and how many times in a row it repeated.
@@ -282,6 +283,7 @@ impl RunBudget {
         Self {
             limit,
             tools: HashSet::new(),
+            signed: HashSet::new(),
             completed: Vec::new(),
             stop: None,
             last_call: None,
@@ -303,24 +305,24 @@ impl RunBudget {
                 .as_str()
                 .or_else(|| event.data["name"].as_str())
                 .unwrap_or_default();
-            if event.kind == "tool_start" && self.tools.insert(id.to_owned()) {
+            if event.kind == "tool_start" {
+                self.tools.insert(id.to_owned());
                 // Core reports native calls with a `title` instead of raw
-                // arguments; a call with neither can't be compared.
+                // arguments, and a host call can be announced before its
+                // arguments arrive; each call is compared once it has either.
                 let arguments = &event.data["arguments"];
                 let arguments = if arguments.is_null() {
                     &event.data["title"]
                 } else {
                     arguments
                 };
-                self.last_call = if arguments.is_null() {
-                    None
-                } else {
+                if !arguments.is_null() && self.signed.insert(id.to_owned()) {
                     let signature = format!("{tool}:{arguments}");
-                    Some(match self.last_call.take() {
+                    self.last_call = Some(match self.last_call.take() {
                         Some((last, count)) if last == signature => (last, count + 1),
                         _ => (signature, 1),
-                    })
-                };
+                    });
+                }
             } else if event.kind == "tool_end" && self.tools.contains(id) {
                 if event.data["isError"].as_bool() == Some(true) {
                     self.failures += 1;

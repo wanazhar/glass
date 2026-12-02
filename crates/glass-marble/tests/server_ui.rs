@@ -8497,7 +8497,19 @@ fn everyone_routes_code_to_engineer_and_records_the_decision_in_both_timelines()
     }
     let mut fixture = NamedTurnFixture::new("everyone-expertise-routing");
     fixture.install_default_worker();
-    fixture.state.lock().unwrap().prism.install_template();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.prism.install_template();
+        // Lead routes with its model when it is in Everyone; this covers the
+        // keyword fallback for rosters without Lead.
+        if let Some(card) = state
+            .prism
+            .find_mut("lead")
+            .and_then(|lead| lead.card.as_mut())
+        {
+            card.in_everyone = false;
+        }
+    }
     let (status, created) = fixture.post(
         "/api/threads",
         json!({"conversation_id":"everyone","title":"Code review"}),

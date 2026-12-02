@@ -102,6 +102,9 @@ pub struct ChildEvent {
 pub(crate) struct ParentContext<'a> {
     pub prompt: Option<&'a str>,
     pub secrets: &'a crate::secrets::SecretVault,
+    /// The parent's Core tool allowlist and browser flag, already narrowed
+    /// for a child; the child never gets more than this.
+    pub native: Option<(std::collections::HashSet<String>, bool)>,
 }
 
 const CHILD_LINK_DIR: &str = "subagent-links";
@@ -395,6 +398,7 @@ pub fn run_task_observed(
     task.task = parent.secrets.redact(&task.task);
     task.prompt = task.prompt.map(|prompt| parent.secrets.redact(&prompt));
     let parent_prompt = parent.prompt.map(|prompt| parent.secrets.redact(prompt));
+    let native = parent.native.clone();
     let mut session = match Session::create(scratch) {
         Ok(session) => session,
         Err(error) => return format!("subagent failed: {error}"),
@@ -516,7 +520,7 @@ pub fn run_task_observed(
                 }
                 _ => {}
             });
-            if let Some((allow, browser)) = parent_hub.as_ref().and_then(|hub| hub.child_native_tools()) {
+            if let Some((allow, browser)) = native.or_else(|| parent_hub.as_ref().and_then(|hub| hub.child_native_tools())) {
                 agent = agent.with_native_tools(Some(allow), browser);
             }
             if let Some(hub)=&parent_hub {agent=hub.inherit_hosted(agent,child_session_id.clone(),task.read_only);}
@@ -1061,6 +1065,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &crate::secrets::SecretVault::default(),
+                native: None,
             },
             link,
             &observer,
@@ -1174,6 +1179,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &parent_secrets,
+                native: None,
             },
             ChildLink {
                 task_id: "task-parent-secret".into(),
@@ -1273,6 +1279,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &crate::secrets::SecretVault::default(),
+                native: None,
             },
             ChildLink {
                 task_id: "task-failed".into(),
@@ -1337,6 +1344,80 @@ mod tests {
         let child = child_allowlist(&parent);
         assert!(child.contains("web_search") && child.contains("read"));
         assert!(!child.contains("subagent") && !child.contains("bash"));
+    }
+
+    #[test]
+    fn a_child_is_offered_only_its_parents_core_tools() {
+        struct ToolSpy(std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+        impl Provider for ToolSpy {
+            fn id(&self) -> &str {
+                "tool-spy"
+            }
+            fn stream(
+                &self,
+                req: &crate::provider::Request<'_>,
+            ) -> Result<Box<dyn Iterator<Item = crate::provider::Event> + '_>, crate::provider::Error>
+            {
+                let names = req.tools.iter().map(|(name, _, _)| name.clone()).collect();
+                self.0.lock().unwrap().push(names);
+                Ok(Box::new(
+                    [
+                        crate::provider::Event::Text("done".into()),
+                        crate::provider::Event::Done,
+                    ]
+                    .into_iter(),
+                ))
+            }
+            fn context_window(&self) -> u32 {
+                100_000
+            }
+        }
+        let scratch = std::env::temp_dir().join(format!("gc-child-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spy = std::sync::Arc::clone(&seen);
+        let make = move |_: Option<&str>| -> Result<Box<dyn Provider>, String> {
+            Ok(Box::new(ToolSpy(std::sync::Arc::clone(&spy))))
+        };
+        let parent: std::collections::HashSet<String> = ["web_search", "web_fetch", "subagent"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let report = run_task_observed(
+            &task("look something up"),
+            &scratch,
+            &scratch,
+            &make,
+            ParentContext {
+                prompt: None,
+                secrets: &crate::secrets::SecretVault::default(),
+                native: Some((child_allowlist(&parent), false)),
+            },
+            ChildLink {
+                task_id: "task-tools".into(),
+                parent_session_id: "no-hub-parent".into(),
+                parent_turn_id: serde_json::json!("turn-1"),
+                parent_call_id: "call-1".into(),
+                task_index: 0,
+                task_count: 1,
+                read_only: false,
+            },
+            &|_| {},
+        );
+        assert!(report.contains("done"), "{report}");
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty());
+        for tools in seen.iter() {
+            assert!(tools.iter().any(|name| name == "web_search"), "{tools:?}");
+            assert!(
+                !tools
+                    .iter()
+                    .any(|name| ["bash", "edit", "write", "subagent"].contains(&name.as_str())),
+                "{tools:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

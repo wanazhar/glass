@@ -2468,7 +2468,12 @@ fn run(
     let subagent_cap = c.subagent_limit;
     let child_parent_factory = factory.clone();
     let child_model_factory = child_factory.clone();
+    let child_native = c
+        .native_allow
+        .as_ref()
+        .map(|allow| (crate::subagent::child_allowlist(allow), c.browser_tools));
     c.extensions.set_subagent_with_events(move || {
+        let child_native = child_native.clone();
         let scratch = event_scratch.clone();
         let workspace = child_workspace.clone();
         let prompt = parent_prompt.clone();
@@ -2553,6 +2558,7 @@ fn run(
                     crate::subagent::ParentContext {
                         prompt: Some(&prompt),
                         secrets: &parent_secrets,
+                        native: child_native.clone(),
                     },
                     link,
                     &sink,

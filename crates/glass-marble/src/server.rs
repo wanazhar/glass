@@ -2869,9 +2869,24 @@ impl MarbleServer {
     }
 
     fn commands_response(&self) -> Response {
+        let core: Vec<Value> = self
+            .core_call("commands/list", json!({}))
+            .and_then(|catalogue| catalogue["commands"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|command| command["runtimeMode"] == "runtime")
+            .map(|command| {
+                json!({
+                    "name": command["name"],
+                    "description": command["description"],
+                    "source": "core",
+                })
+            })
+            .collect();
         Response::json(
             200,
             json!({
+                "core": core,
                 "commands": [
                     {"name": "compact", "description": "Compact older messages in this conversation"},
                     {"name": "fork", "description": "Fork this conversation into a new chat"},

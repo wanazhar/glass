@@ -1941,6 +1941,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                     model_list(selected, p)
                 }
             }
+            "commands/list" if p.get("sessionId").is_none() => Ok(runtime_command_catalogue()),
             "session/close" => {
                 let sid = string(p, "sessionId")?;
                 conversations.remove(sid).ok_or("unknown open session")?;

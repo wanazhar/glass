@@ -191,10 +191,12 @@ pub struct DisplaySnapshot {
     pub github: crate::github::GitHubStatus,
     pub github_review: String,
     pub tests: String,
+    pub(super) run_targets: Vec<super::run_menu::RunTarget>,
     pub(super) problems: Vec<super::problems::Problem>,
     pub kernels: String,
     pub debugger: String,
     pub debug_sessions: Vec<DebugSessionRow>,
+    pub(super) debug_profile_frames: Vec<(String, crate::debugger::ProfileFrame)>,
     pub replay: String,
     pub workflow: String,
     pub workspace_status: String,
@@ -1272,10 +1274,50 @@ fn compute_snapshot(
     };
     let _ = locked.tests_mut().poll();
     let test_runs = locked.tests().results().rev().take(32).collect::<Vec<_>>();
+    use super::run_menu::RunTarget;
+    let config = locked.customization().config();
+    snapshot.run_targets.clear();
     snapshot.problems = super::problems::project_problems(
         locked.project().root(),
         locked.project().diagnostics(),
         &test_runs,
+    );
+    if let Some((suite, filter)) = snapshot.problems.iter().find_map(|problem| {
+        problem
+            .suite
+            .as_ref()
+            .map(|suite| (suite, &problem.test_filter))
+    }) {
+        snapshot.run_targets.push(RunTarget::Tests {
+            suite: suite.clone(),
+            filter: filter.clone(),
+            rerun: true,
+            supports_filter: false,
+        });
+    }
+    snapshot
+        .run_targets
+        .extend(locked.tests().suites().map(|suite| RunTarget::Tests {
+            suite: suite.id.clone(),
+            filter: None,
+            rerun: false,
+            supports_filter: suite.framework == crate::testing::TestFramework::Cargo,
+        }));
+    snapshot.run_targets.extend(
+        config
+            .commands
+            .keys()
+            .take(64)
+            .cloned()
+            .map(RunTarget::Command),
+    );
+    snapshot.run_targets.extend(
+        config
+            .dap
+            .iter()
+            .filter(|(_, adapter)| adapter.launch.is_some())
+            .take(64)
+            .map(|(name, _)| RunTarget::Debug(name.clone())),
     );
     snapshot.tests = if test_runs.is_empty() {
         "No test runs".into()
@@ -1326,14 +1368,15 @@ fn compute_snapshot(
         .debugger_names()
         .map(str::to_string)
         .collect::<Vec<_>>();
+    snapshot.debug_profile_frames.clear();
     let debug_rows = debugger_names
         .iter()
         .filter_map(|name| {
-            locked
-                .debugger_mut(name)
-                .ok()
-                .and_then(|debugger| debugger.snapshot().ok())
-                .map(|value| (name.clone(), value))
+            let debugger = locked.debugger_mut(name).ok()?;
+            if let Ok(Some(frame)) = debugger.profile_frame() {
+                snapshot.debug_profile_frames.push((name.clone(), frame));
+            }
+            debugger.snapshot().ok().map(|value| (name.clone(), value))
         })
         .collect::<Vec<_>>();
     snapshot.debug_sessions = debug_rows

@@ -375,6 +375,47 @@ impl DapClient {
         }
     }
 
+    fn wait_initialized(&mut self, sequence: u64, timeout: Duration) -> DebugResult<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(index) = self.pending.iter().position(|message| {
+                is_response_for(message, sequence) && message["success"].as_bool() == Some(false)
+            }) {
+                return response_body(
+                    self.pending.remove(index).expect("response index exists"),
+                    "launch",
+                )
+                .map(|_| ());
+            }
+            if self
+                .pending
+                .iter()
+                .any(|message| message["type"] == "event" && message["event"] == "initialized")
+            {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(remaining) {
+                Ok(Ok(message)) => {
+                    if let Some(message) = self.route_inbound(message)? {
+                        push_pending(&mut self.pending, message)?;
+                    }
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(DebugError::Timeout(
+                        "waiting for DAP initialized event".into(),
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(DebugError::Protocol(
+                        "debug adapter event stream closed".into(),
+                    ));
+                }
+            }
+        }
+    }
+
     pub fn poll_events(&mut self) -> DebugResult<Vec<DebugEvent>> {
         while let Ok(message) = self.messages.try_recv() {
             if let Some(message) = self.route_inbound(message?)? {
@@ -580,6 +621,20 @@ fn spawn_output_drain(mut output: impl Read + Send + 'static) -> JoinHandle<()> 
     })
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProfileFrame {
+    pub sequence: u64,
+    pub path: String,
+    pub line: u32,
+}
+
+#[derive(Default)]
+struct ProfileFollow {
+    sequence: u64,
+    frame: Option<ProfileFrame>,
+    unread_events: VecDeque<DebugEvent>,
+}
+
 /// Adapter-neutral debugger session state and typed operations.
 pub(crate) struct DebuggerSession {
     client: DapClient,
@@ -588,6 +643,7 @@ pub(crate) struct DebuggerSession {
     timeout: Duration,
     pending_start: Option<(u64, &'static str)>,
     configuration_result: Option<Value>,
+    profile_follow: Option<ProfileFollow>,
     breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
     watches: Vec<String>,
     events: VecDeque<DebugEvent>,
@@ -623,6 +679,7 @@ impl DebuggerSession {
             timeout,
             pending_start: None,
             configuration_result: None,
+            profile_follow: None,
             breakpoints: BTreeMap::new(),
             watches: Vec::new(),
             events: VecDeque::new(),
@@ -631,6 +688,81 @@ impl DebuggerSession {
 
     pub fn launch(&mut self, arguments: Value) -> DebugResult<Value> {
         self.begin_start("launch", arguments)
+    }
+
+    pub(crate) fn launch_profile(&mut self, arguments: Value) -> DebugResult<Value> {
+        self.launch(arguments)?;
+        let (sequence, command) = self
+            .pending_start
+            .ok_or_else(|| DebugError::Protocol("DAP launch was not queued".into()))?;
+        if self.capabilities["supportsConfigurationDoneRequest"].as_bool() == Some(true) {
+            self.client.wait_initialized(sequence, self.timeout)?;
+            self.configuration_done()
+        } else {
+            let result = self
+                .client
+                .wait_for_response(sequence, command, self.timeout)?;
+            self.pending_start = None;
+            self.state = DebugSessionState::Running;
+            Ok(result)
+        }
+    }
+
+    pub(crate) fn enable_profile_follow(&mut self) {
+        self.profile_follow = Some(ProfileFollow::default());
+    }
+
+    pub(crate) fn profile_frame(&mut self) -> DebugResult<Option<ProfileFrame>> {
+        if self.profile_follow.is_none() {
+            return Ok(None);
+        }
+        let events = self.client.poll_events()?;
+        let transition = events.iter().rev().find_map(|event| {
+            matches!(
+                event.event.as_str(),
+                "stopped" | "continued" | "terminated" | "exited"
+            )
+            .then_some((event.event.as_str(), event.body["threadId"].as_i64()))
+        });
+        self.record_events(&events);
+        let follow = self
+            .profile_follow
+            .as_mut()
+            .expect("profile follow enabled");
+        for event in &events {
+            if follow.unread_events.len() == 256 {
+                follow.unread_events.pop_front();
+            }
+            follow.unread_events.push_back(event.clone());
+        }
+        let Some((event, thread_id)) = transition else {
+            return Ok(follow.frame.clone());
+        };
+        follow.sequence = follow.sequence.saturating_add(1);
+        follow.frame = None;
+        if event == "stopped"
+            && let Some(thread_id) = thread_id.filter(|id| *id > 0)
+        {
+            follow.frame = self
+                .client
+                .request(
+                    "stackTrace",
+                    json!({"threadId":thread_id,"startFrame":0,"levels":1}),
+                    self.timeout.min(Duration::from_millis(750)),
+                )
+                .ok()
+                .and_then(|response| {
+                    let frame = response["stackFrames"].get(0)?;
+                    let line = u32::try_from(frame["line"].as_u64()?).ok()?;
+                    let path = frame["source"]["path"].as_str()?.to_owned();
+                    (line > 0 && !path.is_empty()).then_some(ProfileFrame {
+                        sequence: follow.sequence,
+                        path,
+                        line,
+                    })
+                });
+        }
+        Ok(follow.frame.clone())
     }
 
     pub fn attach(&mut self, arguments: Value) -> DebugResult<Value> {
@@ -842,8 +974,21 @@ impl DebuggerSession {
     }
 
     pub fn poll_events(&mut self) -> DebugResult<Vec<DebugEvent>> {
+        if self.profile_follow.is_some() {
+            self.profile_frame()?;
+            let follow = self
+                .profile_follow
+                .as_mut()
+                .expect("profile follow enabled");
+            return Ok(follow.unread_events.drain(..).collect());
+        }
         let events = self.client.poll_events()?;
-        for event in &events {
+        self.record_events(&events);
+        Ok(events)
+    }
+
+    fn record_events(&mut self, events: &[DebugEvent]) {
+        for event in events {
             match event.event.as_str() {
                 "stopped" => self.state = DebugSessionState::Stopped,
                 "continued" => self.state = DebugSessionState::Running,
@@ -855,7 +1000,6 @@ impl DebuggerSession {
             }
             self.events.push_back(event.clone());
         }
-        Ok(events)
     }
 
     pub fn debuggee_processes(&mut self) -> DebugResult<Vec<ProcessSnapshot>> {
@@ -1116,6 +1260,75 @@ writer.flush()
         assert!(read_dap_message(&mut BufReader::new(&missing[..])).is_err());
         let oversized = format!("Content-Length: {}\r\n\r\n", MAX_DAP_MESSAGE_BYTES + 1);
         assert!(read_dap_message(&mut BufReader::new(oversized.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn saved_launch_profile_waits_for_adapter_initialization_and_finishes_startup() {
+        let script = r#"
+import json, sys
+def send(msg):
+    raw = json.dumps(msg).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    sys.stdout.flush()
+def reply(req, body=None):
+    send({"type":"response","request_seq":req["seq"],"command":req["command"],"success":True,"body":body or {}})
+launch = None
+while True:
+    line = sys.stdin.buffer.readline()
+    if not line: break
+    length = int(line.split(b":")[1].strip())
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    req = json.loads(sys.stdin.buffer.read(length))
+    command = req["command"]
+    if command == "initialize":
+        reply(req, {"supportsConfigurationDoneRequest":True})
+    elif command == "launch":
+        assert req["arguments"]["program"] == "configured-program"
+        launch = req
+        send({"type":"event","event":"initialized"})
+    elif command == "configurationDone":
+        assert launch is not None
+        reply(req)
+        reply(launch, {"started":True})
+        send({"seq":42,"type":"event","event":"stopped","body":{"threadId":3}})
+    elif command == "stackTrace":
+        assert req["arguments"]["threadId"] == 3
+        reply(req, {"stackFrames":[{"source":{"path":"src/main.rs"},"line":9}]})
+    elif command == "disconnect":
+        reply(req)
+        break
+"#;
+        let Some((root, config)) = python_adapter(script) else {
+            return;
+        };
+        let mut session =
+            DebuggerSession::start(&root, &config, "Glass Test", Duration::from_secs(2)).unwrap();
+        let response = session
+            .launch_profile(json!({"program":"configured-program"}))
+            .unwrap();
+        assert_eq!(response["startup"]["started"], true);
+        assert_eq!(
+            session.snapshot().unwrap().state,
+            DebugSessionState::Running
+        );
+        session.enable_profile_follow();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let frame = loop {
+            if let Some(frame) = session.profile_frame().unwrap() {
+                break frame;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (frame.sequence, frame.path.as_str(), frame.line),
+            (1, "src/main.rs", 9)
+        );
+        let events = session.poll_events().unwrap();
+        assert!(events.iter().any(|event| event.event == "initialized"));
+        assert!(events.iter().any(|event| event.event == "stopped"));
+        session.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

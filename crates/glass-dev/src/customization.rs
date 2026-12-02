@@ -90,6 +90,8 @@ pub struct DapServerConfig {
     pub args: Vec<String>,
     pub tcp_address: Option<String>,
     pub connect_timeout_ms: u64,
+    pub launch: Option<Value>,
+    pub follow_source: bool,
 }
 
 impl Default for DapServerConfig {
@@ -99,6 +101,8 @@ impl Default for DapServerConfig {
             args: Vec::new(),
             tcp_address: None,
             connect_timeout_ms: 5_000,
+            launch: None,
+            follow_source: false,
         }
     }
 }
@@ -721,6 +725,16 @@ fn validate_config(config: &GlassConfig) -> DevelopmentResult<()> {
     for (name, command) in &config.commands {
         validate_name(name)?;
         validate_command(command)?;
+    }
+    for (name, entry) in &config.dap {
+        if let Some(launch) = &entry.launch {
+            validate_name(name)?;
+            if !launch.is_object() || serde_json::to_vec(launch)?.len() > 64 * 1024 {
+                return Err(DevelopmentError::Config(format!(
+                    "DAP launch profile {name} requires an object of at most 64 KiB"
+                )));
+            }
+        }
     }
     for (name, tool) in &config.tools {
         validate_name(name)?;

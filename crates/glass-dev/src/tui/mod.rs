@@ -25,6 +25,7 @@ mod project_search;
 mod projection;
 /// Rendering primitives and frame composition for the development TUI.
 pub mod render;
+mod run_menu;
 mod snapshot;
 /// Public reducer state and surface-selection types for the development TUI.
 pub mod state;
@@ -786,6 +787,24 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             key.code,
                             key.modifiers,
                         );
+                    } else if active_overlay == Some(overlay::ActiveOverlay::RunMenu) {
+                        match key.code {
+                            KeyCode::Esc | KeyCode::F(5) => state.run_menu.open = false,
+                            KeyCode::Up => state.run_menu.move_selection(-1),
+                            KeyCode::Down => state.run_menu.move_selection(1),
+                            KeyCode::PageUp => state.run_menu.move_selection(-10),
+                            KeyCode::PageDown => state.run_menu.move_selection(10),
+                            KeyCode::Enter => state.activate_run_target(),
+                            _ => {}
+                        }
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
+                        && key.code == KeyCode::F(5)
+                    {
+                        state.open_run_menu();
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
                         match key.code {
                             KeyCode::Esc => state.problems.open = false,
@@ -2028,6 +2047,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::GitHistory => 3,
                 overlay::ActiveOverlay::GitRecovery => 2,
                 overlay::ActiveOverlay::Problems => 1,
+                overlay::ActiveOverlay::RunMenu => 0,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.

@@ -786,12 +786,14 @@ impl DevelopmentToolRouter {
             )?),
             "glass.test.run" => {
                 let revision = workspace.project().revision();
-                map_service(workspace.tests_mut().start(
-                    string("runId")?,
-                    string("suiteId")?,
-                    &actor,
-                    revision,
-                    timeout(call, 3_600)?,
+                let suite = string("suiteId")?;
+                let timeout = timeout(call, 3_600)?.or_else(|| {
+                    workspace.customization().config().tests.get(suite)
+                        .and_then(|config| config.timeout_seconds).map(Duration::from_secs)
+                });
+                map_service(workspace.tests_mut().start_filtered(
+                    string("runId")?, suite, &actor, revision, timeout,
+                    optional_string(call, "testFilter"),
                 ))
             }
             "glass.test.run-affected" => {
@@ -1123,14 +1125,30 @@ impl DevelopmentToolRouter {
                 ))?;
                 Ok(serde_json::json!({"started":session}))
             }
-            "glass.debug.launch" => map_debug(
-                debugger(workspace, string("session")?)?.launch(
-                    call.arguments
-                        .get("configuration")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
-            ),
+            "glass.debug.launch" => {
+                let session = string("session")?;
+                if let Some(configuration) = call.arguments.get("configuration") {
+                    return map_debug(debugger(workspace, session)?.launch(configuration.clone()));
+                }
+                let profile = workspace.customization().config().dap.get(session).cloned()
+                    .filter(|profile| profile.launch.is_some())
+                    .ok_or_else(|| DevelopmentError::NotFound(format!("saved DAP launch profile {session}")))?;
+                let mut adapter = DebugAdapterConfig::new(profile.command, profile.args);
+                if let Some(address) = profile.tcp_address {
+                    let address = address.parse().map_err(|_| DevelopmentError::InvalidInput(
+                        "debug tcpAddress must be a loopback IP socket address".into()
+                    ))?;
+                    adapter = adapter.with_tcp(address, Duration::from_millis(profile.connect_timeout_ms));
+                }
+                map_debug(workspace.start_debugger(session, &adapter, Duration::from_secs(30)))?;
+                let result = map_debug(debugger(workspace, session)?.launch_profile(profile.launch.unwrap_or(Value::Null)));
+                if result.is_err() {
+                    let _ = workspace.stop_debugger(session);
+                } else if profile.follow_source {
+                    debugger(workspace, session)?.enable_profile_follow();
+                }
+                result.map(|_| serde_json::json!({"launchedProfile":session}))
+            }
             "glass.debug.attach" => map_debug(
                 debugger(workspace, string("session")?)?.attach(
                     call.arguments
@@ -2239,7 +2257,7 @@ fn lsp_debug_schema(name: &str) -> Option<serde_json::Value> {
                 "launch" | "attach" | "restart" => add(
                     "configuration",
                     json!({"type":"object"}),
-                    operation != "restart",
+                    operation == "attach",
                 ),
                 "breakpoint.set" => {
                     add("path", string.clone(), true);
@@ -2294,6 +2312,15 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
         (description.to_string(), schema)
     } else if let Some((description, schema)) = process_tool_details(name) {
         (description.to_string(), schema)
+    } else if name == "glass.test.run" {
+        (
+            "Run a registered test suite, optionally filtering a Cargo suite by test name".into(),
+            serde_json::json!({"type":"object","properties":{
+                "runId":{"type":"string"}, "suiteId":{"type":"string"},
+                "timeoutSeconds":{"type":"integer","minimum":1,"maximum":3600},
+                "testFilter":{"type":"string","minLength":1,"maxLength":256}
+            },"required":["runId","suiteId"]}),
+        )
     } else if name == "glass.git.recover" {
         (
             "Stage a saved resolution or continue or abort an active Git operation".into(),
@@ -2515,7 +2542,7 @@ fn debug_tool_description(name: &str) -> String {
     let operation = name.strip_prefix("glass.debug.").unwrap_or(name);
     match operation {
         "start" => "Start a configured DAP adapter for a named debug session. Provide command/arguments or a matching glass.toml DAP entry; starting the adapter does not launch the debuggee.".into(),
-        "launch" => "Launch the debuggee through the already started DAP session using its launch configuration.".into(),
+        "launch" => "Launch an existing DAP session with explicit configuration, or start a saved glass.toml launch profile by name.".into(),
         "attach" => "Attach the already started DAP session to a debuggee using its attach configuration.".into(),
         "configuration_done" => "Tell the DAP session that initial breakpoint and exception configuration is complete.".into(),
         "restart" => "Restart the debuggee in the named DAP session, optionally supplying a launch configuration.".into(),
@@ -4823,10 +4850,7 @@ mod tests {
             json!(["server", "path", "line", "character"])
         );
         assert_eq!(schema("glass.debug.start")["required"], json!(["session"]));
-        assert_eq!(
-            schema("glass.debug.launch")["required"],
-            json!(["session", "configuration"])
-        );
+        assert_eq!(schema("glass.debug.launch")["required"], json!(["session"]));
         assert_eq!(
             schema("glass.debug.step")["properties"]["kind"]["enum"],
             json!(["over", "in", "out"])

@@ -22,6 +22,10 @@
       "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history"
     },
     {
+      "keys": ["F5"],
+      "text": "Code F5  run and debug"
+    },
+    {
       "keys": ["Ctrl-Shift-M"],
       "text": "Code Ctrl-Shift-M  problems and failing checks"
     },

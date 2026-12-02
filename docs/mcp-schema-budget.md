@@ -13,9 +13,9 @@ reports:
 
 | Metric | Measured value |
 |---|---:|
-| Negotiated tools | 344 |
-| Serialized `tools` array | 188,585 UTF-8 bytes |
-| Four-bytes-per-token estimate | 47,147 tokens (rounded up) |
+| Negotiated tools | 346 |
+| Serialized `tools` array | 190,690 UTF-8 bytes |
+| Four-bytes-per-token estimate | 47,673 tokens (rounded up) |
 | JSON-RPC framing | excluded |
 
 This is a reproducible local measurement, not a guarantee for another commit,
@@ -61,10 +61,10 @@ workspace catalog. This is a regression alarm, not permission to consume the
 remaining space. Any increase must include the before/after scoreboard and
 explain why a new public tool is preferable to an existing typed verb or a
 namespaced resource.
-The measured full-product catalog is 24,745 bytes above the 160 KiB ceiling on this checkout. Treat that as an active budget exception: release documentation must not call the catalog within budget until the catalog is reduced or the ceiling is deliberately changed with compatibility and release evidence.
+The measured full-product catalog is 26,850 bytes above the 160 KiB ceiling on this checkout. Treat that as an active budget exception: release documentation must not call the catalog within budget until the catalog is reduced or the ceiling is deliberately changed with compatibility and release evidence.
 
 The increase from the published 0.3.4 measurement of 129,444 bytes to the
-current 188,585-byte development inventory covers autonomous tasks, measured
+344-tool, 188,585-byte development inventory covered autonomous tasks, measured
 experiments, debugger inspection, governed-kernel operations, Core-owned Agent
 runtime setup, workspace-local Agent todos, Git fetch/pull/merge/rebase, and
 the explicit native/Chromium browser backend options, tool descriptions, and
@@ -75,6 +75,8 @@ The history tools (`back`, `forward`, and `reload`) add three tools and 515 byte
 to the preceding 341-tool, 187,923-byte measurement.
 The opt-in `consoleText` diagnostics argument adds a further 147 schema bytes,
 without changing the tool count.
+The 346-tool inventory includes Git operation recovery and task worktree
+release. Saved DAP launches and Cargo test filters extend existing tools.
 Glass no longer exposes a separate resident-agent trust or coding-permission
 gate; Core owns resident tool decisions and permissions.
 `glass` exposes the same typed resident services used by Glass Core, the TUI, CLI, and
@@ -142,7 +144,7 @@ effective agreement. Inspect `glassAgreement`, then use `tools/list` and
 capability/schema checks for optional behavior. A reconnect creates a new
 agreement and requires fresh discovery.
 
-The current `glass` executable advertises the 339-tool canonical catalog in the
+The current `glass` executable advertises the 346-tool canonical catalog in the
 reproducible scoreboard; `glass-browser` retains its independently measured
 browser catalog. The effective capability
 agreement determines which optional operations are usable. Context reduction

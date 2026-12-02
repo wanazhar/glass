@@ -42,6 +42,26 @@ scopes, variables, watches, console evaluation, events, supervised processes,
 and a complete session snapshot. Browser/runtime causal links are recorded by
 the development graph and replay service rather than invented by the debugger.
 
+Press **F5** in Code to open Run and Debug. The menu lists detected and
+configured test suites, saved commands, and DAP launch profiles. It can
+rerun an unresolved failed check or filter the detected Cargo suite by the
+name of the saved Rust `#[test]` at the cursor.
+
+Add a `launch` table to an adapter to list it in the menu. Glass passes the
+table to the adapter as DAP launch arguments. With `follow_source = true`,
+Glass opens the top stopped frame when its source is in the workspace and
+the focused editor buffer has no unsaved changes.
+
+```toml
+[dap.native]
+command = "lldb-dap"
+follow_source = true
+
+[dap.native.launch]
+program = "/absolute/path/to/program"
+stopOnEntry = true
+```
+
 ## Certification truth
 
 The local deterministic suite proves framing limits, malformed input,

@@ -110,6 +110,8 @@ pub struct TestCaseResult {
 pub struct TestRun {
     pub id: String,
     pub suite_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_filter: Option<String>,
     pub actor_id: String,
     pub workspace_revision: u64,
     pub started_at_ms: u64,
@@ -185,6 +187,25 @@ impl TestService {
         workspace_revision: u64,
         timeout: Option<Duration>,
     ) -> TestResult<TestRun> {
+        self.start_filtered(
+            run_id,
+            suite_id,
+            actor_id,
+            workspace_revision,
+            timeout,
+            None,
+        )
+    }
+
+    pub(crate) fn start_filtered(
+        &mut self,
+        run_id: &str,
+        suite_id: &str,
+        actor_id: &str,
+        workspace_revision: u64,
+        timeout: Option<Duration>,
+        test_filter: Option<&str>,
+    ) -> TestResult<TestRun> {
         validate_name(run_id, "test run")?;
         validate_name(actor_id, "test actor")?;
         if self.running.contains_key(run_id)
@@ -209,8 +230,24 @@ impl TestService {
                 "test timeout must be between 1 ms and 1 hour".into(),
             ));
         }
-        let mut child = Command::new(&suite.program)
-            .args(&suite.arguments)
+        if let Some(filter) = test_filter
+            && (suite.framework != TestFramework::Cargo
+                || filter.is_empty()
+                || filter.len() > 256
+                || !filter
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':'))
+        {
+            return Err(TestError::InvalidInput(
+                "Test filters require a Cargo suite and a test name".into(),
+            ));
+        }
+        let mut command = Command::new(&suite.program);
+        command.args(&suite.arguments);
+        if let Some(filter) = test_filter {
+            command.args(["--", filter]);
+        }
+        let mut child = command
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -227,6 +264,7 @@ impl TestService {
         let snapshot = TestRun {
             id: run_id.to_string(),
             suite_id: suite_id.to_string(),
+            test_filter: test_filter.map(str::to_owned),
             actor_id: actor_id.to_string(),
             workspace_revision,
             started_at_ms: unix_time_ms(),

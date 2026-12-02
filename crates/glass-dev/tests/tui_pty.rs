@@ -5791,6 +5791,81 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn run_menu_runs_the_cargo_test_at_the_editor_cursor_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = 'e2e'\nversion = '0.1.0'\nedition = '2024'\n[lib]\npath = '00-fixture.rs'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("00-fixture.rs"),
+        "#[test]\nfn other_failure() { panic!(\"other test must not run\"); }\n\n#[test]\nfn cursor_fixture() {}\n"
+    ).unwrap();
+    std::fs::write(root.join("glass.toml"),
+        "[commands]\ncheck = \"cargo check\"\n[dap.sample]\ncommand = \"sample-adapter\"\n[dap.sample.launch]\nprogram = \"fixture\"\n"
+    ).unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(
+        session.wait_for_screen("fn cursor_fixture()", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"jjjj", Duration::from_millis(50));
+    session.send(b"\x1b[15~");
+    assert!(
+        session.wait_for_screen("RUN AND DEBUG", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen(
+            "Run cargo tests matching cursor_fixture",
+            Duration::from_secs(5)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("Run command check", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Debug sample", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen_without("Enter/Y approve", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    session.send_slowly(b":debug\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("cargo · passed", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("1 cases", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn problems_opens_build_error_source_and_can_rerun_its_suite_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

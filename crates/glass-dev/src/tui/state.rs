@@ -1956,6 +1956,9 @@ pub struct DevTuiState {
     pub file_picker_selection: usize,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
+    followed_debug_frame: Option<(u32, u64)>,
+    run_targets: Vec<super::run_menu::RunTarget>,
+    pub(super) run_menu: super::run_menu::RunMenu,
     pub(super) problems: super::problems::ProblemsView,
     pub(super) code_search: super::code_search::CodeSearch,
     pub(super) project_search: super::project_search::ProjectSearch,
@@ -2544,6 +2547,9 @@ impl DevTuiState {
             file_picker_selection: 0,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
+            followed_debug_frame: None,
+            run_targets: Vec::new(),
+            run_menu: super::run_menu::RunMenu::default(),
             problems: super::problems::ProblemsView::default(),
             code_search: super::code_search::CodeSearch::default(),
             project_search: super::project_search::ProjectSearch::default(),
@@ -5927,9 +5933,23 @@ impl DevTuiState {
         else {
             return;
         };
-        let result = self.workspace.try_lock().and_then(|mut workspace| {
+        match self.focus_source_location(&path, line) {
+            Ok(()) => {
+                self.problems.open = false;
+                self.status = format!("Problem · {path}:{line}");
+            }
+            Err(error) => self.status = format!("Could not open problem source: {error}"),
+        }
+    }
+
+    fn focus_source_location(
+        &mut self,
+        path: &str,
+        line: u32,
+    ) -> crate::development::DevelopmentResult<()> {
+        let index = self.workspace.try_lock().and_then(|mut workspace| {
             let project = workspace.project_mut();
-            let buffer = project.open_buffer(&path, crate::development::Actor::local())?;
+            let buffer = project.open_buffer(path, crate::development::Actor::local())?;
             let last_line = buffer.content.lines().count().max(1) as u32;
             project.set_buffer_cursor(&buffer.path, line.min(last_line), 1)?;
             project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
@@ -5937,34 +5957,139 @@ impl DevTuiState {
                 .buffers()
                 .position(|entry| entry.path == buffer.path)
                 .unwrap_or_default())
-        });
-        match result {
-            Ok(index) => {
-                self.editor_buffer_index = index;
-                self.problems.open = false;
-                self.refresh_editor_projection();
-                self.enter_code_edit_normal();
-                self.status = format!("Problem · {path}:{line}");
-            }
-            Err(error) => self.status = format!("Could not open problem source: {error}"),
-        }
+        })?;
+        self.editor_buffer_index = index;
+        self.refresh_editor_projection();
+        self.enter_code_edit_normal();
+        Ok(())
     }
 
-    pub(super) fn rerun_problem_suite(&mut self) {
-        let Some(suite) = self
-            .problems
-            .rows
-            .get(self.problems.selection)
-            .and_then(|problem| problem.suite.as_deref())
+    fn follow_debug_profile_frame(&mut self, snapshot: &super::snapshot::DisplaySnapshot) {
+        if !matches!(self.surface, DevSurface::Code | DevSurface::Debug)
+            || self.focused_editor_dirty
+            || !matches!(
+                super::overlay::active_overlay(self),
+                None | Some(super::overlay::ActiveOverlay::FullscreenEditor)
+            )
+        {
+            return;
+        }
+        let Some(session) = self
+            .selected_debug_session()
+            .filter(|session| session.state == crate::debugger::DebugSessionState::Stopped)
         else {
             return;
         };
-        let request = self.tool_request("glass.test.run", serde_json::json!({
+        let Some((_, frame)) = snapshot
+            .debug_profile_frames
+            .iter()
+            .find(|(name, _)| *name == session.name)
+        else {
+            return;
+        };
+        let event = (session.pid, frame.sequence);
+        if self.followed_debug_frame == Some(event) {
+            return;
+        }
+        let Ok(path) = self.debug_frame_source_path(&frame.path) else {
+            self.followed_debug_frame = Some(event);
+            return;
+        };
+        match self.focus_source_location(&path, frame.line) {
+            Ok(()) => {
+                self.followed_debug_frame = Some(event);
+                self.status = format!("Debug · {path}:{}", frame.line);
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {}
+            Err(_) => self.followed_debug_frame = Some(event),
+        }
+    }
+
+    pub(super) fn open_run_menu(&mut self) {
+        use super::run_menu::RunTarget;
+        let mut rows = self.run_targets.clone();
+        if !self.focused_editor_dirty
+            && let Some(suite) = rows.iter().find_map(|row| match row {
+                RunTarget::Tests {
+                    suite,
+                    supports_filter: true,
+                    ..
+                } => Some(suite.clone()),
+                _ => None,
+            })
+            && let Some(test) = self.syntax.rust_test_at(
+                &self.focused_editor_path,
+                &self.focused_editor_content,
+                crate::development::TextPosition {
+                    line: self.focused_editor_line,
+                    column: self.focused_editor_column,
+                },
+            )
+        {
+            rows.insert(
+                0,
+                RunTarget::Tests {
+                    suite,
+                    filter: Some(test),
+                    rerun: false,
+                    supports_filter: false,
+                },
+            );
+        }
+        self.run_menu.rows = rows;
+        self.run_menu.selection = 0;
+        self.run_menu.open = true;
+    }
+
+    pub(super) fn activate_run_target(&mut self) {
+        use super::run_menu::RunTarget;
+        let Some(target) = self.run_menu.rows.get(self.run_menu.selection).cloned() else {
+            return;
+        };
+        let summary = target.label();
+        let (tool, args) = match target {
+            RunTarget::Command(name) => (format!("glass.command.{name}"), serde_json::json!({})),
+            RunTarget::Debug(session) => (
+                "glass.debug.launch".into(),
+                serde_json::json!({"session":session}),
+            ),
+            RunTarget::Tests { suite, filter, .. } => {
+                ("glass.test.run".into(), Self::test_run_args(&suite, filter))
+            }
+        };
+        match self.tool_request(&tool, args, true) {
+            Ok((call, context)) => {
+                self.run_menu.open = false;
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn test_run_args(suite: &str, filter: Option<String>) -> serde_json::Value {
+        let mut args = serde_json::json!({
             "suiteId": suite,
-            "runId": format!("problems-{}-{}", std::process::id(), NEXT_BROWSER_TOOL.fetch_add(1, Ordering::Relaxed))
-        }), true);
-        let summary = format!("Rerun test suite {suite}");
-        match request {
+            "runId": format!("editor-tests-{}-{}", std::process::id(), NEXT_BROWSER_TOOL.fetch_add(1, Ordering::Relaxed))
+        });
+        if let Some(filter) = filter {
+            args["testFilter"] = serde_json::Value::String(filter);
+        }
+        args
+    }
+
+    pub(super) fn rerun_problem_suite(&mut self) {
+        let Some(problem) = self.problems.rows.get(self.problems.selection) else {
+            return;
+        };
+        let Some(suite) = &problem.suite else {
+            return;
+        };
+        let args = Self::test_run_args(suite, problem.test_filter.clone());
+        let summary = match &problem.test_filter {
+            Some(filter) => format!("Rerun {suite} tests matching {filter}"),
+            None => format!("Rerun test suite {suite}"),
+        };
+        match self.tool_request("glass.test.run", args, true) {
             Ok((call, context)) => {
                 let _ = self.queue_or_confirm(call, context, summary);
             }
@@ -10483,6 +10608,15 @@ impl DevTuiState {
         }
         match result.result {
             Ok(value) => {
+                if result.tool == "glass.debug.launch"
+                    && let Some(session) = value["launchedProfile"].as_str()
+                {
+                    self.followed_debug_frame = None;
+                    self.selected_debug_identity = Some(session.to_owned());
+                    self.code_edit_mode = false;
+                    self.show_surface(DevSurface::Debug);
+                    self.debug_pane = DebugPane::Sessions;
+                }
                 let applied_hunk = value.get("hunk").is_some();
                 if result.tool == "glass.git.recover" {
                     self.git_recovery.refresh = true;
@@ -15161,6 +15295,7 @@ impl DevTuiState {
         }
         self.tests = snapshot.tests.clone();
         self.problems.update(&snapshot.problems);
+        self.run_targets.clone_from(&snapshot.run_targets);
         self.kernels = snapshot.kernels.clone();
         self.debugger = snapshot.debugger.clone();
         let previous_debug = self
@@ -15269,6 +15404,7 @@ impl DevTuiState {
         self.task_attention_items
             .clone_from(&snapshot.task_attention_items);
         self.refresh_attention_items();
+        self.follow_debug_profile_frame(snapshot);
         self.refresh_project_search();
         self.refresh_transcript_search();
     }
@@ -24109,6 +24245,43 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn saved_debug_profile_follows_stopped_source_without_interrupting_dirty_buffers() {
+        let (mut state, root) = routed_state("profile-source-follow");
+        std::fs::write(root.join("follow.rs"), "// first\nfn second() {}\n").unwrap();
+        state.surface = DevSurface::Debug;
+        state.composer_mode = false;
+        state.debug_sessions = vec![DebugSessionRow {
+            name: "profile".into(),
+            state: crate::debugger::DebugSessionState::Stopped,
+            pid: 49,
+            breakpoints: 0,
+            watches: 0,
+        }];
+        let snapshot = super::super::snapshot::DisplaySnapshot {
+            debug_profile_frames: vec![(
+                "profile".into(),
+                crate::debugger::ProfileFrame {
+                    sequence: 1,
+                    path: "follow.rs".into(),
+                    line: 2,
+                },
+            )],
+            ..Default::default()
+        };
+        state.focused_editor_dirty = true;
+        state.follow_debug_profile_frame(&snapshot);
+        assert_eq!(state.surface, DevSurface::Debug);
+        state.focused_editor_dirty = false;
+        state.follow_debug_profile_frame(&snapshot);
+        assert_eq!(state.surface, DevSurface::Code);
+        assert_eq!(state.focused_editor_path, "follow.rs");
+        assert_eq!(state.focused_editor_line, 2);
+        assert_eq!(state.followed_debug_frame, Some((49, 1)));
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

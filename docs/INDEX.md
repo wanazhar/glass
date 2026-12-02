@@ -231,7 +231,8 @@ current user instructions.
 - [Persistent kernels](kernels.md) — Python, JavaScript, shell, and SQL state,
   governed Glass bindings, attribution, bounds, cancellation, and security.
 - [Resident debugger](debugger.md) — stdio and loopback TCP DAP, reverse
-  requests, owned debuggee PTYs, session inspection, and adapter certification.
+  requests, owned debuggee PTYs, Code Run and Debug profiles, and adapter
+  certification.
 - [Development Graph and replay](development-graph.md) — typed observable
   resources, explicit evidence links, causal paths, replay bounds, and privacy.
 - [Actions and revisions](actions.md) and [action contract](action-contract.md) —

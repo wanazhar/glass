@@ -16,6 +16,7 @@ pub(super) struct Problem {
     pub message: String,
     pub location: Option<(String, u32)>,
     pub suite: Option<String>,
+    pub test_filter: Option<String>,
 }
 
 #[derive(Default)]
@@ -50,10 +51,16 @@ pub(super) fn project_problems(
 ) -> Vec<Problem> {
     let mut rows = Vec::new();
     let mut suites = BTreeSet::new();
+    let mut full_suites = BTreeSet::new();
     for run in test_runs {
-        if !suites.insert(&run.suite_id)
-            || !matches!(run.state, TestRunState::Failed | TestRunState::TimedOut)
+        if full_suites.contains(&run.suite_id) || !suites.insert((&run.suite_id, &run.test_filter))
         {
+            continue;
+        }
+        if run.test_filter.is_none() {
+            full_suites.insert(&run.suite_id);
+        }
+        if !matches!(run.state, TestRunState::Failed | TestRunState::TimedOut) {
             continue;
         }
         let mut failure_rows = Vec::new();
@@ -73,6 +80,7 @@ pub(super) fn project_problems(
                     message: clean(message),
                     location: Some(location),
                     suite: Some(run.suite_id.clone()),
+                    test_filter: run.test_filter.clone(),
                 });
             }
             if let Some((thread, panic_at)) = line
@@ -99,6 +107,7 @@ pub(super) fn project_problems(
                         .find(|(thread, _)| *thread == case.name)
                         .map(|(_, location)| location.clone()),
                     suite: Some(run.suite_id.clone()),
+                    test_filter: run.test_filter.clone(),
                 }),
         );
         if rows.len() == start {
@@ -107,6 +116,7 @@ pub(super) fn project_problems(
                 message: format!("{} · {}", run.suite_id, run.state.label()),
                 location: None,
                 suite: Some(run.suite_id.clone()),
+                test_filter: run.test_filter.clone(),
             });
         }
         if rows.len() >= MAX_PROBLEMS / 2 {
@@ -132,6 +142,7 @@ pub(super) fn project_problems(
                         diagnostic.start.line.saturating_add(1),
                     )),
                     suite: None,
+                    test_filter: None,
                 }),
         );
     }
@@ -169,6 +180,7 @@ mod tests {
         TestRun {
             id: "test-run".into(),
             suite_id: "cargo".into(),
+            test_filter: None,
             actor_id: "local".into(),
             workspace_revision: 1,
             started_at_ms: 0,

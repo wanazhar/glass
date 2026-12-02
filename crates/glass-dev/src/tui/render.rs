@@ -697,6 +697,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
         Some(ActiveOverlay::GitRecovery) => render_git_recovery(frame, state, area),
         Some(ActiveOverlay::Problems) => render_problems(frame, state, area),
+        Some(ActiveOverlay::RunMenu) => render_run_menu(frame, state, area),
         _ => {}
     }
 }
@@ -5021,6 +5022,64 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             )),
         area,
         &mut list_state,
+    );
+}
+
+fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let menu = &state.run_menu;
+    let width = area.width.saturating_sub(4).min(90);
+    let height = area.height.saturating_sub(4).min(18);
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let block = surface_block(" RUN AND DEBUG · Enter select · Esc close ", ACCENT_BRIGHT);
+    let inner = block.inner(modal);
+    let mut lines = Vec::new();
+    if state.focused_editor_dirty {
+        lines.push(palette_fixed_line(
+            "Save to run a test at the cursor",
+            inner.width,
+            Style::default().fg(MUTED),
+        ));
+    }
+    if !menu
+        .rows
+        .iter()
+        .any(|row| matches!(row, super::run_menu::RunTarget::Debug(_)))
+    {
+        lines.push(palette_fixed_line(
+            "Debug profiles use [dap.NAME.launch] in glass.toml",
+            inner.width,
+            Style::default().fg(MUTED),
+        ));
+    }
+    if menu.rows.is_empty() {
+        lines.push(Line::from("No project commands or test suites available"));
+    }
+    let visible = usize::from(inner.height).saturating_sub(lines.len());
+    let start = menu.selection.saturating_sub(visible.saturating_sub(1));
+    for (index, row) in menu.rows.iter().enumerate().skip(start).take(visible) {
+        let selected = index == menu.selection;
+        let style = if selected {
+            Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+        } else {
+            Style::default().fg(TEXT)
+        };
+        lines.push(palette_fixed_line(
+            format!("{} {}", if selected { "▸" } else { " " }, row.label()),
+            inner.width,
+            style,
+        ));
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        modal,
     );
 }
 

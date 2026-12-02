@@ -9,6 +9,7 @@
 //! `Esc` from NORMAL leaves the editor; unsaved work still asks.
 
 mod bindings;
+mod code_search;
 mod command;
 mod core_conversation;
 mod editor;
@@ -819,6 +820,16 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     {
                         state.open_thread_git_review(&worker);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::CodeSearch) {
+                        handle_code_search_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
+                        && transcript_search_shortcut(key.code, key.modifiers)
+                    {
+                        state.code_search.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::TranscriptSearch) {
                         if state.project_search.open {
                             handle_project_search_key(&mut state, key.code, key.modifiers);
@@ -1744,6 +1755,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_project_search();
+        render_requested |= state.poll_code_search();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
             render_requested |= state.tick_editor_reconcile();
             last_editor_reconcile = Instant::now();
@@ -1937,6 +1949,7 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 overlay::ActiveOverlay::SubagentsViewer => 31,
                 overlay::ActiveOverlay::TranscriptSearch => 6,
                 overlay::ActiveOverlay::ThreadGitReview => 5,
+                overlay::ActiveOverlay::CodeSearch => 4,
                 // Overlay ids have grown past the upper bits over time. Keep
                 // ordinary overlays in 8..27, leaving bit 7 for Git diff and
                 // 28..30 for the three independently tracked inbox states.
@@ -2177,6 +2190,42 @@ fn handle_project_search_key(state: &mut DevTuiState, code: KeyCode, modifiers: 
     }
 }
 
+fn handle_code_search_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    if code == KeyCode::Esc || transcript_search_shortcut(code, modifiers) {
+        state.code_search.open = false;
+        return;
+    }
+    let search = &mut state.code_search;
+    match code {
+        KeyCode::Up => search.move_selection(-1),
+        KeyCode::Down => search.move_selection(1),
+        KeyCode::PageUp => search.move_selection(-5),
+        KeyCode::PageDown => search.move_selection(5),
+        KeyCode::Enter if search.results.is_some() => state.jump_to_code_match(),
+        KeyCode::Enter | KeyCode::F(5) => state.submit_code_search(worker),
+        _ if search.pending.is_some() => {}
+        KeyCode::Tab => search.editing_scope = !search.editing_scope,
+        KeyCode::Backspace => search.edit(|text| {
+            text.pop();
+        }),
+        KeyCode::Char('r' | 'R') if modifiers.contains(KeyModifiers::CONTROL) => {
+            search.regex = !search.regex;
+            search.invalidate();
+        }
+        KeyCode::Char(character)
+            if matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+        {
+            search.edit(|text| append_filter_text(text, character.encode_utf8(&mut [0; 4])));
+        }
+        _ => {}
+    }
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
     let overlay = overlay::active_overlay(state);
     if let Some(picker) = active_conversation_picker(overlay) {
@@ -2184,6 +2233,13 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::CodeSearch) => {
+            if state.code_search.pending.is_none() {
+                state
+                    .code_search
+                    .edit(|query| append_filter_text(query, text));
+            }
+        }
         Some(overlay::ActiveOverlay::TranscriptSearch) if state.project_search.open => {
             state.edit_project_search(|query| append_filter_text(query, text));
         }

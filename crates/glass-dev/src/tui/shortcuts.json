@@ -15,7 +15,7 @@
     },
     {
       "keys": ["Ctrl-Shift-F"],
-      "text": "Ctrl-Shift-F  find in the Agent transcript"
+      "text": "Ctrl-Shift-F  source search in Code · transcript search in Agent"
     },
     {
       "keys": ["Ctrl-Alt-F"],

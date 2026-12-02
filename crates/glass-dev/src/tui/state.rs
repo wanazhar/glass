@@ -1955,6 +1955,7 @@ pub struct DevTuiState {
     pub file_picker_selection: usize,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
+    pub(super) code_search: super::code_search::CodeSearch,
     pub(super) project_search: super::project_search::ProjectSearch,
     pub transcript_navigation_focus: bool,
     pub transcript_expanded: bool,
@@ -2539,6 +2540,7 @@ impl DevTuiState {
             file_picker_selection: 0,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
+            code_search: super::code_search::CodeSearch::default(),
             project_search: super::project_search::ProjectSearch::default(),
             transcript_navigation_focus: false,
             transcript_expanded: false,
@@ -5907,6 +5909,86 @@ impl DevTuiState {
         transcript.focus_entry(self.transcript_selection, height);
         drop(transcript);
         drop(entries);
+    }
+
+    pub(super) fn submit_code_search(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        if search.pending.is_some() || search.query.is_empty() {
+            return;
+        }
+        search.invalidate();
+        match worker.submit_code_search(search.query.clone(), search.scope.clone(), search.regex) {
+            Ok(pending) => search.pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
+    pub(super) fn poll_code_search(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let search = &mut self.code_search;
+        let Some(pending) = &search.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Source search worker stopped".into()),
+        };
+        search.pending = None;
+        match result {
+            Ok(results) => search.results = Some(results),
+            Err(error) => search.error = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn jump_to_code_match(&mut self) {
+        let Some(hit) = self
+            .code_search
+            .results
+            .as_ref()
+            .and_then(|results| results.matches.get(self.code_search.selection))
+            .cloned()
+        else {
+            return;
+        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let buffer = project.open_buffer(&hit.path, crate::development::Actor::local())?;
+            let matching_line = buffer
+                .content
+                .lines()
+                .nth(hit.line.saturating_sub(1) as usize)
+                .is_some_and(|line| {
+                    crate::development::agent::source_line_fingerprint(line) == hit.line_fingerprint
+                });
+            if !matching_line {
+                return Err(crate::development::DevelopmentError::Conflict(
+                    "The matching line changed · press F5 to search again".into(),
+                ));
+            }
+            project.set_buffer_cursor(&buffer.path, hit.line, hit.column)?;
+            project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
+            Ok(project
+                .buffers()
+                .position(|entry| entry.path == buffer.path)
+                .unwrap_or_default())
+        });
+        match result {
+            Ok(index) => {
+                self.editor_buffer_index = index;
+                self.code_search.open = false;
+                self.code_search.error = None;
+                self.refresh_editor_projection();
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+                self.status = format!(
+                    "{}:{}:{} · Ctrl-Shift-F results",
+                    hit.path, hit.line, hit.column
+                );
+            }
+            Err(error) => self.code_search.error = Some(error.to_string()),
+        }
     }
 
     pub(super) fn open_project_search(&mut self, worker: &super::snapshot::SnapshotWorker) {

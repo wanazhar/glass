@@ -43,6 +43,12 @@ pub enum ActorRequest {
     RefreshConversation,
     Tool(Box<ToolJob>),
     ProjectSearch(Sender<Result<super::project_search::Archives, String>>),
+    CodeSearch {
+        pattern: String,
+        scope: String,
+        regex: bool,
+        reply: Sender<Result<super::code_search::SearchResults, String>>,
+    },
     CommitReview {
         head: String,
         reply: Sender<Result<crate::git::GitCommitReview, String>>,
@@ -620,6 +626,24 @@ impl SnapshotWorker {
         Ok(receive)
     }
 
+    pub(super) fn submit_code_search(
+        &self,
+        pattern: String,
+        scope: String,
+        regex: bool,
+    ) -> Result<Receiver<Result<super::code_search::SearchResults, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::CodeSearch {
+                pattern,
+                scope,
+                regex,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
     pub(super) fn submit_commit_review(
         &self,
         head: String,
@@ -773,6 +797,38 @@ fn worker_loop(
                         .map(super::project_search::read_archives)
                         .map_err(|error| error.to_string()),
                 );
+            }
+            ActorRequest::CodeSearch {
+                pattern,
+                scope,
+                regex,
+                reply,
+            } => {
+                let call = crate::development::ToolCall {
+                    id: "code-search".into(),
+                    name: "glass.file.grep".into(),
+                    arguments: serde_json::json!({
+                        "path":scope,
+                        "regex":regex,
+                        "ignoreCase":true,
+                        "limit":100
+                    }),
+                };
+                let result = workspace
+                    .lock()
+                    .and_then(|mut workspace| {
+                        crate::development::agent::grep_tool_files(
+                            workspace.project_mut(),
+                            &call,
+                            &pattern,
+                            true,
+                        )
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        serde_json::from_value(value).map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
             }
             ActorRequest::CommitReview { head, reply } => {
                 let result = workspace

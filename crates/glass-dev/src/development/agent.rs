@@ -723,7 +723,7 @@ impl ToolRegistry {
             "glass.file.search" => Ok(serde_json::to_value(
                 workspace.search(string("query")?, 64)?,
             )?),
-            "glass.file.grep" => grep_tool_files(workspace, call, string("pattern")?),
+            "glass.file.grep" => grep_tool_files(workspace, call, string("pattern")?, false),
             "glass.file.find" => find_tool_files(workspace, call, string("pattern")?),
             "glass.file.patch" => {
                 let path = string("path")?.to_string();
@@ -1052,10 +1052,11 @@ fn list_tool_files(workspace: &ProjectWorkspace, call: &ToolCall) -> Development
     }))
 }
 
-fn grep_tool_files(
+pub(crate) fn grep_tool_files(
     workspace: &mut ProjectWorkspace,
     call: &ToolCall,
     pattern: &str,
+    editor_search: bool,
 ) -> DevelopmentResult<Value> {
     if pattern.is_empty() {
         return Err(DevelopmentError::InvalidInput(
@@ -1073,7 +1074,24 @@ fn grep_tool_files(
         .unwrap_or(false);
     let context = bounded_u64_argument(call, "context", 0, 10, 0)? as usize;
     let limit = bounded_u64_argument(call, "limit", 1, 500, 100)? as usize;
-    let needle = ignore_case.then(|| pattern.to_lowercase());
+    let needle = (!editor_search && ignore_case).then(|| pattern.to_lowercase());
+    let use_regex = editor_search && call.arguments["regex"].as_bool() == Some(true);
+    let editor_pattern = if editor_search {
+        let expression = if use_regex {
+            pattern.to_owned()
+        } else {
+            regex::escape(pattern)
+        };
+        Some(
+            regex::RegexBuilder::new(&expression)
+                .case_insensitive(ignore_case)
+                .size_limit(1024 * 1024)
+                .build()
+                .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let entries = workspace.list_files_result()?;
     let mut matches = Vec::new();
     let mut files_searched = 0usize;
@@ -1089,36 +1107,71 @@ fn grep_tool_files(
         {
             continue;
         }
-        let bytes = entry.bytes.unwrap_or(0);
+        let buffer = editor_search
+            .then(|| workspace.buffer(&entry.path))
+            .flatten();
+        let bytes = buffer.map_or_else(
+            || entry.bytes.unwrap_or(0),
+            |buffer| buffer.content.len() as u64,
+        );
         if files_searched == MAX_GREP_FILES || bytes_searched.saturating_add(bytes) > MAX_GREP_BYTES
         {
             truncated = true;
             break;
         }
-        let Ok(content) = workspace.read_file_snapshot(&entry.path) else {
-            files_skipped += 1;
-            continue;
+        let disk;
+        let content = if let Some(buffer) = buffer {
+            buffer.content.as_str()
+        } else {
+            let Ok(text) = workspace.read_file_snapshot(&entry.path) else {
+                files_skipped += 1;
+                continue;
+            };
+            disk = text;
+            &disk
         };
         files_searched += 1;
         bytes_searched = bytes_searched.saturating_add(content.len() as u64);
         let lines = content.lines().collect::<Vec<_>>();
         for (index, line) in lines.iter().enumerate() {
-            let found = needle.as_ref().map_or_else(
+            if let Some(expression) = &editor_pattern {
+                let Some(matched) = expression.find(line) else {
+                    continue;
+                };
+                let column = line[..matched.start()].chars().count() + 1;
+                let preview = line
+                    .chars()
+                    .skip(column.saturating_sub(17))
+                    .take(160)
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect::<String>();
+                matches.push(serde_json::json!({
+                    "path": entry.path,
+                    "line": index + 1,
+                    "column": column,
+                    "text": preview,
+                    "lineFingerprint": source_line_fingerprint(line),
+                }));
+            } else if needle.as_ref().map_or_else(
                 || line.contains(pattern),
                 |needle| line.to_lowercase().contains(needle),
-            );
-            if !found {
-                continue;
+            ) {
+                let start = index.saturating_sub(context);
+                let end = (index + context + 1).min(lines.len());
+                matches.push(serde_json::json!({
+                    "path": entry.path,
+                    "line": index + 1,
+                    "text": line,
+                    "contextBefore": lines[start..index],
+                    "contextAfter": lines[index + 1..end],
+                }));
             }
-            let start = index.saturating_sub(context);
-            let end = (index + context + 1).min(lines.len());
-            matches.push(serde_json::json!({
-                "path": entry.path,
-                "line": index + 1,
-                "text": line,
-                "contextBefore": lines[start..index],
-                "contextAfter": lines[index + 1..end],
-            }));
             if matches.len() == limit {
                 return Ok(serde_json::json!({
                     "matches": matches,
@@ -1127,7 +1180,7 @@ fn grep_tool_files(
                     "filesSkipped": files_skipped,
                     "limit": limit,
                     "truncated": true,
-                    "literal": true,
+                    "literal": !use_regex,
                 }));
             }
         }
@@ -1139,8 +1192,13 @@ fn grep_tool_files(
         "filesSkipped": files_skipped,
         "limit": limit,
         "truncated": truncated,
-        "literal": true,
+        "literal": !use_regex,
     }))
+}
+
+pub(crate) fn source_line_fingerprint(line: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(line.as_bytes()))
 }
 
 fn find_tool_files(
@@ -2075,6 +2133,40 @@ mod tests {
         assert_eq!(grep["matches"].as_array().unwrap().len(), 2);
         assert_eq!(grep["literal"], true);
         assert_eq!(grep["matches"][0]["contextBefore"][0], "alpha");
+        let actor = Actor::local();
+        workspace.open_buffer("src/lib.rs", actor.clone()).unwrap();
+        workspace
+            .edit_buffer(
+                "src/lib.rs",
+                "alpha\n  é Needle42 unsaved\nomega\n".into(),
+                actor,
+            )
+            .unwrap();
+        let search = grep_tool_files(
+            &mut workspace,
+            &ToolCall {
+                id: "editor-search".into(),
+                name: "glass.file.grep".into(),
+                arguments: serde_json::json!({"path":"src","regex":true,"ignoreCase":true}),
+            },
+            "needle[0-9]+",
+            true,
+        )
+        .unwrap();
+        assert_eq!(search["matches"].as_array().unwrap().len(), 1);
+        let hit = &search["matches"][0];
+        assert_eq!(hit["path"], "src/lib.rs");
+        assert_eq!(hit["line"], 2);
+        assert_eq!(hit["column"], 5);
+        assert_eq!(
+            hit["lineFingerprint"],
+            source_line_fingerprint("  é Needle42 unsaved")
+        );
+        assert!(
+            fs::read_to_string(root.join("src/lib.rs"))
+                .unwrap()
+                .contains("Needle target")
+        );
         let _ = fs::remove_dir_all(root);
     }
 

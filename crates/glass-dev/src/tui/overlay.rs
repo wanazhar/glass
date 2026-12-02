@@ -30,6 +30,7 @@ pub(super) enum ActiveOverlay {
     SubagentsViewer = 21,
     TranscriptSearch = 22,
     ThreadGitReview = 23,
+    CodeSearch = 24,
 }
 
 impl ActiveOverlay {
@@ -80,6 +81,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::MutationConfirmation)
     } else if state.thread_git_review.is_some() {
         Some(ActiveOverlay::ThreadGitReview)
+    } else if state.code_search.open {
+        Some(ActiveOverlay::CodeSearch)
     } else if state.transcript_search.open || state.project_search.open {
         Some(ActiveOverlay::TranscriptSearch)
     } else if state.code_edit_mode && !state.composer_mode {

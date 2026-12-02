@@ -693,6 +693,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::FollowUpQueue) => render_follow_up_queue(frame, state, area),
         Some(ActiveOverlay::AttentionInbox) => render_attention_inbox(frame, state, area),
         Some(ActiveOverlay::TranscriptSearch) => render_transcript_search(frame, state, area),
+        Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         _ => {}
     }
 }
@@ -1344,6 +1345,96 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     ));
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
+}
+
+fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let search = &state.code_search;
+    let width = area.width.saturating_sub(4).min(96);
+    let height = area.height.saturating_sub(4).min(20);
+    let modal = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let block = surface_block(
+        " FIND SOURCE · Tab scope · Ctrl-R regex · F5 refresh ",
+        ACCENT_BRIGHT,
+    );
+    let inner = block.inner(modal);
+    let mut lines = Vec::new();
+    let mode = if search.regex { "Regex" } else { "Text" };
+    let scope = if search.scope.is_empty() {
+        "entire project"
+    } else {
+        &search.scope
+    };
+    for (focused, field) in [
+        (!search.editing_scope, format!("{mode} · {}", search.query)),
+        (search.editing_scope, format!("Scope · {scope}")),
+    ] {
+        let indicator = if focused { "▏" } else { "" };
+        lines.push(palette_fixed_line(
+            format!("{field}{indicator}"),
+            inner.width,
+            Style::default().fg(if focused { ACCENT_BRIGHT } else { MUTED }),
+        ));
+    }
+    let detail = if let Some(error) = &search.error {
+        error.lines().next().unwrap_or("Search failed").to_string()
+    } else if search.pending.is_some() {
+        "Searching project files…".into()
+    } else if let Some(results) = &search.results {
+        let suffix = if results.truncated { " · limited" } else { "" };
+        let skipped = if results.files_skipped > 0 {
+            format!(" · {} files skipped", results.files_skipped)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} matching lines{suffix}{skipped} · Enter opens",
+            results.matches.len()
+        )
+    } else {
+        "Enter searches · scope accepts a file or directory".into()
+    };
+    lines.push(palette_fixed_line(
+        detail,
+        inner.width,
+        Style::default().fg(MUTED),
+    ));
+    if let Some(results) = &search.results {
+        let visible = usize::from(inner.height.saturating_sub(3)) / 2;
+        let start = search.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, hit) in results.matches.iter().enumerate().skip(start).take(visible) {
+            let selected = index == search.selection;
+            let (prefix, style) = if selected {
+                (
+                    "▸ ",
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND),
+                )
+            } else {
+                ("  ", Style::default().fg(TEXT))
+            };
+            lines.push(palette_fixed_line(
+                format!("{prefix}{}:{}:{}", hit.path, hit.line, hit.column),
+                inner.width,
+                style,
+            ));
+            lines.push(palette_fixed_line(
+                &hit.text,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        }
+    }
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        modal,
+    );
 }
 
 fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {

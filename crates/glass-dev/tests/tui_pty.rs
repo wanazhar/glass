@@ -5791,6 +5791,52 @@ fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
 }
 
 #[test]
+fn code_search_jumps_to_the_exact_source_line_and_keeps_results_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/fixture.rs"),
+        "first line\nsecond line\n  distinct123 match\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("unrelated.txt"), "distinct456 match\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[70;6u");
+    assert!(
+        session.wait_for_screen("FIND SOURCE", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[114;5udistinct[0-9]+\tsrc\r");
+    assert!(
+        session.wait_for_screen("1 matching lines", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("src/fixture.rs:3:3", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen_without("FIND SOURCE", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("Ln 3 · Col 3", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[70;6u");
+    assert!(session.wait_for_screen("1 matching lines", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("distinct[0-9]+", Duration::from_secs(5)));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_message_search_jumps_to_a_saved_thread_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

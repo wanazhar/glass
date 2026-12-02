@@ -140,6 +140,9 @@ struct MarbleOutgoingPresentation {
             if let match,
                let index = entries.firstIndex(where: { $0.id == match.id }) {
                 entries[index].presentationID = send.rowID
+                if match.attachments.isEmpty {
+                    entries[index].attachments = send.attachments
+                }
             } else if send.confirmedEntryID == nil {
                 let row = send.presentationEntry(in: conversationId)
                 if case let .accepted(taskId?, _) = send.delivery,

@@ -539,6 +539,7 @@ struct MarbleToolRow: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(tool.isShell ? "transcript.tool.shell" : "transcript.tool")
         .sheet(isPresented: $showsDetails) {
             NavigationStack {
                 ScrollView {
@@ -714,6 +715,7 @@ struct ComposerBar: View {
     @State private var pendingVoiceSend: UUID?
     @State private var submitting = false
     @State private var pendingAttachments: [MarbleAttachment] = []
+    @State private var pendingImageData: [String: Data] = [:]
     @State private var uploadingAttachment = false
     @State private var attachmentError: String?
     @State private var showingPhotoPicker = false
@@ -1127,6 +1129,9 @@ struct ComposerBar: View {
             defer { submitting = false }
             let accepted: Bool
             if let onSendWithAttachments {
+                for (id, data) in pendingImageData {
+                    store.cacheAttachmentImage(id: id, data: data)
+                }
                 accepted = onSendWithAttachments(sent, attached)
             } else {
                 accepted = onSend(sent)
@@ -1134,6 +1139,7 @@ struct ComposerBar: View {
             if accepted {
                 draft = ""
                 pendingAttachments = []
+                pendingImageData = [:]
                 attachmentError = nil
             }
             return
@@ -1147,6 +1153,7 @@ struct ComposerBar: View {
 
     private func removeAttachment(_ item: MarbleAttachment) {
         pendingAttachments.removeAll { $0.id == item.id }
+        pendingImageData.removeValue(forKey: item.id)
         Task { await store.deleteAttachment(scopeId: item.scopeId, id: item.id) }
     }
 
@@ -1186,6 +1193,7 @@ struct ComposerBar: View {
         defer { uploadingAttachment = false }
         do {
             let uploaded = try await store.uploadAttachment(scopeId: scopeId, name: name, mediaType: mediaType, data: data)
+            if uploaded.isImage { pendingImageData[uploaded.id] = data }
             pendingAttachments.append(uploaded)
         } catch {
             attachmentError = MarbleErrorPresenter.message(for: error)
@@ -1720,7 +1728,7 @@ struct MarbleEntryAttachmentsStrip: View {
         HStack {
             Spacer(minLength: 32)
             VStack(alignment: .trailing, spacing: 6) {
-                ForEach(attachments) { item in
+                ForEach(attachments, id: \.id) { item in
                     if item.isImage {
                         MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
                     } else {
@@ -1774,7 +1782,7 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
 
     var body: some View {
         Group {
-            if let image {
+            if let image = image ?? store.cachedAttachmentImage(id: attachment.id) {
                 let fitted = fittedSize(for: image.size)
                 Image(uiImage: image)
                     .resizable()
@@ -1793,9 +1801,8 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
             }
         }
         .task(id: attachment.id) {
-            image = nil
-            if let bytes = try? await store.fetchAttachment(attachment), !Task.isCancelled {
-                image = UIImage(data: bytes)
+            if let loaded = try? await store.loadAttachmentImage(attachment), !Task.isCancelled {
+                image = loaded
             }
         }
     }

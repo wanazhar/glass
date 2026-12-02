@@ -765,6 +765,7 @@ final class MarbleStore: ObservableObject {
     private func resetChats() {
         resetChatActivity()
         outgoing = []
+        attachmentImages.removeAllObjects()
         draftResolutions = [:]
         everyoneTimeline = []
         everyoneHistoryLoaded = false
@@ -1102,10 +1103,30 @@ final class MarbleStore: ObservableObject {
         try? await client.deleteAttachment(scopeId: scopeId, id: id)
     }
 
-    func fetchAttachment(_ attachment: MarbleAttachment) async throws -> Data {
-        try await withChatClient {
+    private let attachmentImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    func cachedAttachmentImage(id: String) -> UIImage? {
+        attachmentImages.object(forKey: id as NSString)
+    }
+
+    @discardableResult
+    func cacheAttachmentImage(id: String, data: Data) -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        attachmentImages.setObject(image, forKey: id as NSString, cost: data.count)
+        return image
+    }
+
+    func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
+        if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
+        let data = try await withChatClient {
             try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
         }
+        return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
     }
 
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],

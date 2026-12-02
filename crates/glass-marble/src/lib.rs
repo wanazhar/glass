@@ -15,6 +15,7 @@ pub mod capture;
 pub mod chart;
 pub mod control;
 pub mod conversation;
+pub mod core_ops;
 pub mod crates;
 pub mod events;
 pub mod everyone;

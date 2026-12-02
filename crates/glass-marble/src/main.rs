@@ -515,7 +515,8 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     })
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
-    .with_crates(crate_map);
+    .with_crates(crate_map)
+    .with_core_binary(core_binary(cli));
     prism.resume_held();
     let server = match (tls_cert, tls_key) {
         (Some(cert), Some(key)) => {

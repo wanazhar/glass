@@ -487,6 +487,8 @@ pub struct MarbleServer {
     prism: Option<Arc<PrismPool>>,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
+    /// The Core binary, for requests that need no open conversation.
+    core_binary: Option<std::path::PathBuf>,
     /// The TLS identity, when the operator serves https on the same port.
     tls: Option<Arc<crate::tls::TlsIdentity>>,
 }
@@ -546,6 +548,7 @@ impl MarbleServer {
             login: LoginThrottle::default(),
             prism: None,
             crates: None,
+            core_binary: None,
             tls: None,
         }
     }
@@ -566,6 +569,26 @@ impl MarbleServer {
     pub fn with_crates(mut self, crates: CrateMap) -> Self {
         self.crates = Some(crates);
         self
+    }
+
+    /// Ask Core itself for models and provider status.
+    pub fn with_core_binary(mut self, binary: std::path::PathBuf) -> Self {
+        self.core_binary = Some(binary);
+        self
+    }
+
+    fn core_call(&self, method: &str, params: Value) -> Option<Value> {
+        let binary = self.core_binary.as_ref()?;
+        let storage =
+            std::env::temp_dir().join(format!("glass-marble-core-ops-{}", std::process::id()));
+        let cwd = std::env::current_dir().ok()?;
+        match crate::core_ops::call(binary, &cwd, &storage, method, params) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                tracing::warn!(%error, method, "Core request failed");
+                None
+            }
+        }
     }
 
     /// Route corrections through the engine lanes instead of one channel.
@@ -2771,6 +2794,7 @@ impl MarbleServer {
     }
 
     fn models_response(&self) -> Response {
+        let core = self.core_call("models/list", json!({}));
         let state = self.lock_state();
         let active = if !state.model.trim().is_empty() {
             state.model.trim().to_string()
@@ -2795,10 +2819,32 @@ impl MarbleServer {
                 }));
             }
         }
-        Response::json(200, json!({"activeModel": active, "models": models}))
+        if let Some(listed) = core.as_ref().and_then(|core| core["models"].as_array()) {
+            for model in listed {
+                let id = model["id"]
+                    .as_str()
+                    .or_else(|| model.as_str())
+                    .unwrap_or_default();
+                if !id.is_empty() && !models.iter().any(|m| m["id"] == id) {
+                    models.push(json!({
+                        "id": id,
+                        "active": false,
+                        "imageInput": model["imageInput"].as_bool().unwrap_or(true),
+                    }));
+                }
+            }
+        }
+        Response::json(
+            200,
+            json!({"activeModel": active, "models": models, "core": core.is_some()}),
+        )
     }
 
     fn auth_status_response(&self) -> Response {
+        if let Some(status) = self.core_call("auth/status", json!({})) {
+            let ready = status["credentialReady"].as_bool().unwrap_or(false);
+            return Response::json(200, json!({"ready": ready, "core": status}));
+        }
         let openai_compat = std::env::var("MARBLE_OPENAI_COMPAT_API_KEY")
             .ok()
             .is_some_and(|v| !v.trim().is_empty());

@@ -2558,16 +2558,14 @@ impl MarbleServer {
             } else if summary.trim().is_empty() {
                 record.compaction_summary.clone()
             } else {
-                const MAX_COMBINED_SUMMARY: usize = 10_000;
+                const MAX_COMBINED_SUMMARY_BYTES: usize = 10_000;
                 let joined = format!("{}\n{}", record.compaction_summary.trim(), summary.trim());
-                let total_chars = joined.chars().count();
-                if total_chars > MAX_COMBINED_SUMMARY {
-                    let drop_chars = total_chars - MAX_COMBINED_SUMMARY;
-                    let byte_idx = joined
-                        .char_indices()
-                        .nth(drop_chars)
-                        .map_or(0, |(idx, _)| idx);
-                    let tail = &joined[byte_idx..];
+                if joined.len() > MAX_COMBINED_SUMMARY_BYTES {
+                    let mut start = joined.len() - MAX_COMBINED_SUMMARY_BYTES;
+                    while start < joined.len() && !joined.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    let tail = &joined[start..];
                     tail.find('\n')
                         .map_or(tail, |nl| &tail[nl + 1..])
                         .to_string()

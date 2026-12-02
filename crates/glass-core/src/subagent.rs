@@ -516,6 +516,9 @@ pub fn run_task_observed(
                 }
                 _ => {}
             });
+            if let Some((allow, browser)) = parent_hub.as_ref().and_then(|hub| hub.child_native_tools()) {
+                agent = agent.with_native_tools(Some(allow), browser);
+            }
             if let Some(hub)=&parent_hub {agent=hub.inherit_hosted(agent,child_session_id.clone(),task.read_only);}
             let turn_result = agent.run_turn(|_| {});
             drop(agent);
@@ -686,6 +689,17 @@ pub fn run_task(
         }
     })();
     result.unwrap_or_else(|e| format!("subagent failed: {e}"))
+}
+
+/// A child's Core tools: its parent's allowlist minus the subagent tool.
+pub(crate) fn child_allowlist(
+    parent: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    parent
+        .iter()
+        .filter(|name| name.as_str() != "subagent")
+        .cloned()
+        .collect()
 }
 
 /// The prompt a delegated task runs with.
@@ -1312,6 +1326,17 @@ mod tests {
         assert_eq!(listed[0]["state"], "running");
         assert_eq!(listed[0]["lastSeq"], 1);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_child_keeps_its_parents_tools_but_cannot_spawn_children() {
+        let parent: std::collections::HashSet<String> = ["web_search", "read", "subagent"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let child = child_allowlist(&parent);
+        assert!(child.contains("web_search") && child.contains("read"));
+        assert!(!child.contains("subagent") && !child.contains("bash"));
     }
 
     #[test]

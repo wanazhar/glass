@@ -2404,6 +2404,7 @@ fn run(
             c.tools.clone().unwrap_or_default(),
             c.tool_mode == ToolMode::Host,
         );
+        hub.configure_native(c.native_allow.clone(), c.browser_tools);
     }
     // Parent and every child provider in this runtime turn must share one
     // synchronized ledger and persistence path. Loading the same file twice

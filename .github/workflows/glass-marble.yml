@@ -14,6 +14,7 @@ on:
       - "crates/glass-marble/**"
       - "docs/marble.md"
       - "scripts/check-marble-core-matrix.py"
+      - "scripts/eval/marble-roles/**"
       - "crates/glass-runtime-client/**"
       - "apps/glass-marble-ios/**"
       - "Cargo.toml"
@@ -24,6 +25,7 @@ on:
       - "crates/glass-marble/**"
       - "docs/marble.md"
       - "scripts/check-marble-core-matrix.py"
+      - "scripts/eval/marble-roles/**"
       - "crates/glass-runtime-client/**"
       - "apps/glass-marble-ios/**"
       - "Cargo.toml"
@@ -65,6 +67,8 @@ jobs:
         run: cargo test -p glass-marble --locked
       - name: Check the Core capability matrix against the code
         run: python3 scripts/check-marble-core-matrix.py
+      - name: Test the role eval scorer
+        run: python3 -m unittest discover -s scripts/eval/marble-roles -p 'test_*.py'
 
   ios:
     name: Marble iOS

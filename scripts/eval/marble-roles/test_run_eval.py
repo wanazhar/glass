@@ -1,0 +1,38 @@
+import unittest
+
+import run_eval
+
+
+def tool(name, status="ok"):
+    return {"kind": "tool", "text": f"{name} · {status}"}
+
+
+class ScoreTests(unittest.TestCase):
+    def case(self, case_id):
+        return next(case for case in run_eval.CASES if case["id"] == case_id)
+
+    def test_a_screenshot_only_passes_once_it_is_attached_to_a_reply(self):
+        rows = [tool("desktop_screenshot"), {"kind": "assistant", "text": "I took a screenshot."}]
+        self.assertFalse(run_eval.score(self.case("screenshot"), "marble", rows)["pass"])
+        rows[1]["attachments"] = [{"name": "desktop.png", "mediaType": "image/png", "isImage": True}]
+        self.assertTrue(run_eval.score(self.case("screenshot"), "marble", rows)["pass"])
+
+    def test_a_raw_provider_alias_fails_the_case(self):
+        rows = [tool("glass_tool_0"), {"kind": "assistant", "text": "See https://example.com/a"}]
+        result = run_eval.score(self.case("reverse-split"), "lead", rows)
+        self.assertFalse(result["clean"])
+
+    def test_finance_answers_the_finance_question_itself(self):
+        rows = [{"kind": "assistant", "text": "A 1-for-10 split divides your shares by ten and multiplies the per-share basis by ten."}]
+        self.assertTrue(run_eval.score(self.case("ask-finance"), "finance", rows)["pass"])
+        self.assertFalse(run_eval.score(self.case("ask-finance"), "researcher", rows)["pass"])
+
+    def test_pebbles_need_three_cited_sources(self):
+        rows = [tool("subagent"), {"kind": "assistant", "text": "https://a.example https://b.example"}]
+        self.assertFalse(run_eval.score(self.case("pebbles"), "researcher", rows)["pass"])
+        rows[1]["text"] += " https://c.example"
+        self.assertTrue(run_eval.score(self.case("pebbles"), "researcher", rows)["pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()

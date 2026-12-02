@@ -673,9 +673,16 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
         shot("long-thread-header")
         XCTAssertFalse(app.searchFields["Search this thread"].exists)
-        app.buttons["Thread options"].tap()
-        app.buttons["Search thread"].tap()
-        XCTAssertTrue(app.searchFields["Search this thread"].waitForExistence(timeout: 5))
+        let field = app.searchFields["Search this thread"]
+        let search = app.buttons["Search thread"]
+        // iOS 26's endless nav-bar glass animations keep the app from ever
+        // reporting idle, and a menu tap made during that wait can be dropped.
+        for _ in 0..<3 where !field.exists {
+            if !search.exists { app.buttons["Thread options"].tap() }
+            if search.waitForExistence(timeout: 5) { search.tap() }
+            _ = field.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(field.exists)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.searchFields["Search this thread"].exists)

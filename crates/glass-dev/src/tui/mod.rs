@@ -2444,6 +2444,9 @@ fn handle_code_search_key(
             KeyCode::Esc => {
                 search.preview = None;
                 search.error = None;
+                if std::mem::take(&mut search.rename_preview) {
+                    search.open = false;
+                }
                 if search.quick_fix_title.take().is_some() {
                     search.open = false;
                     state.problems.open = true;

@@ -8672,7 +8672,7 @@ fn code_editor_accepts_and_saves_typed_text_through_pty() {
 }
 
 #[test]
-fn lsp_workspace_rename_is_previewed_and_accepted_per_file_in_pty() {
+fn lsp_workspace_rename_reviews_and_applies_all_files_in_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;
     }
@@ -8743,52 +8743,57 @@ fn lsp_workspace_rename_is_previewed_and_accepted_per_file_in_pty() {
     assert!(
         session.wait_for_output_after(
             rename_offset,
-            "LSP workspace edit preview · 2 files",
+            "LSP rename preview · 2 files",
             Duration::from_secs(8),
         ),
         "LSP WorkspaceEdit was not previewed in Code\n{}",
         session.output_tail()
     );
     assert!(
-        session.wait_for_visible("AGENT · Human", Duration::from_secs(5)),
+        session.wait_for_visible("RENAME PREVIEW", Duration::from_secs(5)),
         "LSP proposal did not enter the per-file review state\n{}",
         session.output_tail()
     );
     assert_eq!(std::fs::read_to_string(&first).unwrap(), original_first);
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
 
-    session.send(b"\r");
-    session.settle(Duration::from_secs(1));
-    session.send(b"\x13");
-    session.settle(Duration::from_millis(300));
-    session.send(b"\x13");
-    assert_eq!(
-        std::fs::read_to_string(&first).unwrap(),
-        "// unsaved first\nfn new_name() {}\n"
+    session.send(b"\x1b[C");
+    assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+    capture_pty_frame("rename-review", 100, 30, &session.buffer);
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied rename in 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
     );
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), original_first);
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
-
-    session.clear_output();
-    session.send(b"\x1b");
-    assert!(session.wait_for_visible("FILES", Duration::from_secs(5)));
-    session.send_slowly(b":open src/second.rs\r", Duration::from_millis(20));
-    assert!(session.wait_for_screen("Esc back", Duration::from_secs(5)));
-    assert!(session.wait_for_visible("Enter accept · n reject", Duration::from_secs(5)));
-    session.send(b"\r");
-    session.settle(Duration::from_secs(1));
-    session.send(b"\x13");
-    session.settle(Duration::from_millis(300));
-    session.send(b"\x13");
-    assert_eq!(
-        std::fs::read_to_string(&second).unwrap(),
-        "// unsaved second\nnew_name();\n"
-    );
+    for (path, expected) in [
+        ("src/first.rs", "// unsaved first\nfn new_name() {}\n"),
+        ("src/second.rs", "// unsaved second\nnew_name();\n"),
+    ] {
+        session.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        session.send(b"\x13");
+        session.settle(Duration::from_secs(1));
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    }
     session.kill();
     let _ = std::fs::remove_file(fake_core);
 }
 
 #[test]
-fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
+fn rust_analyzer_workspace_rename_is_applied_as_one_review_in_pty() {
     if std::env::var("GLASS_RUST_ANALYZER_E2E").ok().as_deref() != Some("1") {
         return;
     }
@@ -8916,8 +8921,8 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
             session.settle(Duration::from_millis(200));
             let output = &session.buffer[offset.min(session.buffer.len())..];
             if output
-                .windows(b"pair-apply".len())
-                .any(|window| window == b"pair-apply")
+                .windows(b"LSP rename preview".len())
+                .any(|window| window == b"LSP rename preview")
             {
                 rename_offset = Some(offset);
                 break;
@@ -8948,7 +8953,7 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
         );
     };
     assert!(
-        session.wait_for_raw_after(rename_offset, "Enter accept", Duration::from_secs(5)),
+        session.wait_for_raw_after(rename_offset, "RENAME PREVIEW", Duration::from_secs(5)),
         "real rust-analyzer proposal did not show per-file review controls\n{}",
         session.output_tail()
     );
@@ -8956,7 +8961,10 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
 
     session.settle(Duration::from_secs(1));
-    session.send(b"\r");
+    session.send(b"a");
+    assert!(session.wait_for_screen("Applied rename in", Duration::from_secs(8)));
+    session.send_slowly(b":open src/lib.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
     session.send(b"\x13");
     let first_expected = "pub mod call;\npub fn modern_name() {}\n";
     let first_deadline = Instant::now() + Duration::from_secs(8);
@@ -8981,9 +8989,8 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
     let second_open_offset = session.buffer.len();
     session.send_slowly(b":open src/call.rs\r", Duration::from_millis(20));
     assert!(session.wait_for_output_after(second_open_offset, "Esc back", Duration::from_secs(5)));
-    assert!(session.wait_for_visible("Enter accept · n reject", Duration::from_secs(5)));
+
     session.settle(Duration::from_secs(1));
-    session.send(b"\r");
     session.send(b"\x13");
     let second_expected = "pub fn invoke() { crate::modern_name(); }\n";
     let second_deadline = Instant::now() + Duration::from_secs(8);

@@ -1366,7 +1366,9 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         height,
     };
     if let Some(preview) = &search.preview {
-        let title = if search.quick_fix_title.is_some() {
+        let title = if search.rename_preview {
+            " RENAME PREVIEW "
+        } else if search.quick_fix_title.is_some() {
             " QUICK FIX PREVIEW "
         } else {
             " REPLACE PREVIEW "

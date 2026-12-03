@@ -1067,7 +1067,7 @@ impl DevelopmentToolRouter {
                         .language()
                         .sync_document_content(server, &open_path, &text)?;
                 }
-                map_service(workspace.language().rename_with_content(
+                let mut response = map_service(workspace.language().rename_with_content(
                     server,
                     &actor,
                     &path,
@@ -1077,7 +1077,31 @@ impl DevelopmentToolRouter {
                     },
                     string("newName")?,
                     &content,
-                ))
+                ))?;
+                let mut uris = std::collections::BTreeSet::new();
+                if let Some(changes) = response["result"]["changes"].as_object() {
+                    uris.extend(changes.keys().cloned());
+                }
+                if let Some(changes) = response["result"]["documentChanges"].as_array() {
+                    for change in changes {
+                        if let Some(uri) = change["textDocument"]["uri"].as_str() { uris.insert(uri.to_owned()); }
+                    }
+                }
+                if uris.len() > 16 { return Err(DevelopmentError::InvalidInput("Rename exceeds 16 review files".into())); }
+                let mut files = Vec::new();
+                for uri in uris {
+                    let absolute = url::Url::parse(&uri).ok().and_then(|uri| uri.to_file_path().ok())
+                        .and_then(|path| path.canonicalize().ok()).ok_or_else(|| DevelopmentError::InvalidInput("Rename target is unavailable".into()))?;
+                    let path = absolute.strip_prefix(workspace.project().root()).ok()
+                        .and_then(|path| path.to_str()).ok_or_else(|| DevelopmentError::InvalidInput("Rename target is outside this project".into()))?
+                        .replace(std::path::MAIN_SEPARATOR, "/");
+                    let current = workspace.project().buffer_or_file_content(&path)?;
+                    let disk = workspace.project().read_file_snapshot(&path)?;
+                    files.push(serde_json::json!({"path":path,"contentHash":crate::git::diff_fingerprint(&current),"diskHash":crate::git::diff_fingerprint(&disk)}));
+                }
+                response["reviewRevision"] = serde_json::json!(workspace.project().revision());
+                response["reviewFiles"] = serde_json::json!(files);
+                Ok(response)
             }
             "glass.debug.start" => {
                 let session = string("session")?;

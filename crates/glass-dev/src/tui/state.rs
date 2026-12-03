@@ -1999,6 +1999,7 @@ pub struct DevTuiState {
     pub git_conflicts: Vec<String>,
     pub github_review_requested: bool,
     pub pending_open_file: Option<String>,
+    pending_open_file_edit: bool,
     pub pending_chat_messages: Vec<PendingChatMessage>,
     composer_retry_message_id: Option<String>,
     pub agent_send_job: Option<u64>,
@@ -2593,6 +2594,7 @@ impl DevTuiState {
             git_conflicts: Vec::new(),
             github_review_requested: false,
             pending_open_file: None,
+            pending_open_file_edit: false,
             pending_chat_messages: Vec::new(),
             composer_retry_message_id: None,
             agent_send_job: None,
@@ -5679,107 +5681,58 @@ impl DevTuiState {
     }
 
     fn preview_lsp_workspace_edit(&mut self, value: &serde_json::Value) -> Result<bool, String> {
-        let entries = lsp_workspace_edit_entries(value)?;
-        if entries.is_empty() {
-            self.status = "LSP workspace edit made no changes".into();
-            return Ok(true);
-        }
-
-        let plans = {
+        let preview = {
             let workspace = self.ws()?;
-            let root = workspace.project().root().to_path_buf();
-            let mut plans = Vec::with_capacity(entries.len());
-            let mut seen_paths = std::collections::BTreeSet::new();
-            for (uri, edits) in entries {
-                let parsed = url::Url::parse(&uri).map_err(|_| {
-                    "LSP workspace edit contains an invalid document URI".to_string()
-                })?;
-                if parsed.scheme() != "file" {
-                    return Err("LSP workspace edit may only target local file URIs".into());
-                }
-                let absolute_path = parsed
-                    .to_file_path()
-                    .map_err(|()| "LSP workspace edit contains an invalid file URI".to_string())?;
-                let root = std::fs::canonicalize(&root)
-                    .map_err(|_| "LSP workspace root is unavailable".to_string())?;
-                let absolute_path = std::fs::canonicalize(&absolute_path)
-                    .map_err(|_| "LSP workspace edit targets an unavailable file".to_string())?;
-                let relative_path =
-                    relative_workspace_path(&root, &absolute_path).ok_or_else(|| {
-                        "LSP workspace edit targets a file outside this project".to_string()
-                    })?;
-                let relative_path = relative_path
-                    .to_str()
-                    .ok_or_else(|| "LSP workspace edit path is not valid UTF-8".to_string())?
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                let path = workspace
+            if let Some(revision) = value["reviewRevision"].as_u64()
+                && revision != workspace.project().revision()
+            {
+                return Err(
+                    "Source changed after the rename request. Request a new preview.".into(),
+                );
+            }
+            for file in value["reviewFiles"].as_array().into_iter().flatten() {
+                let path = file["path"]
+                    .as_str()
+                    .ok_or("Rename snapshot omitted its path")?;
+                let content = workspace
                     .project()
-                    .normalize_existing_file_path(&relative_path)
+                    .buffer_or_file_content(path)
                     .map_err(|error| error.to_string())?;
-                if !seen_paths.insert(path.clone()) {
+                let disk = workspace
+                    .project()
+                    .read_file_snapshot(path)
+                    .map_err(|error| error.to_string())?;
+                if Some(crate::git::diff_fingerprint(&content).as_str())
+                    != file["contentHash"].as_str()
+                    || Some(crate::git::diff_fingerprint(&disk).as_str())
+                        != file["diskHash"].as_str()
+                {
                     return Err(format!(
-                        "LSP workspace edit addresses {path} more than once"
+                        "{path} changed after the rename request. Request a new preview."
                     ));
                 }
-                let original = workspace
-                    .project()
-                    .buffer_or_file_content(&path)
-                    .map_err(|error| error.to_string())?;
-                let proposed = apply_lsp_text_edits(&original, &edits)?;
-                if proposed != original {
-                    plans.push((path, original, proposed));
-                }
             }
-            plans
+            super::code_search::preview_workspace_edit(workspace.project(), value)?
         };
-        if plans.is_empty() {
-            self.status = "LSP workspace edit made no changes".into();
+        if preview.files.is_empty() {
+            self.status = "LSP rename made no changes".into();
             return Ok(true);
         }
-
-        let first_path = plans[0].0.clone();
-        let mut workspace = self.ws_mut()?;
-        let mut proposals = Vec::with_capacity(plans.len());
-        for (path, original, proposed) in plans {
-            let proposal = workspace
-                .project_mut()
-                .propose_editor_change(
-                    &path,
-                    original,
-                    proposed,
-                    "LSP workspace edit preview".into(),
-                    crate::development::Actor::local(),
-                )
-                .map_err(|error| error.to_string())?;
-            proposals.push(proposal);
-        }
-        drop(workspace);
-
-        self.selected_editor_proposal_id = proposals.first().map(|proposal| proposal.id.clone());
-        for proposal in &proposals {
-            if !self.files.iter().any(|path| path == &proposal.path) {
-                self.files.push(proposal.path.clone());
-            }
-        }
-        if let Some(index) = self.files.iter().position(|path| path == &first_path) {
-            self.selected_file = index;
-        }
-        if let Some(index) = self.ws().ok().and_then(|workspace| {
-            workspace
-                .project()
-                .buffers()
-                .position(|buffer| buffer.path == first_path)
-        }) {
-            self.editor_buffer_index = index;
-        }
+        let count = preview.files.len();
+        let search = &mut self.code_search;
+        search.open = true;
+        search.pending = None;
+        search.preview_pending = None;
+        search.preview = Some(std::sync::Arc::new(preview));
+        search.rename_preview = true;
+        search.quick_fix_title = None;
+        search.replacement_file = 0;
+        search.replacement_scroll = 0;
+        search.replacement_column = 0;
+        search.error = None;
         self.surface = DevSurface::Code;
-        self.code_edit_mode = true;
-        self.refresh_editor_projection();
-        self.refresh_editor_hunks();
-        self.status = format!(
-            "LSP workspace edit preview · {} files · review each diff, then accept or reject its proposal",
-            proposals.len()
-        );
+        self.status =
+            format!("LSP rename preview · {count} files · a applies all reviewed edits to buffers");
         Ok(true)
     }
 
@@ -6118,6 +6071,7 @@ impl DevTuiState {
                     search.open = true;
                     search.preview = Some(preview);
                     search.quick_fix_title = Some(title);
+                    search.rename_preview = false;
                     search.pending = None;
                     search.preview_pending = None;
                     search.replacement_file = 0;
@@ -6575,6 +6529,7 @@ impl DevTuiState {
             match result {
                 Ok(count) => {
                     search.preview = None;
+                    let rename = std::mem::take(&mut search.rename_preview);
                     let quick_fix = search.quick_fix_title.take().is_some();
                     search.invalidate();
                     search.open = false;
@@ -6591,7 +6546,9 @@ impl DevTuiState {
                         self.editor_buffer_index = index;
                     }
                     self.refresh_editor_projection();
-                    self.status = if quick_fix {
+                    self.status = if rename {
+                        format!("Applied rename in {count} editor buffers · save to write changes")
+                    } else if quick_fix {
                         format!(
                             "Applied quick fix in {count} editor buffers · save to write changes"
                         )
@@ -11622,6 +11579,7 @@ impl DevTuiState {
     }
 
     fn queue_selected_file_preview(&mut self) {
+        self.pending_open_file_edit = false;
         if self.files.is_empty() {
             self.pending_open_file = Some(String::new());
             return;
@@ -11646,6 +11604,11 @@ impl DevTuiState {
             self.selected_file = index;
         }
         self.open_selected_file();
+        if self.pending_open_file_edit && self.pending_open_file.is_none() {
+            self.pending_open_file_edit = false;
+            self.surface = DevSurface::Code;
+            self.enter_code_edit_normal();
+        }
     }
 
     fn request_selected_git_diff(&mut self) {
@@ -12586,6 +12549,7 @@ impl DevTuiState {
     pub fn open_selected_file_for_edit(&mut self) {
         let selected_path = self.files.get(self.selected_file).cloned();
         self.open_selected_file();
+        self.pending_open_file_edit = self.pending_open_file.is_some();
         if selected_path.as_deref() == Some(self.focused_editor_path.as_str()) {
             self.surface = DevSurface::Code;
             self.enter_code_edit_normal();
@@ -19436,7 +19400,7 @@ mod tests {
     }
 
     #[test]
-    fn lsp_workspace_rename_previews_each_file_before_explicit_acceptance() {
+    fn lsp_workspace_rename_reviews_and_applies_all_files_together() {
         let root =
             std::env::temp_dir().join(format!("glass-lsp-workspace-edit-{}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).expect("create source fixture");
@@ -19488,75 +19452,51 @@ mod tests {
         drop(workspace_guard);
         assert!(state.flush_pending_editor_input());
         assert!(state.status.contains("2 files"));
-        assert_eq!(state.editor_engine.hunks.len(), 1);
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/first.rs")
-                .unwrap()
-                .content,
-            "fn old_name() {}\n",
-            "workspace edit preview must leave the first buffer unchanged"
-        );
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/second.rs")
-                .unwrap()
-                .content,
-            "old_name();\n",
-            "workspace edit preview must leave the second buffer unchanged"
-        );
-        let proposal_ids = state
-            .editor_proposals
-            .iter()
-            .filter(|proposal| proposal.state == crate::development::EditorProposalState::Pending)
-            .map(|proposal| proposal.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(proposal_ids.len(), 2);
-        for (index, id) in proposal_ids.iter().enumerate() {
-            if index == 0 {
-                let shared_workspace = state.workspace.clone();
-                let workspace_guard = shared_workspace
-                    .try_lock()
-                    .expect("hold workspace while accepting fixture proposal");
-                let queued = state
-                    .accept_review_proposal(Some(id))
-                    .expect("busy acceptance is retained for retry");
-                assert!(queued.contains("Queued acceptance"));
-                assert!(!state.flush_pending_editor_input());
-                assert_eq!(state.pending_editor_acceptances.len(), 1);
-                drop(workspace_guard);
-                assert!(state.flush_pending_editor_input());
-            } else {
-                state
-                    .accept_review_proposal(Some(id))
-                    .expect("accept each reviewed file proposal explicitly");
-            }
+        assert!(state.code_search.rename_preview);
+        let preview = state.code_search.preview.as_ref().unwrap().clone();
+        {
+            let mut workspace = state.ws_mut().unwrap();
+            workspace
+                .project_mut()
+                .edit_buffer(
+                    "src/second.rs",
+                    "changed();\n".into(),
+                    crate::development::Actor::local(),
+                )
+                .unwrap();
+            assert!(
+                super::super::code_search::apply_replacement(workspace.project_mut(), &preview)
+                    .is_err()
+            );
+            assert_eq!(
+                workspace.project().buffer("src/first.rs").unwrap().content,
+                "fn old_name() {}\n"
+            );
+            workspace
+                .project_mut()
+                .edit_buffer(
+                    "src/second.rs",
+                    "old_name();\n".into(),
+                    crate::development::Actor::local(),
+                )
+                .unwrap();
+            assert_eq!(
+                super::super::code_search::apply_replacement(workspace.project_mut(), &preview)
+                    .unwrap(),
+                2
+            );
+            assert_eq!(
+                workspace.project().buffer("src/first.rs").unwrap().content,
+                "fn new_name() {}\n"
+            );
+            assert_eq!(
+                workspace.project().buffer("src/second.rs").unwrap().content,
+                "new_name();\n"
+            );
         }
         assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/first.rs")
-                .unwrap()
-                .content,
-            "fn new_name() {}\n"
-        );
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/second.rs")
-                .unwrap()
-                .content,
-            "new_name();\n"
+            std::fs::read_to_string(root.join("src/first.rs")).unwrap(),
+            "fn old_name() {}\n"
         );
         drop(state);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");

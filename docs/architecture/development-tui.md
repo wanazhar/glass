@@ -351,14 +351,15 @@ The command `lsp range-format SERVER` uses the selected range in the focused
 Code buffer and also sends the unsaved buffer contents. Its returned edits use
 the same exact-base diff and explicit acceptance flow.
 
-The Code command `lsp rename SERVER PATH LINE CHARACTER NAME` turns returned
-LSP `WorkspaceEdit` text edits into separate per-file proposals. It first
-sends every open unsaved buffer to the language server, bounded to 128
-documents and 16 MiB of text. It then accepts only existing `file:` targets
-inside the project, caps one edit at 16 files and 16,384 total edits, and opens
-the first file's diff. Each file must be reviewed and accepted separately;
-create, rename, and delete resource operations are reported unsupported and
-never applied. This is not an atomic multi-file transaction.
+The Code command `lsp rename SERVER PATH LINE CHARACTER NAME` opens one
+**Rename Preview** for the returned text edits. Use the left and right arrows
+to review affected files. Press **a** to apply the entire preview to buffers,
+or **Esc** to cancel. Save each buffer to write its changes to disk. The request
+synchronizes open unsaved buffers, bounded to 128 documents and 16 MiB.
+The preview supports 16 existing project files and 16,384 edits. Glass checks
+request revisions and captured contents before previewing and rechecks every
+target before applying any edits. Resource creation, renaming, and deletion
+remain unsupported. A stale target requires a new rename request.
 
 `/` at an empty composer opens a live catalogue: GC entries come from the
 selected Core session and Glass entries describe workspace actions. The menu

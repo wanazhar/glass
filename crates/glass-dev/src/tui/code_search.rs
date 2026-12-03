@@ -26,6 +26,7 @@ pub(super) struct CodeSearch {
     pub replacement_scroll: usize,
     pub replacement_column: usize,
     pub quick_fix_title: Option<String>,
+    pub rename_preview: bool,
 }
 
 pub(super) struct ReplacementPreview {

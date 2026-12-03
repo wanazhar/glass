@@ -663,7 +663,12 @@ impl DevelopmentToolRouter {
                     let fingerprint = hunk["diff"].as_str().ok_or_else(|| {
                         DevelopmentError::InvalidInput("Hunk staging requires a diff fingerprint".into())
                     })?;
-                    git_mutation(workspace.git(), |git| git.apply_hunk(path, unstaging, index, fingerprint))?;
+                    if let Some(lines) = hunk.get("lines") {
+                        let lines: Vec<usize> = serde_json::from_value(lines.clone())?;
+                        git_mutation(workspace.git(), |git| git.apply_lines(path, unstaging, index, &lines, fingerprint))?;
+                    } else {
+                        git_mutation(workspace.git(), |git| git.apply_hunk(path, unstaging, index, fingerprint))?;
+                    }
                     return Ok(serde_json::json!({"path":path,"hunk":index + 1,"unstaged":unstaging}));
                 }
                 if unstaging {

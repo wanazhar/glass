@@ -6455,6 +6455,41 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         } else {
             "Unstaged"
         };
+        if let Some(view) = &state.git_lines {
+            let block = surface_block(
+                format!(" {side} LINES · Space select · a apply · * all · Esc back "),
+                ACCENT_BRIGHT,
+            );
+            let inner = block.inner(area);
+            let mut lines = vec![Line::from(format!(
+                "{} selected · {path}",
+                view.selected.len()
+            ))];
+            let visible = inner.height.saturating_sub(1) as usize;
+            let start = view.cursor.saturating_sub(visible.saturating_sub(1));
+            for (index, (row, text)) in view.rows.iter().enumerate().skip(start).take(visible) {
+                let label = format!(
+                    "{} [{}] {text}",
+                    if index == view.cursor { "›" } else { " " },
+                    if view.selected.contains(row) {
+                        "x"
+                    } else {
+                        " "
+                    }
+                );
+                lines.push(palette_fixed_line(
+                    label,
+                    inner.width,
+                    Style::default().fg(if index == view.cursor {
+                        ACCENT_BRIGHT
+                    } else {
+                        TEXT
+                    }),
+                ));
+            }
+            frame.render_widget(Paragraph::new(lines).block(block), area);
+            return;
+        }
         let hunks = crate::git::git_hunks(&state.git_diff);
         let (diff, heading) = match state
             .git_hunk
@@ -6463,14 +6498,14 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             Some((index, range)) => (
                 &state.git_diff[range.clone()],
                 format!(
-                    " {side} · {}/{} · [/] hunk · a apply · s side ",
+                    " {side} · {}/{} · [/] hunk · v lines · a apply · s side ",
                     index + 1,
                     hunks.len()
                 ),
             ),
             None => (
                 state.git_diff.as_str(),
-                format!(" {side} · {path} · [/] hunk · s side "),
+                format!(" {side} · {path} · [/] hunk · v lines · s side "),
             ),
         };
         let diff = if diff.is_empty() {

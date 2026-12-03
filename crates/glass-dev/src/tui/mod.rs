@@ -18,6 +18,7 @@ mod file_view;
 mod git_actions;
 mod git_blame;
 mod git_history;
+mod git_lines;
 mod git_recovery;
 mod git_sync;
 mod git_worktrees;
@@ -874,6 +875,11 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitHistory) {
                         handle_git_history_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay.is_none()
+                        && state.surface == DevSurface::Git
+                        && state.git_lines.is_some()
+                    {
+                        git_lines::handle_key(&mut state, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::ThreadGitReview) {
                         if key.code == KeyCode::Esc {
                             state.close_thread_git_review();
@@ -1499,6 +1505,11 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                 if state.surface == DevSurface::Git =>
                             {
                                 state.move_git_hunk(if key == '[' { -1 } else { 1 });
+                            }
+                            (KeyCode::Char('v'), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                state.open_git_lines();
                             }
                             (KeyCode::Char('a'), KeyModifiers::NONE)
                                 if state.surface == DevSurface::Git =>

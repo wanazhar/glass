@@ -2182,6 +2182,7 @@ pub struct DevTuiState {
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
     pub(super) git_hunk: Option<usize>,
+    pub(super) git_lines: Option<super::git_lines::Selection>,
     pub git_diff: String,
     pub git_diff_open: bool,
     pub git_diff_requested: bool,
@@ -2758,6 +2759,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            git_lines: None,
             git_diff: String::new(),
             git_diff_open: false,
             git_diff_requested: false,
@@ -11355,6 +11357,7 @@ impl DevTuiState {
                     && self.git_diff_open
                 {
                     self.git_hunk = None;
+                    self.git_lines = None;
                     self.git_diff_requested = true;
                 }
                 if !matches!(
@@ -11646,6 +11649,7 @@ impl DevTuiState {
             if self.git_diff_path.as_ref() != Some(&path) {
                 self.git_diff_side = None;
                 self.git_hunk = None;
+                self.git_lines = None;
             }
             self.git_diff_path = Some(path);
         }
@@ -13515,6 +13519,7 @@ impl DevTuiState {
     }
 
     pub(super) fn move_git_hunk(&mut self, delta: isize) {
+        self.git_lines = None;
         let hunks = crate::git::git_hunks(&self.git_diff);
         if hunks.is_empty() || self.git_diff_path.is_none() {
             self.status = "No tracked text hunks in this diff".into();
@@ -13564,6 +13569,7 @@ impl DevTuiState {
 
     pub fn queue_git_diff(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
         self.git_hunk = None;
+        self.git_lines = None;
         if self.git_diff_path.as_deref()
             != self.selected_git_entry().map(|entry| entry.path.as_str())
         {
@@ -13660,6 +13666,7 @@ impl DevTuiState {
     pub fn close_git_diff(&mut self) {
         self.git_diff_side = None;
         self.git_hunk = None;
+        self.git_lines = None;
         self.git_diff_open = false;
         self.git_diff_requested = false;
         self.git_diff_path = None;

@@ -282,6 +282,15 @@ mainline and are not supported by these actions. Conflicts open Git recovery,
 where you can resolve, continue, or abort cherry-pick and revert operations.
 Amend rewrites local history; it does not push changes.
 
+For individual lines, open a tracked text diff on Git, select a hunk with
+**[**/**]**, and press **v**. **j/k** moves between changed lines, **Space**
+selects a line, **\*** toggles all lines, and **a** stages or unstages the
+selection after confirmation. Select both the removed and added lines to stage
+a complete replacement, or select either side independently. Unselected edits
+and other staged files stay intact. The operation rechecks the complete diff
+before applying. Binary files, renames, new files, and mode-only changes use
+whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
+
 In Git History, **Ctrl-U** opens the remote workbench. It lists remote tracking
 branches, the current upstream, and incoming/outgoing commit counts. **Enter**
 reviews the selected fetched tip against the current branch using the existing

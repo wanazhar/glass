@@ -10118,3 +10118,79 @@ fn remote_workbench_reviews_fetches_and_pulls_in_real_pty() {
 "
     );
 }
+
+#[test]
+fn git_lines_stage_and_unstage_selected_changes_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join("00-lines.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(&["add", "00-lines.txt"]);
+    git(&["commit", "-qm", "line base"]);
+    std::fs::write(root.join("00-lines.txt"), "ONE\ntwo\nTHREE\nfour\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    assert!(session.wait_for_screen("00-lines.txt", Duration::from_secs(8)));
+    session.send(b"d");
+    assert!(session.wait_for_screen("+THREE", Duration::from_secs(8)));
+    session.send(b"]v");
+    assert!(
+        session.wait_for_screen("Unstaged LINES", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b" j ");
+    assert!(session.wait_for_screen("2 selected", Duration::from_secs(5)));
+    capture_pty_frame("line-staging", 110, 34, &session.buffer);
+    session.send(b"a");
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)));
+    assert!(git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty());
+    session.send(b"y");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if git(&["diff", "--cached", "--", "00-lines.txt"]).contains("+ONE") {
+            break;
+        }
+        session.settle(Duration::from_millis(50));
+    }
+    let staged = git(&["diff", "--cached", "--", "00-lines.txt"]);
+    assert!(staged.contains("+ONE"), "{staged}");
+    assert!(!staged.contains("+THREE"));
+    session.send(b"s");
+    assert!(session.wait_for_screen("Staged", Duration::from_secs(8)));
+    session.send(b"]v*");
+    assert!(session.wait_for_screen("2 selected", Duration::from_secs(5)));
+    session.send(b"a");
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)));
+    session.send(b"y");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty() {
+            break;
+        }
+        session.settle(Duration::from_millis(50));
+    }
+    assert!(git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-lines.txt")).unwrap(),
+        "ONE\ntwo\nTHREE\nfour\n"
+    );
+}

@@ -1,8 +1,9 @@
 //! Questions Core asks the person mid-turn through `human/input/request`.
 //!
-//! Core only asks for masked secrets today. The request waits here until the
-//! person answers in the app; the conversation that owns it then replies to
-//! Core. Secrets are held in memory only, never persisted or published.
+//! Core asks either a question (`ask_user_question`) or for a masked secret.
+//! The request waits here until the person answers in the app; the
+//! conversation that owns it then replies to Core. Secrets are held in memory
+//! only, never persisted or published.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -11,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub enum Answer {
     Secret(String),
+    /// One `{"answers": [...]}` per question, in order.
+    Answers(Value),
     Cancelled,
 }
 
@@ -48,7 +51,7 @@ fn id_text(id: &Value) -> String {
 pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
     let ticket = ticket(&text("sessionId"), &id_text(&request_id));
-    let prompt = json!({
+    let mut prompt = json!({
         "ticket": ticket,
         "conversationId": conversation_id,
         "kind": text("kind"),
@@ -59,6 +62,9 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
         "expiresAtMs": params["expiresAtMs"].as_u64().unwrap_or_default(),
         "maxBytes": params["maxBytes"].as_u64().unwrap_or(4096),
     });
+    if params["kind"] == "question" {
+        prompt["questions"] = params["questions"].clone();
+    }
     pending_map().insert(
         ticket,
         Pending {
@@ -97,6 +103,9 @@ pub fn answer(ticket: &str, secret: Option<String>) -> Result<(), &'static str> 
     if pending.answer.is_some() {
         return Err("already_answered");
     }
+    if secret.is_some() && pending.prompt["kind"] == "question" {
+        return Err("answers_required");
+    }
     pending.answer = Some(match secret {
         Some(secret) => {
             let max = pending.prompt["maxBytes"].as_u64().unwrap_or(4096) as usize;
@@ -110,6 +119,41 @@ pub fn answer(ticket: &str, secret: Option<String>) -> Result<(), &'static str> 
         }
         None => Answer::Cancelled,
     });
+    Ok(())
+}
+
+/// Record the person's answers to a question request: one list of chosen or
+/// typed answers per question, in order.
+pub fn answer_questions(ticket: &str, answers: Vec<Vec<String>>) -> Result<(), &'static str> {
+    let mut map = pending_map();
+    let Some(pending) = map.get_mut(ticket) else {
+        return Err("unknown_request");
+    };
+    if pending.answer.is_some() {
+        return Err("already_answered");
+    }
+    let Some(questions) = pending.prompt["questions"].as_array() else {
+        return Err("not_a_question");
+    };
+    if questions.len() != answers.len() {
+        return Err("answer_every_question");
+    }
+    for (question, chosen) in questions.iter().zip(&answers) {
+        let single = question["multiSelect"].as_bool() != Some(true);
+        if chosen.is_empty()
+            || chosen.len() > 5
+            || (single && chosen.len() != 1)
+            || chosen.iter().any(|a| a.trim().is_empty() || a.len() > 4096)
+        {
+            return Err("invalid_answer");
+        }
+    }
+    pending.answer = Some(Answer::Answers(Value::Array(
+        answers
+            .into_iter()
+            .map(|chosen| json!({"answers": chosen}))
+            .collect(),
+    )));
     Ok(())
 }
 
@@ -142,6 +186,10 @@ pub fn reply(request_id: Value, answer: Answer) -> (Value, &'static str) {
     match answer {
         Answer::Secret(secret) => (
             json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","secret":secret}}),
+            "answered",
+        ),
+        Answer::Answers(answers) => (
+            json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","answers":answers}}),
             "answered",
         ),
         Answer::Cancelled => (
@@ -183,6 +231,42 @@ mod tests {
         assert_eq!(status, "answered");
         assert_eq!(frame["id"], "human-1");
         assert_eq!(frame["result"]["secret"], "hunter2");
+    }
+
+    #[test]
+    fn a_question_is_answered_with_one_choice_per_question() {
+        let params = json!({
+            "sessionId": "s-question", "turnId": "t", "kind": "question",
+            "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
+            "questions": [
+                {"question": "Which account?", "options": [{"label": "Work"}, {"label": "Personal"}]},
+                {"question": "Which days?", "multiSelect": true}
+            ]
+        });
+        let prompt = open(json!("human-q"), &params, "chat-q");
+        assert_eq!(prompt["questions"][0]["question"], "Which account?");
+        let ticket = prompt["ticket"].as_str().unwrap().to_owned();
+        assert_eq!(answer(&ticket, Some("x".into())), Err("answers_required"));
+        assert_eq!(
+            answer_questions(&ticket, vec![vec!["Work".into()]]),
+            Err("answer_every_question")
+        );
+        assert_eq!(
+            answer_questions(
+                &ticket,
+                vec![vec!["Work".into(), "Personal".into()], vec!["Mon".into()]]
+            ),
+            Err("invalid_answer")
+        );
+        answer_questions(
+            &ticket,
+            vec![vec!["Work".into()], vec!["Mon".into(), "Tue".into()]],
+        )
+        .unwrap();
+        let (_, id, answer) = take_answered("chat-q").into_iter().next().unwrap();
+        let (frame, status) = reply(id, answer);
+        assert_eq!(status, "answered");
+        assert_eq!(frame["result"]["answers"][1]["answers"][1], "Tue");
     }
 
     #[test]

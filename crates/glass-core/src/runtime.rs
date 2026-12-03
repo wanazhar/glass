@@ -628,6 +628,7 @@ struct Wire {
 type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send + Sync;
 
 struct PendingHumanInput {
+    question: bool,
     request_id: String,
     session_id: String,
     turn_id: Value,
@@ -636,6 +637,7 @@ struct PendingHumanInput {
 
 enum HumanSecretAnswer {
     Provided(Zeroizing<String>),
+    Answers(Value),
     Cancelled,
 }
 
@@ -695,6 +697,7 @@ impl Wire {
         }
         let pending_session = pending.session_id.clone();
         let pending_turn = pending.turn_id.clone();
+        let question = pending.question;
         let mut result = std::mem::replace(&mut message["result"], Value::Null);
         let secret_value = std::mem::replace(&mut result["secret"], Value::Null);
         let secret = match secret_value {
@@ -708,6 +711,12 @@ impl Wire {
         } else {
             match result.get("status").and_then(Value::as_str) {
                 Some("cancelled") => Ok(HumanSecretAnswer::Cancelled),
+                Some("answered") if question => match result.get("answers") {
+                    Some(answers @ Value::Array(_)) => {
+                        Ok(HumanSecretAnswer::Answers(answers.clone()))
+                    }
+                    _ => Err("human input answer had no answers".into()),
+                },
                 Some("answered") => match secret {
                     Some(secret)
                         if !secret.trim().is_empty()
@@ -733,11 +742,27 @@ impl Wire {
         session: &str,
         turn: &Value,
     ) -> Result<Value, String> {
-        if request.get("kind").and_then(Value::as_str) != Some("secret") {
-            return Err("unsupported human input request".into());
+        let question = match request.get("kind").and_then(Value::as_str) {
+            Some("secret") => false,
+            Some("question") => true,
+            _ => return Err("unsupported human input request".into()),
+        };
+        let questions = request["request"]["questions"].clone();
+        if question && !questions.is_array() {
+            return Err("question request had no questions".into());
         }
-        let request =
-            crate::secrets::SecretRequest::parse(request.get("request").unwrap_or(&Value::Null))?;
+        let secret = if question {
+            None
+        } else {
+            Some(crate::secrets::SecretRequest::parse(
+                request.get("request").unwrap_or(&Value::Null),
+            )?)
+        };
+        let what = if question {
+            "question"
+        } else {
+            "secret request"
+        };
         if self.pending_human_input.is_some() {
             return Err("another human input request is already active".into());
         }
@@ -752,16 +777,14 @@ impl Wire {
             .saturating_add(110_000);
         let turn_id = turn.clone();
         self.pending_human_input = Some(PendingHumanInput {
+            question,
             request_id: request_id.clone(),
             session_id: session.to_owned(),
             turn_id: turn.clone(),
             response: None,
         });
-        if !send(json!({
-            "jsonrpc":"2.0",
-            "id":request_id,
-            "method":"human/input/request",
-            "params":{
+        let params = match &secret {
+            Some(request) => json!({
                 "sessionId":session,
                 "turnId":turn_id,
                 "kind":"secret",
@@ -771,10 +794,26 @@ impl Wire {
                 "operation":request.operation,
                 "expiresAtMs":expires_at_ms,
                 "maxBytes":crate::secrets::MAX_SECRET_BYTES
-            }
+            }),
+            None => json!({
+                "sessionId":session,
+                "turnId":turn_id,
+                "kind":"question",
+                "tool":"ask_user_question",
+                "questions":questions,
+                "expiresAtMs":expires_at_ms
+            }),
+        };
+        if !send(json!({
+            "jsonrpc":"2.0",
+            "id":request_id,
+            "method":"human/input/request",
+            "params":params
         })) {
             self.pending_human_input = None;
-            return Err("Glass host disconnected before the secret request was delivered".into());
+            return Err(format!(
+                "Glass host disconnected before the {what} was delivered"
+            ));
         }
         let deadline = Instant::now() + Duration::from_millis(120_000);
         loop {
@@ -782,7 +821,7 @@ impl Wire {
             self.pump(&mut interrupted, session, turn);
             if self.disconnected || interrupted.is_some() {
                 self.cancel_human_input(session, &request_id);
-                return Err("Human cancelled or interrupted the secret request".into());
+                return Err(format!("Human cancelled or interrupted the {what}"));
             }
             if let Some(pending) = self.pending_human_input.as_mut()
                 && let Some(response) = pending.response.take()
@@ -791,6 +830,9 @@ impl Wire {
                 return match response {
                     Ok(HumanSecretAnswer::Provided(mut secret)) => {
                         Ok(json!({"status":"answered","secret":std::mem::take(&mut *secret)}))
+                    }
+                    Ok(HumanSecretAnswer::Answers(answers)) => {
+                        Ok(json!({"status":"answered","answers":answers}))
                     }
                     Ok(HumanSecretAnswer::Cancelled) => Ok(json!({"status":"cancelled"})),
                     Err(error) => {
@@ -801,7 +843,7 @@ impl Wire {
             }
             if Instant::now() >= deadline {
                 self.cancel_human_input(session, &request_id);
-                return Err("Human secret request expired".into());
+                return Err(format!("Human {what} expired"));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -3141,6 +3183,7 @@ mod tests {
             text_block_boundaries: false,
             human_input_counter: 1,
             pending_human_input: Some(PendingHumanInput {
+                question: false,
                 request_id: "human-1".into(),
                 session_id: "session-1".into(),
                 turn_id: json!("turn-1"),
@@ -3174,7 +3217,24 @@ mod tests {
         match response {
             HumanSecretAnswer::Provided(secret) => assert_eq!(secret.as_str(), sentinel),
             HumanSecretAnswer::Cancelled => panic!("answered response became cancelled"),
+            HumanSecretAnswer::Answers(_) => panic!("a secret answer became question answers"),
         }
+
+        let mut question_wire = wire_for_human_input();
+        question_wire.pending_human_input.as_mut().unwrap().question = true;
+        let mut answered = json!({
+            "id":"human-1",
+            "result":{"status":"answered","answers":[{"answers":["Work"]}]}
+        });
+        assert!(question_wire.consume_human_input_response(
+            &mut answered,
+            "session-1",
+            &json!("turn-1")
+        ));
+        assert!(matches!(
+            question_wire.pending_human_input.as_ref().unwrap().response.as_ref(),
+            Some(Ok(HumanSecretAnswer::Answers(answers))) if answers[0]["answers"][0] == "Work"
+        ));
 
         let mut cancelled_wire = wire_for_human_input();
         let mut cancelled = json!({

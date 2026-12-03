@@ -2943,6 +2943,28 @@ impl MarbleServer {
             Err(_) => return Response::error(400, "invalid_json"),
         };
         let ticket = parsed["ticket"].as_str().unwrap_or_default();
+        if parsed["cancel"].as_bool() != Some(true)
+            && let Some(answers) = parsed["answers"].as_array()
+        {
+            let answers: Option<Vec<Vec<String>>> = answers
+                .iter()
+                .map(|chosen| {
+                    chosen
+                        .as_array()?
+                        .iter()
+                        .map(|a| a.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .collect();
+            let Some(answers) = answers else {
+                return Response::error(400, "invalid_answer");
+            };
+            return match crate::human::answer_questions(ticket, answers) {
+                Ok(()) => Response::json(200, json!({"ok": true})),
+                Err("unknown_request") => Response::error(404, "unknown_request"),
+                Err(error) => Response::error(400, error),
+            };
+        }
         let secret = if parsed["cancel"].as_bool() == Some(true) {
             None
         } else {

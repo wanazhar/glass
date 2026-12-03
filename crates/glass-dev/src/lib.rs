@@ -133,6 +133,7 @@ pub mod customization;
 pub mod daemon;
 /// Debugging and semantic breakpoint support.
 mod debug_breakpoints;
+mod debug_options;
 pub mod debugger;
 /// Files, editors, processes, language services, and project execution.
 pub mod development;

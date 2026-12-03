@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    DebugSettings {
+        request: super::code_watches::Request,
+        reply: Sender<Result<super::code_watches::Response, String>>,
+    },
     InspectCodeDebug {
         stop: super::code_debug::Stop,
         query: super::code_debug::Query,
@@ -627,6 +631,17 @@ impl SnapshotWorker {
         Ok(receipt)
     }
 
+    pub(super) fn debug_settings(
+        &self,
+        request: super::code_watches::Request,
+    ) -> Result<Receiver<Result<super::code_watches::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::DebugSettings { request, reply })
+            .map_err(|_| "Debug settings worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn inspect_code_debug(
         &self,
         stop: super::code_debug::Stop,
@@ -1079,12 +1094,22 @@ fn worker_loop(
                     result,
                 });
             }
+            ActorRequest::DebugSettings { request, reply } => {
+                let result =
+                    workspace
+                        .lock()
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut workspace| {
+                            super::code_watches::execute(&mut workspace, request)
+                        });
+                let _ = reply.send(result);
+            }
             ActorRequest::InspectCodeDebug { stop, query, reply } => {
                 let result = (|| {
                     let mut locked = workspace.lock().map_err(|error| error.to_string())?;
                     let debugger = stopped_profile(&mut locked, &stop)?;
-                    let (stack, locals) = match query {
-                        super::code_debug::Query::Stack(frame) => {
+                    let (stack, locals, watches) = match query {
+                        super::code_debug::Query::Stack(frame, expressions) => {
                             let stack = debugger
                                 .editor_stack(stop.event.thread_id)
                                 .map_err(|error| error.to_string())?;
@@ -1098,17 +1123,55 @@ fn worker_loop(
                                         .map_err(|error| error.to_string())
                                 },
                             );
-                            (Some(stack), locals)
+                            let mut watches = Vec::new();
+                            for expression in expressions.into_iter().take(16) {
+                                let value = debugger
+                                    .evaluate(&expression, frame, "watch")
+                                    .map(|value| {
+                                        value["result"]
+                                            .as_str()
+                                            .unwrap_or("No value reported")
+                                            .chars()
+                                            .filter(|c| !c.is_control())
+                                            .take(4096)
+                                            .collect()
+                                    })
+                                    .map_err(|error| {
+                                        let text = match error {
+                                            crate::debugger::DebugError::Adapter(detail) => detail
+                                                .strip_prefix("evaluate: ")
+                                                .unwrap_or(&detail)
+                                                .to_owned(),
+                                            other => other.to_string(),
+                                        };
+                                        text.chars().filter(|c| !c.is_control()).take(512).collect()
+                                    });
+                                debugger
+                                    .profile_frame()
+                                    .map_err(|error| error.to_string())?;
+                                if debugger.profile_stop() != Some(stop.event) {
+                                    return Err(
+                                        "Stopped thread changed during watch evaluation".into()
+                                    );
+                                }
+                                watches.push(super::code_debug::WatchValue { expression, value });
+                            }
+                            (Some(stack), locals, Some(watches))
                         }
                         super::code_debug::Query::Children(reference) => (
                             None,
                             debugger
                                 .editor_variables(reference)
                                 .map_err(|error| error.to_string()),
+                            None,
                         ),
                     };
                     stopped_profile(&mut locked, &stop)?;
-                    Ok(super::code_debug::Inspection { stack, locals })
+                    Ok(super::code_debug::Inspection {
+                        stack,
+                        locals,
+                        watches,
+                    })
                 })();
                 let _ = reply.send(result);
             }

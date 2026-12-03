@@ -1161,6 +1161,54 @@ impl ProjectWorkspace {
         self.resolve_path(path, false).map(|(_, relative)| relative)
     }
 
+    fn debug_options_store(&self) -> crate::debug_options::Store {
+        crate::debug_options::Store::new(
+            self.timeline
+                .path()
+                .parent()
+                .expect("project state directory"),
+        )
+    }
+    pub(crate) fn debug_options(&self) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().load()
+    }
+    pub(crate) fn set_debug_watches(
+        &self,
+        watches: Vec<String>,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().watches(watches)
+    }
+    pub(crate) fn set_breakpoint_conditions(
+        &self,
+        path: &str,
+        line: u32,
+        conditions: crate::debug_options::Conditions,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        let path = self.normalize_existing_file_path(path)?;
+        let buffer = self
+            .buffer(&path)
+            .filter(|buffer| !buffer.dirty)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "Save the source buffer before configuring a breakpoint".into(),
+                )
+            })?;
+        if buffer.cursor_line != line {
+            return Err(DevelopmentError::Conflict(
+                "Cursor moved. Open breakpoint conditions again.".into(),
+            ));
+        }
+        let options = self
+            .debug_options_store()
+            .condition(path.clone(), line, conditions)?;
+        self.breakpoints.ensure(path, line).map_err(|error| {
+            DevelopmentError::Config(format!(
+                "Conditions saved, but enabling the breakpoint failed: {error}"
+            ))
+        })?;
+        Ok(options)
+    }
+
     pub(crate) fn saved_breakpoints(
         &self,
     ) -> DevelopmentResult<crate::debug_breakpoints::SavedBreakpoints> {

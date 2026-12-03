@@ -935,17 +935,55 @@ impl DebuggerSession {
         self.set_source_breakpoints_with_timeout(path, breakpoints, self.timeout)
     }
 
+    pub(crate) fn validate_source_breakpoints(
+        &self,
+        breakpoints: &[SourceBreakpoint],
+    ) -> DebugResult<()> {
+        if breakpoints.len() > 256 || breakpoints.iter().any(|item| item.line == 0) {
+            return Err(DebugError::InvalidInput(
+                "breakpoints require at most 256 positive line numbers".into(),
+            ));
+        }
+        for breakpoint in breakpoints {
+            for expression in [&breakpoint.condition, &breakpoint.hit_condition]
+                .into_iter()
+                .flatten()
+            {
+                if expression.trim().is_empty()
+                    || expression.len() > 512
+                    || expression.chars().any(char::is_control)
+                {
+                    return Err(DebugError::InvalidInput(
+                        "Breakpoint conditions require a single-line expression of 1–512 bytes"
+                            .into(),
+                    ));
+                }
+            }
+            if breakpoint.condition.is_some()
+                && self.capabilities["supportsConditionalBreakpoints"].as_bool() != Some(true)
+            {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support conditional breakpoints".into(),
+                ));
+            }
+            if breakpoint.hit_condition.is_some()
+                && self.capabilities["supportsHitConditionalBreakpoints"].as_bool() != Some(true)
+            {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support hit conditions".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn set_source_breakpoints_with_timeout(
         &mut self,
         path: &Path,
         breakpoints: &[SourceBreakpoint],
         timeout: Duration,
     ) -> DebugResult<Value> {
-        if breakpoints.len() > 256 || breakpoints.iter().any(|item| item.line == 0) {
-            return Err(DebugError::InvalidInput(
-                "breakpoints require at most 256 positive line numbers".into(),
-            ));
-        }
+        self.validate_source_breakpoints(breakpoints)?;
         let result = self.client.request(
             "setBreakpoints",
             json!({
@@ -1513,6 +1551,54 @@ while True:
         )
         .unwrap_err();
         assert!(error.to_string().contains("breakpoint refused"));
+    }
+
+    #[test]
+    fn conditional_breakpoints_require_adapter_support_and_keep_protocol_fields() {
+        let script = r#"
+import json, sys
+while line := sys.stdin.buffer.readline():
+    size = int(line.split(b":")[1]); assert sys.stdin.buffer.readline() == b"\r\n"
+    request = json.loads(sys.stdin.buffer.read(size))
+    body = {} if request["command"] == "initialize" else request.get("arguments", {})
+    raw = json.dumps({"type":"response", "request_seq":request["seq"], "command":request["command"], "success":True, "body":body}).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw); sys.stdout.buffer.flush()
+    if request["command"] == "disconnect": break
+"#;
+        let Some((root, config)) = python_adapter(script) else {
+            return;
+        };
+        let mut session =
+            DebuggerSession::start(&root, &config, "conditions", Duration::from_secs(10)).unwrap();
+        let condition = SourceBreakpoint {
+            line: 2,
+            condition: Some("count > 1".into()),
+            hit_condition: Some("2".into()),
+            log_message: None,
+        };
+        assert!(
+            session
+                .set_source_breakpoints(&root.join("main.rs"), std::slice::from_ref(&condition))
+                .unwrap_err()
+                .to_string()
+                .contains("does not support conditional")
+        );
+        session.capabilities = json!({"supportsConditionalBreakpoints":true});
+        assert!(
+            session
+                .validate_source_breakpoints(std::slice::from_ref(&condition))
+                .unwrap_err()
+                .to_string()
+                .contains("does not support hit")
+        );
+        session.capabilities["supportsHitConditionalBreakpoints"] = json!(true);
+        let value = session
+            .set_source_breakpoints(&root.join("main.rs"), &[condition])
+            .unwrap();
+        assert_eq!(value["breakpoints"][0]["condition"], "count > 1");
+        assert_eq!(value["breakpoints"][0]["hitCondition"], "2");
+        session.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

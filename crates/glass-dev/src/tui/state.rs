@@ -6171,15 +6171,57 @@ impl DevTuiState {
             .find(|stop| stop.session == session.name && stop.pid == session.pid)
     }
 
+    pub(super) fn active_debug_adapter(&self) -> Option<(String, u32)> {
+        self.selected_debug_session()
+            .filter(|session| {
+                matches!(
+                    session.state,
+                    crate::debugger::DebugSessionState::Running
+                        | crate::debugger::DebugSessionState::Stopped
+                )
+            })
+            .map(|session| (session.name.clone(), session.pid))
+    }
+
     pub(super) fn code_debug_action(&mut self, action: &str) {
         use super::code_debug::Panel;
         self.close_code_debug_panel();
         match action {
             "actions" => self.code_debug.panel = Some(Panel::Actions),
+            "condition" => {
+                if self.focused_editor_path.is_empty() || self.focused_editor_dirty {
+                    self.status =
+                        "Open a saved Code buffer to configure breakpoint conditions".into();
+                    return;
+                }
+                let debug = &mut self.code_debug;
+                debug.panel = Some(Panel::Breakpoint);
+                debug.condition_path = self.focused_editor_path.clone();
+                debug.condition_line = self.focused_editor_line;
+                debug.condition.clear();
+                debug.hit_condition.clear();
+                debug.hit_field = false;
+                debug.condition_loading = true;
+                debug.settings_load = true;
+                debug.notice = None;
+            }
+            "watches" => {
+                let debug = &mut self.code_debug;
+                debug.panel = Some(Panel::Watches);
+                debug.settings_load = true;
+                debug.inspected = None;
+                debug.frame_changed = false;
+                debug.frames.clear();
+                debug.reset_variables();
+                debug.watch_values.clear();
+                debug.selection = 0;
+                debug.watch_input = None;
+            }
             "breakpoint" => self.toggle_editor_breakpoint(),
             "run" => self.open_run_menu(),
             "inspect" if self.code_debug_stop().is_some() => {
                 self.code_debug.panel = Some(Panel::Inspect);
+                self.code_debug.settings_load = true;
                 self.code_debug.inspected = None;
                 self.code_debug.frame_changed = false;
                 self.code_debug.frames.clear();
@@ -6231,6 +6273,7 @@ impl DevTuiState {
             debug.reset_variables();
             debug.notice = Some("Loading locals…".into());
             debug.frame_changed = true;
+            debug.watch_values.clear();
         }
     }
 
@@ -6309,10 +6352,24 @@ impl DevTuiState {
     pub(super) fn poll_code_debug(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
         use super::code_debug::Panel;
         use std::sync::mpsc::TryRecvError;
-        if self.code_debug.panel != Some(Panel::Inspect) {
+        if !matches!(self.code_debug.panel, Some(Panel::Inspect | Panel::Watches))
+            || self.code_debug.settings_load
+            || self.code_debug.settings_pending.is_some()
+        {
             return false;
         }
         let Some(stop) = self.code_debug_stop().cloned() else {
+            if self.code_debug.panel == Some(Panel::Watches) {
+                let debug = &mut self.code_debug;
+                let changed = !debug.watch_values.is_empty()
+                    || !debug.frames.is_empty()
+                    || debug.inspected.is_some();
+                debug.watch_values.clear();
+                debug.frames.clear();
+                debug.inspected = None;
+                debug.request = None;
+                return changed;
+            }
             self.close_code_debug_panel();
             self.status = "Debugger resumed".into();
             return true;
@@ -6330,12 +6387,15 @@ impl DevTuiState {
             if stop_changed {
                 debug.frames.clear();
                 debug.reset_variables();
+                debug.watch_values.clear();
                 debug.selection = 0;
                 debug.notice = Some("Loading call stack and locals…".into());
             }
             let frame = debug.frames.get(debug.selection).map(|frame| frame.id);
-            let request =
-                worker.inspect_code_debug(stop.clone(), super::code_debug::Query::Stack(frame));
+            let request = worker.inspect_code_debug(
+                stop.clone(),
+                super::code_debug::Query::Stack(frame, debug.options.watches.clone()),
+            );
             debug.inspected = Some(stop);
             debug.frame_changed = false;
             debug.request = match request {
@@ -6359,6 +6419,9 @@ impl DevTuiState {
         let opening_variable = debug.opening_variable.take();
         match result {
             Ok(result) => {
+                if let Some(watches) = result.watches {
+                    debug.watch_values = watches;
+                }
                 if let Some(stack) = result.stack {
                     debug.frames = parse_debug_frames(&stack);
                     debug.frames.truncate(32);

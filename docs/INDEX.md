@@ -82,7 +82,7 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 |---|---|---|
 | Trying Glass for the first time | [Getting started](getting-started.md) | [Installation](installation.md), [CLI](cli.md) |
 | Developing a project in the terminal | [Development Runtime](development-runtime.md) | [Development TUI](architecture/development-tui.md), [daemon](daemon.md) |
-| Reviewing LSP refactor actions and multi-file edits or running tests | [Development TUI](architecture/development-tui.md) | [Debugger and test launches](debugger.md) |
+| Reviewing LSP refactors, running tests, and inspecting Code watches and conditions | [Development TUI](architecture/development-tui.md) | [Debugger and test launches](debugger.md) |
 | Synchronizing remotes, staging lines, and reviewing Git history and worktrees | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md) |
 | Editing, reviewing, or replacing text across source files | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md), [MCP tool catalog](mcp-tools.md) |
 | Launching or delegating to coding harnesses | [Development Runtime](development-runtime.md) | [CLI](cli.md), [Glass Core resident harness](glass-core-harness.md) |

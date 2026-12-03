@@ -5145,7 +5145,11 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
 fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     use super::code_debug::Panel;
     let debug = &state.code_debug;
-    let title = if debug.panel == Some(Panel::Inspect) {
+    let title = if debug.panel == Some(Panel::Breakpoint) {
+        " BREAKPOINT CONDITIONS "
+    } else if debug.panel == Some(Panel::Watches) {
+        " WATCH EXPRESSIONS "
+    } else if debug.panel == Some(Panel::Inspect) {
         " DEBUG INSPECTOR "
     } else {
         " DEBUG ACTIONS "
@@ -5153,9 +5157,123 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(area);
     let mut lines = Vec::new();
-    if debug.panel == Some(Panel::Actions) {
+    if debug.panel == Some(Panel::Breakpoint) {
+        lines.push(Line::from(format!(
+            "{}:{}",
+            debug.condition_path, debug.condition_line
+        )));
+        lines.push(Line::from("Tab field · Enter save · Esc back"));
+        lines.push(Line::from("Ctrl-U clears the selected field"));
+        lines.push(Line::from("Condition (empty = always)"));
+        lines.push(palette_fixed_line(
+            format!(
+                "{} {}",
+                if debug.hit_field { " " } else { "›" },
+                debug.condition
+            ),
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
+        lines.push(Line::from("Hit condition (empty = every hit)"));
+        lines.push(palette_fixed_line(
+            format!(
+                "{} {}",
+                if debug.hit_field { "›" } else { " " },
+                debug.hit_condition
+            ),
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
+        if debug.settings_load || debug.settings_pending.is_some() {
+            lines.push(Line::from("Working…"));
+        }
+        if let Some(notice) = &debug.notice {
+            let characters: Vec<_> = notice.chars().filter(|c| !c.is_control()).collect();
+            for chunk in characters.chunks(usize::from(inner.width).max(1)).take(6) {
+                lines.push(
+                    Line::from(chunk.iter().collect::<String>()).style(Style::default().fg(MUTED)),
+                );
+            }
+        }
+    } else if debug.panel == Some(Panel::Watches) {
+        lines.push(Line::from("a add · Enter edit · x remove"));
+        lines.push(Line::from("u/d watch · j/k frame · v locals"));
+        lines.push(Line::from("q / Esc back"));
+        if let Some(frame) = debug.frames.get(debug.selection) {
+            lines.push(palette_fixed_line(
+                format!("Frame {}: {}", debug.selection + 1, frame.name),
+                inner.width,
+                Style::default().fg(ACCENT_BRIGHT),
+            ));
+        }
+        if state.code_debug_stop().is_none() {
+            lines.push(Line::from(
+                "Stop a debug profile to evaluate saved expressions",
+            ));
+        }
+        if let Some(input) = &debug.watch_input {
+            lines.push(palette_fixed_line(
+                format!("Expression: {input}▏"),
+                inner.width,
+                Style::default().fg(ACCENT_BRIGHT),
+            ));
+        }
+        if debug.settings_load || debug.settings_pending.is_some() || debug.request.is_some() {
+            lines.push(Line::from("Working…"));
+        }
+        if let Some(notice) = &debug.notice {
+            lines.push(palette_fixed_line(
+                notice,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        }
+        let visible = inner.height.saturating_sub(lines.len() as u16) as usize;
+        let start = debug
+            .watch_selection
+            .saturating_sub(visible.saturating_sub(1));
+        for (index, expression) in debug
+            .options
+            .watches
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+        {
+            let value = debug
+                .watch_values
+                .iter()
+                .find(|value| &value.expression == expression)
+                .map(|value| match &value.value {
+                    Ok(value) => value.clone(),
+                    Err(error) => format!("Error: {error}"),
+                })
+                .unwrap_or_else(|| "awaiting stopped frame".into());
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} {expression} = {value}",
+                    if index == debug.watch_selection {
+                        "›"
+                    } else {
+                        " "
+                    }
+                ),
+                inner.width,
+                Style::default().fg(if index == debug.watch_selection {
+                    ACCENT_BRIGHT
+                } else {
+                    TEXT
+                }),
+            ));
+        }
+        if debug.options.watches.is_empty() {
+            lines.push(Line::from("No watches · a adds an expression"));
+        }
+    } else if debug.panel == Some(Panel::Actions) {
         lines.extend([
             Line::from("b  Toggle breakpoint"),
+            Line::from("t  Breakpoint conditions"),
+            Line::from("w  Watch expressions"),
             Line::from("r  Run and Debug"),
         ]);
         if state.code_debug_stop().is_some() {
@@ -5169,7 +5287,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         }
         lines.push(Line::from("q / Esc  Back"));
     } else {
-        lines.push(Line::from("j/k frames · Enter source · q back"));
+        lines.push(Line::from("j/k frames · Enter source · w watches · q back"));
         lines.push(Line::from("CALL STACK"));
         let stack_rows = (inner.height / 3).max(1) as usize;
         let start = debug.selection.saturating_sub(stack_rows.saturating_sub(1));

@@ -80,6 +80,25 @@ select a value, **l** to open fields or elements marked with **+**, and
 source. **q** or **Esc** closes the inspector.
 The same actions are available through **Ctrl-K** in Code.
 
+Use **Space d t** or **Breakpoint conditions** in the Code palette to set a
+condition at the current saved source line. **Tab** switches between the
+boolean condition and hit-condition fields, **Enter** saves, and **Esc**
+cancels. Empty fields clear the corresponding condition. Hit conditions use
+the selected adapter's expression syntax. Saving enables that breakpoint and
+updates the selected live adapter when available. Saved conditions are sent
+on subsequent profile launches. Adapters must advertise support for the
+requested condition types; unsupported conditions produce an error.
+
+Use **Space d w** or **Watch expressions** in the Code palette to manage up to
+16 expressions for the workspace. **a** adds, **Enter** edits, **x** removes,
+and **u/d** selects a watch. **j/k** changes the stopped frame. Each expression
+shows its value or evaluation error, refreshing when the selected frame or
+stop changes. **v** opens locals; **w** returns to watches from the inspector.
+Expressions persist across workspace restarts. Each expression is a single
+line of up to 512 bytes. Evaluation runs through the debug adapter and may
+execute code according to that adapter's language semantics. Results from a
+changed or resumed stop are discarded.
+
 With a stopped profile selected, **F5** continues execution, **F10** steps
 over, **F11** steps into, and **Shift-F11** steps out. You can still choose a
 run target with **Space d r**. Execution controls use the workspace's

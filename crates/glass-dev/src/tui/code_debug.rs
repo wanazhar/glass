@@ -13,16 +13,24 @@ pub(super) struct Stop {
 pub(super) enum Panel {
     Actions,
     Inspect,
+    Watches,
+    Breakpoint,
 }
 
 pub(super) struct Inspection {
     pub stack: Option<serde_json::Value>,
+    pub watches: Option<Vec<WatchValue>>,
     pub locals: Result<serde_json::Value, String>,
 }
 
 pub(super) enum Query {
-    Stack(Option<i64>),
+    Stack(Option<i64>, Vec<String>),
     Children(i64),
+}
+
+pub(super) struct WatchValue {
+    pub expression: String,
+    pub value: Result<String, String>,
 }
 
 pub(super) struct VariableLevel {
@@ -47,6 +55,19 @@ pub(super) struct CodeDebug {
     pub opening_variable: Option<String>,
     pub notice: Option<String>,
     pub pending_confirmation: Option<Stop>,
+    pub options: crate::debug_options::Options,
+    pub settings_load: bool,
+    pub settings_pending: Option<Receiver<Result<super::code_watches::Response, String>>>,
+    pub condition_loading: bool,
+    pub condition_path: String,
+    pub condition_line: u32,
+    pub condition: String,
+    pub hit_condition: String,
+    pub hit_field: bool,
+    pub watch_values: Vec<WatchValue>,
+    pub watch_selection: usize,
+    pub watch_input: Option<String>,
+    pub watch_edit: Option<usize>,
 }
 
 impl CodeDebug {

@@ -1171,11 +1171,13 @@ impl DevelopmentToolRouter {
                     adapter = adapter.with_tcp(address, Duration::from_millis(profile.connect_timeout_ms));
                 }
                 let project = workspace.project();
+                let options = project.debug_options()?;
                 let breakpoints = project.saved_breakpoints()?.into_iter().filter_map(|(path, lines)| {
                     let path = project.normalize_existing_file_path(&path).ok()?;
+                    let relative = path.clone();
                     let path = project.root().join(path);
                     path.is_file().then(|| {
-                        let lines = lines.into_iter().map(|line| SourceBreakpoint::line(u64::from(line))).collect();
+                        let lines = lines.into_iter().map(|line| options.breakpoints.get(&relative).and_then(|lines| lines.get(&line)).cloned().unwrap_or_default().breakpoint(line)).collect();
                         (path, lines)
                     })
                 }).collect();

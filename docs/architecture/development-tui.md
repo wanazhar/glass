@@ -403,6 +403,11 @@ The command `lsp range-format SERVER` uses the selected range in the focused
 Code buffer and also sends the unsaved buffer contents. Its returned edits use
 the same exact-base diff and explicit acceptance flow.
 
+Code's Debug Actions menu also provides **t** for persistent conditional and
+hit-count breakpoints and **w** for saved watch expressions evaluated in the
+selected stopped frame. The [debugger guide](../debugger.md) documents editing,
+frame refresh, adapter support, and persistence.
+
 Use **Refactor selected code** from the Code command palette, or run
 `lsp actions [SERVER]`, to request actions for the current selection or cursor.
 A single running server is chosen automatically. The picker includes text-based

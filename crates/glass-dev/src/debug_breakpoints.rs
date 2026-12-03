@@ -53,6 +53,17 @@ impl BreakpointStore {
     }
 
     pub fn toggle(&self, path: String, line: u32) -> DevelopmentResult<(SavedBreakpoints, bool)> {
+        self.change(path, line, true)
+    }
+    pub fn ensure(&self, path: String, line: u32) -> DevelopmentResult<()> {
+        self.change(path, line, false).map(|_| ())
+    }
+    fn change(
+        &self,
+        path: String,
+        line: u32,
+        toggle: bool,
+    ) -> DevelopmentResult<(SavedBreakpoints, bool)> {
         let parent = self.path.parent().expect("breakpoint store directory");
         let lock_path = self.path.with_extension("lock");
         let mut options = OpenOptions::new();
@@ -73,7 +84,7 @@ impl BreakpointStore {
         fs2::FileExt::try_lock_exclusive(&lock)?;
         let mut saved = self.load()?;
         let lines = saved.entry(path.clone()).or_default();
-        let added = if lines.remove(&line) {
+        let added = if toggle && lines.remove(&line) {
             false
         } else {
             lines.insert(line)

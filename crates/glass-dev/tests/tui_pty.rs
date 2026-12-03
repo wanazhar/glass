@@ -5999,7 +5999,7 @@ while header := sys.stdin.buffer.readline():
     request = json.loads(sys.stdin.buffer.read(length))
     command = request["command"]
     if command == "initialize":
-        reply(request, {"supportsConfigurationDoneRequest": True})
+        reply(request, {"supportsConfigurationDoneRequest": True, "supportsConditionalBreakpoints": True, "supportsHitConditionalBreakpoints": True})
     elif command == "launch":
         launch = request
         send({"type": "event", "event": "initialized"})
@@ -6007,8 +6007,11 @@ while header := sys.stdin.buffer.readline():
         arguments = request["arguments"]
         assert arguments["source"]["path"].endswith("/00-breakpoint.rs")
         assert [item["line"] for item in arguments["breakpoints"]] == [1, 2]
+        if arguments["breakpoints"][1].get("condition"):
+            assert arguments["breakpoints"][1]["condition"] == "count > 1"
+            assert arguments["breakpoints"][1]["hitCondition"] == "2"
         configured = True
-        reply(request, {"breakpoints": [{"id": 1, "verified": False}, {"id": 2, "verified": True}]})
+        reply(request, {"breakpoints": [{"id": 1, "line": 1, "verified": False}, {"id": 2, "line": 2, "verified": True}]})
     elif command == "configurationDone":
         assert configured and launch
         reply(request)
@@ -6031,6 +6034,14 @@ while header := sys.stdin.buffer.readline():
             31: [{"name": "[0]", "value": "ready"}],
         }
         reply(request, {"variables": variables[reference]})
+    elif command == "evaluate":
+        arguments = request["arguments"]
+        assert arguments["context"] == "watch"
+        assert arguments["expression"] in ("count + 1", "bad")
+        if arguments["expression"] == "bad":
+            send({"type": "response", "request_seq": request["seq"], "command": command, "success": False, "message": "unknown expression"})
+        else:
+            reply(request, {"result": str(stopped_line + (1 if arguments.get("frameId") == 10 else 11)), "variablesReference": 0})
     elif command in ("next", "stepIn", "stepOut", "continue"):
         assert request["arguments"]["threadId"] == 1
         reply(request)
@@ -6128,6 +6139,56 @@ while header := sys.stdin.buffer.readline():
         "{}",
         session.output_tail()
     );
+    session.send_slowly(b" dt", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("BREAKPOINT CONDITIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen_without("Working…", Duration::from_secs(8)));
+    session.send(b"\x1b[200~count > 1\x1b[201~\t2\r");
+    assert!(
+        session.wait_for_screen("saved and verified", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("breakpoint-conditions", 42, 26, &session.buffer);
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("WATCH EXPRESSIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("No watches", Duration::from_secs(8)));
+    session.send(b"a");
+    session.send(b"\x1b[200~count + 1\x1b[201~\r");
+    assert!(
+        session.wait_for_screen("count + 1 = 3", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("count + 1 = 13", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"k");
+    assert!(session.wait_for_screen("count + 1 = 3", Duration::from_secs(8)));
+    session.send(b"a");
+    session.send(b"bad\r");
+    assert!(
+        session.wait_for_screen("unknown expression", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"dx");
+    assert!(session.wait_for_screen_without("bad =", Duration::from_secs(8)));
+    capture_pty_frame("code-watches", 42, 26, &session.buffer);
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
     session.send_slowly(b" dv", Duration::from_millis(70));
     assert!(
         session.wait_for_screen("count = 2", Duration::from_secs(8)),
@@ -6183,6 +6244,14 @@ while header := sys.stdin.buffer.readline():
             session.output_tail()
         );
     }
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count + 1 = 4", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
     session.send(b"\x0b");
     session.send_slowly(b"Inspect stack and locals\r", Duration::from_millis(35));
     assert!(
@@ -6204,6 +6273,15 @@ while header := sys.stdin.buffer.readline():
         "{}",
         session.output_tail()
     );
+    drop(session);
+    let mut session = start_code();
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count + 1 = awaiting stopped frame", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!session.terminal.screen().contents().contains("bad ="));
 }
 
 #[test]

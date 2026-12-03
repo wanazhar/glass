@@ -11,6 +11,7 @@
 mod bindings;
 mod code_debug;
 mod code_search;
+mod code_watches;
 mod command;
 mod core_conversation;
 mod editor;
@@ -1936,6 +1937,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         state.flush_pending_open_file();
         render_requested |= state.flush_pending_editor_breakpoint();
+        render_requested |= state.poll_debug_settings(&worker);
         render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
             state.git_diff_requested = false;
@@ -2202,6 +2204,9 @@ fn handle_code_debug_panel_key(
     key: KeyEvent,
 ) {
     use code_debug::Panel;
+    if code_watches::handle_key(state, worker, key) {
+        return;
+    }
     if !key.modifiers.is_empty() {
         return;
     }
@@ -2213,6 +2218,8 @@ fn handle_code_debug_panel_key(
         Some(Panel::Actions) => {
             let action = match key.code {
                 KeyCode::Char('b') => "breakpoint",
+                KeyCode::Char('t') => "condition",
+                KeyCode::Char('w') => "watches",
                 KeyCode::Char('r') => "run",
                 KeyCode::Char('c') => "continue",
                 KeyCode::Char('n') => "over",
@@ -2223,7 +2230,8 @@ fn handle_code_debug_panel_key(
             };
             state.code_debug_action(action);
         }
-        Some(Panel::Inspect) => match key.code {
+        Some(Panel::Inspect | Panel::Watches) => match key.code {
+            KeyCode::Char('w') => state.code_debug.panel = Some(Panel::Watches),
             KeyCode::Down | KeyCode::Char('j') => state.select_code_debug_frame(1),
             KeyCode::Up | KeyCode::Char('k') => state.select_code_debug_frame(-1),
             KeyCode::Enter => state.jump_code_debug_frame(),
@@ -2239,7 +2247,7 @@ fn handle_code_debug_panel_key(
             }
             _ => {}
         },
-        None => {}
+        Some(Panel::Breakpoint) | None => {}
     }
 }
 
@@ -3004,6 +3012,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::CodeDebug) => code_watches::paste(state, text),
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.sync.is_some() => {}
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.actions.is_some() => {
             if let Some(view) = &mut state.git_history.actions

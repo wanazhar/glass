@@ -444,6 +444,18 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "open the Code debug menu",
     },
     SurfaceAction {
+        label: "Watch expressions",
+        command: "code-debug watches",
+        key: ":",
+        description: "inspect saved expressions in the selected debug frame",
+    },
+    SurfaceAction {
+        label: "Breakpoint conditions",
+        command: "code-debug condition",
+        key: ":",
+        description: "set a conditional or hit-count breakpoint at the cursor",
+    },
+    SurfaceAction {
         label: "Toggle breakpoint",
         command: "code-debug breakpoint",
         key: ":",

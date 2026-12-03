@@ -37,6 +37,18 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+static SECURE_TRANSPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record that this host serves HTTPS, so secret answers can reach it safely.
+pub fn set_secure_transport(on: bool) {
+    SECURE_TRANSPORT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Core may ask the person for a secret through this host.
+pub fn secure_transport() -> bool {
+    SECURE_TRANSPORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn ticket(session: &str, request: &str) -> String {
     format!("{session}/{request}")
 }

@@ -1023,6 +1023,18 @@ fn restore_file_at(file: &Path, dir: &Path, checkpoint: u64) -> bool {
 }
 
 impl Conversation {
+    /// Add a settled turn's token usage to its task, for chat stats.
+    pub(crate) fn record_usage(&self, task_id: &str, usage: Option<&serde_json::Value>) {
+        let (Some(product), Some(usage)) = (&self.product, usage) else {
+            return;
+        };
+        let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = state.task_usage.entry(task_id.to_owned()).or_default();
+        entry.input_tokens += usage["input"].as_u64().unwrap_or(0);
+        entry.output_tokens += usage["output"].as_u64().unwrap_or(0);
+        entry.cache_read_tokens += usage["cacheRead"].as_u64().unwrap_or(0);
+    }
+
     pub fn spawn(
         command: Command,
         cwd: &Path,
@@ -1075,7 +1087,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &router, &events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -1438,7 +1450,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &self.router, &self.events, &init_id)?;
         Self::require_capabilities(&init)?;

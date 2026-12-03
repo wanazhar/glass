@@ -620,6 +620,8 @@ struct Wire {
     durable_task: Option<String>,
     protocol_version: Option<u64>,
     human_secret_input_supported: bool,
+    /// The host vouched that its own secret prompt travels over HTTPS.
+    host_secure_transport: bool,
     human_input_counter: u64,
     pending_human_input: Option<PendingHumanInput>,
     subagent_query: Option<std::sync::Arc<SubagentQuery>>,
@@ -1549,6 +1551,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
         durable_task: None,
         protocol_version: None,
         human_secret_input_supported: false,
+        host_secure_transport: false,
         text_block_boundaries: false,
         human_input_counter: 0,
         pending_human_input: None,
@@ -1674,10 +1677,13 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
             }
             root = Some(dir.canonicalize().map_err(|e| e.to_string())?);
             wire.borrow_mut().protocol_version = Some(requested_protocol);
-            wire.borrow_mut().human_secret_input_supported = host_supports_masked_secret_input(
+            let masked = host_supports_masked_secret_input(
                 requested_protocol,
                 p["requiredCapabilities"].as_array().map(Vec::as_slice),
             );
+            wire.borrow_mut().human_secret_input_supported = masked;
+            wire.borrow_mut().host_secure_transport =
+                masked && p["secureTransport"].as_bool() == Some(true);
             let text_blocks = requested_protocol == 2
                 && p["optionalCapabilities"]
                     .as_array()
@@ -2663,7 +2669,8 @@ fn run(
                 io.borrow_mut()
                     .request_secret_input(request, &session, &turn)
             })
-            .with_masked_secret_input(true);
+            .with_masked_secret_input(true)
+            .with_host_secure_transport(wire.borrow().host_secure_transport);
     }
     if let Some(tools) = &c.tools {
         let io = wire.clone();
@@ -3180,6 +3187,7 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: true,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 1,
             pending_human_input: Some(PendingHumanInput {
@@ -3975,6 +3983,7 @@ mod tests {
             durable_task: None,
             protocol_version: None,
             human_secret_input_supported: false,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,
             pending_human_input: None,
@@ -4021,6 +4030,7 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: false,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,
             pending_human_input: None,

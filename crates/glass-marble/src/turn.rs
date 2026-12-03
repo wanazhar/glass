@@ -501,7 +501,7 @@ fn run_attempt(
                     publish_reasoning(&commentary);
                     reasoning_boundary = true;
                 }
-                "usage" => usage = Some(event.data.clone()),
+                "usage" => usage = Some(add_usage(usage.take(), &event.data)),
                 _ => {}
             },
         );
@@ -574,6 +574,7 @@ fn run_attempt(
         group_action,
         knowledge_action,
     };
+    conversation.record_usage(&reply.task_id, reply.usage.as_ref());
     conversation.publish(
         "settled",
         serde_json::json!({
@@ -583,6 +584,16 @@ fn run_attempt(
         }),
     );
     Ok(reply)
+}
+
+/// Core reports usage once per model call; a turn's usage is their sum.
+fn add_usage(total: Option<Value>, call: &Value) -> Value {
+    let mut total = total.unwrap_or_else(|| serde_json::json!({}));
+    for key in ["input", "output", "cacheRead", "cacheWrite"] {
+        let sum = total[key].as_u64().unwrap_or(0) + call[key].as_u64().unwrap_or(0);
+        total[key] = serde_json::json!(sum);
+    }
+    total
 }
 
 fn has_visible_reply_text(text: &str) -> bool {

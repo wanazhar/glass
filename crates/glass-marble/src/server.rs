@@ -557,6 +557,7 @@ impl MarbleServer {
 
     /// Serve https on the same port next to plain http.
     pub fn with_tls(mut self, tls: Arc<crate::tls::TlsIdentity>) -> Self {
+        crate::human::set_secure_transport(true);
         self.tls = Some(tls);
         self
     }
@@ -2882,6 +2883,15 @@ impl MarbleServer {
                 .or_else(|_| std::env::var("GLASS_MODEL"))
                 .unwrap_or_default()
         };
+        let active = if active.is_empty() {
+            core.as_ref()
+                .and_then(|core| core["currentModel"].as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        } else {
+            active
+        };
         let mut models = Vec::new();
         if !active.is_empty() {
             models.push(json!({"id": active, "active": true, "imageInput": true}));
@@ -3042,9 +3052,9 @@ impl MarbleServer {
             "compact" => self.compact_conversation(conversation_id),
             "fork" => self.fork_conversation(conversation_id, body),
             "rewind" => self.rewind_conversation(conversation_id, body),
-            "stats" => self.conversation_stats(conversation_id),
+            "stats" => with_text(self.conversation_stats(conversation_id), stats_text),
             "clear" => self.clear_everyone(),
-            "models" => self.models_response(),
+            "models" => with_text(self.models_response(), models_text),
             _ => match self.core_call(
                 "commands/execute",
                 json!({"name": name, "arguments": parsed["arguments"].as_str().unwrap_or("")}),
@@ -6071,6 +6081,8 @@ impl MarbleServer {
             }
             let response = if head.method == "GET" && head.path() == "/api/tls-proof" {
                 self.tls_proof(&head, tls)
+            } else if !tls && carries_secret(&head, &body) {
+                Response::error(403, "secret_needs_https")
             } else {
                 self.handle_request_from(&head, &body, peer)
             };
@@ -6465,6 +6477,73 @@ impl<S: Write> Write for IoBuf<S> {
 }
 
 /// A TLS handshake record: content type 0x16, version 0x03 0x00..0x04.
+/// Add a plain-language `text` line to a command's structured result.
+fn with_text(response: Response, text: fn(&Value) -> String) -> Response {
+    match serde_json::from_str::<Value>(&response.body) {
+        Ok(mut value) if response.status == 200 => {
+            value["text"] = json!(text(&value));
+            Response::json(200, value)
+        }
+        _ => response,
+    }
+}
+
+fn stats_text(stats: &Value) -> String {
+    let n = |key: &str| stats[key].as_u64().unwrap_or(0);
+    let mut text = format!(
+        "{} turns, {} messages, {} tool calls\n{} input and {} output tokens ({} read from cache)",
+        n("turns"),
+        n("messages"),
+        n("toolCalls"),
+        n("inputTokens"),
+        n("outputTokens"),
+        n("cacheReadTokens"),
+    );
+    if let Some(model) = stats["model"].as_str().filter(|m| !m.is_empty()) {
+        text.push_str(&format!("\nModel: {model}"));
+        if let Some(window) = stats["contextWindow"].as_u64() {
+            text.push_str(&format!(", {window}-token context"));
+        }
+    }
+    text
+}
+
+fn models_text(models: &Value) -> String {
+    let active = models["activeModel"].as_str().unwrap_or_default();
+    let others: Vec<&str> = models["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["id"].as_str())
+        .filter(|id| *id != active)
+        .collect();
+    let mut text = if active.is_empty() {
+        "No model is set.".to_string()
+    } else {
+        format!("Using {active}.")
+    };
+    if !others.is_empty() {
+        let shown = others
+            .iter()
+            .take(8)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!("\nAlso available: {shown}"));
+        if others.len() > 8 {
+            text.push_str(&format!(" and {} more", others.len() - 8));
+        }
+    }
+    text
+}
+
+/// A secret answer, which must never travel over plain HTTP.
+fn carries_secret(head: &RequestHead, body: &str) -> bool {
+    head.method == "POST"
+        && head.path() == "/api/human-input"
+        && serde_json::from_str::<Value>(body).is_ok_and(|parsed| parsed["secret"].is_string())
+}
+
 fn is_tls_handshake(buf: &[u8]) -> bool {
     buf.len() >= 3 && buf[0] == 0x16 && buf[1] == 0x03 && buf[2] <= 0x04
 }
@@ -6622,6 +6701,17 @@ mod tests {
         // A real ClientHello head: handshake record, TLS 1.0 on the wire.
         assert!(is_tls_handshake(&[0x16, 0x03, 0x01, 0x01, 0x2f]));
         assert!(!is_tls_handshake(b"GET / HTTP/1.1\r\n"));
+        let answer = RequestHead::new("POST", "/api/human-input");
+        assert!(carries_secret(&answer, r#"{"ticket":"t","secret":"s"}"#));
+        assert!(!carries_secret(&answer, r#"{"ticket":"t","cancel":true}"#));
+        assert!(!carries_secret(
+            &answer,
+            r#"{"ticket":"t","answers":[["a"]]}"#
+        ));
+        assert!(!carries_secret(
+            &RequestHead::new("POST", "/api/turns"),
+            r#"{"secret":"s"}"#
+        ));
         assert!(!is_tls_handshake(b"POST /api/turns HTTP/1.1\r\n"));
         assert!(!is_tls_handshake(b""));
         assert!(!is_tls_handshake(&[0x16]));

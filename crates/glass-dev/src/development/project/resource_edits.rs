@@ -81,14 +81,13 @@ impl Plan {
             Err(e) => return Err(e.to_string()),
         };
         let buffer = project.buffer(path).cloned();
-        if let Some(b) = &buffer {
-            if disk.as_ref().map(|text| hash(text))
+        if let Some(b) = &buffer
+            && disk.as_ref().map(|text| hash(text))
                 != b.original_exists.then(|| b.original_hash.clone())
-            {
-                return Err(format!(
-                    "{path} changed on disk. Reconcile it before refactoring."
-                ));
-            }
+        {
+            return Err(format!(
+                "{path} changed on disk. Reconcile it before refactoring."
+            ));
         }
         let content = buffer
             .as_ref()

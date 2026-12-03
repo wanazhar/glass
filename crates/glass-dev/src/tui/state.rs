@@ -2119,6 +2119,7 @@ pub struct DevTuiState {
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
+    pub(super) pr_review: super::pr_review::View,
     pub(super) repository_manager: super::repository_manager::View,
     pub(super) git_tools: super::git_tools::View,
     pub(super) git_hunk: Option<usize>,
@@ -2700,6 +2701,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            pr_review: Default::default(),
             repository_manager: Default::default(),
             git_tools: Default::default(),
             git_lines: None,
@@ -4687,6 +4689,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "git-tools pull-requests" => {
+                self.close_palette();
+                self.open_pr_review();
+                None
+            }
             "git-tools admin" => {
                 self.close_palette();
                 self.open_repository_manager();
@@ -6057,7 +6064,22 @@ impl DevTuiState {
                     search.replacement_scroll = 0;
                     search.replacement_column = 0;
                     search.error = None;
-                    self.status = if self.problems.refactors { "Refactor · review every file · a applies to buffers · Esc returns to actions" } else { "Quick fix · review every file · a applies to buffers · Esc returns to fixes" }.into();
+                    let action = if search
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.resource.is_some())
+                    {
+                        "a writes reviewed files to disk"
+                    } else {
+                        "a applies to buffers"
+                    };
+                    let kind = if self.problems.refactors {
+                        "Refactor"
+                    } else {
+                        "Quick fix"
+                    };
+                    self.status =
+                        format!("{kind} · review every file · {action} · Esc returns to actions");
                 }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
@@ -19598,18 +19620,22 @@ mod tests {
             "// unsaved first\nfn old_name() {}\n",
             "receiving a workspace edit must not mutate the unsaved source"
         );
-        let pending = state
-            .editor_proposals
-            .iter()
-            .filter(|proposal| proposal.state == crate::development::EditorProposalState::Pending)
-            .map(|proposal| proposal.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(pending.len(), 2);
-        for proposal in pending {
-            state
-                .accept_review_proposal(Some(&proposal))
-                .expect("accept the reviewed file proposal");
-        }
+        assert!(
+            state.editor_proposals.is_empty(),
+            "workspace edits share one batch preview"
+        );
+        assert!(state.code_search.rename_preview);
+        let preview = state.code_search.preview.as_ref().unwrap().clone();
+        assert_eq!(preview.files.len(), 2);
+        assert!(preview.resource.is_none());
+        assert_eq!(
+            super::super::code_search::apply_replacement(
+                state.ws_mut().unwrap().project_mut(),
+                &preview
+            )
+            .expect("apply the reviewed batch"),
+            2
+        );
         for path in ["src/first.rs", "src/second.rs"] {
             assert!(
                 state
@@ -19621,6 +19647,14 @@ mod tests {
                     .contains("new_name")
             );
         }
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/first.rs")).unwrap(),
+            "fn old_name() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/second.rs")).unwrap(),
+            "old_name();\n"
+        );
         state.ws_mut().unwrap().language().stop("fixture").unwrap();
         drop(state);
         std::fs::remove_dir_all(root).expect("remove LSP workspace fixture");

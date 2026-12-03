@@ -165,11 +165,10 @@ pub(super) fn handle_key(
             }
             KeyCode::Char(c)
                 if !c.is_control()
-                    && (modifiers.is_empty() || modifiers == KeyModifiers::SHIFT) =>
+                    && (modifiers.is_empty() || modifiers == KeyModifiers::SHIFT)
+                    && input.len() + c.len_utf8() <= 240 =>
             {
-                if input.len() + c.len_utf8() <= 240 {
-                    input.push(c);
-                }
+                input.push(c);
             }
             _ => {}
         }

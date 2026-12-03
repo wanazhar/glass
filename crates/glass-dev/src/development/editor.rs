@@ -329,38 +329,6 @@ pub fn fold_regions(content: &str) -> Vec<FoldRegion> {
     regions
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn editor_intelligence_finds_keywords_brackets_and_folds() {
-        let content = "pub fn main() {\n  let value = (1);\n}\n";
-        assert!(
-            syntax_spans(content, "rs")
-                .iter()
-                .any(|span| span.kind == SyntaxKind::Keyword)
-        );
-        let open = content
-            .chars()
-            .position(|character| character == '(')
-            .unwrap();
-        assert_eq!(
-            content
-                .chars()
-                .nth(matching_bracket(content, open).unwrap()),
-            Some(')')
-        );
-        assert_eq!(
-            fold_regions(content),
-            vec![FoldRegion {
-                start_line: 1,
-                end_line: 3
-            }]
-        );
-    }
-}
-
 pub(crate) fn apply_lsp_text_edits(
     original: &str,
     edits: &[serde_json::Value],
@@ -438,5 +406,37 @@ pub(crate) fn lsp_position_byte_offset(
         Ok(line_end)
     } else {
         Err("LSP position character is outside the line".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_intelligence_finds_keywords_brackets_and_folds() {
+        let content = "pub fn main() {\n  let value = (1);\n}\n";
+        assert!(
+            syntax_spans(content, "rs")
+                .iter()
+                .any(|span| span.kind == SyntaxKind::Keyword)
+        );
+        let open = content
+            .chars()
+            .position(|character| character == '(')
+            .unwrap();
+        assert_eq!(
+            content
+                .chars()
+                .nth(matching_bracket(content, open).unwrap()),
+            Some(')')
+        );
+        assert_eq!(
+            fold_regions(content),
+            vec![FoldRegion {
+                start_line: 1,
+                end_line: 3
+            }]
+        );
     }
 }

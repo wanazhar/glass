@@ -39,6 +39,7 @@ pub(super) enum ActiveOverlay {
     CodeAssist = 30,
     GitTools = 31,
     RepoManager = 32,
+    PrReview = 33,
 }
 
 impl ActiveOverlay {
@@ -91,6 +92,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::ThreadGitReview)
     } else if state.git_recovery.open {
         Some(ActiveOverlay::GitRecovery)
+    } else if state.pr_review.open {
+        Some(ActiveOverlay::PrReview)
     } else if state.repository_manager.open {
         Some(ActiveOverlay::RepoManager)
     } else if state.git_tools.open {

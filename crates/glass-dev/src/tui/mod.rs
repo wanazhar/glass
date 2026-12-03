@@ -30,6 +30,7 @@ mod overlay;
 mod parse;
 mod playbooks;
 mod pointer;
+mod pr_review;
 mod problems;
 mod project_search;
 mod projection;
@@ -882,6 +883,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::PrReview) {
+                        pr_review::handle_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::RepoManager) {
                         repository_manager::handle_key(
                             &mut state,
@@ -1926,6 +1929,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_git_sync();
         render_requested |= state.poll_git_tools(&worker);
         render_requested |= state.poll_repository_manager(&worker);
+        render_requested |= state.poll_pr_review(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -3040,6 +3044,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
+        Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),
         Some(overlay::ActiveOverlay::RepoManager) => repository_manager::paste(state, text),
         Some(overlay::ActiveOverlay::GitTools) => git_tools::paste(state, text),
         Some(overlay::ActiveOverlay::CodeDebug) => code_watches::paste(state, text),

@@ -291,6 +291,28 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Pull request workbench** opens a native PR list using the authenticated
+`gh` CLI and the project's GitHub `origin`. Select an open PR and press Enter;
+Tab switches Summary, Files, Threads and Checks. Files show GitHub's patch with
+selectable line/side coordinates. Threads open a scrollable comment view, and
+Enter there jumps to its diff context; **t** returns to the thread list. No
+local checkout of the PR is required. Missing binary/large-file patches are
+reported explicitly.
+
+The list loads up to 50 open PRs. File pages contain 100 files, thread pages 50
+threads, and comment pages 20 comments; **n/p** pages files/threads, and **m**
+loads more comments (up to 200 per thread). These bounds and page state are
+visible. **R** reloads the PR and checks. GitHub requests are bounded and run
+off the input loop; missing authentication/network errors remain visible.
+
+On a current file diff, **c** drafts a line comment. In a thread, **r** drafts a
+reply and **x** reviews resolve/reopen. **C**, **A**, **X** draft a PR comment,
+approval or request-changes review. Enter adds a draft line; Ctrl-S previews the
+feedback, repository, PR and head, then **y** publishes. Esc cancels. A failed
+write keeps the draft; writes are never retried automatically. Publishing
+rechecks origin, open state and the exact loaded head commit. Refreshed PRs
+must be reviewed again if their head changes. The workbench does not merge PRs.
+
 **Repository management** in the Git command palette has Branches, Tags,
 Remotes and Bisect sections; Tab cycles between them. Use j/k to select and
 Enter to inspect a commit/patch or masked remote URLs. **n** opens a creation

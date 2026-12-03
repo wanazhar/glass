@@ -1,0 +1,786 @@
+//! Pull request review in the terminal. Feedback always gets an explicit preview.
+use crate::github::pr_workbench::{self as service, Anchor, Detail, Pull, Thread, Write};
+use crossterm::event::{KeyCode, KeyModifiers};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError},
+    },
+};
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pane {
+    #[default]
+    Summary,
+    Files,
+    Diff,
+    Threads,
+    Discussion,
+    Checks,
+}
+impl Pane {
+    fn next(self) -> Self {
+        match self {
+            Self::Summary => Self::Files,
+            Self::Files => Self::Threads,
+            Self::Threads | Self::Discussion => Self::Checks,
+            Self::Checks | Self::Diff => Self::Summary,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Summary => "Summary",
+            Self::Files => "Files",
+            Self::Diff => "Diff",
+            Self::Threads => "Threads",
+            Self::Discussion => "Discussion",
+            Self::Checks => "Checks",
+        }
+    }
+}
+enum Compose {
+    Inline(Anchor),
+    Reply(u64),
+    Review(&'static str),
+}
+struct Draft {
+    kind: Compose,
+    body: String,
+}
+pub(super) enum Request {
+    List,
+    Load {
+        repository: String,
+        number: u64,
+        page: u32,
+        after: Option<String>,
+        expected: Option<String>,
+    },
+    More(Arc<Detail>, Thread),
+    Publish(Arc<Detail>, Write),
+}
+pub(super) enum Response {
+    Listed(String, Vec<Pull>),
+    Loaded(Arc<Detail>, Option<String>),
+    More(Thread),
+    Published,
+}
+#[derive(Default)]
+pub(super) struct View {
+    pub open: bool,
+    pub requested: bool,
+    pub pending: Option<Receiver<Result<Response, String>>>,
+    repository: String,
+    pulls: Vec<Pull>,
+    pull_selection: usize,
+    detail: Option<Arc<Detail>>,
+    pane: Pane,
+    selection: usize,
+    file_selection: usize,
+    thread_selection: usize,
+    rows: Vec<(String, Option<Anchor>)>,
+    diff_title: String,
+    thread_diff: bool,
+    thread_cursor: Option<String>,
+    previous_cursors: Vec<Option<String>>,
+    next_history: Option<Vec<Option<String>>>,
+    review_scroll: usize,
+    draft: Option<Draft>,
+    confirmation: Option<Write>,
+    notice: Option<String>,
+    refresh: bool,
+}
+pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String> {
+    let run = || -> crate::development::DevelopmentResult<Response> {
+        Ok(match request {
+            Request::List => {
+                let (repo, pulls) = service::list(root)?;
+                Response::Listed(repo, pulls)
+            }
+            Request::Load {
+                repository,
+                number,
+                page,
+                after,
+                expected,
+            } => {
+                let detail = service::detail(root, &repository, number, page, after.as_deref())?;
+                if expected.is_some_and(|h| h != detail.pull.head_ref_oid) {
+                    return Err(crate::development::DevelopmentError::Conflict(
+                        "PR head changed. Refresh the review before changing pages.".into(),
+                    ));
+                }
+                Response::Loaded(Arc::new(detail), after)
+            }
+            Request::More(detail, thread) => {
+                Response::More(service::more_comments(root, &detail, &thread)?)
+            }
+            Request::Publish(detail, action) => {
+                service::write(root, &detail, &action)?;
+                Response::Published
+            }
+        })
+    };
+    run().map_err(|e| e.to_string())
+}
+impl View {
+    fn load(&self, page: u32, after: Option<String>, pin: bool) -> Option<Request> {
+        let d = self.detail.as_ref()?;
+        Some(Request::Load {
+            repository: d.repository.clone(),
+            number: d.pull.number,
+            page,
+            after,
+            expected: pin.then(|| d.pull.head_ref_oid.clone()),
+        })
+    }
+    fn action(&self) -> Option<Write> {
+        let draft = self.draft.as_ref()?;
+        let body = draft.body.clone();
+        Some(match &draft.kind {
+            Compose::Inline(anchor) => Write::Comment {
+                anchor: anchor.clone(),
+                body,
+            },
+            Compose::Reply(comment) => Write::Reply {
+                comment: *comment,
+                body,
+            },
+            Compose::Review(event) => Write::Review {
+                event: (*event).into(),
+                body,
+            },
+        })
+    }
+}
+impl super::state::DevTuiState {
+    pub(super) fn open_pr_review(&mut self) {
+        self.pr_review.open = true;
+        self.pr_review.requested = true;
+        self.pr_review.detail = None;
+        self.pr_review.confirmation = None;
+        self.pr_review.draft = None;
+        self.pr_review.notice = None;
+    }
+    fn queue_pr_review(&mut self, worker: &super::snapshot::SnapshotWorker, request: Request) {
+        match worker.pr_review(request) {
+            Ok(rx) => self.pr_review.pending = Some(rx),
+            Err(e) => self.pr_review.notice = Some(e),
+        }
+    }
+    pub(super) fn poll_pr_review(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        let view = &mut self.pr_review;
+        if view.pending.is_none() {
+            if view.requested {
+                view.requested = false;
+                self.queue_pr_review(worker, Request::List);
+                return true;
+            }
+            if view.refresh {
+                view.refresh = false;
+                if let Some(request) = view.load(1, None, false) {
+                    view.thread_cursor = None;
+                    view.previous_cursors.clear();
+                    self.queue_pr_review(worker, request);
+                    return true;
+                }
+            }
+        }
+        let Some(rx) = &view.pending else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return false,
+            Err(_) => Err("PR review worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(Response::Listed(repo, pulls)) => {
+                view.repository = repo;
+                view.pulls = pulls;
+                view.pull_selection = view.pull_selection.min(view.pulls.len().saturating_sub(1));
+            }
+            Ok(Response::Loaded(detail, after)) => {
+                if view.pane == Pane::Diff {
+                    view.pane = Pane::Files;
+                }
+                view.thread_cursor = after;
+                if let Some(history) = view.next_history.take() {
+                    view.previous_cursors = history;
+                }
+                view.selection = 0;
+                view.file_selection = 0;
+                view.thread_selection = 0;
+                view.rows.clear();
+                view.detail = Some(detail);
+            }
+            Ok(Response::More(thread)) => {
+                if let Some(detail) = view.detail.as_mut()
+                    && let Some(old) = Arc::make_mut(detail)
+                        .threads
+                        .iter_mut()
+                        .find(|t| t.id == thread.id)
+                {
+                    let mut comments = old.comments.clone();
+                    for c in thread.comments.iter() {
+                        if comments.len() >= 200 {
+                            break;
+                        }
+                        if !comments.iter().any(|old| old.id == c.id) {
+                            comments.push(c.clone());
+                        }
+                    }
+                    let mut updated = thread;
+                    updated.comments = comments;
+                    if updated.comments.len() >= 200 {
+                        updated.more_comments = None;
+                        view.notice = Some("Showing the first 200 comments in this thread".into());
+                    }
+                    *old = updated;
+                }
+            }
+            Ok(Response::Published) => {
+                view.confirmation = None;
+                view.draft = None;
+                view.notice = Some("Review feedback published · refreshing".into());
+                view.thread_cursor = None;
+                view.previous_cursors.clear();
+                if let Some(request) = view.load(1, None, false) {
+                    self.queue_pr_review(worker, request);
+                }
+            }
+            Err(e) => {
+                view.next_history = None;
+                view.notice = Some(e);
+                view.confirmation = None;
+            }
+        }
+        true
+    }
+}
+fn wrapped_lines(text: &str, width: u16) -> usize {
+    text.lines()
+        .map(|line| {
+            ratatui::text::Line::from(line)
+                .width()
+                .max(1)
+                .div_ceil(usize::from(width.saturating_sub(2).max(1)))
+        })
+        .sum()
+}
+pub(super) fn handle_key(
+    state: &mut super::state::DevTuiState,
+    worker: &super::snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let view = &mut state.pr_review;
+    if view.pending.is_some() {
+        return;
+    }
+    if let Some(action) = view.confirmation.clone() {
+        match code {
+            KeyCode::PageDown | KeyCode::Down => {
+                view.review_scroll = view.review_scroll.saturating_add(5)
+            }
+            KeyCode::PageUp | KeyCode::Up => {
+                view.review_scroll = view.review_scroll.saturating_sub(5)
+            }
+            KeyCode::Esc | KeyCode::Char('n') => view.confirmation = None,
+            KeyCode::Char('y') => {
+                if let Some(detail) = view.detail.clone() {
+                    state.queue_pr_review(worker, Request::Publish(detail, action));
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    if let Some(draft) = &mut view.draft {
+        match code {
+            KeyCode::Esc => {
+                view.draft = None;
+                view.notice = Some("Draft discarded".into());
+            }
+            KeyCode::Char('s') if modifiers == KeyModifiers::CONTROL => {
+                if draft.body.trim().is_empty() {
+                    view.notice = Some("Enter review feedback before continuing".into());
+                } else {
+                    view.review_scroll = 0;
+                    view.confirmation = view.action();
+                    view.notice = None;
+                }
+            }
+            KeyCode::PageDown => view.review_scroll = view.review_scroll.saturating_add(5),
+            KeyCode::PageUp => view.review_scroll = view.review_scroll.saturating_sub(5),
+            KeyCode::Backspace => {
+                draft.body.pop();
+            }
+            KeyCode::Enter => {
+                if draft.body.len() < 16 * 1024 {
+                    draft.body.push('\n');
+                }
+            }
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && (modifiers.is_empty() || modifiers == KeyModifiers::SHIFT)
+                    && draft.body.len() + c.len_utf8() <= 16 * 1024 =>
+            {
+                draft.body.push(c);
+            }
+            _ => {}
+        }
+        return;
+    }
+    if view.detail.is_none() {
+        match code {
+            KeyCode::Esc => view.open = false,
+            KeyCode::Up | KeyCode::Char('k') => {
+                view.pull_selection = view.pull_selection.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                view.pull_selection =
+                    (view.pull_selection + 1).min(view.pulls.len().saturating_sub(1))
+            }
+            KeyCode::Char('r') => view.requested = true,
+            KeyCode::Enter => {
+                if let Some(p) = view.pulls.get(view.pull_selection) {
+                    let request = Request::Load {
+                        repository: view.repository.clone(),
+                        number: p.number,
+                        page: 1,
+                        after: None,
+                        expected: Some(p.head_ref_oid.clone()),
+                    };
+                    view.pane = Pane::Summary;
+                    view.thread_cursor = None;
+                    view.previous_cursors.clear();
+                    state.queue_pr_review(worker, request);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    let mut request = None;
+    match code {
+        KeyCode::Esc => {
+            if view.pane == Pane::Diff {
+                view.pane = if view.thread_diff {
+                    Pane::Threads
+                } else {
+                    Pane::Files
+                };
+                view.selection = if view.thread_diff {
+                    view.thread_selection
+                } else {
+                    view.file_selection
+                };
+            } else if view.pane == Pane::Discussion {
+                view.pane = Pane::Threads;
+                view.selection = view.thread_selection;
+            } else {
+                view.detail = None;
+                view.requested = true;
+            }
+        }
+        KeyCode::Tab => {
+            view.pane = view.pane.next();
+            view.selection = 0;
+        }
+        KeyCode::Char('f') => {
+            view.pane = Pane::Files;
+            view.selection = view.file_selection;
+        }
+        KeyCode::Char('t') => {
+            view.pane = Pane::Threads;
+            view.selection = view.thread_selection;
+        }
+        KeyCode::Char('R') => {
+            view.refresh = true;
+            view.notice = None;
+            view.pane = Pane::Summary;
+        }
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => {
+            view.selection =
+                view.selection
+                    .saturating_sub(if code == KeyCode::PageUp { 10 } else { 1 })
+        }
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => {
+            let d = view.detail.as_ref().unwrap();
+            let count = match view.pane {
+                Pane::Files => d.files.len(),
+                Pane::Threads => d.threads.len(),
+                Pane::Diff => view.rows.len(),
+                Pane::Checks => {
+                    d.checks
+                        .iter()
+                        .map(|text| wrapped_lines(text, state.terminal_width))
+                        .sum::<usize>()
+                        + 5
+                }
+                Pane::Discussion => d.threads.get(view.thread_selection).map_or(0, |t| {
+                    t.comments
+                        .iter()
+                        .map(|c| wrapped_lines(&c.body, state.terminal_width) + 2)
+                        .sum::<usize>()
+                        + 5
+                }),
+                Pane::Summary => wrapped_lines(&d.body, state.terminal_width) + 10,
+            };
+            view.selection = (view.selection + if code == KeyCode::PageDown { 10 } else { 1 })
+                .min(count.saturating_sub(1));
+        }
+        KeyCode::Enter => {
+            let d = view.detail.as_ref().unwrap();
+            match view.pane {
+                Pane::Files => {
+                    if let Some(file) = d.files.get(view.selection) {
+                        view.file_selection = view.selection;
+                        view.diff_title = file.path.clone();
+                        view.rows=file.patch.as_ref().map_or_else(||vec![("No patch available (binary, large, or unchanged content). Open the PR URL for the full file.".into(),None)],|patch|service::anchors(&file.path,patch));
+                        view.thread_diff = false;
+                        view.pane = Pane::Diff;
+                        view.selection = 0;
+                    }
+                }
+                Pane::Threads => {
+                    view.thread_selection = view.selection;
+                    view.pane = Pane::Discussion;
+                    view.selection = 0;
+                }
+                Pane::Discussion => {
+                    if let Some(thread) = d.threads.get(view.thread_selection) {
+                        view.diff_title = format!(
+                            "{} · thread context{}",
+                            thread.path,
+                            if thread.outdated { " · outdated" } else { "" }
+                        );
+                        view.rows = thread
+                            .comments
+                            .first()
+                            .map_or_else(Vec::new, |c| service::anchors(&thread.path, &c.hunk));
+                        view.thread_diff = true;
+                        view.pane = Pane::Diff;
+                        view.selection = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        KeyCode::Char('n' | 'p') => {
+            let d = view.detail.as_ref().unwrap();
+            let forward = code == KeyCode::Char('n');
+            if view.pane == Pane::Files {
+                let page = if forward {
+                    d.file_page.saturating_add(1)
+                } else {
+                    d.file_page.saturating_sub(1).max(1)
+                };
+                if !forward || d.files.len() == 100 {
+                    request = view.load(page, view.thread_cursor.clone(), true);
+                }
+            } else if view.pane == Pane::Threads {
+                if forward {
+                    if let Some(after) = d.next_threads.clone() {
+                        let mut history = view.previous_cursors.clone();
+                        history.push(view.thread_cursor.clone());
+                        view.next_history = Some(history);
+                        request = view.load(d.file_page, Some(after), true);
+                    }
+                } else if let Some(after) = view.previous_cursors.last().cloned() {
+                    let mut history = view.previous_cursors.clone();
+                    history.pop();
+                    view.next_history = Some(history);
+                    request = view.load(d.file_page, after, true);
+                }
+            }
+        }
+        KeyCode::Char('m') if matches!(view.pane, Pane::Threads | Pane::Discussion) => {
+            let d = view.detail.as_ref().unwrap();
+            if let Some(thread) = d.threads.get(if view.pane == Pane::Discussion {
+                view.thread_selection
+            } else {
+                view.selection
+            }) && thread.more_comments.is_some()
+                && thread.comments.len() < 200
+            {
+                request = Some(Request::More(d.clone(), thread.clone()));
+            }
+        }
+        KeyCode::Char('r') if matches!(view.pane, Pane::Threads | Pane::Discussion) => {
+            if let Some(comment) = view
+                .detail
+                .as_ref()
+                .unwrap()
+                .threads
+                .get(if view.pane == Pane::Discussion {
+                    view.thread_selection
+                } else {
+                    view.selection
+                })
+                .and_then(|t| t.comments.first())
+            {
+                view.review_scroll = 0;
+                view.draft = Some(Draft {
+                    kind: Compose::Reply(comment.id),
+                    body: String::new(),
+                });
+            }
+        }
+        KeyCode::Char('x') if matches!(view.pane, Pane::Threads | Pane::Discussion) => {
+            if let Some(thread) =
+                view.detail
+                    .as_ref()
+                    .unwrap()
+                    .threads
+                    .get(if view.pane == Pane::Discussion {
+                        view.thread_selection
+                    } else {
+                        view.selection
+                    })
+            {
+                view.review_scroll = 0;
+                view.confirmation = Some(Write::Resolve {
+                    thread: thread.id.clone(),
+                    resolved: !thread.resolved,
+                });
+            }
+        }
+        KeyCode::Char('c') if view.pane == Pane::Diff && !view.thread_diff => {
+            if let Some(anchor) = view.rows.get(view.selection).and_then(|(_, a)| a.clone()) {
+                view.review_scroll = 0;
+                view.draft = Some(Draft {
+                    kind: Compose::Inline(anchor),
+                    body: String::new(),
+                });
+            } else {
+                view.notice = Some("Select an added, deleted, or context line to comment".into());
+            }
+        }
+        KeyCode::Char(c @ ('C' | 'A' | 'X')) => {
+            view.review_scroll = 0;
+            view.draft = Some(Draft {
+                kind: Compose::Review(match c {
+                    'A' => "APPROVE",
+                    'X' => "REQUEST_CHANGES",
+                    _ => "COMMENT",
+                }),
+                body: String::new(),
+            });
+        }
+        _ => {}
+    }
+    if let Some(request) = request {
+        state.queue_pr_review(worker, request);
+    }
+}
+pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
+    let v = &mut state.pr_review;
+    if v.pending.is_some() || v.confirmation.is_some() {
+        return;
+    }
+    if let Some(draft) = &mut v.draft {
+        for c in text.chars().filter(|c| !c.is_control() || *c == '\n') {
+            if draft.body.len() + c.len_utf8() <= 16 * 1024 {
+                draft.body.push(c);
+            }
+        }
+    }
+}
+fn action_label(action: &Write) -> String {
+    match action {
+        Write::Comment { anchor, .. } => format!(
+            "Inline comment · {}:{} {}",
+            anchor.path, anchor.line, anchor.side
+        ),
+        Write::Reply { comment, .. } => format!("Reply to review comment {comment}"),
+        Write::Resolve { thread, resolved } => format!(
+            "{} thread {thread}",
+            if *resolved { "Resolve" } else { "Reopen" }
+        ),
+        Write::Review { event, .. } => format!("Submit {event} review"),
+    }
+}
+pub(super) fn render(
+    frame: &mut ratatui::Frame<'_>,
+    state: &super::state::DevTuiState,
+    area: ratatui::layout::Rect,
+) {
+    let v = &state.pr_review;
+    let mut body = Vec::new();
+    let mut footer = vec!["j/k select · Enter open · r refresh · Esc close".into()];
+    let mut scroll = 0;
+    if let Some(d) = &v.detail {
+        body.push(format!(
+            "{} #{} · {}",
+            d.repository, d.pull.number, d.pull.title
+        ));
+        body.push(format!(
+            "{} → {} · head {}",
+            d.pull.head_ref_name,
+            d.pull.base_ref_name,
+            &d.pull.head_ref_oid[..d.pull.head_ref_oid.len().min(12)]
+        ));
+        body.push(format!(
+            "Summary · Files · Threads · Checks    [{}]",
+            v.pane.label()
+        ));
+        footer=vec!["Tab section · f files · t threads · R refresh · C comment / A approve / X request changes · Esc back".into()];
+        if let Some(action) = &v.confirmation {
+            body.push(action_label(action));
+            if let Some(draft) = &v.draft {
+                body.extend(draft.body.lines().map(str::to_owned));
+            }
+            scroll = v.review_scroll;
+            footer = vec![format!(
+                "Publish to {} #{} @{}? y confirm · n/Esc cancel · PgUp/PgDn review",
+                d.repository,
+                d.pull.number,
+                &d.pull.head_ref_oid[..d.pull.head_ref_oid.len().min(12)]
+            )];
+        } else if let Some(draft) = &v.draft {
+            let label = v.action().as_ref().map(action_label).unwrap_or_default();
+            body.push(label);
+            body.extend(draft.body.lines().map(str::to_owned));
+            scroll = v.review_scroll;
+            footer = vec![
+                "Enter new line · Ctrl-S review · PgUp/PgDn scroll · Esc discard draft".into(),
+            ];
+        } else {
+            let available = usize::from(area.height).saturating_sub(12).max(1);
+            let start = v.selection.saturating_sub(available - 1);
+            match v.pane {
+                Pane::Summary => {
+                    body.push(d.pull.url.clone());
+                    body.extend(d.body.lines().map(str::to_owned));
+                    scroll = v.selection;
+                }
+                Pane::Checks => {
+                    body.extend(d.checks.iter().cloned());
+                    if d.checks.is_empty() {
+                        body.push("No checks reported".into());
+                    }
+                    scroll = v.selection;
+                }
+                Pane::Files => {
+                    body.push(format!(
+                        "File page {} · {} loaded · n/p page",
+                        d.file_page,
+                        d.files.len()
+                    ));
+                    for (i, file) in d.files.iter().enumerate().skip(start).take(available) {
+                        body.push(format!(
+                            "{} {} · {}",
+                            if i == v.selection { "›" } else { " " },
+                            file.path,
+                            file.status
+                        ));
+                    }
+                }
+                Pane::Diff => {
+                    body.push(v.diff_title.clone());
+                    for (i, (row, anchor)) in v.rows.iter().enumerate().skip(start).take(available)
+                    {
+                        body.push(format!(
+                            "{} {} {row}",
+                            if i == v.selection { "›" } else { " " },
+                            anchor
+                                .as_ref()
+                                .map(|a| format!("{}:{}", a.side, a.line))
+                                .unwrap_or_default()
+                        ));
+                    }
+                    footer = vec![
+                        "j/k line · PgUp/PgDn page · c inline comment · t threads · Esc back"
+                            .into(),
+                    ];
+                }
+                Pane::Threads => {
+                    body.push(format!(
+                        "{} threads on this page · n/p page · m more comments",
+                        d.threads.len()
+                    ));
+                    for (i, t) in d
+                        .threads
+                        .iter()
+                        .enumerate()
+                        .skip(start)
+                        .take(available / 2 + 1)
+                    {
+                        body.push(format!(
+                            "{} {}:{} {} · {}{}",
+                            if i == v.selection { "›" } else { " " },
+                            t.path,
+                            t.line
+                                .map(|l| l.to_string())
+                                .unwrap_or_else(|| "old".into()),
+                            t.side,
+                            if t.resolved { "resolved" } else { "open" },
+                            if t.outdated { " · outdated" } else { "" }
+                        ));
+                        if let Some(c) = t.comments.first() {
+                            body.push(format!(
+                                "  {}: {}",
+                                c.author,
+                                c.body.lines().next().unwrap_or_default()
+                            ));
+                        }
+                    }
+                    footer=vec!["j/k thread · Enter read comments · r reply · x resolve/reopen · m more comments · n/p page · Tab · Esc".into()];
+                }
+                Pane::Discussion => {
+                    if let Some(t) = d.threads.get(v.thread_selection) {
+                        body.push(format!(
+                            "{}:{} · {} · {} comments",
+                            t.path,
+                            t.line.unwrap_or_default(),
+                            if t.resolved { "resolved" } else { "open" },
+                            t.comments.len()
+                        ));
+                        for c in &t.comments {
+                            body.push(format!("{} · comment {}", c.author, c.id));
+                            body.extend(c.body.lines().map(str::to_owned));
+                            body.push(String::new());
+                        }
+                        if t.more_comments.is_some() {
+                            body.push("m loads the next comment page".into());
+                        }
+                    }
+                    scroll = v.selection;
+                    footer=vec!["j/k or PgUp/PgDn scroll · Enter diff context · r reply · x resolve/reopen · m more comments · Esc threads".into()];
+                }
+            }
+        }
+    } else {
+        body.push(format!("{} · up to 50 open pull requests", v.repository));
+        let available = usize::from(area.height).saturating_sub(9).max(1);
+        let start = v.pull_selection.saturating_sub(available - 1);
+        for (i, p) in v.pulls.iter().enumerate().skip(start).take(available) {
+            body.push(format!(
+                "{} #{} {}",
+                if i == v.pull_selection { "›" } else { " " },
+                p.number,
+                p.title
+            ));
+        }
+        if v.pulls.is_empty() {
+            body.push("No open pull requests loaded".into());
+        }
+    }
+    if v.pending.is_some() {
+        footer = vec!["Loading GitHub data…".into()];
+    }
+    if let Some(notice) = &v.notice {
+        footer.extend(notice.lines().take(2).map(str::to_owned));
+    }
+    super::repository_manager::draw(
+        frame,
+        area,
+        " PULL REQUEST WORKBENCH ",
+        body,
+        footer,
+        scroll,
+    );
+}

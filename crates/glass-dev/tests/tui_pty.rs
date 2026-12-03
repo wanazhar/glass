@@ -10657,7 +10657,10 @@ fn repository_manager_manages_tags_remotes_and_bisect_in_real_pty() {
         "{}",
         session.output_tail()
     );
-    session.settle(Duration::from_millis(500));
+    assert!(session.wait_for_screen(
+        &format!("› {}", git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim()),
+        Duration::from_secs(12)
+    ));
     session.send(b"\tnv-pty\r");
     assert!(
         session.wait_for_screen("Create local lightweight tag v-pty", Duration::from_secs(8)),
@@ -10668,18 +10671,18 @@ fn repository_manager_manages_tags_remotes_and_bisect_in_real_pty() {
     session.send(b"y");
     assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
     assert_eq!(git(&["rev-parse", "v-pty"]), head);
-    session.settle(Duration::from_millis(400));
+    assert!(session.wait_for_screen("› v-pty", Duration::from_secs(12)));
     session.send(b"d");
     assert!(session.wait_for_screen("Delete local tag v-pty", Duration::from_secs(8)));
     session.send(b"y");
     assert!(session.wait_for_screen("Deleted tag", Duration::from_secs(8)));
-    session.settle(Duration::from_millis(400));
+    assert!(session.wait_for_screen("No entries in this section", Duration::from_secs(12)));
     session.send(b"\tnlocal\t/tmp/fixture-local-repo\r");
     assert!(session.wait_for_screen("Add remote local", Duration::from_secs(8)));
     session.send(b"y");
     assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
     assert!(git(&["remote"]).contains("local"));
-    session.settle(Duration::from_millis(400));
+    assert!(session.wait_for_screen("› local", Duration::from_secs(12)));
     session.send(b"\tn\t");
     session.send(good.trim().as_bytes());
     session.send(b"\r");
@@ -10695,10 +10698,169 @@ fn repository_manager_manages_tags_remotes_and_bisect_in_real_pty() {
         session.output_tail()
     );
     capture_pty_frame("repository-bisect", 110, 34, &session.buffer);
-    session.settle(Duration::from_millis(400));
+    assert!(session.wait_for_screen("git bisect start", Duration::from_secs(12)));
     session.send(b"x");
     assert!(session.wait_for_screen("Finish bisect and restore", Duration::from_secs(8)));
     session.send(b"y");
-    session.settle(Duration::from_secs(2));
+    assert!(session.wait_for_screen("No entries in this section", Duration::from_secs(12)));
     assert_eq!(git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bin_dir = root.join("fake-bin");
+    std::fs::create_dir(&bin_dir).unwrap();
+    let gh = bin_dir.join("gh");
+    std::fs::write(&gh, include_str!("fixtures/fake_gh_review.py")).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&bin_dir.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Pull request workbench\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("#7 Native review fixture", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("[Summary]", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pr-summary", 110, 34, &session.buffer);
+    session.send(b"f");
+    assert!(session.wait_for_screen("File page 1", Duration::from_secs(5)));
+    session.send(b"n");
+    assert!(
+        session.wait_for_screen("last.rs", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"p");
+    assert!(session.wait_for_screen("generated/0.rs", Duration::from_secs(12)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("new value", Duration::from_secs(5)));
+    session.send(b"jjc");
+    session.send_slowly(b"Inline fixture feedback", Duration::from_millis(12));
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("y confirm", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let requests = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(root.join(".fake-gh-requests"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let posted = || {
+        requests()
+            .into_iter()
+            .filter(|a| a.as_array().unwrap().iter().any(|s| s == "POST"))
+            .count()
+    };
+    assert_eq!(posted(), 0);
+    capture_pty_frame("pr-comment-preview", 110, 34, &session.buffer);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Review feedback published", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("File page 1", Duration::from_secs(12)));
+    assert_eq!(posted(), 1);
+    assert!(requests().iter().any(|a| {
+        let s = a.to_string();
+        s.contains("side=RIGHT") && s.contains("line=1") && s.contains("commit_id=aaaaaaaa")
+    }));
+    session.send(b"t");
+    assert!(session.wait_for_screen("Please explain this line", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Second paragraph", Duration::from_secs(5)));
+    session.send(b"m");
+    assert!(
+        session.wait_for_screen("Additional comment page", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(session.wait_for_screen("thread context", Duration::from_secs(5)));
+    capture_pty_frame("pr-thread-diff", 110, 34, &session.buffer);
+    session.send(b"tr");
+    session.send_slowly(b"Thread reply fixture", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 2);
+    session.send(b"tx");
+    assert!(session.wait_for_screen("Resolve thread thread-1", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(root.join(".fake-gh-resolved").exists());
+    session.send(b"A");
+    session.send_slowly(b"Approval fixture", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Submit APPROVE review", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 3);
+    session.send(b"C");
+    session.send_slowly(b"Keep draft when PR changes", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-gh-head"), "b".repeat(40)).unwrap();
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("PR head or state changed", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 3);
+    assert!(session.wait_for_screen("Keep draft when PR changes", Duration::from_secs(2)));
+    session.set_window(58, 24);
+    session.settle(Duration::from_millis(500));
+    capture_pty_frame("pr-stale-draft-phone", 58, 24, &session.buffer);
 }

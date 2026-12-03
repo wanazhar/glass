@@ -108,6 +108,10 @@ enum ActorRequest {
         request: super::git_worktrees::Request,
         reply: Sender<Result<super::git_worktrees::Response, String>>,
     },
+    PrReview {
+        request: super::pr_review::Request,
+        reply: Sender<Result<super::pr_review::Response, String>>,
+    },
     RepoManager {
         request: super::repository_manager::Request,
         reply: Sender<Result<super::repository_manager::Response, String>>,
@@ -862,6 +866,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn pr_review(
+        &self,
+        request: super::pr_review::Request,
+    ) -> Result<Receiver<Result<super::pr_review::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::PrReview { request, reply })
+            .map_err(|_| "PR review worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn repository_manager(
         &self,
         request: super::repository_manager::Request,
@@ -1295,15 +1310,32 @@ fn worker_loop(
                     .lock()
                     .map_err(|error| error.to_string())
                     .and_then(|mut locked| {
-                        let count=super::code_search::apply_replacement(locked.project_mut(), &preview)?;
-                        if let Some(plan)=&preview.resource {
-                            let mut retired=std::collections::BTreeSet::new();
-                            for node in &plan.nodes { if node.content.is_none() {retired.insert(node.path.clone());} if let Some(origin)=&node.origin && origin!=&node.path {retired.insert(origin.clone());} }
-                            let names:Vec<_>=locked.language().names().map(str::to_owned).collect();
-                            for name in names { if let Ok(client)=locked.language().client_mut(&name) {
-                                for path in &retired { if let Err(error)=client.retire_editor_document(path) {tracing::warn!(%error,"file refactor committed but LSP close failed");} }
-                                for node in &plan.nodes { if let Some(content)=&node.content && let Err(error)=client.sync_document_with_content(&node.path,content) {tracing::warn!(%error,"file refactor committed but LSP refresh failed");} }
-                            }}
+                        let count = super::code_search::apply_replacement(locked.project_mut(), &preview)?;
+                        if let Some(plan) = &preview.resource {
+                            let mut retired = std::collections::BTreeSet::new();
+                            for node in &plan.nodes {
+                                if node.content.is_none() {
+                                    retired.insert(node.path.clone());
+                                }
+                                if let Some(origin) = &node.origin && origin != &node.path {
+                                    retired.insert(origin.clone());
+                                }
+                            }
+                            let names: Vec<_> = locked.language().names().map(str::to_owned).collect();
+                            for name in names {
+                                if let Ok(client) = locked.language().client_mut(&name) {
+                                    for path in &retired {
+                                        if let Err(error) = client.retire_editor_document(path) {
+                                            tracing::warn!(%error, "file refactor committed but LSP close failed");
+                                        }
+                                    }
+                                    for node in &plan.nodes {
+                                        if let Some(content) = &node.content && let Err(error) = client.sync_document_with_content(&node.path, content) {
+                                            tracing::warn!(%error, "file refactor committed but LSP refresh failed");
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Ok(count)
                     });
@@ -1335,6 +1367,14 @@ fn worker_loop(
                         let git = workspace.git().ok_or("Git repository unavailable")?;
                         super::git_worktrees::execute(git, request)
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::PrReview { request, reply } => {
+                let root = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .map(|ws| ws.project().root().to_path_buf());
+                let result = root.and_then(|root| super::pr_review::execute(&root, request));
                 let _ = reply.send(result);
             }
             ActorRequest::RepoManager { request, reply } => {

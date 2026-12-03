@@ -732,6 +732,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "list project branches",
     },
     SurfaceAction {
+        label: "Pull request workbench",
+        command: "git-tools pull-requests",
+        key: ":",
+        description: "browse PR files, review threads, checks and publish reviewed feedback",
+    },
+    SurfaceAction {
         label: "Repository management",
         command: "git-tools admin",
         key: ":",

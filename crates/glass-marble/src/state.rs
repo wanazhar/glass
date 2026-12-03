@@ -291,6 +291,9 @@ pub struct PendingApproval {
     /// say what approving would do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<String>,
+    /// The chat whose turn is waiting on this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 /// One Core-native tool the engine has actually reached for.

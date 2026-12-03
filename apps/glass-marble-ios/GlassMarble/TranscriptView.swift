@@ -85,7 +85,9 @@ struct TranscriptView: View {
                         MarbleQueuedFollowUpRow(item: item)
                     }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
-                    ForEach(store.state.approvals) { approval in
+                    ForEach(store.state.approvals.filter {
+                        $0.conversationId == nil || $0.conversationId == conversationId
+                    }) { approval in
                         ApprovalCard(approval: approval) { allow, remember in
                             Task { await store.decide(approval, allow: allow, remember: remember) }
                         }

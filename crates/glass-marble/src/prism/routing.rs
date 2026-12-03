@@ -491,7 +491,7 @@ impl PrismPool {
             note: format!("{} could not ask {to}: {reason}.", asker.name),
         };
         self.record_ask(&asker.id, &scope.task_id, &scope.conversation_id, entry);
-        ToolOutcome::error(reason)
+        ToolOutcome::refused(reason)
     }
 
     /// Start a routed turn on its own thread; the target's engine lock queues
@@ -724,10 +724,29 @@ impl PrismPool {
         else {
             return ToolOutcome::error("path is required");
         };
+        // Core's file and shell tools work in the chat's own workspace, so a
+        // relative path is looked up there first, then in the Marble's root.
+        let chat = self
+            .store
+            .as_ref()
+            .and_then(|store| store.conversation_root(&scope.conversation_id))
+            .map(|dir| dir.join("workspace"));
         let candidate = if Path::new(path).is_absolute() {
             PathBuf::from(path)
         } else {
-            root.join(path)
+            chat.as_ref()
+                .map(|dir| dir.join(path))
+                .filter(|file| file.is_file())
+                .unwrap_or_else(|| root.join(path))
+        };
+        let in_chat = chat
+            .and_then(|dir| dir.canonicalize().ok())
+            .zip(candidate.canonicalize().ok())
+            .is_some_and(|(dir, file)| file.starts_with(dir));
+        let root = if in_chat {
+            candidate.parent().unwrap_or(root)
+        } else {
+            root
         };
         let (Ok(file), Ok(base)) = (candidate.canonicalize(), root.canonicalize()) else {
             return ToolOutcome::error(format!(

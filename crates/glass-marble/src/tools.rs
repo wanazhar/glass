@@ -549,6 +549,9 @@ fn search_skips(name: &str) -> bool {
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
+    /// A Marble guard turned the call down (a looping or self ask); nothing
+    /// broke, so the chat says it was not asked rather than that it failed.
+    pub refused: bool,
     /// Images the model sees with the result, as (media type, base64).
     pub images: Vec<(String, String)>,
 }
@@ -558,6 +561,7 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: false,
+            refused: false,
             images: Vec::new(),
         }
     }
@@ -566,7 +570,15 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: true,
+            refused: false,
             images: Vec::new(),
+        }
+    }
+
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::error(text)
         }
     }
 

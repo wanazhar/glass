@@ -190,11 +190,14 @@ impl ToolRows {
             });
         } else if let Some((start, detail)) = self.details.get_mut(id) {
             detail.elapsed_ms = Some(start.elapsed().as_millis() as u64);
-            detail.output = data["text"].as_str().unwrap_or_default().into();
+            detail.output =
+                crate::memory::strip_controls(data["text"].as_str().unwrap_or_default());
         }
         let existing = self.rows.iter().position(|row| row.0 == id);
         let status = if event.kind == "tool_start" {
             "running"
+        } else if data["refused"].as_bool().unwrap_or(false) {
+            "refused"
         } else if data["isError"].as_bool().unwrap_or(false) {
             "failed"
         } else {
@@ -467,6 +470,7 @@ impl ApprovalInbox {
                 tool: tool.to_string(),
                 arguments,
                 conflict,
+                conversation_id: None,
             },
         );
         self.senders_map().insert(request_id.to_string(), sender);
@@ -488,6 +492,16 @@ impl ApprovalInbox {
     }
 
     /// Snapshot of tool requests still awaiting an explicit decision.
+    /// Name the chat a pending request belongs to, so only that chat shows
+    /// its card.
+    pub fn place(&self, request_id: &str, conversation_id: &str) {
+        if let Some(pending) = self.pending_map().get_mut(request_id)
+            && !conversation_id.is_empty()
+        {
+            pending.conversation_id = Some(conversation_id.to_owned());
+        }
+    }
+
     pub fn pending(&self) -> Vec<PendingApproval> {
         self.pending_map().values().cloned().collect()
     }
@@ -2244,6 +2258,12 @@ impl Conversation {
                         continue;
                     }
                     tools.normalize(&mut event);
+                    if event.kind == "tool_end"
+                        && let Some(text) = event.data["text"].as_str()
+                        && text.contains("[[KNOWLEDGE ")
+                    {
+                        event.data["text"] = value!(crate::memory::strip_controls(text));
+                    }
                     if matches!(event.kind.as_str(), "tool_start" | "tool_end")
                         && ToolRouter::catalog()
                             .iter()
@@ -2572,7 +2592,12 @@ impl Conversation {
             }
         };
         let mut text = outcome.text;
-        if outcome.is_error && approved && !stopped && crate::tools::is_misuse(&text) {
+        if outcome.is_error
+            && !outcome.refused
+            && approved
+            && !stopped
+            && crate::tools::is_misuse(&text)
+        {
             text = crate::toolbook::misuse(&call.name, &text);
             if let Some(product) = &self.product {
                 let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
@@ -2596,6 +2621,7 @@ impl Conversation {
             "approved": approved,
             "stopped": stopped,
             "isError": outcome.is_error,
+            "refused": outcome.refused,
             "text": text,
         });
         Ok(data)
@@ -2654,6 +2680,7 @@ impl Conversation {
                             "tool": call.name,
                             "arguments": call.arguments,
                             "conflict": conflict_note.clone(),
+                            "conversationId": scope.conversation_id,
                         }),
                     );
                     let receiver = self.approvals.register(
@@ -2663,6 +2690,7 @@ impl Conversation {
                         call.arguments.clone(),
                         conflict_note,
                     );
+                    self.approvals.place(key, &scope.conversation_id);
                     let decision = match wait_for_approval(&receiver, self.approval_timeout, cancel)
                     {
                         Some(decision) => decision,

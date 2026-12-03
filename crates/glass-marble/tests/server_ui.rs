@@ -71,6 +71,7 @@ fn test_state() -> ProductState {
         tool: "glass.workspace.list".into(),
         arguments: serde_json::json!({}),
         conflict: None,
+        conversation_id: None,
     });
     state.transcript.push(TranscriptEntry {
         conversation_id: "durable-fixture-1".into(),

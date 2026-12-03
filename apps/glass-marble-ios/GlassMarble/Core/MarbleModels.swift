@@ -83,6 +83,8 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var arguments: MarbleJSON
     /// Set when another chat also has work in this call's path.
     var conflict: String?
+    /// The chat whose turn waits on this decision.
+    var conversationId: String? = nil
 
     var id: String { requestId }
 
@@ -821,6 +823,8 @@ struct MarbleEventData: Decodable, Equatable {
     var approved: Bool?
     /// A stop request or budget ended the call; it was not denied.
     var stopped: Bool? = nil
+    /// A Marble guard turned the call down, such as an ask that would loop.
+    var refused: Bool? = nil
     var failure: MarbleFailureInfo? = nil
     /// On an `everyone` event, how many entries a clear removed.
     var cleared: Int? = nil
@@ -830,7 +834,7 @@ struct MarbleEventData: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case thread, text, tool, name, title, callId, arguments, isError, message, status, revision
-        case taskId, reason, cancelled, requestId, approved, stopped, cleared, deleted, restored, sender, failure
+        case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
         case threadId = "thread_id"
         case entryId = "id"
         case toolEntryId = "entry_id"

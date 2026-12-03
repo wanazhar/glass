@@ -11741,7 +11741,7 @@ impl DevTuiState {
     fn queue_selected_file_preview(&mut self) {
         self.pending_open_file_edit = false;
         if self.files.is_empty() {
-            self.pending_open_file = Some(String::new());
+            self.pending_open_file = Some(self.focused_editor_path.clone());
             return;
         }
         self.open_selected_file();

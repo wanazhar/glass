@@ -10864,3 +10864,60 @@ fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_p
     session.settle(Duration::from_millis(500));
     capture_pty_frame("pr-stale-draft-phone", 58, 24, &session.buffer);
 }
+
+#[test]
+fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("left.rs"), "left file\nsecond\nthird\n").unwrap();
+    std::fs::write(root.join("right.rs"), "right file\nother\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 124, 36, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send_slowly(b":open left.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Split editor\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("PANE 2", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR 2/2", Duration::from_secs(6)));
+    session.send(b"\x0b");
+    session.send_slowly(b"open right.rs\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("right file", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR 1/2", Duration::from_secs(6)));
+    session.send(b"\x1b[B");
+    assert!(
+        session.wait_for_screen("Ln 2", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(800));
+    capture_pty_frame("split-code-editors", 124, 36, &session.buffer);
+    session.kill();
+    let mut reopened = Session::start_with_core_binary(&binary(), &root, 124, 36, Some(&fake));
+    reopened.wait_for_agent_surface();
+    send_alt_digit(&mut reopened, b'2');
+    reopened.send(b"i");
+    assert!(
+        reopened.wait_for_screen("EDITOR 1/2", Duration::from_secs(8)),
+        "{}",
+        reopened.output_tail()
+    );
+    assert!(reopened.wait_for_screen("Ln 2", Duration::from_secs(6)));
+    assert!(reopened.wait_for_screen("right file", Duration::from_secs(6)));
+}

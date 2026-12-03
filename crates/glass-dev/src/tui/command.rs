@@ -456,6 +456,30 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "return to the previous language result list",
     },
     SurfaceAction {
+        label: "Split editor",
+        command: "editor split",
+        key: ":",
+        description: "show two independent code panes",
+    },
+    SurfaceAction {
+        label: "Focus other editor",
+        command: "editor other",
+        key: ":",
+        description: "switch the active code pane",
+    },
+    SurfaceAction {
+        label: "Close editor split",
+        command: "editor unsplit",
+        key: ":",
+        description: "keep the active code pane",
+    },
+    SurfaceAction {
+        label: "Restore editor layout",
+        command: "editor restore-layout",
+        key: ":",
+        description: "restore open files and pane positions",
+    },
+    SurfaceAction {
         label: "Complete code",
         command: "code-assist complete",
         key: ":",
@@ -2537,6 +2561,9 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         state.surface = DevSurface::Code;
         return Ok("Opened shared editor".into());
     };
+    if matches!(action, "split" | "other" | "unsplit" | "restore-layout") {
+        return state.editor_layout_action(action);
+    }
     if action == "edit" {
         state.surface = DevSurface::Code;
         state.enter_code_edit();

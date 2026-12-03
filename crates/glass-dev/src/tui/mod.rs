@@ -17,6 +17,7 @@ mod code_watches;
 mod command;
 mod core_conversation;
 mod editor;
+mod editor_layout;
 mod file_view;
 mod git_actions;
 mod git_blame;
@@ -42,6 +43,7 @@ mod run_menu;
 mod snapshot;
 /// Public reducer state and surface-selection types for the development TUI.
 pub mod state;
+mod state_file;
 mod syntax;
 
 use crossterm::event::{
@@ -1930,6 +1932,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_git_tools(&worker);
         render_requested |= state.poll_repository_manager(&worker);
         render_requested |= state.poll_pr_review(&worker);
+        render_requested |= state.tick_editor_layout();
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -2134,6 +2137,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         state.flush_pending_open_file();
     }
 
+    state.flush_editor_layout();
     let kitty_cleanup = visual.shutdown();
     guard.write_bytes(&kitty_cleanup)?;
     drop(worker);

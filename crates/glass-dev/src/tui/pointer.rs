@@ -48,6 +48,25 @@ impl PointerState {
     }
 
     pub fn handle(&mut self, state: &mut DevTuiState, mouse: MouseEvent, now: Instant) -> bool {
+        if state.editor_layout.split
+            && overlay::active_overlay(state) == Some(ActiveOverlay::FullscreenEditor)
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            let areas = super::editor_layout::areas(
+                &state.editor_layout,
+                Rect::new(0, 0, state.terminal_width, state.terminal_height),
+            );
+            if areas[1 - state.editor_layout.active].contains((mouse.column, mouse.row).into())
+                && !areas[1].is_empty()
+            {
+                match state.editor_layout_action("other") {
+                    Ok(message) => state.status = message,
+                    Err(e) => state.status = e,
+                }
+                self.reset();
+                return true;
+            }
+        }
         match overlay::active_overlay(state) {
             Some(ActiveOverlay::Help) => {
                 match mouse.kind {

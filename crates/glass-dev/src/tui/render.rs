@@ -1793,7 +1793,14 @@ fn short_run_id(run_id: &str) -> &str {
         .unwrap_or(run_id)
 }
 fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let rows = fullscreen_editor_rows(state, area);
+    let panes = super::editor_layout::areas(&state.editor_layout, area);
+    if !panes[1].is_empty() {
+        super::editor_layout::render_inactive(frame, state, panes[1 - state.editor_layout.active]);
+    }
+    render_fullscreen_editor_single(frame, state, super::editor_layout::active_area(state, area));
+}
+fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let rows = fullscreen_editor_rows_single(state, area);
     let content = state.focused_editor_content.as_str();
     let line_count = content.split('\n').count().max(1);
     let dirty = if state.focused_editor_dirty {
@@ -1804,7 +1811,15 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     let header = vec![
         Line::from(vec![
             Span::styled(
-                " GLASS DEV · EDITOR ",
+                if state.editor_layout.split {
+                    if state.editor_layout.active == 0 {
+                        " GLASS DEV · EDITOR 1/2 "
+                    } else {
+                        " GLASS DEV · EDITOR 2/2 "
+                    }
+                } else {
+                    " GLASS DEV · EDITOR "
+                },
                 Style::default()
                     .fg(Color::Black)
                     .bg(ACCENT_BRIGHT)
@@ -2070,6 +2085,9 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
 }
 
 pub(super) fn fullscreen_editor_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
+    fullscreen_editor_rows_single(state, super::editor_layout::active_area(state, area))
+}
+fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -4115,6 +4133,13 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
 }
 
 fn render_code_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let panes = super::editor_layout::areas(&state.editor_layout, area);
+    if !panes[1].is_empty() {
+        super::editor_layout::render_inactive(frame, state, panes[1 - state.editor_layout.active]);
+    }
+    render_code_editor_single(frame, state, super::editor_layout::active_area(state, area));
+}
+fn render_code_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let title = code_editor_title(state, area.width);
     let content = if state.focused_editor_path.is_empty() {
         "No file open\n↑/↓ select a file\nEnter full-screen\ni edits"

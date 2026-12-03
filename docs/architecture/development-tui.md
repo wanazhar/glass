@@ -291,6 +291,21 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Split editor** in the Code action palette opens two independently editable
+code panes. **Focus other editor** switches focus; **Close editor split** keeps
+the active pane. A click in the other fullscreen pane also switches focus.
+Each pane retains its file, cursor, selection, scroll and modal editor state;
+both views of the same file share the document. Wide terminals place panes
+side by side; narrower terminals stack them or show the active pane at very
+small sizes. All open buffers retain the existing unsaved-exit checks.
+
+Open files and pane positions are saved asynchronously to `editor-layout.json`
+beside the project timeline. Restoration admits at most 32 files and 16 MiB
+of text, confines paths to the project, clamps positions after external edits,
+and skips deleted files. **Restore editor layout** reloads the saved layout.
+The layout stores positions; buffer text continues to use the editor's normal
+save and recovery workflow.
+
 **Pull request workbench** opens a native PR list using the authenticated
 `gh` CLI and the project's GitHub `origin`. Select an open PR and press Enter;
 Tab switches Summary, Files, Threads and Checks. Files show GitHub's patch with

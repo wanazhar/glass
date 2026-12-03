@@ -2099,6 +2099,7 @@ pub struct DevTuiState {
     pub editor_scroll_line: usize,
     pub editor_scroll_column: usize,
     pub editor_engine: EditorEngine,
+    pub(super) editor_layout: super::editor_layout::View,
     pub syntax: IncrementalSyntax,
     pub last_verify: Option<String>,
     pub last_proof_ok: Option<bool>,
@@ -2670,6 +2671,7 @@ impl DevTuiState {
             selected_file: 0,
             code_edit_mode: false,
             editor_soft_wrap: false,
+            editor_layout: Default::default(),
             editor_scroll_line: 0,
             editor_scroll_column: 0,
             editor_engine: EditorEngine {
@@ -2768,6 +2770,7 @@ impl DevTuiState {
         if initial_refresh {
             state.refresh();
         }
+        state.restore_editor_layout();
         Ok(state)
     }
 
@@ -13914,6 +13917,7 @@ impl DevTuiState {
             self.editor_inlays.clear();
             self.editor_diagnostics.clear();
         }
+        self.editor_layout.refresh(&buffers);
         self.editor = format_editor_buffers(&buffers);
     }
 

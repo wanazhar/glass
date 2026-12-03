@@ -5134,6 +5134,17 @@ impl MarbleServer {
             let Some(marble) = self.lock_state().prism.get(&id).cloned() else {
                 return Response::error(404, "unknown_marble");
             };
+            // A Marble busy in another chat takes this message next instead
+            // of refusing it; its own chat still steers or follows up.
+            let busy_here = {
+                let chat = conversation_id
+                    .clone()
+                    .unwrap_or_else(|| marble.conversation_id.clone());
+                self.lock_state().tasks.iter().any(|task| {
+                    task.marble_id == id && task.status == "running" && task.conversation_id == chat
+                })
+            };
+            let queue_if_busy = queue_if_busy || !busy_here;
             let mut response = if let Some(pool) = self.prism.as_ref() {
                 match pool.dispatch_private_chat(
                     &text,

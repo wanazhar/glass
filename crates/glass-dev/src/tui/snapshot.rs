@@ -79,6 +79,10 @@ enum ActorRequest {
         path: Option<String>,
         reply: Sender<Result<crate::git::GitHistory, String>>,
     },
+    GitStash {
+        request: super::git_history::StashRequest,
+        reply: Sender<Result<super::git_history::StashResult, String>>,
+    },
     CommitReview {
         head: String,
         base: Option<String>,
@@ -772,6 +776,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn submit_git_stash(
+        &self,
+        request: super::git_history::StashRequest,
+    ) -> Result<Receiver<Result<super::git_history::StashResult, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::GitStash { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
     pub(super) fn submit_git_history(
         &self,
         tip: Option<String>,
@@ -1087,6 +1102,37 @@ fn worker_loop(
                         git.recovery(path.as_deref())
                             .map_err(|error| error.to_string())
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitStash { request, reply } => {
+                use super::git_history::{StashRequest, StashResult};
+                let result = (|| {
+                    let locked = workspace.lock().map_err(|error| error.to_string())?;
+                    let git = locked.git().cloned().ok_or("Git repository unavailable")?;
+                    let mutation =
+                        matches!(request, StashRequest::Apply(_) | StashRequest::Create(_));
+                    if mutation && locked.project().buffers().any(|buffer| buffer.dirty) {
+                        return Err(
+                            "Save or discard unsaved Code buffers before changing stashes".into(),
+                        );
+                    }
+                    if !mutation {
+                        drop(locked);
+                    }
+                    match request {
+                        StashRequest::List => git.stash_entries().map(StashResult::List),
+                        StashRequest::Diff(id) => git.stash_diff(&id).map(StashResult::Diff),
+                        StashRequest::Apply(id) => git
+                            .apply_stash(&id)
+                            .map(|()| StashResult::Changed("Stash applied and kept in the list")),
+                        StashRequest::Create(untracked) => {
+                            git.stash_workspace_changes(untracked).map(|()| {
+                                StashResult::Changed("Stash creation finished · list refreshed")
+                            })
+                        }
+                    }
+                    .map_err(|error| error.to_string())
+                })();
                 let _ = reply.send(result);
             }
             ActorRequest::GitHistory { tip, path, reply } => {

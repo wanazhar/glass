@@ -5488,14 +5488,18 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     };
+    if let Some(stashes) = &history.stashes {
+        render_git_stashes(frame, stashes, modal);
+        return;
+    }
     if let Some(review) = &history.comparison {
         render_git_branch_comparison(frame, history, review, modal);
         return;
     }
     let title = if history.branch_pane {
-        " GIT BRANCHES · b set base · v review target · Tab commits "
+        " GIT BRANCHES · b base · v compare · s stashes · Tab commits "
     } else {
-        " GIT HISTORY · Enter diff · Tab branches · F5 refresh "
+        " GIT HISTORY · Enter diff · Tab branches · Ctrl-S stashes "
     };
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);
@@ -5618,6 +5622,85 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .style(Style::default().bg(PANEL_BACKGROUND))
             .block(block),
         modal,
+    );
+}
+
+fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashView, area: Rect) {
+    let title = if view.diff.is_some() {
+        format!(
+            " STASH DIFF · {} · Esc back ",
+            view.entries
+                .get(view.selection)
+                .map_or("", |entry| entry.reference.as_str())
+        )
+    } else {
+        " GIT STASHES ".into()
+    };
+    let block = surface_block(title, ACCENT_BRIGHT);
+    let inner = block.inner(area);
+    let mut lines = vec![Line::from(if view.diff.is_some() {
+        "↑/↓ scroll · a apply · Esc back"
+    } else {
+        "Enter diff · a apply · n stash · u include untracked"
+    })];
+    if let Some((_, message)) = &view.confirmation {
+        lines.push(palette_fixed_line(
+            message,
+            inner.width,
+            Style::default().fg(WARNING),
+        ));
+        lines.push(Line::from("Enter/Y approve · Esc/N cancel"));
+    }
+    if let Some(notice) = &view.notice {
+        lines.push(palette_fixed_line(
+            notice.lines().next().unwrap_or(notice),
+            inner.width,
+            Style::default().fg(WARNING),
+        ));
+    }
+    if view.pending.is_some() {
+        lines.push(Line::from("Working with Git stashes…"));
+    }
+    if let Some(diff) = &view.diff {
+        let available = usize::from(inner.height).saturating_sub(lines.len());
+        lines.extend(
+            file_view::render_diff("Stash changes", diff)
+                .lines
+                .into_iter()
+                .skip(usize::from(view.scroll))
+                .take(available),
+        );
+    } else {
+        if view.entries.is_empty() && view.pending.is_none() {
+            lines.push(Line::from("No stashes"));
+        }
+        let visible = usize::from(inner.height).saturating_sub(lines.len());
+        let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, stash) in view.entries.iter().enumerate().skip(start).take(visible) {
+            let selected = index == view.selection;
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} {}  {}  {}",
+                    if selected { "▸" } else { " " },
+                    stash.reference,
+                    &stash.id[..12],
+                    stash.subject
+                ),
+                inner.width,
+                if selected {
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ));
+        }
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        area,
     );
 }
 

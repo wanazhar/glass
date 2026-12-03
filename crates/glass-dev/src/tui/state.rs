@@ -12630,9 +12630,63 @@ impl DevTuiState {
         history.open = false;
         history.pending = None;
         history.comparison = None;
+        history.stashes = None;
         if let Some(origin) = history.origin.take() {
             self.surface = origin;
         }
+    }
+
+    pub(super) fn request_git_stash(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        request: super::git_history::StashRequest,
+    ) {
+        let view = self
+            .git_history
+            .stashes
+            .get_or_insert_with(Default::default);
+        if view.pending.is_some() {
+            return;
+        }
+        match worker.submit_git_stash(request) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_git_stashes(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::git_history::{StashRequest, StashResult};
+        use std::sync::mpsc::TryRecvError;
+        let Some(view) = &mut self.git_history.stashes else {
+            return false;
+        };
+        let Some(pending) = &view.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git stash worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(StashResult::List(entries)) => view.replace_entries(entries),
+            Ok(StashResult::Diff(diff)) => {
+                view.diff = Some(diff);
+                view.scroll = 0;
+            }
+            Ok(StashResult::Changed(message)) => {
+                view.notice = Some(message.into());
+                view.diff = None;
+                worker.request_refresh();
+                self.request_git_stash(worker, StashRequest::List);
+            }
+            Err(error) => {
+                view.notice = Some(error);
+                worker.request_refresh();
+            }
+        }
+        true
     }
 
     pub(super) fn refresh_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) {

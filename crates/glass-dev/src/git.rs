@@ -183,6 +183,12 @@ pub(crate) struct GitBranchChange {
     pub old_path: Option<String>,
 }
 
+pub(crate) struct GitStash {
+    pub id: String,
+    pub reference: String,
+    pub subject: String,
+}
+
 pub(crate) fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -1060,6 +1066,23 @@ impl GitService {
     }
 
     pub(crate) fn stash_push(&self, message: &str, include_untracked: bool) -> GitResult<()> {
+        self.stash_push_paths(message, include_untracked, &[])
+    }
+
+    pub(crate) fn stash_workspace_changes(&self, include_untracked: bool) -> GitResult<()> {
+        self.stash_push_paths(
+            "",
+            include_untracked,
+            &["--", ".", ":(top,exclude,literal).glass"],
+        )
+    }
+
+    fn stash_push_paths(
+        &self,
+        message: &str,
+        include_untracked: bool,
+        paths: &[&str],
+    ) -> GitResult<()> {
         if message.len() > 1024 {
             return Err(GitError::InvalidInput(
                 "stash message exceeds 1024 bytes".into(),
@@ -1072,6 +1095,7 @@ impl GitService {
         if !message.is_empty() {
             arguments.extend(["-m", message]);
         }
+        arguments.extend_from_slice(paths);
         self.run(&arguments, "stash changes")?;
         Ok(())
     }
@@ -1083,6 +1107,74 @@ impl GitService {
             .lines()
             .map(str::to_string)
             .collect())
+    }
+
+    pub(crate) fn stash_entries(&self) -> GitResult<Vec<GitStash>> {
+        let output = self.run(
+            &[
+                "stash",
+                "list",
+                "--max-count=200",
+                "--format=%H%x00%gd%x00%s",
+            ],
+            "list stashes",
+        )?;
+        output
+            .stdout
+            .lines()
+            .map(|line| {
+                let mut fields = line.splitn(3, '\0');
+                let id = fields.next().filter(|id| is_commit_id(id));
+                match (id, fields.next(), fields.next()) {
+                    (Some(id), Some(reference), Some(subject)) => Ok(GitStash {
+                        id: id.into(),
+                        reference: reference.into(),
+                        subject: subject
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(300)
+                            .collect(),
+                    }),
+                    _ => Err(GitError::InvalidInput(
+                        "unexpected stash list output".into(),
+                    )),
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn stash_diff(&self, id: &str) -> GitResult<String> {
+        if !is_commit_id(id) {
+            return Err(GitError::InvalidInput("invalid stash object ID".into()));
+        }
+        Ok(self
+            .run(
+                &[
+                    "stash",
+                    "show",
+                    "--include-untracked",
+                    "--patch",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    id,
+                ],
+                "preview stash",
+            )?
+            .stdout)
+    }
+
+    pub(crate) fn apply_stash(&self, id: &str) -> GitResult<()> {
+        if !is_commit_id(id) || !self.stash_entries()?.iter().any(|entry| entry.id == id) {
+            return Err(GitError::InvalidInput(
+                "stash no longer appears in the list; refresh and select it again".into(),
+            ));
+        }
+        self.run(
+            &["stash", "apply", "--index", id],
+            "apply stash and restore its index",
+        )?;
+        Ok(())
     }
 
     pub(crate) fn stash_pop(&self, reference: &str) -> GitResult<()> {

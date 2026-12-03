@@ -235,6 +235,14 @@ version, or the common-ancestor version for a deleted file. Comparing a
 branch leaves the checkout and index untouched. Use **c** in Branches for a direct diff
 between HEAD and the selected tip.
 
+In Git History, press **Ctrl-S** to open Stashes. Select an entry and press
+**Enter** to review its patch, including saved untracked files. Press **a**
+and confirm to apply the selected stash and restore its staged changes.
+The stash remains available after applying it. Press **n** to stash tracked
+changes or **u** to include untracked files. Stashes created in the TUI
+leave the project's `.glass` state directory in place. Save or discard
+unsaved Code buffers before changing stashes.
+
 In Code, open **Find Source** with **Ctrl-Shift-F**. Enter a pattern, use
 **Tab** to set a file or directory scope, and use **Ctrl-R** to toggle regex
 matching. Press **Ctrl-T** to enter replacement text and **Enter** to preview

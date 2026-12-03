@@ -6321,6 +6321,95 @@ fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
 }
 
 #[test]
+fn git_stashes_create_preview_and_apply_the_confirmed_object_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["add", "a-first.txt"]);
+    std::fs::write(root.join("loose.txt"), "UNTRACKED_STASH_PAYLOAD\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 40, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("No stashes", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"u");
+    assert!(session.wait_for_screen(
+        "Stash tracked and untracked changes",
+        Duration::from_secs(5)
+    ));
+    assert!(root.join("loose.txt").exists());
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("stash@{0}", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("loose.txt").exists());
+    assert!(root.join(".glass/tasks/scheduler.json").is_file());
+    let original = git(&["rev-parse", "stash@{0}"]).trim().to_owned();
+    assert_eq!(
+        git(&["ls-tree", "-r", "--name-only", &format!("{original}^3")]).trim(),
+        "loose.txt"
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("STASH DIFF", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("+UNTRACKED_STASH_PAYLOAD", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"a");
+    assert!(session.wait_for_screen(&original[..12], Duration::from_secs(5)));
+    assert!(session.wait_for_screen("restore index and keep stash", Duration::from_secs(5)));
+
+    std::fs::write(root.join("b-second.txt"), "OTHER_STASH_PAYLOAD\n").unwrap();
+    git(&["stash", "push", "-qm", "external insertion"]);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Stash applied and kept in the list", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&["rev-parse", "stash@{1}"]).trim(), original);
+    assert!(git(&["diff", "--cached", "--", "a-first.txt"]).contains("+a-first change"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("loose.txt")).unwrap(),
+        "UNTRACKED_STASH_PAYLOAD\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b-second.txt")).unwrap(),
+        "before\nb-second change\n"
+    );
+}
+
+#[test]
 fn git_branch_comparison_reviews_diverged_branches_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

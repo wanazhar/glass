@@ -1,6 +1,6 @@
 use std::sync::mpsc::Receiver;
 
-use crate::git::{GitBranchComparison, GitHistory};
+use crate::git::{GitBranchComparison, GitHistory, GitStash};
 
 #[derive(Default)]
 pub(super) struct HistoryBrowser {
@@ -17,6 +17,42 @@ pub(super) struct HistoryBrowser {
     pub error: Option<String>,
     pub comparison_base: Option<String>,
     pub comparison: Option<BranchReview>,
+    pub stashes: Option<StashView>,
+}
+
+pub(super) enum StashRequest {
+    List,
+    Diff(String),
+    Apply(String),
+    Create(bool),
+}
+
+pub(super) enum StashResult {
+    List(Vec<GitStash>),
+    Diff(String),
+    Changed(&'static str),
+}
+
+#[derive(Default)]
+pub(super) struct StashView {
+    pub entries: Vec<GitStash>,
+    pub selection: usize,
+    pub diff: Option<String>,
+    pub scroll: u16,
+    pub pending: Option<Receiver<Result<StashResult, String>>>,
+    pub confirmation: Option<(StashRequest, String)>,
+    pub notice: Option<String>,
+}
+
+impl StashView {
+    pub fn replace_entries(&mut self, entries: Vec<GitStash>) {
+        self.selection = self
+            .entries
+            .get(self.selection)
+            .and_then(|selected| entries.iter().position(|entry| entry.id == selected.id))
+            .unwrap_or_else(|| self.selection.min(entries.len().saturating_sub(1)));
+        self.entries = entries;
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

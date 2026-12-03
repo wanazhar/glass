@@ -1861,6 +1861,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history();
+        render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.git_recovery.poll();
         if state.git_recovery.refresh {
             state.git_recovery.refresh = false;
@@ -2556,6 +2557,10 @@ fn handle_git_history_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if state.git_history.stashes.is_some() {
+        handle_git_stash_key(state, worker, code, modifiers);
+        return;
+    }
     let history = &mut state.git_history;
     if let Some(review) = &mut history.comparison {
         if let Some(source) = &mut review.source {
@@ -2614,6 +2619,12 @@ fn handle_git_history_key(
         KeyCode::PageUp => history.move_selection(-10),
         KeyCode::PageDown => history.move_selection(10),
         KeyCode::F(5) => state.refresh_git_history(worker),
+        KeyCode::Char('s') if history.branch_pane && modifiers.is_empty() => {
+            state.request_git_stash(worker, git_history::StashRequest::List);
+        }
+        KeyCode::Char('s') if modifiers == KeyModifiers::CONTROL => {
+            state.request_git_stash(worker, git_history::StashRequest::List);
+        }
         KeyCode::Enter => state.select_git_history(worker),
         KeyCode::Char('c') if history.branch_pane => state.compare_git_history_branch(worker),
         KeyCode::Char('b') if history.branch_pane => {
@@ -2641,6 +2652,91 @@ fn handle_git_history_key(
     }
 }
 
+fn handle_git_stash_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    use git_history::StashRequest;
+    let Some(view) = &mut state.git_history.stashes else {
+        return;
+    };
+    if view.pending.is_some() {
+        return;
+    }
+    if view.confirmation.is_some() {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                if let Some((request, _)) = view.confirmation.take() {
+                    view.notice = None;
+                    state.request_git_stash(worker, request);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('n') => view.confirmation = None,
+            _ => {}
+        }
+        return;
+    }
+    if code == KeyCode::Char('a') && modifiers.is_empty() {
+        if let Some(stash) = view.entries.get(view.selection) {
+            view.confirmation = Some((
+                StashRequest::Apply(stash.id.clone()),
+                format!(
+                    "Apply {} · {} · restore index and keep stash",
+                    stash.reference,
+                    &stash.id[..12]
+                ),
+            ));
+        }
+        return;
+    }
+    if let Some(diff) = &view.diff {
+        if code == KeyCode::Esc {
+            view.diff = None;
+            return;
+        }
+        let delta = match code {
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            KeyCode::PageUp => -10,
+            KeyCode::PageDown => 10,
+            _ => 0,
+        };
+        view.scroll = view.scroll.saturating_add_signed(delta).min(
+            diff.lines()
+                .count()
+                .saturating_sub(1)
+                .min(u16::MAX as usize) as u16,
+        );
+        return;
+    }
+    match code {
+        KeyCode::Esc => state.git_history.stashes = None,
+        KeyCode::Up | KeyCode::Char('k') => view.selection = view.selection.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            view.selection = (view.selection + 1).min(view.entries.len().saturating_sub(1))
+        }
+        KeyCode::F(5) => state.request_git_stash(worker, StashRequest::List),
+        KeyCode::Enter => {
+            if let Some(stash) = view.entries.get(view.selection) {
+                let request = StashRequest::Diff(stash.id.clone());
+                state.request_git_stash(worker, request);
+            }
+        }
+        KeyCode::Char(ch @ ('n' | 'u')) if modifiers.is_empty() => {
+            let include_untracked = ch == 'u';
+            let label = if include_untracked {
+                "Stash tracked and untracked changes"
+            } else {
+                "Stash tracked changes"
+            };
+            view.confirmation = Some((StashRequest::Create(include_untracked), label.into()));
+        }
+        _ => {}
+    }
+}
+
 fn route_paste(state: &mut DevTuiState, text: &str) {
     let overlay = overlay::active_overlay(state);
     if let Some(picker) = active_conversation_picker(overlay) {
@@ -2648,7 +2744,9 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
-        Some(overlay::ActiveOverlay::GitHistory) if !state.git_history.branch_pane => {
+        Some(overlay::ActiveOverlay::GitHistory)
+            if !state.git_history.branch_pane && state.git_history.stashes.is_none() =>
+        {
             append_filter_text(&mut state.git_history.filter, text);
             state.git_history.selection = 0;
         }

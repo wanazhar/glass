@@ -5556,6 +5556,86 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     }
 }
 
+fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, area: Rect) {
+    let block = surface_block(
+        " GIT BLAME · Enter commit · o source · Esc back ",
+        ACCENT_BRIGHT,
+    );
+    let inner = block.inner(area);
+    let mut lines = vec![palette_fixed_line(
+        &view.path,
+        inner.width,
+        Style::default().fg(ACCENT_BRIGHT),
+    )];
+    if view.pending.is_some() || view.read_requested {
+        lines.push(Line::from("Reading line attribution…"));
+    } else if let Some(data) = &view.data {
+        lines.push(palette_fixed_line(
+            format!(
+                "Lines {}–{} of {} · [/] page · r refresh · includes unsaved edits",
+                data.start,
+                data.start + data.lines.len().saturating_sub(1),
+                data.total
+            ),
+            inner.width,
+            Style::default().fg(MUTED),
+        ));
+        if let Some(row) = data.lines.get(view.selection) {
+            let author = if row.commit.is_none() {
+                "Uncommitted"
+            } else {
+                &row.author
+            };
+            lines.push(palette_fixed_line(
+                format!("Line {} · {author} · {}", row.line, row.summary),
+                inner.width,
+                Style::default().fg(TEXT),
+            ));
+        }
+        if data.lines.is_empty() {
+            lines.push(Line::from("No lines in this file"));
+        }
+    }
+    if let Some(error) = &view.error {
+        lines.push(palette_fixed_line(
+            error,
+            inner.width,
+            Style::default().fg(ERROR),
+        ));
+    }
+    if view.pending.is_none()
+        && let Some(data) = &view.data
+    {
+        let count = usize::from(inner.height).saturating_sub(lines.len());
+        let start = view.selection.saturating_sub(count.saturating_sub(1));
+        for (index, row) in data.lines.iter().enumerate().skip(start).take(count) {
+            let selected = index == view.selection;
+            let commit = row.commit.as_deref().map_or("working", |id| &id[..8]);
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} {:>5} {commit} {}",
+                    if selected { "▸" } else { " " },
+                    row.line,
+                    row.text
+                ),
+                inner.width,
+                if selected {
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ));
+        }
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        area,
+    );
+}
+
 fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let history = &state.git_history;
     let width = area.width.saturating_sub(4).min(110);
@@ -5566,6 +5646,10 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     };
+    if let Some(view) = &history.blame {
+        render_git_blame(frame, view, modal);
+        return;
+    }
     if let Some(stashes) = &history.stashes {
         render_git_stashes(frame, stashes, modal);
         return;
@@ -5581,7 +5665,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let title = if history.branch_pane {
         " GIT BRANCHES · b base · v compare · s stashes · w worktrees "
     } else {
-        " GIT HISTORY · Tab branches · Ctrl-S stashes · Ctrl-W worktrees "
+        " GIT HISTORY · Tab branches · Ctrl-B blame · Ctrl-S stashes · Ctrl-W worktrees "
     };
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);
@@ -6242,7 +6326,7 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         )
     } else if state.snapshot_ready && area.width < 96 {
         format!(
-            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · !{}\n↑↓ select · Enter diff · Space stage · c commit",
+            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · !{}\n↑↓ select · Enter diff · b blame · Space stage · c commit",
             state.git_conflicts.len(),
         )
     } else if state.snapshot_ready {

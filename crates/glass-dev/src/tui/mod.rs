@@ -15,6 +15,7 @@ mod command;
 mod core_conversation;
 mod editor;
 mod file_view;
+mod git_blame;
 mod git_history;
 mod git_recovery;
 mod git_worktrees;
@@ -808,6 +809,17 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             active_overlay,
                             None | Some(overlay::ActiveOverlay::FullscreenEditor)
                         )
+                        && matches!(key.code, KeyCode::Char('b' | 'B'))
+                        && key
+                            .modifiers
+                            .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+                    {
+                        state.open_git_blame(&worker, false);
+                    } else if state.surface == DevSurface::Code
+                        && matches!(
+                            active_overlay,
+                            None | Some(overlay::ActiveOverlay::FullscreenEditor)
+                        )
                         && handle_code_debug_shortcut(&mut state, key)
                     {
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
@@ -1498,6 +1510,11 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                     state.selected_git_entry().map(|entry| entry.path.clone());
                                 state.request_git_recovery(&worker, path);
                             }
+                            (KeyCode::Char('b'), KeyModifiers::NONE)
+                                if state.surface == DevSurface::Git =>
+                            {
+                                state.open_git_blame(&worker, false);
+                            }
                             (KeyCode::Char(key @ ('l' | 'L')), modifiers)
                                 if state.surface == DevSurface::Git
                                     && matches!(
@@ -1872,7 +1889,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
-        render_requested |= state.poll_git_history();
+        render_requested |= state.poll_git_history(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -2571,6 +2588,44 @@ fn handle_git_history_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if state.git_history.blame.is_some() {
+        match code {
+            KeyCode::Esc => {
+                if state
+                    .git_history
+                    .blame
+                    .as_ref()
+                    .is_some_and(|view| view.from_history)
+                {
+                    state.git_history.blame = None;
+                } else {
+                    state.close_git_history();
+                }
+            }
+            KeyCode::Enter => state.review_git_blame_commit(worker),
+            KeyCode::Char('o') if modifiers.is_empty() => {
+                state.open_git_blame_source();
+            }
+            KeyCode::F(5) | KeyCode::Char('r') => state.refresh_git_blame(worker, None),
+            KeyCode::Char('[') => state.refresh_git_blame(worker, Some(-1)),
+            KeyCode::Char(']') => state.refresh_git_blame(worker, Some(1)),
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.git_history.blame.as_mut().unwrap().move_selection(-1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.git_history.blame.as_mut().unwrap().move_selection(1)
+            }
+            KeyCode::PageUp => state
+                .git_history
+                .blame
+                .as_mut()
+                .unwrap()
+                .move_selection(-10),
+            KeyCode::PageDown => state.git_history.blame.as_mut().unwrap().move_selection(10),
+            _ => {}
+        }
+        return;
+    }
     if state.git_history.worktrees.is_some() {
         handle_git_worktree_key(state, worker, code, modifiers);
         return;
@@ -2648,6 +2703,9 @@ fn handle_git_history_key(
         }
         KeyCode::Char('s') if modifiers == KeyModifiers::CONTROL => {
             state.request_git_stash(worker, git_history::StashRequest::List);
+        }
+        KeyCode::Char('b') if modifiers == KeyModifiers::CONTROL => {
+            state.open_git_blame(worker, true)
         }
         KeyCode::Enter => state.select_git_history(worker),
         KeyCode::Char('c') if history.branch_pane => state.compare_git_history_branch(worker),
@@ -2916,7 +2974,8 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::GitHistory)
             if !state.git_history.branch_pane
                 && state.git_history.stashes.is_none()
-                && state.git_history.worktrees.is_none() =>
+                && state.git_history.worktrees.is_none()
+                && state.git_history.blame.is_none() =>
         {
             append_filter_text(&mut state.git_history.filter, text);
             state.git_history.selection = 0;

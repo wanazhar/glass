@@ -18,8 +18,8 @@
       "text": "Git u conflict recovery · choose regions, edit and save the result, stage, continue or abort"
     },
     {
-      "keys": ["l", "Shift-L", "Ctrl-Shift-L"],
-      "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history"
+      "keys": ["l", "Shift-L", "Ctrl-Shift-L", "Ctrl-Shift-B"],
+      "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history · Ctrl-Shift-B blame"
     },
     {
       "keys": ["F5", "F10", "F11", "Shift-F11", "Space d"],

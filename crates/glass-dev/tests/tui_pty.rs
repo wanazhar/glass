@@ -6424,6 +6424,105 @@ fn git_conflict_editor_combines_regions_and_saves_a_reviewed_merge_in_real_pty()
 }
 
 #[test]
+fn git_blame_reviews_line_commits_and_preserves_unsaved_code_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for width in [130, 80] {
+        let root = git_workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        let source = root.join("a-first.txt");
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        std::fs::write(&source, "BLAME_ONE\nBLAME_TWO\n").unwrap();
+        git(&["commit", "-qam", "blame baseline"]);
+        std::fs::write(&source, "BLAME_ONE\nBLAME_CHANGED\n").unwrap();
+        git(&["commit", "-qam", "blame changed line"]);
+        std::fs::write(&source, "BLAME_ONE\nBLAME_CHANGED\nUNCOMMITTED_LINE\n").unwrap();
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, 34, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'5');
+        assert!(session.wait_for_screen("a-first.txt", Duration::from_secs(8)));
+        session.send(b"b");
+        assert!(
+            session.wait_for_screen("blame baseline", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        capture_pty_frame("git-blame", width, 34, &session.buffer);
+        session.send(b"\x1b[B");
+        assert!(session.wait_for_screen("blame changed line", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("COMMIT DIFF", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("BLAME_CHANGED", Duration::from_secs(8)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("GIT BLAME", Duration::from_secs(5)));
+        session.send(b"\x1b[B\r");
+        assert!(
+            session.wait_for_screen("Uncommitted line", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        let changed = "NEW_FIRST\nBLAME_ONE\nBLAME_CHANGED\nUNCOMMITTED_LINE\n";
+        std::fs::write(&source, changed).unwrap();
+        session.send(b"o");
+        assert!(
+            session.wait_for_screen("Source changed", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"r");
+        assert!(session.wait_for_screen("of 4", Duration::from_secs(8)));
+        session.send(b"o");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        assert!(
+            session.wait_for_screen("Ln 3", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"i");
+        session.send(b"\x1b[200~UNSAVED_\x1b[201~");
+        assert!(
+            session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.send(b"\x1b[66;6u");
+        assert!(
+            session.wait_for_screen("GIT BLAME", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(
+            session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), changed);
+    }
+}
+
+#[test]
 fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

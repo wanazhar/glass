@@ -1,4 +1,5 @@
 //! Native bounded Git and worktree service for Glass Dev.
+pub(crate) mod blame;
 pub(crate) mod conflict;
 
 use serde::{Deserialize, Serialize};
@@ -1985,6 +1986,41 @@ mod tests {
         let fallback = git.history(Some("no-such-branch"), None).unwrap();
         assert_eq!(fallback.branch, None);
         assert_eq!(fallback.commits[0].id, head.id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blame_snapshots_attribute_commits_and_unsaved_lines_without_writing_disk() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "with spaces.txt";
+        std::fs::write(root.join(path), "original\nunchanged\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let commit = git.commit("original line authors").unwrap();
+        let snapshot = git
+            .blame_snapshot(path, "original\nunsaved line\n".into(), 1)
+            .unwrap();
+        assert_eq!(snapshot.lines.len(), 2);
+        assert_eq!(
+            snapshot.lines[0].commit.as_deref(),
+            Some(commit.id.as_str())
+        );
+        assert_eq!(snapshot.lines[0].summary, "original line authors");
+        assert_eq!(snapshot.lines[1].commit, None);
+        assert_eq!(snapshot.lines[1].line, 2);
+        assert_eq!(snapshot.lines[1].text, "unsaved line");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "original\nunchanged\n"
+        );
+        let content = (0..2_100)
+            .map(|n| format!("line {n}\n"))
+            .collect::<String>();
+        let page = git.blame_snapshot(path, content, 2_001).unwrap();
+        assert_eq!(page.start, 2_001);
+        assert_eq!(page.total, 2_100);
+        assert_eq!(page.lines.len(), 100);
+        assert_eq!(page.lines[0].line, 2_001);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -264,6 +264,16 @@ version, or the common-ancestor version for a deleted file. Comparing a
 branch leaves the checkout and index untouched. Use **c** in Branches for a direct diff
 between HEAD and the selected tip.
 
+For line attribution, press **b** on Git or **Ctrl-Shift-B** in Code. In file
+history, **Ctrl-B** opens the same blame browser. It annotates the captured
+buffer, including unsaved edits. Uncommitted lines have no commit to open.
+Use the arrows or **j/k** to select a line. **Enter** opens its commit diff.
+**Esc** returns to the same selected line. Press **o** to open the line in Code.
+This jump checks that the current text still matches the captured text.
+If the source changes, press **r** or **F5** to refresh blame. The browser
+loads 1,000 lines per page. Use **[** and **]** to read adjacent pages.
+Opening blame from Code preserves its dirty buffer and cursor when you return.
+
 In Git History, press **Ctrl-W**, or **w** in Branches, to open Worktrees.
 The list shows the branch, path, change count, conflicts, and lock state.
 Press **Enter** to open the selected checkout in another Glass session in

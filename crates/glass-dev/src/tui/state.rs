@@ -12772,6 +12772,156 @@ impl DevTuiState {
         self.refresh_git_history(worker);
     }
 
+    pub(super) fn open_git_blame(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        from_history: bool,
+    ) {
+        let (path, line) = if from_history {
+            (self.git_history.path.clone(), 1)
+        } else if self.surface == DevSurface::Code {
+            (
+                Some(self.focused_editor_path.clone()).filter(|path| !path.is_empty()),
+                self.focused_editor_line.max(1) as usize,
+            )
+        } else {
+            (self.selected_git_entry().map(|entry| entry.path.clone()), 1)
+        };
+        let Some(path) = path else {
+            self.status = "Select a file to inspect its line history".into();
+            return;
+        };
+        if !from_history {
+            self.git_history.origin = Some(self.surface);
+        }
+        self.git_history.open = true;
+        self.git_history.blame = Some(super::git_blame::BlameView {
+            path,
+            line,
+            selection: 0,
+            from_history,
+            pending: None,
+            data: None,
+            error: None,
+            open_source: false,
+            read_requested: false,
+        });
+        self.refresh_git_blame(worker, None);
+    }
+
+    pub(super) fn refresh_git_blame(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        page: Option<isize>,
+    ) {
+        use crate::git::blame::PAGE_LINES;
+        if !self.pending_editor_input.is_empty() {
+            if let Some(view) = &mut self.git_history.blame {
+                view.read_requested = true;
+            }
+            return;
+        }
+        let Some(view) = &mut self.git_history.blame else {
+            return;
+        };
+        if view.pending.is_some() {
+            return;
+        }
+        let start = if let Some(delta) = page {
+            let Some(data) = &view.data else { return };
+            let start = data
+                .start
+                .saturating_add_signed(delta * PAGE_LINES as isize)
+                .max(1);
+            if start > data.total {
+                return;
+            }
+            view.line = start;
+            start
+        } else {
+            ((view.line.saturating_sub(1) / PAGE_LINES) * PAGE_LINES) + 1
+        };
+        view.error = None;
+        view.open_source = false;
+        view.read_requested = false;
+        match worker.submit_git_blame(view.path.clone(), start) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.error = Some(error),
+        }
+    }
+
+    pub(super) fn review_git_blame_commit(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(view) = &mut self.git_history.blame else {
+            return;
+        };
+        if view.pending.is_some() {
+            return;
+        }
+        let Some(row) = view
+            .data
+            .as_ref()
+            .and_then(|data| data.lines.get(view.selection))
+        else {
+            return;
+        };
+        if let Some(commit) = &row.commit {
+            let commit = commit.clone();
+            self.open_git_commit_review(worker, commit, None);
+        } else {
+            view.error =
+                Some("Uncommitted line · save and commit it before opening a commit diff".into());
+        }
+    }
+
+    pub(super) fn open_git_blame_source(&mut self) -> bool {
+        let Some(view) = &self.git_history.blame else {
+            return false;
+        };
+        if view.pending.is_some() {
+            return false;
+        }
+        let Some(data) = &view.data else { return false };
+        let Some(row) = data.lines.get(view.selection) else {
+            return false;
+        };
+        let path = data.path.clone();
+        let line = row.line.min(u32::MAX as usize) as u32;
+        let fingerprint = data.fingerprint.clone();
+        let result = (|| {
+            let workspace = self.ws()?;
+            let content = workspace
+                .project()
+                .buffer_or_file_content(&path)
+                .map_err(|error| error.to_string())?;
+            if crate::git::diff_fingerprint(&content) != fingerprint {
+                return Err("Source changed. Refresh blame before opening this line.".into());
+            }
+            drop(workspace);
+            self.focus_source_location(&path, line)
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(()) => {
+                self.close_git_history();
+                self.surface = DevSurface::Code;
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                if let Some(view) = &mut self.git_history.blame {
+                    view.open_source = true;
+                }
+                false
+            }
+            Err(error) => {
+                if let Some(view) = &mut self.git_history.blame {
+                    view.error = Some(error);
+                    view.open_source = false;
+                }
+                true
+            }
+        }
+    }
+
     pub(super) fn close_git_history(&mut self) {
         let history = &mut self.git_history;
         history.open = false;
@@ -12779,6 +12929,7 @@ impl DevTuiState {
         history.comparison = None;
         history.stashes = None;
         history.worktrees = None;
+        history.blame = None;
         if let Some(origin) = history.origin.take() {
             self.surface = origin;
         }
@@ -12909,8 +13060,31 @@ impl DevTuiState {
         }
     }
 
-    pub(super) fn poll_git_history(&mut self) -> bool {
+    pub(super) fn poll_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
         use std::sync::mpsc::TryRecvError;
+        if self
+            .git_history
+            .blame
+            .as_ref()
+            .is_some_and(|view| view.read_requested)
+        {
+            if self.pending_editor_input.is_empty() {
+                self.refresh_git_blame(worker, None);
+                return true;
+            }
+            return false;
+        }
+        if self
+            .git_history
+            .blame
+            .as_ref()
+            .is_some_and(|view| view.open_source)
+        {
+            return self.open_git_blame_source();
+        }
+        if let Some(view) = &mut self.git_history.blame {
+            return view.poll();
+        }
         if let Some(path) = self
             .git_history
             .comparison

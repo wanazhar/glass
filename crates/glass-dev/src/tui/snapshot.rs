@@ -83,6 +83,11 @@ enum ActorRequest {
         path: Option<String>,
         reply: Sender<Result<crate::git::GitHistory, String>>,
     },
+    GitBlame {
+        path: String,
+        start: usize,
+        reply: Sender<Result<crate::git::blame::BlameSnapshot, String>>,
+    },
     GitStash {
         request: super::git_history::StashRequest,
         reply: Sender<Result<super::git_history::StashResult, String>>,
@@ -784,6 +789,18 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn submit_git_blame(
+        &self,
+        path: String,
+        start: usize,
+    ) -> Result<Receiver<Result<crate::git::blame::BlameSnapshot, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitBlame { path, start, reply })
+            .map_err(|_| "Git blame worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn edit_git_conflict(
         &self,
         edit: super::git_recovery::ConflictEdit,
@@ -1189,6 +1206,27 @@ fn worker_loop(
                     .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
                     .and_then(|git| {
                         git.history(tip.as_deref(), path.as_deref())
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitBlame { path, start, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        let git = workspace
+                            .git()
+                            .cloned()
+                            .ok_or("Git repository unavailable")?;
+                        let content = workspace
+                            .project()
+                            .buffer_or_file_content(&path)
+                            .map_err(|error| error.to_string())?;
+                        Ok((git, content))
+                    })
+                    .and_then(|(git, content)| {
+                        git.blame_snapshot(&path, content, start)
                             .map_err(|error| error.to_string())
                     });
                 let _ = reply.send(result);

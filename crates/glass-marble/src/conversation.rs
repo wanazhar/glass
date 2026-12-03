@@ -279,6 +279,8 @@ pub(crate) struct RunBudget {
     batch_worked: bool,
     /// Finished batches in a row in which every call failed.
     failed_batches: usize,
+    /// Distinct errors of the current failure run, so a pause names its cause.
+    errors: Vec<String>,
     /// Text the turn streamed before it stopped, so a capped reply keeps it.
     findings: String,
     /// The turn handed off or delegated, so it ends without a reply.
@@ -297,6 +299,7 @@ impl RunBudget {
             running: HashSet::new(),
             batch_worked: false,
             failed_batches: 0,
+            errors: Vec::new(),
             findings: String::new(),
             routed: false,
         }
@@ -340,9 +343,19 @@ impl RunBudget {
                 self.running.remove(id);
                 if event.data["isError"].as_bool() == Some(true) {
                     self.failures += 1;
+                    let cause = event.data["text"]
+                        .as_str()
+                        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                        .unwrap_or("it failed without a message");
+                    let cause: String = cause.chars().take(160).collect();
+                    let error = format!("{} ({cause})", crate::toolbook::label(tool));
+                    if !self.errors.contains(&error) && self.errors.len() < 3 {
+                        self.errors.push(error);
+                    }
                 } else {
                     self.failures = 0;
                     self.failed_batches = 0;
+                    self.errors.clear();
                     self.batch_worked = true;
                     let label = crate::toolbook::label(tool);
                     if !tool.is_empty() && !self.completed.iter().any(|known| *known == label) {
@@ -391,6 +404,9 @@ impl RunBudget {
             reply.push_str("\n\n");
         }
         reply.push_str(&format!("I paused here: {reason}."));
+        if !self.errors.is_empty() {
+            reply.push_str(&format!(" What blocked me: {}.", self.errors.join("; ")));
+        }
         if !self.completed.is_empty() {
             reply.push_str(&format!(" So far I used {}.", self.completed.join(", ")));
         }
@@ -3097,6 +3113,18 @@ mod tests {
             budget.observe(&event("tool_end", id, true));
         }
         assert!(budget.exceeded().unwrap().contains("in a row failed"));
+        budget.stop = Some((budget.exceeded().unwrap(), Instant::now()));
+        let mut failed = event("tool_end", 99, true);
+        failed.data["text"] = "error: HTTP 429 Too Many Requests\nretry later".into();
+        budget.observe(&event("tool_start", 99, false));
+        budget.observe(&failed);
+        assert!(
+            budget
+                .reply()
+                .unwrap()
+                .contains("Read a web page (error: HTTP 429 Too Many Requests)"),
+            "a pause names what blocked it"
+        );
     }
 
     #[test]

@@ -10805,6 +10805,7 @@ fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_p
         session.output_tail()
     );
     assert!(session.wait_for_screen("new value", Duration::from_secs(12)));
+    assert!(session.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
     assert_eq!(posted(), 1);
     let payload = std::fs::read_to_string(root.join(".fake-gh-review-payloads")).unwrap();
     let payload: serde_json::Value = serde_json::from_str(payload.lines().next().unwrap()).unwrap();
@@ -10812,7 +10813,11 @@ fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_p
     assert_eq!(payload["comments"][0]["side"], "RIGHT");
     assert_eq!(payload["commit_id"], "a".repeat(40));
     session.send(b"t");
-    assert!(session.wait_for_screen("Please explain this line", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("Please explain this line", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"\r");
     assert!(session.wait_for_screen("Second paragraph", Duration::from_secs(5)));
     session.send(b"m");
@@ -10907,7 +10912,11 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     );
     session.send(b"\x0b");
     session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
-    assert!(session.wait_for_screen("EDITOR 1/2", Duration::from_secs(6)));
+    assert!(
+        session.wait_for_screen("EDITOR 1/2", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"\x1b[B");
     assert!(
         session.wait_for_screen("Ln 2", Duration::from_secs(6)),
@@ -10986,18 +10995,41 @@ fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_i
     assert!(session.wait_for_screen("new value", Duration::from_secs(5)));
     session.send(b"jjc");
     session.send_slowly(b"First pending comment", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("First pending comment", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"\x13");
-    assert!(session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"y");
     assert!(session.wait_for_screen("Comment queued locally", Duration::from_secs(5)));
     session.send(b"jc");
     session.send_slowly(b"Second pending comment", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("Second pending comment", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"\x13");
-    assert!(session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"y");
     assert!(session.wait_for_screen("2 pending", Duration::from_secs(5)));
     session.send(b"C");
     session.send_slowly(b"Restored review summary", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("Restored review summary", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
     session.settle(Duration::from_millis(800));
     session.kill();
     let mut session =
@@ -11072,7 +11104,11 @@ fn code_hierarchy_expands_cycles_and_restores_after_source_navigation_in_real_pt
         format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
         Duration::from_millis(10),
     );
-    assert!(s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)));
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
     s.send(b"y");
     assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(10)));
     s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
@@ -11139,20 +11175,35 @@ fn advanced_breakpoints_apply_logpoints_functions_exceptions_and_data_in_real_pt
     );
     s.send(b"y");
     assert!(s.wait_for_screen("Advanced breakpoints saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("› main", Duration::from_secs(10)));
     s.send(b"\x1b");
     s.send(b"\x0b");
-    s.send_slowly(b"debug launch fixture\r", Duration::from_millis(15));
+    s.send_slowly(b"Run and Debug\r", Duration::from_millis(15));
     assert!(
-        s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)),
+        s.wait_for_screen("Debug fixture", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
-    s.send(b"y");
-    assert!(
-        s.wait_for_screen("Completed glass.debug.launch", Duration::from_secs(15)),
-        "{}",
-        s.output_tail()
-    );
+    s.send(b"j\r");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        s.settle(Duration::from_millis(200));
+        if s.output_tail().contains("Enter/Y approve") {
+            s.send(b"y");
+        }
+        let launched = std::fs::read_to_string(root.join("advanced-dap.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .is_some_and(|request| request["command"] == "configurationDone")
+            });
+        if launched {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", s.output_tail());
+    }
     s.settle(Duration::from_secs(2));
     s.send(b"\x0b");
     s.send_slowly(b"Advanced breakpoints\r", Duration::from_millis(15));
@@ -11161,18 +11212,21 @@ fn advanced_breakpoints_apply_logpoints_functions_exceptions_and_data_in_real_pt
         "{}",
         s.output_tail()
     );
+    assert!(s.wait_for_screen("› main", Duration::from_secs(10)));
     s.send(b"\t\t\t");
     assert!(s.wait_for_screen("[Logpoints]", Duration::from_secs(5)));
     s.send(b"ncount={count}\r");
     assert!(s.wait_for_screen("Set logpoint at", Duration::from_secs(8)));
     s.send(b"y");
     assert!(s.wait_for_screen("Logpoint saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("count={count}", Duration::from_secs(10)));
     s.send(b"\t\t");
     assert!(s.wait_for_screen("Raised exceptions", Duration::from_secs(8)));
     s.send(b"\r");
     assert!(s.wait_for_screen("Use these exception filters", Duration::from_secs(8)));
     s.send(b"y");
     assert!(s.wait_for_screen("Exception filters saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("[x] Raised exceptions", Duration::from_secs(10)));
     s.send(b"\tncount\r");
     assert!(
         s.wait_for_screen("fixture value storage", Duration::from_secs(8)),
@@ -11205,7 +11259,18 @@ fn project_snippets_link_mirrors_nested_fields_and_transforms_in_real_pty() {
     send_alt_digit(&mut s, b'2');
     s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
     assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"i");
+    assert!(
+        s.wait_for_screen("INSERT", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
     s.send(b"\x1b[F");
+    assert!(
+        s.wait_for_screen("Col 3", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
     s.send(b"\x0b");
     s.send_slowly(b"Insert project snippet\r", Duration::from_millis(15));
     assert!(
@@ -11339,7 +11404,15 @@ fn repository_assets_review_submodule_checkout_missing_objects_and_lfs_patterns_
         std::fs::read_to_string(child.join("a")).unwrap(),
         "new child"
     );
-    s.settle(Duration::from_secs(1));
+    assert!(
+        s.wait_for_screen(
+            &format!("HEAD {}", &target.trim()[..12]),
+            Duration::from_secs(15)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.wait_for_screen_without("Loading repository assets", Duration::from_secs(15)));
     s.send(b"\t");
     assert!(
         s.wait_for_screen("object missing", Duration::from_secs(10)),

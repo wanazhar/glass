@@ -34,7 +34,7 @@ while (request := read()) is not None:
         result = dict(capabilities=dict(callHierarchyProvider=True, typeHierarchyProvider=True))
     elif method in ('textDocument/prepareCallHierarchy', 'textDocument/prepareTypeHierarchy'):
         uri = params['textDocument']['uri']
-        result = [item(uri, 'root_symbol')]
+        result = [item(uri, 'helper_symbol' if uri.endswith('/helper.rs') else 'root_symbol')]
     elif method in ('callHierarchy/incomingCalls', 'callHierarchy/outgoingCalls', 'typeHierarchy/supertypes', 'typeHierarchy/subtypes'):
         source = params['item']
         path = pathlib.Path(unquote(urlparse(source['uri']).path))

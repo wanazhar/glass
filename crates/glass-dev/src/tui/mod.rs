@@ -10,16 +10,14 @@
 
 mod bindings;
 mod code_assist;
-mod snippets;
-mod project_snippets;
 mod code_debug;
-mod debug_advanced;
 mod code_hierarchy;
 mod code_locations;
 mod code_search;
 mod code_watches;
 mod command;
 mod core_conversation;
+mod debug_advanced;
 mod editor;
 mod editor_layout;
 mod file_view;
@@ -39,14 +37,16 @@ mod pr_drafts;
 mod pr_review;
 mod problems;
 mod project_search;
+mod project_snippets;
 mod projection;
 mod refactors;
 /// Rendering primitives and frame composition for the development TUI.
 pub mod render;
-mod repository_manager;
 mod repository_assets;
+mod repository_manager;
 mod run_menu;
 mod snapshot;
+mod snippets;
 /// Public reducer state and surface-selection types for the development TUI.
 pub mod state;
 mod state_file;
@@ -892,9 +892,9 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::RepositoryAssets) {
-                        repository_assets::key(&mut state,&worker,key.code,key.modifiers);
+                        repository_assets::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugAdvanced) {
-                        debug_advanced::key(&mut state,&worker,key.code,key.modifiers);
+                        debug_advanced::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeHierarchy) {
                         code_hierarchy::handle_key(&mut state, &worker, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::PrReview) {
@@ -3064,8 +3064,8 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
-        Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state,text),
-        Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state,text),
+        Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
+        Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}
         Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),
         Some(overlay::ActiveOverlay::RepoManager) => repository_manager::paste(state, text),

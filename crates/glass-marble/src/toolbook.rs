@@ -77,7 +77,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
         "state" => info(
             name,
             "Notes and task list",
-            "Keep a checklist with todo.ops and durable notes as items, a list of strings. One of todo or items per call. init and add take items with title and optional phase; every item starts pending as T1, T2, ...; set status later with update by id.",
+            "Keep a checklist with todo.ops and durable notes as items, a list of strings. One of todo or items per call. init and add take items with title and optional phase or status; items get ids T1, T2, ... and start pending unless given a status; change status later with update by id.",
             "Work with three or more steps you need to track, or facts to keep.",
             json!({"todo": {"ops": [{"op": "init", "items": [{"title": "Find sources", "phase": "Research"}, {"title": "Write the cited answer", "phase": "Report"}]}, {"op": "update", "id": "T1", "status": "in_progress"}]}}),
             "Private to you; the person sees your reply.",

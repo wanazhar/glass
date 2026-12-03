@@ -397,7 +397,7 @@ mod tests {
         let error = validate(
             &call(
                 "state",
-                r#"{"todo":{"ops":[{"op":"init","items":[{"id":"1","title":"Look","status":"pending"}]}]}}"#,
+                r#"{"todo":{"ops":[{"op":"init","items":[{"id":"1","title":"Look"}]}]}}"#,
             ),
             &tools,
         )

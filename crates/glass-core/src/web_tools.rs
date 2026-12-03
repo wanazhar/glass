@@ -224,8 +224,15 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
                 "Accept",
                 "text/html,application/xhtml+xml,text/plain,application/json,application/xml,text/xml;q=0.9,*/*;q=0.1",
             )
-            .call()
-            .map_err(|error| format!("web_fetch request failed: {error}"))?;
+            .call();
+        let current = match current {
+            Ok(current) => current,
+            Err(error) => {
+                return Ok(format!(
+                    "URL: {final_url}\nThe site could not be reached ({error}). Use another source rather than retrying this URL."
+                ));
+            }
+        };
         let status = current.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let location = current

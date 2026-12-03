@@ -291,6 +291,21 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Advanced breakpoints** in the Code palette provides Logpoints, Functions,
+Exceptions and Data sections. Tab switches sections, **n** edits/adds an entry,
+**d** removes one, and Enter toggles an advertised exception filter. Enter in
+a form opens a preview and **y** applies it. Log messages use the adapter's
+`{expression}` interpolation. Source files must be saved. Function names,
+exception filters and log messages persist for subsequent profile launches;
+unsupported adapter capabilities produce a visible error.
+
+Data breakpoints require the currently stopped adapter. Enter an expression
+in the stopped thread's top frame and choose `read`, `write` or `readWrite` as
+advertised. The preview lists the complete replacement set; IDs are resolved
+again in that same stop before apply. Stop changes invalidate the action.
+Data breakpoints remain session-local and are not replayed on relaunch.
+Adapter verification results and update errors remain visible.
+
 **Call hierarchy** and **Type hierarchy** in the Code palette prepare the
 symbol under the cursor using the language server. j/k select, Right/Space
 loads or expands children, Left collapses or selects the parent, Enter opens

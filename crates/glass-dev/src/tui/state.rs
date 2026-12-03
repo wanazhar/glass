@@ -2120,6 +2120,7 @@ pub struct DevTuiState {
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
+    pub(super) debug_advanced: super::debug_advanced::View,
     pub(super) code_hierarchy: super::code_hierarchy::View,
     pub(super) pr_review: super::pr_review::View,
     pub(super) repository_manager: super::repository_manager::View,
@@ -2704,6 +2705,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            debug_advanced: Default::default(),
             code_hierarchy: Default::default(),
             pr_review: Default::default(),
             repository_manager: Default::default(),
@@ -4699,6 +4701,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "advanced-breakpoints" => {
+                self.close_palette();
+                self.open_debug_advanced();
+                None
+            }
             input if input.starts_with("code-hierarchy ") => {
                 self.close_palette();
                 use super::code_hierarchy::Family;

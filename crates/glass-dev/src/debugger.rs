@@ -4,6 +4,8 @@
 //! stdio. Higher-level debugger methods retain adapter-neutral JSON bodies so
 //! LLDB, debugpy, Delve and JavaScript adapters can share one implementation.
 
+pub(crate) mod advanced;
+
 use crate::development::{ProcessManager, ProcessSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -655,6 +657,8 @@ pub(crate) struct DebuggerSession {
     client: DapClient,
     state: DebugSessionState,
     capabilities: Value,
+    advanced_settings: advanced::Settings,
+    pub(crate) data_points: Vec<advanced::DataPoint>,
     timeout: Duration,
     pending_start: Option<(u64, &'static str)>,
     configuration_result: Option<Value>,
@@ -692,6 +696,8 @@ impl DebuggerSession {
             client,
             state: DebugSessionState::Initialized,
             capabilities,
+            advanced_settings: Default::default(),
+            data_points: Vec::new(),
             timeout,
             pending_start: None,
             configuration_result: None,
@@ -719,12 +725,20 @@ impl DebuggerSession {
             .ok_or_else(|| DebugError::Protocol("DAP launch was not queued".into()))?;
         let configuration_done =
             self.capabilities["supportsConfigurationDoneRequest"].as_bool() == Some(true);
-        if configuration_done || !breakpoints.is_empty() {
+        let advanced = self.advanced_settings.clone();
+        if configuration_done
+            || !breakpoints.is_empty()
+            || !advanced.functions.is_empty()
+            || advanced.exceptions.is_some()
+        {
             let deadline = Instant::now() + self.timeout;
             self.client.wait_initialized(sequence, self.timeout)?;
             for (path, lines) in breakpoints {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 self.set_source_breakpoints_with_timeout(&path, &lines, remaining)?;
+            }
+            if !advanced.functions.is_empty() || advanced.exceptions.is_some() {
+                self.apply_advanced(&advanced)?;
             }
         }
         let result = if configuration_done {
@@ -945,9 +959,18 @@ impl DebuggerSession {
             ));
         }
         for breakpoint in breakpoints {
-            for expression in [&breakpoint.condition, &breakpoint.hit_condition]
-                .into_iter()
-                .flatten()
+            if breakpoint.log_message.is_some() && self.capabilities["supportsLogPoints"] != true {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support logpoints".into(),
+                ));
+            }
+            for expression in [
+                &breakpoint.condition,
+                &breakpoint.hit_condition,
+                &breakpoint.log_message,
+            ]
+            .into_iter()
+            .flatten()
             {
                 if expression.trim().is_empty()
                     || expression.len() > 512

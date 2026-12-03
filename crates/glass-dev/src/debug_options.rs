@@ -15,12 +15,15 @@ pub(crate) struct Conditions {
     pub condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_message: Option<String>,
 }
 impl Conditions {
     pub fn breakpoint(&self, line: u32) -> crate::debugger::SourceBreakpoint {
         let mut breakpoint = crate::debugger::SourceBreakpoint::line(u64::from(line));
         breakpoint.condition.clone_from(&self.condition);
         breakpoint.hit_condition.clone_from(&self.hit_condition);
+        breakpoint.log_message.clone_from(&self.log_message);
         breakpoint
     }
 }
@@ -29,6 +32,10 @@ impl Conditions {
 pub(crate) struct Options {
     #[serde(default)]
     pub watches: Vec<String>,
+    #[serde(default)]
+    pub functions: Vec<String>,
+    #[serde(default)]
+    pub exceptions: Option<Vec<String>>,
     #[serde(default)]
     pub breakpoints: BTreeMap<String, BTreeMap<u32, Conditions>>,
 }
@@ -98,6 +105,15 @@ impl Store {
         )?;
         Ok(options)
     }
+    pub(crate) fn advanced(
+        &self,
+        settings: crate::debugger::advanced::Settings,
+    ) -> DevelopmentResult<Options> {
+        self.update(|o| {
+            o.functions = settings.functions;
+            o.exceptions = settings.exceptions;
+        })
+    }
     pub fn watches(&self, expressions: Vec<String>) -> DevelopmentResult<Options> {
         self.update(|options| options.watches = expressions)
     }
@@ -132,7 +148,13 @@ fn validate(options: &Options) -> DevelopmentResult<()> {
     let expression = |text: &str| {
         !text.trim().is_empty() && text.len() <= 512 && !text.chars().any(char::is_control)
     };
-    if options.watches.len() > 16
+    if options.functions.len() > 64
+        || options.functions.iter().any(|s| !expression(s))
+        || options
+            .exceptions
+            .as_ref()
+            .is_some_and(|v| v.len() > 64 || v.iter().any(|s| !expression(s)))
+        || options.watches.len() > 16
         || options.watches.iter().any(|s| !expression(s))
         || options.breakpoints.len() > 128
         || options.breakpoints.iter().any(|(path, lines)| {
@@ -140,7 +162,11 @@ fn validate(options: &Options) -> DevelopmentResult<()> {
                 || path.len() > 4096
                 || lines.len() > 256
                 || lines.iter().any(|(line, conditions)| {
-                    *line == 0
+                    conditions
+                        .log_message
+                        .as_deref()
+                        .is_some_and(|s| !expression(s))
+                        || *line == 0
                         || conditions
                             .condition
                             .as_deref()
@@ -171,6 +197,7 @@ mod tests {
         let condition = Conditions {
             condition: Some("count > 2".into()),
             hit_condition: Some("3".into()),
+            log_message: Some("count={count}".into()),
         };
         store
             .condition("main.rs".into(), 2, condition.clone())

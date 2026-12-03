@@ -215,6 +215,12 @@ pub(super) fn handle_key(
                     let conditions = Conditions {
                         condition: nonempty(&debug.condition),
                         hit_condition: nonempty(&debug.hit_condition),
+                        log_message: debug
+                            .options
+                            .breakpoints
+                            .get(&path)
+                            .and_then(|rows| rows.get(&line))
+                            .and_then(|c| c.log_message.clone()),
                     };
                     let session = state.active_debug_adapter();
                     Request::Condition {

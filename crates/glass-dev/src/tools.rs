@@ -1182,6 +1182,7 @@ impl DevelopmentToolRouter {
                     })
                 }).collect();
                 map_debug(workspace.start_debugger(session, &adapter, Duration::from_secs(30)))?;
+                map_debug(debugger(workspace,session)?.prepare_advanced(crate::debugger::advanced::Settings{functions:options.functions,exceptions:options.exceptions}))?;
                 let result = map_debug(debugger(workspace, session)?.launch_profile(
                     profile.launch.unwrap_or(Value::Null), breakpoints, profile.follow_source,
                 ));

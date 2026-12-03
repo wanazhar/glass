@@ -11106,3 +11106,85 @@ fn code_hierarchy_expands_cycles_and_restores_after_source_navigation_in_real_pt
     assert!(s.wait_for_screen("Subtypes", Duration::from_secs(8)));
     assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(8)));
 }
+
+#[test]
+fn advanced_breakpoints_apply_logpoints_functions_exceptions_and_data_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_advanced.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.launch]\nprogram='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Advanced breakpoints\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("[Logpoints]", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("No log message", Duration::from_secs(10)));
+    s.send(b"\tnmain\r");
+    assert!(
+        s.wait_for_screen("Replace function breakpoints", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Advanced breakpoints saved", Duration::from_secs(8)));
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"debug launch fixture\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Completed glass.debug.launch", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_secs(2));
+    s.send(b"\x0b");
+    s.send_slowly(b"Advanced breakpoints\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Stopped adapter fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\t\t\t");
+    assert!(s.wait_for_screen("[Logpoints]", Duration::from_secs(5)));
+    s.send(b"ncount={count}\r");
+    assert!(s.wait_for_screen("Set logpoint at", Duration::from_secs(8)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("Logpoint saved", Duration::from_secs(8)));
+    s.send(b"\t\t");
+    assert!(s.wait_for_screen("Raised exceptions", Duration::from_secs(8)));
+    s.send(b"\r");
+    assert!(s.wait_for_screen("Use these exception filters", Duration::from_secs(8)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("Exception filters saved", Duration::from_secs(8)));
+    s.send(b"\tncount\r");
+    assert!(
+        s.wait_for_screen("fixture value storage", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("data-breakpoint-preview", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Data breakpoints updated", Duration::from_secs(8)));
+    let receipts = std::fs::read_to_string(root.join("advanced-dap.jsonl")).unwrap();
+    assert!(receipts.contains("setFunctionBreakpoints"));
+    assert!(receipts.contains("setExceptionBreakpoints"));
+    assert!(receipts.contains("setDataBreakpoints"));
+    assert!(receipts.contains("count={count}"));
+}

@@ -534,6 +534,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "inspect saved expressions in the selected debug frame",
     },
     SurfaceAction {
+        label: "Advanced breakpoints",
+        command: "advanced-breakpoints",
+        key: ":",
+        description: "review logpoints, function/data breakpoints and exception filters",
+    },
+    SurfaceAction {
         label: "Breakpoint conditions",
         command: "code-debug condition",
         key: ":",

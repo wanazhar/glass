@@ -1179,6 +1179,12 @@ impl ProjectWorkspace {
     ) -> DevelopmentResult<crate::debug_options::Options> {
         self.debug_options_store().watches(watches)
     }
+    pub(crate) fn set_advanced_debug_settings(
+        &self,
+        settings: crate::debugger::advanced::Settings,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().advanced(settings)
+    }
     pub(crate) fn set_breakpoint_conditions(
         &self,
         path: &str,

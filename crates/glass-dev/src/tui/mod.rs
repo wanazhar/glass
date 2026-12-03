@@ -11,6 +11,7 @@
 mod bindings;
 mod code_assist;
 mod code_debug;
+mod code_locations;
 mod code_search;
 mod code_watches;
 mod command;

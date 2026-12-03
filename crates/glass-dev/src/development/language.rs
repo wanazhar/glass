@@ -326,7 +326,19 @@ impl LspClient {
             .documents
             .get(path)
             .ok_or_else(|| DevelopmentError::InvalidInput("Sync the source buffer first".into()))?;
-        self.request_result(method, serde_json::json!({"textDocument":{"uri":document.uri},"position":position,"context":{"triggerKind":1}}))
+        let mut params =
+            serde_json::json!({"textDocument":{"uri":document.uri},"position":position});
+        match method {
+            "textDocument/references" => {
+                params["context"] = serde_json::json!({"includeDeclaration":true})
+            }
+            "textDocument/completion" => params["context"] = serde_json::json!({"triggerKind":1}),
+            "textDocument/signatureHelp" => {
+                params["context"] = serde_json::json!({"triggerKind":1,"isRetrigger":false})
+            }
+            _ => {}
+        }
+        self.request_result(method, params)
     }
 
     pub fn hover(
@@ -422,7 +434,7 @@ impl LspClient {
             path,
             line,
             character,
-            serde_json::json!({"context":{"triggerKind":1}}),
+            serde_json::json!({"context":{"triggerKind":1,"includeDeclaration":true}}),
         )
     }
 

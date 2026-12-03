@@ -408,6 +408,14 @@ hit-count breakpoints and **w** for saved watch expressions evaluated in the
 selected stopped frame. The [debugger guide](../debugger.md) documents editing,
 frame refresh, adapter support, and persistence.
 
+**Find references**, **Find implementations**, and **Go to definition** open
+selectable, filterable source results. **Enter** opens the exact location,
+including UTF-16 columns, while preserving dirty buffers. Targets outside the
+workspace are excluded. Changed source or target content requires a refresh.
+**Code locations** reopens the previous list and keeps its selection and query.
+**Hover documentation** renders language-server prose and code without a raw
+JSON envelope. Normal-mode hover and reference keys use these same views.
+
 In Code, **Complete code** in the command palette opens a filterable LSP
 candidate list. Arrow keys select a candidate and its documentation. **Enter**
 applies its text edit and additional edits to the captured buffer; a changed

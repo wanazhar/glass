@@ -10,12 +10,20 @@ use std::{
 pub(super) enum Kind {
     Complete,
     Signature,
+    References,
+    Implementations,
+    Definition,
+    Hover,
 }
 impl Kind {
     fn method(self) -> &'static str {
         match self {
             Self::Complete => "textDocument/completion",
             Self::Signature => "textDocument/signatureHelp",
+            Self::References => "textDocument/references",
+            Self::Implementations => "textDocument/implementation",
+            Self::Definition => "textDocument/definition",
+            Self::Hover => "textDocument/hover",
         }
     }
 }
@@ -27,6 +35,7 @@ pub(super) struct Capture {
     pub disk: String,
     pub position: TextPosition,
 }
+#[derive(Clone)]
 pub(super) struct Candidate {
     pub label: String,
     pub detail: String,
@@ -36,12 +45,22 @@ pub(super) enum Request {
     Query(Kind, Capture),
     Apply(Arc<Capture>, Value),
     Details(Arc<Capture>, Value),
+    Jump(Arc<Capture>, Value),
 }
 pub(super) enum Response {
     Items(Arc<Capture>, Vec<Candidate>),
     Text(String),
     Applied(Option<Snippet>),
     Details(Value),
+    Locations(Arc<Capture>, Vec<Candidate>),
+    Jumped(usize),
+}
+struct LocationCache {
+    kind: Kind,
+    capture: Arc<Capture>,
+    rows: Vec<Candidate>,
+    selection: usize,
+    filter: String,
 }
 #[derive(Default)]
 pub(super) struct View {
@@ -57,6 +76,7 @@ pub(super) struct View {
     pub text: String,
     pub scroll: u16,
     pub snippet: Option<Snippet>,
+    saved_locations: Option<LocationCache>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Snippet {
@@ -325,6 +345,18 @@ pub(super) fn execute(
                 )
                 .map_err(|e| e.to_string())?
                 .result;
+            if kind == Kind::Hover {
+                return Ok(Response::Text(documentation(&value["contents"])));
+            }
+            if matches!(
+                kind,
+                Kind::References | Kind::Implementations | Kind::Definition
+            ) {
+                return Ok(Response::Locations(
+                    Arc::new(capture),
+                    super::code_locations::rows(workspace.project(), &value),
+                ));
+            }
             if kind == Kind::Signature {
                 let active = value["activeSignature"].as_u64().unwrap_or(0) as usize;
                 let signature = &value["signatures"][active];
@@ -367,6 +399,10 @@ pub(super) fn execute(
                     .to_owned()
             });
             Ok(Response::Items(Arc::new(capture), rows))
+        }
+        Request::Jump(capture, item) => {
+            super::code_locations::jump(workspace.project_mut(), &capture, &item)
+                .map(Response::Jumped)
         }
         Request::Details(capture, item) => {
             let value = workspace
@@ -425,7 +461,41 @@ impl View {
     }
 }
 impl super::state::DevTuiState {
+    fn remember_code_locations(&mut self) {
+        if matches!(
+            self.code_assist.kind,
+            Some(Kind::References | Kind::Implementations | Kind::Definition)
+        ) && let Some(capture) = self.code_assist.capture.clone()
+        {
+            self.code_assist.saved_locations = Some(LocationCache {
+                kind: self.code_assist.kind.unwrap(),
+                capture,
+                rows: self.code_assist.rows.clone(),
+                selection: self.code_assist.selection,
+                filter: self.code_assist.filter.clone(),
+            });
+        }
+    }
+    pub(super) fn restore_code_locations(&mut self) {
+        self.remember_code_locations();
+        if let Some(cache) = &self.code_assist.saved_locations {
+            self.code_assist.kind = Some(cache.kind);
+            self.code_assist.capture = Some(cache.capture.clone());
+            self.code_assist.rows = cache.rows.clone();
+            self.code_assist.selection = cache.selection;
+            self.code_assist.filter = cache.filter.clone();
+            self.code_assist.text.clear();
+            self.code_assist.notice = None;
+            self.code_assist.requested = None;
+            self.code_assist.pending = None;
+            self.code_assist.open = true;
+        } else {
+            self.status = "No source location results yet".into();
+        }
+    }
     pub(super) fn open_code_assist(&mut self, kind: Kind) {
+        self.remember_code_locations();
+        self.code_assist.scroll = 0;
         self.code_assist.open = true;
         self.code_assist.requested = Some(kind);
         self.code_assist.kind = Some(kind);
@@ -483,11 +553,26 @@ impl super::state::DevTuiState {
         };
         self.code_assist.pending = None;
         match result {
-            Ok(Response::Items(capture, rows)) => {
+            Ok(Response::Items(capture, rows) | Response::Locations(capture, rows)) => {
                 self.code_assist.capture = Some(capture);
                 self.code_assist.rows = rows;
             }
             Ok(Response::Text(text)) => self.code_assist.text = text,
+            Ok(Response::Jumped(index)) => {
+                self.remember_code_locations();
+                if let Some(capture) = &self.code_assist.capture {
+                    self.editor_engine.record_jump(
+                        &capture.path,
+                        capture.position.line,
+                        capture.position.column,
+                    );
+                }
+                self.code_assist.open = false;
+                self.editor_buffer_index = index;
+                self.refresh_editor_projection();
+                self.enter_code_edit_normal();
+                self.status = "Source opened · Code locations reopens the result list".into();
+            }
             Ok(Response::Details(item)) => {
                 if let Some(index) = self
                     .code_assist
@@ -613,7 +698,7 @@ pub(super) fn handle_key(
             }
             view.selection = 0;
         }
-        KeyCode::Right => {
+        KeyCode::Right if view.kind == Some(Kind::Complete) => {
             if let Some(row) = view
                 .indices()
                 .get(view.selection)
@@ -633,7 +718,11 @@ pub(super) fn handle_key(
                 .and_then(|i| view.rows.get(*i))
                 && let Some(capture) = view.capture.clone()
             {
-                match worker.code_assist(Request::Apply(capture, row.item.clone())) {
+                match worker.code_assist(if view.kind == Some(Kind::Complete) {
+                    Request::Apply(capture, row.item.clone())
+                } else {
+                    Request::Jump(capture, row.item.clone())
+                }) {
                     Ok(rx) => view.pending = Some(rx),
                     Err(e) => view.notice = Some(e),
                 }
@@ -702,7 +791,7 @@ pub(super) fn render(
             );
         }
         if indices.is_empty() && view.pending.is_none() {
-            lines.push(Line::from("No matching completion items"));
+            lines.push(Line::from("No matching language results"));
         }
     }
     frame.render_widget(Clear, area);

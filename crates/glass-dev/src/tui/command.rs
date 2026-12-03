@@ -426,6 +426,36 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "save open buffers as an undoable checkpoint",
     },
     SurfaceAction {
+        label: "Find references",
+        command: "code-assist references",
+        key: ":",
+        description: "browse and open references without losing source edits",
+    },
+    SurfaceAction {
+        label: "Find implementations",
+        command: "code-assist implementations",
+        key: ":",
+        description: "browse implementation locations",
+    },
+    SurfaceAction {
+        label: "Go to definition",
+        command: "code-assist definition",
+        key: ":",
+        description: "choose a definition and jump to source",
+    },
+    SurfaceAction {
+        label: "Hover documentation",
+        command: "code-assist hover",
+        key: ":",
+        description: "read formatted symbol documentation",
+    },
+    SurfaceAction {
+        label: "Code locations",
+        command: "code-assist results",
+        key: ":",
+        description: "return to the previous language result list",
+    },
+    SurfaceAction {
         label: "Complete code",
         command: "code-assist complete",
         key: ":",

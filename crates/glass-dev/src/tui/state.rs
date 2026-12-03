@@ -4751,11 +4751,18 @@ impl DevTuiState {
         match action.command {
             input if input.starts_with("code-assist ") => {
                 self.close_palette();
-                self.open_code_assist(if input.ends_with("signature") {
-                    super::code_assist::Kind::Signature
-                } else {
-                    super::code_assist::Kind::Complete
-                });
+                use super::code_assist::Kind;
+                match input.trim_start_matches("code-assist ") {
+                    "results" => self.restore_code_locations(),
+                    action => self.open_code_assist(match action {
+                        "signature" => Kind::Signature,
+                        "references" => Kind::References,
+                        "implementations" => Kind::Implementations,
+                        "definition" => Kind::Definition,
+                        "hover" => Kind::Hover,
+                        _ => Kind::Complete,
+                    }),
+                }
                 None
             }
             input if input.starts_with("code-debug ") => {
@@ -13986,7 +13993,7 @@ impl DevTuiState {
         self.enter_code_edit_with_mode(EditorMode::Insert);
     }
 
-    fn enter_code_edit_normal(&mut self) {
+    pub(super) fn enter_code_edit_normal(&mut self) {
         self.enter_code_edit_with_mode(EditorMode::Normal);
     }
 
@@ -15404,94 +15411,15 @@ impl DevTuiState {
     }
 
     fn editor_hover(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .hover(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(response.result.to_string());
-                self.status = "Hover · Esc closes".into();
-            }
-            Some(Err(error)) => self.status = format!("Hover unavailable: {error}"),
-            None => self.status = "Hover unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::Hover);
     }
 
     fn editor_references(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .references(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(format_lsp_locations(&response.result));
-                self.status = "References · Esc closes".into();
-            }
-            Some(Err(error)) => self.status = format!("References unavailable: {error}"),
-            None => self.status = "References unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::References);
     }
 
     fn editor_go_to_definition(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        self.editor_engine
-            .record_jump(&path, self.focused_editor_line, self.focused_editor_column);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .definition(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(format!("definition {}", response.result));
-                if let Some(target) = parse_lsp_location(&response.result) {
-                    let _ = self.open_path(&target.path);
-                    let _ = self.set_editor_cursor(
-                        &self.focused_editor_path.clone(),
-                        crate::development::TextPosition {
-                            line: target.line.max(1),
-                            column: target.column.max(1),
-                        },
-                        false,
-                    );
-                }
-                self.status = "Definition · Ctrl-O symbols · Enter jump".into();
-            }
-            Some(Err(error)) => self.status = format!("Definition unavailable: {error}"),
-            None => self.status = "Definition unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::Definition);
     }
 
     fn open_symbol_picker(&mut self) {
@@ -19188,12 +19116,6 @@ fn free_local_port() -> Option<u16> {
         .map(|address| address.port())
 }
 
-struct LspLocation {
-    path: String,
-    line: u32,
-    column: u32,
-}
-
 fn parse_completion_insert(value: &serde_json::Value) -> Option<String> {
     let items = value
         .get("items")
@@ -19207,65 +19129,6 @@ fn parse_completion_insert(value: &serde_json::Value) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .filter(|text| !text.is_empty())
-}
-
-fn format_lsp_locations(value: &serde_json::Value) -> String {
-    let items = value
-        .as_array()
-        .map(|items| items.as_slice())
-        .unwrap_or_else(|| std::slice::from_ref(value));
-    let mut lines = vec!["REFERENCES".to_string()];
-    for item in items.iter().take(32) {
-        if let Some(location) = parse_lsp_location(item) {
-            lines.push(format!(
-                "  {}:{}:{}",
-                location.path, location.line, location.column
-            ));
-        }
-    }
-    if lines.len() == 1 {
-        lines.push("  none".into());
-    }
-    lines.join("\n")
-}
-
-fn parse_lsp_location(value: &serde_json::Value) -> Option<LspLocation> {
-    let target = value
-        .as_array()
-        .and_then(|items| items.first())
-        .unwrap_or(value);
-    let uri = target
-        .get("uri")
-        .or_else(|| target.get("targetUri"))
-        .and_then(serde_json::Value::as_str)?;
-    let range = target
-        .get("range")
-        .or_else(|| target.get("targetRange"))
-        .or_else(|| target.get("targetSelectionRange"))?;
-    let line = range
-        .pointer("/start/line")
-        .and_then(serde_json::Value::as_u64)? as u32
-        + 1;
-    let column = range
-        .pointer("/start/character")
-        .and_then(serde_json::Value::as_u64)? as u32
-        + 1;
-    let path = uri
-        .rsplit("://")
-        .next()
-        .unwrap_or(uri)
-        .rsplit('/')
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join("/");
-    Some(LspLocation {
-        path: path.trim_start_matches('/').to_string(),
-        line,
-        column,
-    })
 }
 
 fn parse_lsp_symbols(value: &serde_json::Value) -> Vec<(String, u32)> {

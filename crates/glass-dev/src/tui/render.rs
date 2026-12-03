@@ -1379,6 +1379,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         let block = surface_block(title, ACCENT_BRIGHT);
         let inner = block.inner(modal);
         let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
+
         if let Some(title) = &search.quick_fix_title {
             lines.push(palette_fixed_line(
                 title,

@@ -10426,3 +10426,64 @@ fn code_completion_selects_candidates_and_visits_snippet_fields_in_real_pty() {
         session.output_tail()
     );
 }
+
+#[test]
+fn code_locations_jump_and_return_to_results_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-assist.rs"), "foo();\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "// helper\nfn foo() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_assist.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-assist.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Find references\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("helper.rs:2:4", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("code-locations", 100, 30, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Source opened", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("Ln 2 · Col 4", Duration::from_secs(5)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Code locations\r", Duration::from_millis(20));
+    assert!(session.wait_for_screen("helper.rs:2:4", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Find implementations\r", Duration::from_millis(20));
+    assert!(session.wait_for_screen("helper.rs:2:4", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    session.send(b"\x0b");
+    session.send_slowly(b"Hover documentation\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("fn foo(value: i32)", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("\"contents\"")
+    );
+}

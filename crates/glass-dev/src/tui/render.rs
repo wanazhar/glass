@@ -5435,11 +5435,10 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if recovery.pending.is_some() {
         lines.push(Line::from("Reading Git recovery state…"));
     } else if let Some(data) = &recovery.data {
-        let operation = data
-            .operation
-            .map_or("No active merge, rebase, or cherry-pick", |operation| {
-                operation.command()
-            });
+        let operation = data.operation.map_or(
+            "No active merge, rebase, cherry-pick, or revert",
+            |operation| operation.command(),
+        );
         let actions = if data.operation.is_some() {
             if data.conflicts.is_empty() {
                 " · c continue · a abort"
@@ -5659,6 +5658,86 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
     );
 }
 
+fn render_git_commit_action(
+    frame: &mut Frame<'_>,
+    view: &super::git_actions::ActionView,
+    area: Rect,
+) {
+    let block = surface_block(
+        " COMMIT ACTION · Enter review confirmation · Esc back ",
+        ACCENT_BRIGHT,
+    );
+    let inner = block.inner(area);
+    let mut lines = Vec::new();
+    if let Some(error) = &view.notice {
+        lines.push(palette_fixed_line(
+            error,
+            inner.width,
+            Style::default().fg(ERROR),
+        ));
+    }
+    if view.pending.is_some() {
+        lines.push(Line::from(
+            "Reading or applying the reviewed Git operation…",
+        ));
+    }
+    if let Some(review) = &view.review {
+        lines.push(palette_fixed_line(
+            format!(
+                "{} {} · HEAD {}",
+                review.action.label(),
+                &review.commit[..12],
+                &review.head[..12]
+            ),
+            inner.width,
+            Style::default().fg(ACCENT_BRIGHT),
+        ));
+        if review.action == crate::git::actions::CommitAction::Amend {
+            lines.push(Line::from(
+                "Rewrites HEAD with the staged patch below · Tab edits message · Ctrl-U clears",
+            ));
+        } else if review.action == crate::git::actions::CommitAction::Revert {
+            lines.push(Line::from("Creates a new commit reversing the patch below"));
+        } else {
+            lines.push(Line::from("Applies the patch below as a new commit"));
+        }
+        lines.push(palette_fixed_line(
+            format!(
+                "{}Message {}",
+                if view.editing { "EDIT " } else { "" },
+                view.message
+            ),
+            inner.width,
+            Style::default().fg(TEXT),
+        ));
+        if view.confirming {
+            lines.push(Line::from(
+                "Apply this reviewed operation? Y/Enter apply · N/Esc back",
+            ));
+        }
+        let count = usize::from(inner.height).saturating_sub(lines.len());
+        for line in review
+            .patch
+            .lines()
+            .skip(usize::from(view.scroll))
+            .take(count)
+        {
+            lines.push(palette_fixed_line(
+                line,
+                inner.width,
+                Style::default().fg(TEXT),
+            ));
+        }
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        area,
+    );
+}
+
 fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let history = &state.git_history;
     let width = area.width.saturating_sub(4).min(110);
@@ -5671,6 +5750,10 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     };
     if let Some(view) = &history.blame {
         render_git_blame(frame, view, modal);
+        return;
+    }
+    if let Some(view) = &history.actions {
+        render_git_commit_action(frame, view, modal);
         return;
     }
     if let Some(stashes) = &history.stashes {
@@ -5688,7 +5771,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let title = if history.branch_pane {
         " GIT BRANCHES · b base · v compare · s stashes · w worktrees "
     } else {
-        " GIT HISTORY · Tab branches · Ctrl-B blame · Ctrl-S stashes · Ctrl-W worktrees "
+        " GIT HISTORY · Ctrl-P pick · Ctrl-R revert · Ctrl-A amend · Tab branches "
     };
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);

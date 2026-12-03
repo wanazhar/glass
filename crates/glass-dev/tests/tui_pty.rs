@@ -6523,6 +6523,100 @@ fn git_blame_reviews_line_commits_and_preserves_unsaved_code_in_real_pty() {
 }
 
 #[test]
+fn git_history_picks_reverts_and_amends_reviewed_commits_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join(".git/info/exclude"), ".glass/\n").unwrap();
+    let branch = git(&["branch", "--show-current"]);
+    git(&["switch", "-c", "topic"]);
+    std::fs::write(root.join("picked.txt"), "PICKED_PAYLOAD\n").unwrap();
+    git(&["add", "picked.txt"]);
+    git(&["commit", "-qm", "topic payload"]);
+    git(&["switch", branch.trim()]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 32, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\t\x1b[B\x1b[B\r");
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\x10");
+    assert!(
+        session.wait_for_screen("Cherry-pick", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("PICKED_PAYLOAD", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    capture_pty_frame("commit-action", 100, 32, &session.buffer);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Cherry-pick completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("picked.txt")).unwrap(),
+        "PICKED_PAYLOAD\n"
+    );
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\x12");
+    assert!(session.wait_for_screen("Creates a new commit reversing", Duration::from_secs(8)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Revert completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("picked.txt").exists());
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\t\x1b[A\x1b[A\r");
+    assert!(session.wait_for_screen("Revert \"topic payload\"", Duration::from_secs(8)));
+    session.send(b"\x01");
+    assert!(
+        session.wait_for_screen("Rewrites HEAD", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\t\x15");
+    session.send(b"\x1b[200~amended from history\x1b[201~");
+    session.send(b"\r\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Amend completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["log", "-1", "--format=%s"]).trim(),
+        "amended from history"
+    );
+}
+
+#[test]
 fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

@@ -96,6 +96,10 @@ enum ActorRequest {
         request: super::git_worktrees::Request,
         reply: Sender<Result<super::git_worktrees::Response, String>>,
     },
+    GitCommitAction {
+        request: super::git_actions::Request,
+        reply: Sender<Result<super::git_actions::Response, String>>,
+    },
     CommitReview {
         head: String,
         base: Option<String>,
@@ -801,6 +805,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn commit_action(
+        &self,
+        request: super::git_actions::Request,
+    ) -> Result<Receiver<Result<super::git_actions::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitCommitAction { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn edit_git_conflict(
         &self,
         edit: super::git_recovery::ConflictEdit,
@@ -1165,6 +1180,13 @@ fn worker_loop(
                         let git = workspace.git().ok_or("Git repository unavailable")?;
                         super::git_worktrees::execute(git, request)
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitCommitAction { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| super::git_actions::execute(&workspace, request));
                 let _ = reply.send(result);
             }
             ActorRequest::GitStash { request, reply } => {

@@ -20,6 +20,7 @@ pub(super) struct HistoryBrowser {
     pub stashes: Option<StashView>,
     pub worktrees: Option<super::git_worktrees::WorktreeView>,
     pub blame: Option<super::git_blame::BlameView>,
+    pub actions: Option<super::git_actions::ActionView>,
 }
 
 pub(super) enum StashRequest {

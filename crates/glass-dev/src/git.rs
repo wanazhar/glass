@@ -1,4 +1,5 @@
 //! Native bounded Git and worktree service for Glass Dev.
+pub(crate) mod actions;
 pub(crate) mod blame;
 pub(crate) mod conflict;
 
@@ -134,6 +135,7 @@ pub(crate) enum GitOperation {
     Merge,
     Rebase,
     CherryPick,
+    Revert,
 }
 
 impl GitOperation {
@@ -142,6 +144,7 @@ impl GitOperation {
             Self::Merge => "merge",
             Self::Rebase => "rebase",
             Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
         }
     }
 }
@@ -974,6 +977,8 @@ impl GitService {
                 Some(GitOperation::Merge)
             } else if directory.join("CHERRY_PICK_HEAD").is_file() {
                 Some(GitOperation::CherryPick)
+            } else if directory.join("REVERT_HEAD").is_file() {
+                Some(GitOperation::Revert)
             } else {
                 None
             },

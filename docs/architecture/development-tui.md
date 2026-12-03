@@ -270,6 +270,18 @@ version, or the common-ancestor version for a deleted file. Comparing a
 branch leaves the checkout and index untouched. Use **c** in Branches for a direct diff
 between HEAD and the selected tip.
 
+In Git History, select a commit and press **Ctrl-P** to cherry-pick it or
+**Ctrl-R** to revert its patch in a new commit. **Ctrl-A** amends the selected
+commit when it is the current HEAD. Review the patch and message, then press
+**Enter** and confirm with **Y**. Amend shows the staged patch. Press **Tab**
+to edit its message; **Ctrl-U** clears the message. **Esc** cancels a review.
+The action checks the reviewed HEAD, index, and tracked changes before running.
+Cherry-pick and revert require a clean tracked checkout. Save dirty editor
+buffers before applying any commit action. Merge commits need an explicit
+mainline and are not supported by these actions. Conflicts open Git recovery,
+where you can resolve, continue, or abort cherry-pick and revert operations.
+Amend rewrites local history; it does not push changes.
+
 For line attribution, press **b** on Git or **Ctrl-Shift-B** in Code. In file
 history, **Ctrl-B** opens the same blame browser. It annotates the captured
 buffer, including unsaved edits. Uncommitted lines have no commit to open.

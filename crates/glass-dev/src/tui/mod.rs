@@ -15,6 +15,7 @@ mod command;
 mod core_conversation;
 mod editor;
 mod file_view;
+mod git_actions;
 mod git_blame;
 mod git_history;
 mod git_recovery;
@@ -1891,6 +1892,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history(&worker);
+        render_requested |= state.poll_commit_actions(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -2596,6 +2598,10 @@ fn handle_git_history_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if state.git_history.actions.is_some() {
+        git_actions::handle_key(state, worker, code, modifiers);
+        return;
+    }
     if state.git_history.blame.is_some() {
         match code {
             KeyCode::Esc => {
@@ -2694,6 +2700,15 @@ fn handle_git_history_key(
     }
     match code {
         KeyCode::Esc => state.close_git_history(),
+        KeyCode::Char('p') if modifiers == KeyModifiers::CONTROL => {
+            state.request_commit_action(worker, crate::git::actions::CommitAction::CherryPick)
+        }
+        KeyCode::Char('r') if modifiers == KeyModifiers::CONTROL => {
+            state.request_commit_action(worker, crate::git::actions::CommitAction::Revert)
+        }
+        KeyCode::Char('a') if modifiers == KeyModifiers::CONTROL => {
+            state.request_commit_action(worker, crate::git::actions::CommitAction::Amend)
+        }
         KeyCode::Tab => history.branch_pane = !history.branch_pane,
         KeyCode::Up => history.move_selection(-1),
         KeyCode::Down => history.move_selection(1),
@@ -2963,6 +2978,16 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::GitHistory) if state.git_history.actions.is_some() => {
+            if let Some(view) = &mut state.git_history.actions
+                && view.editing
+                && view.pending.is_none()
+            {
+                append_filter_text(&mut view.message, text);
+                view.message
+                    .truncate(view.message.floor_char_boundary(16 * 1024));
+            }
+        }
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.worktrees.is_some() => {
             if let Some(view) = &mut state.git_history.worktrees
                 && view.pending.is_none()

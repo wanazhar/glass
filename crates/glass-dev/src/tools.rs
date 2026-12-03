@@ -2364,7 +2364,7 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
             serde_json::json!({"type":"object","oneOf":[
                 {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},
                 {"type":"object","properties":{
-                    "operation":{"enum":["merge","rebase","cherry-pick"]},
+                    "operation":{"enum":["merge","rebase","cherry-pick","revert"]},
                     "abort":{"type":"boolean"}
                 },"required":["operation","abort"],"additionalProperties":false}
             ]}),

@@ -11052,3 +11052,57 @@ fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_i
         1
     );
 }
+
+#[test]
+fn code_hierarchy_expands_cycles_and_restores_after_source_navigation_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn foo() {}\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "fn bar() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_hierarchy.py");
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(10)));
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Call hierarchy\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("root_symbol", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"l");
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(10)));
+    s.send(b"jl");
+    assert!(
+        s.wait_for_screen("recursive edges omitted", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("call-hierarchy", 110, 34, &s.buffer);
+    s.send(b"\r");
+    assert!(s.wait_for_screen("helper.rs", Duration::from_secs(8)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Restore code hierarchy\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(8)));
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"Type hierarchy\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Supertypes", Duration::from_secs(8)));
+    s.send(b"\tl");
+    assert!(s.wait_for_screen("Subtypes", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(8)));
+}

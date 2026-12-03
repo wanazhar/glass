@@ -291,6 +291,16 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Call hierarchy** and **Type hierarchy** in the Code palette prepare the
+symbol under the cursor using the language server. j/k select, Right/Space
+loads or expands children, Left collapses or selects the parent, Enter opens
+the selected source location, and Tab switches incoming/outgoing calls or
+supertypes/subtypes. **Restore code hierarchy** returns to the existing tree
+after a source jump. Requests require the server's advertised capability,
+synchronize unsaved buffers, and reject changed source snapshots. File results
+stay inside the project. Trees load lazily with at most 512 nodes and depth
+16; recursive edges are omitted with a notice.
+
 **Split editor** in the Code action palette opens two independently editable
 code panes. **Focus other editor** switches focus; **Close editor split** keeps
 the active pane. A click in the other fullscreen pane also switches focus.

@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    CodeHierarchy {
+        request: super::code_hierarchy::Request,
+        reply: Sender<Result<super::code_hierarchy::Response, String>>,
+    },
     CodeAssist {
         request: super::code_assist::Request,
         reply: Sender<Result<super::code_assist::Response, String>>,
@@ -647,6 +651,16 @@ impl SnapshotWorker {
         Ok(receipt)
     }
 
+    pub(super) fn code_hierarchy(
+        &self,
+        request: super::code_hierarchy::Request,
+    ) -> Result<Receiver<Result<super::code_hierarchy::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CodeHierarchy { request, reply })
+            .map_err(|_| "Hierarchy worker stopped".to_owned())?;
+        Ok(result)
+    }
     pub(super) fn code_assist(
         &self,
         request: super::code_assist::Request,
@@ -1153,6 +1167,13 @@ fn worker_loop(
                     tool,
                     result,
                 });
+            }
+            ActorRequest::CodeHierarchy { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_hierarchy::execute(&mut ws, request));
+                let _ = reply.send(result);
             }
             ActorRequest::CodeAssist { request, reply } => {
                 let result = workspace

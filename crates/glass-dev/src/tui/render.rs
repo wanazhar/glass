@@ -700,6 +700,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::CodeHierarchy) => super::code_hierarchy::render(frame, state, area),
         Some(ActiveOverlay::PrReview) => super::pr_review::render(frame, state, area),
         Some(ActiveOverlay::RepoManager) => super::repository_manager::render(frame, state, area),
         Some(ActiveOverlay::GitTools) => super::git_tools::render(frame, state, area),

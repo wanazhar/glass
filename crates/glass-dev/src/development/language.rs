@@ -316,6 +316,24 @@ impl LspClient {
         }
     }
 
+    pub(crate) fn require_hierarchy(&self, calls: bool) -> DevelopmentResult<()> {
+        let key = if calls {
+            "callHierarchyProvider"
+        } else {
+            "typeHierarchyProvider"
+        };
+        if self
+            .server_capabilities
+            .get(key)
+            .is_some_and(|v| v == true || v.is_object())
+        {
+            Ok(())
+        } else {
+            Err(DevelopmentError::InvalidInput(format!(
+                "This language server does not advertise {key}"
+            )))
+        }
+    }
     pub(crate) fn editor_request(
         &mut self,
         method: &str,
@@ -922,6 +940,7 @@ impl LspClient {
                     "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
                     "completion": {"completionItem": {"snippetSupport": true}},
                     "signatureHelp": {},
+                    "callHierarchy": {},"typeHierarchy": {},
                     "codeAction": {
                         "dataSupport": true,
                         "resolveSupport": {"properties": ["edit"]},

@@ -480,6 +480,24 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "restore open files and pane positions",
     },
     SurfaceAction {
+        label: "Call hierarchy",
+        command: "code-hierarchy calls",
+        key: ":",
+        description: "expand incoming callers and outgoing calls",
+    },
+    SurfaceAction {
+        label: "Type hierarchy",
+        command: "code-hierarchy types",
+        key: ":",
+        description: "expand supertypes and subtypes",
+    },
+    SurfaceAction {
+        label: "Restore code hierarchy",
+        command: "code-hierarchy restore",
+        key: ":",
+        description: "return to the previous hierarchy tree",
+    },
+    SurfaceAction {
         label: "Complete code",
         command: "code-assist complete",
         key: ":",

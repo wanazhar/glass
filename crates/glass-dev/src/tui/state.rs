@@ -2120,6 +2120,7 @@ pub struct DevTuiState {
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
+    pub(super) code_hierarchy: super::code_hierarchy::View,
     pub(super) pr_review: super::pr_review::View,
     pub(super) repository_manager: super::repository_manager::View,
     pub(super) git_tools: super::git_tools::View,
@@ -2703,6 +2704,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            code_hierarchy: Default::default(),
             pr_review: Default::default(),
             repository_manager: Default::default(),
             git_tools: Default::default(),
@@ -4697,6 +4699,16 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            input if input.starts_with("code-hierarchy ") => {
+                self.close_palette();
+                use super::code_hierarchy::Family;
+                self.open_code_hierarchy(match input.trim_start_matches("code-hierarchy ") {
+                    "calls" => Some(Family::Calls),
+                    "types" => Some(Family::Types),
+                    _ => None,
+                });
+                None
+            }
             "git-tools pull-requests" => {
                 self.close_palette();
                 self.open_pr_review();

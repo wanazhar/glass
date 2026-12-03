@@ -11,6 +11,7 @@
 mod bindings;
 mod code_assist;
 mod code_debug;
+mod code_hierarchy;
 mod code_locations;
 mod code_search;
 mod code_watches;
@@ -886,6 +887,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::CodeHierarchy) {
+                        code_hierarchy::handle_key(&mut state, &worker, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::PrReview) {
                         pr_review::handle_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::RepoManager) {
@@ -1963,6 +1966,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         state.flush_pending_open_file();
         render_requested |= state.flush_pending_editor_breakpoint();
         render_requested |= state.poll_code_assist(&worker);
+        render_requested |= state.poll_code_hierarchy(&worker);
         render_requested |= state.poll_debug_settings(&worker);
         render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
@@ -3050,6 +3054,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
+        Some(overlay::ActiveOverlay::CodeHierarchy) => {}
         Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),
         Some(overlay::ActiveOverlay::RepoManager) => repository_manager::paste(state, text),
         Some(overlay::ActiveOverlay::GitTools) => git_tools::paste(state, text),

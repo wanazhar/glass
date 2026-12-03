@@ -4,6 +4,7 @@ pub(crate) mod blame;
 pub(crate) mod conflict;
 pub(crate) mod lines;
 pub(crate) mod rebase_plan;
+pub(crate) mod recovery_history;
 pub(crate) mod sync;
 
 use serde::{Deserialize, Serialize};

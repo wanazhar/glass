@@ -37,6 +37,7 @@ pub(super) enum ActiveOverlay {
     RunMenu = 28,
     CodeDebug = 29,
     CodeAssist = 30,
+    GitTools = 31,
 }
 
 impl ActiveOverlay {
@@ -89,6 +90,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::ThreadGitReview)
     } else if state.git_recovery.open {
         Some(ActiveOverlay::GitRecovery)
+    } else if state.git_tools.open {
+        Some(ActiveOverlay::GitTools)
     } else if state.git_history.open {
         Some(ActiveOverlay::GitHistory)
     } else if state.run_menu.open {

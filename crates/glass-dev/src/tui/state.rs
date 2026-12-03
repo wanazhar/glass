@@ -2119,6 +2119,7 @@ pub struct DevTuiState {
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
+    pub(super) git_tools: super::git_tools::View,
     pub(super) git_hunk: Option<usize>,
     pub(super) git_lines: Option<super::git_lines::Selection>,
     pub git_diff: String,
@@ -2698,6 +2699,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            git_tools: Default::default(),
             git_lines: None,
             git_diff: String::new(),
             git_diff_open: false,
@@ -4683,6 +4685,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "git-tools reflog" => {
+                self.close_palette();
+                self.open_git_tools();
+                None
+            }
             input if input.starts_with("code-assist ") => {
                 self.close_palette();
                 use super::code_assist::Kind;

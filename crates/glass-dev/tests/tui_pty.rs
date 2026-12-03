@@ -10550,3 +10550,74 @@ fn resource_refactor_reviews_and_applies_file_operations_in_real_pty() {
     );
     assert!(root.join("new_helper.rs").exists());
 }
+
+#[test]
+fn reflog_workbench_recovers_branches_and_resets_reviewed_commits_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join("one.txt"), "one").unwrap();
+    git(&["add", "one.txt"]);
+    git(&["commit", "-qm", "one"]);
+    let target = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("two.txt"), "two").unwrap();
+    git(&["add", "two.txt"]);
+    git(&["commit", "-qm", "two"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Reflog recovery\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("HEAD@{0}", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"b\x15");
+    session.send(b"rescued\r");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Recovered", Duration::from_secs(8)));
+    assert_eq!(git(&["rev-parse", "rescued"]), head);
+    session.settle(Duration::from_millis(300));
+    session.send(b"j\r");
+    assert!(
+        session.wait_for_screen("Undo ref:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"h");
+    capture_pty_frame("reflog-reset", 110, 34, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply hard reset", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("hard reset completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), target);
+    assert_eq!(
+        git(&["rev-parse", &format!("refs/glass/undo/{}", head.trim())]),
+        head
+    );
+    assert!(!root.join("two.txt").exists());
+}

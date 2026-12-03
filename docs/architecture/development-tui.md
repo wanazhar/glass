@@ -291,6 +291,16 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Reflog recovery** in the Git command palette lists the last 200 HEAD
+positions. **b** creates a recovery branch at the selected immutable commit
+without changing the checkout. **Enter** opens a reset preview with the exact
+patch and undo reference. Choose **s** soft (keep index and files), **m** mixed
+(keep files), or **h** hard (restore the target), then Enter and **y** to confirm.
+Resets require clean tracked files and saved buffers. An unchanged HEAD and
+branch are rechecked before apply; hard reset also refuses collisions with
+untracked files or Glass state. The original HEAD is retained at the shown
+`refs/glass/undo/COMMIT` reference. No remote is changed.
+
 In Git History, **Ctrl-U** opens the remote workbench. It lists remote tracking
 branches, the current upstream, and incoming/outgoing commit counts. **Enter**
 reviews the selected fetched tip against the current branch using the existing

@@ -24,6 +24,7 @@ mod git_history;
 mod git_lines;
 mod git_recovery;
 mod git_sync;
+mod git_tools;
 mod git_worktrees;
 mod overlay;
 mod parse;
@@ -880,6 +881,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::GitTools) {
+                        git_tools::handle_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitHistory) {
                         handle_git_history_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay.is_none()
@@ -1913,6 +1916,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_git_history(&worker);
         render_requested |= state.poll_commit_actions(&worker);
         render_requested |= state.poll_git_sync();
+        render_requested |= state.poll_git_tools(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -3027,6 +3031,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
+        Some(overlay::ActiveOverlay::GitTools) => git_tools::paste(state, text),
         Some(overlay::ActiveOverlay::CodeDebug) => code_watches::paste(state, text),
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.sync.is_some() => {}
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.actions.is_some() => {

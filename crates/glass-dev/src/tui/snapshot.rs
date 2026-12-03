@@ -108,6 +108,10 @@ enum ActorRequest {
         request: super::git_worktrees::Request,
         reply: Sender<Result<super::git_worktrees::Response, String>>,
     },
+    GitTools {
+        request: super::git_tools::Request,
+        reply: Sender<Result<super::git_tools::Response, String>>,
+    },
     GitSync {
         request: super::git_sync::Request,
         reply: Sender<Result<super::git_sync::Response, String>>,
@@ -854,6 +858,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn git_tools(
+        &self,
+        request: super::git_tools::Request,
+    ) -> Result<Receiver<Result<super::git_tools::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitTools { request, reply })
+            .map_err(|_| "Git maintenance worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn git_sync(
         &self,
         request: super::git_sync::Request,
@@ -1305,6 +1320,13 @@ fn worker_loop(
                         let git = workspace.git().ok_or("Git repository unavailable")?;
                         super::git_worktrees::execute(git, request)
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitTools { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|ws| super::git_tools::execute(&ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::GitSync { request, reply } => {

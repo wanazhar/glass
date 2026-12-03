@@ -732,6 +732,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "list project branches",
     },
     SurfaceAction {
+        label: "Reflog recovery",
+        command: "git-tools reflog",
+        key: ":",
+        description: "recover a commit as a branch or review a reset",
+    },
+    SurfaceAction {
         label: "Review pull request",
         command: "github review",
         key: ":",

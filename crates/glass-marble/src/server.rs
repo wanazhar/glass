@@ -6490,11 +6490,15 @@ fn with_text(response: Response, text: fn(&Value) -> String) -> Response {
 
 fn stats_text(stats: &Value) -> String {
     let n = |key: &str| stats[key].as_u64().unwrap_or(0);
+    let count = |key: &str, one: &str, many: &str| {
+        let value = n(key);
+        format!("{value} {}", if value == 1 { one } else { many })
+    };
     let mut text = format!(
-        "{} turns, {} messages, {} tool calls\n{} input and {} output tokens ({} read from cache)",
-        n("turns"),
-        n("messages"),
-        n("toolCalls"),
+        "{}, {}, {}\n{} input and {} output tokens ({} read from cache)",
+        count("turns", "turn", "turns"),
+        count("messages", "message", "messages"),
+        count("toolCalls", "tool call", "tool calls"),
         n("inputTokens"),
         n("outputTokens"),
         n("cacheReadTokens"),

@@ -114,6 +114,30 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             json!({"questions": [{"question": "Which account should I use?", "options": [{"label": "Work"}, {"label": "Personal"}]}]}),
             "The person answers in a native prompt and the answer comes back to you; call it alone.",
         ),
+        SECRET_ASK => info(
+            name,
+            "Ask for a secret",
+            "Ask the person to type one secret, such as an API key, into a masked prompt. You never see the value; you get a single-use secretRef.",
+            "Only when a task needs a credential only they have, for one HTTPS call you then make with web_secret_request. Never for ordinary questions.",
+            json!({"purpose": "Read your forecast from the weather API", "destination": "https://api.example.com", "tool": "web_secret_request", "operation": "GET /forecast"}),
+            "The person types it in a masked prompt; call it alone, then pass the secretRef to web_secret_request. Never repeat or guess the value.",
+        ),
+        SECRET_REQUEST => info(
+            name,
+            "Call an API with a secret",
+            "Send one HTTPS GET or POST to the origin a secretRef was granted for; Core adds the secret as a Bearer token.",
+            "Right after request_secret, with the same operation string and a relative path.",
+            json!({"secretRef": "<from request_secret>", "operation": "GET /forecast", "method": "GET", "path": "/forecast?city=KL"}),
+            "Returns the redacted response; summarise it in your reply.",
+        ),
+        SECRET_REVOKE => info(
+            name,
+            "Revoke a secret",
+            "Invalidate an unused secretRef.",
+            "When you no longer need a secretRef you asked for.",
+            json!({"secretRef": "<from request_secret>"}),
+            IN_REPLY,
+        ),
         "subagent" => info(
             name,
             "Run pebbles",
@@ -313,6 +337,9 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
         names.extend(browser.iter().cloned());
     }
     names.push(ASK_PERSON.into());
+    if crate::human::secure_transport() {
+        names.extend([SECRET_ASK, SECRET_REQUEST, SECRET_REVOKE].map(String::from));
+    }
     for tool in ToolRouter::catalog() {
         let lead_only = LEAD_TOOLS.contains(&tool.name.as_str());
         let held = if MARBLE_TOOLS.contains(&tool.name.as_str()) {
@@ -344,6 +371,10 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
 /// Core's question tool, which every Marble holds because Marble always
 /// negotiates human input.
 pub const ASK_PERSON: &str = "ask_user_question";
+/// Core's masked secret tools, offered only when this host serves HTTPS.
+pub const SECRET_ASK: &str = "request_secret";
+pub const SECRET_REQUEST: &str = "web_secret_request";
+pub const SECRET_REVOKE: &str = "revoke_secret";
 
 /// Tools every Marble holds whatever its card says: discovery and showing
 /// results are what make the rest usable.
@@ -464,6 +495,14 @@ pub fn describe_answer(tools: &[ToolInfo], name: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_tools_have_manual_entries_that_point_to_each_other() {
+        let ask = describe(SECRET_ASK).unwrap();
+        assert!(ask.output.contains(SECRET_REQUEST));
+        assert!(describe(SECRET_REQUEST).is_some());
+        assert!(describe(SECRET_REVOKE).is_some());
+    }
 
     fn card(native: &[&str], allowed: &[&str]) -> AgentTools {
         AgentTools {

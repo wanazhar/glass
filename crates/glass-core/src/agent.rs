@@ -775,7 +775,13 @@ impl<'a> Agent<'a> {
             // native capability a tool selection can take away.
             tools.retain(|(name, _, _)| {
                 allow.contains(name)
-                    || matches!(name.as_str(), "ask_user_question" | "request_secret")
+                    || matches!(
+                        name.as_str(),
+                        "ask_user_question"
+                            | "request_secret"
+                            | "web_secret_request"
+                            | "revoke_secret"
+                    )
             });
         }
         if let Some((host_tools, _)) = &self.mixed_hosted {
@@ -6596,6 +6602,67 @@ mod recovery_tests {
         drop(extensions);
         drop(session);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn https_host_keeps_secret_tools_through_a_native_tool_selection() {
+        let dir = std::env::temp_dir().join(format!(
+            "gc-host-secret-tools-{}-{}",
+            std::process::id(),
+            crate::loops::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::empty();
+        let provider = SecretPromptProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            second_request: Arc::new(std::sync::Mutex::new(None)),
+            first_tools: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let names = |agent: &Agent| {
+            agent
+                .tool_set()
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .collect::<Vec<_>>()
+        };
+        let allow = Some(["web_search".to_string()].into_iter().collect());
+        let agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        )
+        .with_human(|_| Ok(serde_json::json!({"status":"cancelled"})))
+        .with_masked_secret_input(true)
+        .with_host_secure_transport(true)
+        .with_native_tools(allow, false);
+        let offered = names(&agent);
+        for tool in ["request_secret", "web_secret_request", "revoke_secret"] {
+            assert!(offered.contains(&tool.to_string()), "{tool} missing");
+        }
+        assert!(!offered.contains(&"bash".to_string()));
+        drop(agent);
+
+        let allow = Some(["web_search".to_string()].into_iter().collect());
+        let agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        )
+        .with_human(|_| Ok(serde_json::json!({"status":"cancelled"})))
+        .with_masked_secret_input(true)
+        .with_native_tools(allow, false);
+        assert!(!names(&agent).contains(&"request_secret".to_string()));
+        drop(agent);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

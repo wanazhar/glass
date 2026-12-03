@@ -900,6 +900,21 @@ impl<'a> Agent<'a> {
         self
     }
 
+    /// A person who declines in the terminal stops the turn; one who declines
+    /// a host's prompt leaves the model to carry on without the answer.
+    fn declined_answer(&mut self, mut value: serde_json::Value) -> serde_json::Value {
+        if value["status"] == "cancelled" {
+            if self.human.is_some() {
+                value["note"] = serde_json::json!(
+                    "The person declined. Carry on without it and say plainly what you could not do."
+                );
+            } else {
+                self.steer = Some(String::new());
+            }
+        }
+        value
+    }
+
     /// Trust a runtime host that serves its own masked prompt over HTTPS.
     pub fn with_host_secure_transport(mut self, on: bool) -> Self {
         self.host_secure_transport = on;
@@ -2560,9 +2575,7 @@ impl<'a> Agent<'a> {
                 });
             match outcome {
                 Ok(value) => {
-                    if value["status"] == "cancelled" {
-                        self.steer = Some(String::new());
-                    }
+                    let value = self.declined_answer(value);
                     self.finish_tool(call, tools::Outcome::ok(value.to_string()));
                 }
                 Err(error) => {
@@ -2642,11 +2655,10 @@ impl<'a> Agent<'a> {
                     }))
                 });
             match outcome {
-                Ok(value) if value["status"] == "cancelled" => {
-                    self.steer = Some(String::new());
+                Ok(value) => {
+                    let value = self.declined_answer(value);
                     self.finish_tool(call, tools::Outcome::ok(value.to_string()));
                 }
-                Ok(value) => self.finish_tool(call, tools::Outcome::ok(value.to_string())),
                 Err(error) => self.finish_tool(call, tools::Outcome::err(error)),
             }
             return;
@@ -6629,7 +6641,7 @@ mod recovery_tests {
                 .collect::<Vec<_>>()
         };
         let allow = Some(["web_search".to_string()].into_iter().collect());
-        let agent = Agent::new(
+        let mut agent = Agent::new(
             &provider,
             &mut session,
             &mut state,
@@ -6646,6 +6658,12 @@ mod recovery_tests {
             assert!(offered.contains(&tool.to_string()), "{tool} missing");
         }
         assert!(!offered.contains(&"bash".to_string()));
+        let declined = agent.declined_answer(serde_json::json!({"status":"cancelled"}));
+        assert!(declined["note"].as_str().unwrap().contains("declined"));
+        assert!(
+            agent.steer.is_none(),
+            "a host decline must not stop the turn"
+        );
         drop(agent);
 
         let allow = Some(["web_search".to_string()].into_iter().collect());

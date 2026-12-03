@@ -5,6 +5,8 @@ import Security
 final class MarbleClient: @unchecked Sendable {
     let endpoint: MarbleEndpoint
     private let session: URLSession
+    /// Answers to the person's prompts, including secrets, never touch a disk cache.
+    private let answerSession: URLSession
     private let decoder = JSONDecoder()
 
     init(endpoint: MarbleEndpoint) {
@@ -15,12 +17,23 @@ final class MarbleClient: @unchecked Sendable {
         configuration.httpShouldSetCookies = true
         configuration.httpCookieAcceptPolicy = .always
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
         let delegate: URLSessionDelegate? =
             endpoint.baseURL.scheme == "https"
                 ? MarblePinnedSessionDelegate() : nil
         session = URLSession(
             configuration: configuration,
             delegate: delegate,
+            delegateQueue: nil
+        )
+        let ephemeral = URLSessionConfiguration.ephemeral
+        ephemeral.timeoutIntervalForRequest = 60
+        ephemeral.urlCache = nil
+        ephemeral.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        ephemeral.httpShouldSetCookies = false
+        answerSession = URLSession(
+            configuration: ephemeral,
+            delegate: endpoint.baseURL.scheme == "https" ? MarblePinnedSessionDelegate() : nil,
             delegateQueue: nil
         )
     }
@@ -312,7 +325,8 @@ final class MarbleClient: @unchecked Sendable {
             path: "/api/human-input", method: "POST",
             body: try JSONSerialization.data(withJSONObject: object))
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.data(for: request)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let (data, response) = try await answerSession.data(for: request)
         if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
             let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             throw MarbleHumanInputError(reason: reply?["error"] as? String ?? "status \(status)")

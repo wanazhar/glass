@@ -834,10 +834,11 @@ impl MarbleServer {
             return self.commands_response();
         }
         if head.method == "GET" && path == "/api/human-input" {
-            return Response::json(200, json!({"requests": crate::human::pending()}));
+            return Response::json(200, json!({"requests": crate::human::pending()}))
+                .with_header("Cache-Control", "no-store");
         }
         if head.method == "POST" && path == "/api/human-input" {
-            return Self::answer_human_input(body);
+            return Self::answer_human_input(body).with_header("Cache-Control", "no-store");
         }
         if head.method == "POST" && path == "/api/commands/execute" {
             return self.execute_command(body);

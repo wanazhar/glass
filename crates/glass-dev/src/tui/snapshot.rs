@@ -292,6 +292,7 @@ pub struct DisplaySnapshot {
     pub(super) debug_profile_frames: Vec<(String, crate::debugger::ProfileFrame)>,
     pub(super) debug_stops: Vec<super::code_debug::Stop>,
     pub(super) saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    pub(super) breakpoints_read_at: Option<Instant>,
     pub(super) verified_breakpoints:
         std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
     pub replay: String,
@@ -2085,6 +2086,7 @@ fn compute_snapshot(
         .collect::<Vec<_>>();
     snapshot.debug_profile_frames.clear();
     snapshot.saved_breakpoints = locked.project().saved_breakpoints().unwrap_or_default();
+    snapshot.breakpoints_read_at = Some(Instant::now());
     let debug_rows = debugger_names
         .iter()
         .filter_map(|name| {

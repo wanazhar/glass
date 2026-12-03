@@ -1901,6 +1901,7 @@ pub struct DevTuiState {
     pub(super) code_assist: super::code_assist::View,
     pub(super) code_debug: super::code_debug::CodeDebug,
     saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    breakpoints_changed_at: Option<std::time::Instant>,
     pending_editor_breakpoint: Option<(String, u32)>,
     verified_breakpoints: std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
     run_targets: Vec<super::run_menu::RunTarget>,
@@ -2507,6 +2508,7 @@ impl DevTuiState {
             code_debug: Default::default(),
             code_assist: Default::default(),
             saved_breakpoints: Default::default(),
+            breakpoints_changed_at: None,
             pending_editor_breakpoint: None,
             verified_breakpoints: Default::default(),
             run_targets: Vec::new(),
@@ -11742,7 +11744,7 @@ impl DevTuiState {
         if self.pending_open_file.is_none() {
             return;
         }
-        if self.code_edit_mode {
+        if self.code_edit_mode && !self.pending_open_file_edit {
             return;
         }
         if self.files.is_empty() {
@@ -12643,46 +12645,23 @@ impl DevTuiState {
             self.status = "No project file selected".into();
             return;
         };
-        let path = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|workspace| {
-                workspace
-                    .project()
-                    .normalize_existing_file_path(&requested_path)
-                    .ok()
-            })
-            .unwrap_or(requested_path);
-        let already_open = self
-            .workspace
-            .try_lock()
-            .map(|workspace| workspace.project().buffer(&path).is_some())
-            .unwrap_or(false);
-        let result = if already_open {
-            Ok(())
-        } else {
-            self.workspace.try_lock().and_then(|mut workspace| {
-                workspace
-                    .project_mut()
-                    .open_buffer(&path, crate::development::Actor::local())
-                    .map(|_| ())
-            })
-        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let path = project.normalize_existing_file_path(&requested_path)?;
+            let already_open = project.buffer(&path).is_some();
+            if !already_open {
+                project.open_buffer(&path, crate::development::Actor::local())?;
+            }
+            let index = project
+                .buffers()
+                .position(|buffer| buffer.path == path)
+                .unwrap_or_default();
+            Ok((path, index, already_open))
+        });
         match result {
-            Ok(()) => {
+            Ok((path, index, already_open)) => {
                 self.pending_open_file = None;
-                self.editor_buffer_index = self
-                    .workspace
-                    .try_lock()
-                    .ok()
-                    .and_then(|workspace| {
-                        workspace
-                            .project()
-                            .buffers()
-                            .position(|buffer| buffer.path == path)
-                    })
-                    .unwrap_or(0);
+                self.editor_buffer_index = index;
                 self.refresh_editor_projection();
                 self.status = if already_open {
                     format!("Selected {path} · Enter opens the full-screen editor")
@@ -12691,8 +12670,8 @@ impl DevTuiState {
                 };
             }
             Err(error) if Self::is_workspace_busy(&error) => {
-                self.pending_open_file = Some(path.clone());
-                self.status = format!("Opening {path} when the workspace is free");
+                self.pending_open_file = Some(requested_path.clone());
+                self.status = format!("Opening {requested_path} when the workspace is free");
             }
             Err(error) => self.status = format!("Open failed: {error}"),
         }
@@ -15234,6 +15213,7 @@ impl DevTuiState {
         match result {
             Ok((saved, added, line)) => {
                 self.saved_breakpoints = saved;
+                self.breakpoints_changed_at = Some(std::time::Instant::now());
                 let action = if added { "saved" } else { "removed" };
                 self.status =
                     format!("Breakpoint {action} · {path}:{line} · applies on next launch");
@@ -16599,8 +16579,15 @@ impl DevTuiState {
         self.tests = snapshot.tests.clone();
         self.problems.update(&snapshot.problems);
         self.run_targets.clone_from(&snapshot.run_targets);
-        self.saved_breakpoints
-            .clone_from(&snapshot.saved_breakpoints);
+        if self.breakpoints_changed_at.is_none_or(|changed| {
+            snapshot
+                .breakpoints_read_at
+                .is_some_and(|read| read >= changed)
+        }) {
+            self.saved_breakpoints
+                .clone_from(&snapshot.saved_breakpoints);
+            self.breakpoints_changed_at = None;
+        }
         self.verified_breakpoints
             .clone_from(&snapshot.verified_breakpoints);
         self.code_debug.stops.clone_from(&snapshot.debug_stops);
@@ -19734,6 +19721,44 @@ mod tests {
             },
         );
         snapshot
+    }
+
+    #[test]
+    fn editor_file_open_retries_without_leaving_the_active_editor() {
+        let (mut state, root) = routed_state("editor-open-busy");
+        std::fs::write(root.join("a.rs"), "first").unwrap();
+        std::fs::write(root.join("b.rs"), "second").unwrap();
+        state.open_path("a.rs").unwrap();
+        assert!(state.code_edit_mode);
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_path("b.rs").unwrap();
+        assert_eq!(state.pending_open_file.as_deref(), Some("b.rs"));
+        drop(guard);
+        state.flush_pending_open_file();
+        assert!(state.pending_open_file.is_none());
+        assert!(state.code_edit_mode);
+        assert_eq!(state.focused_editor_path, "b.rs");
+        assert_eq!(state.focused_editor_content, "second");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_snapshots_preserve_recent_breakpoint_changes() {
+        let (mut state, root) = routed_state("breakpoint-snapshot");
+        let before = std::time::Instant::now();
+        state.saved_breakpoints.insert("a.rs".into(), [1].into());
+        state.breakpoints_changed_at = Some(std::time::Instant::now());
+        let mut snapshot = super::super::snapshot::DisplaySnapshot {
+            breakpoints_read_at: Some(before),
+            ..Default::default()
+        };
+        state.apply_snapshot(&snapshot);
+        assert_eq!(state.saved_breakpoints["a.rs"], [1].into());
+        snapshot.breakpoints_read_at = Some(std::time::Instant::now());
+        state.apply_snapshot(&snapshot);
+        assert!(state.saved_breakpoints.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

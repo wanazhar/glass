@@ -1,4 +1,5 @@
 //! Native bounded Git and worktree service for Glass Dev.
+pub(crate) mod conflict;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -149,6 +150,12 @@ pub(crate) struct GitRecovery {
     pub conflicts: Vec<String>,
     pub path: Option<String>,
     pub stages: [Option<String>; 3],
+    pub index_fingerprint: Option<String>,
+    pub editable: bool,
+    pub result: Option<String>,
+    pub disk_fingerprint: Option<String>,
+    pub result_dirty: bool,
+    pub project_revision: u64,
 }
 
 pub(crate) const HISTORY_LIMIT: usize = 200;
@@ -979,12 +986,15 @@ impl GitService {
             .filter(|candidate| conflicts.iter().any(|path| path == candidate))
             .or_else(|| conflicts.first().map(String::as_str));
         let mut stages = [None, None, None];
+        let mut editable = true;
+        let mut index_fingerprint = None;
         if let Some(path) = path {
             let pathspec = format!(":(literal){}", validate_relative_path(path)?);
             let listing = self.run(
                 &["ls-files", "--unmerged", "-z", "--", &pathspec],
                 "read conflict index",
             )?;
+            index_fingerprint = Some(diff_fingerprint(&listing.stdout));
             for entry in listing.stdout.split_terminator('\0') {
                 let Some((metadata, recorded_path)) = entry.split_once('\t') else {
                     continue;
@@ -1006,13 +1016,18 @@ impl GitService {
                     *stage = Some(if matches!(mode, Some("100644" | "100755")) {
                         match self.run(&["cat-file", "blob", id], "read conflict stage") {
                             Ok(result) if !result.stdout.contains('\0') => result.stdout,
-                            Ok(_) => "Binary version".into(),
+                            Ok(_) => {
+                                editable = false;
+                                "Binary version".into()
+                            }
                             Err(GitError::OutputLimit(_)) => {
+                                editable = false;
                                 "Version exceeds the preview limit".into()
                             }
                             Err(error) => return Err(error),
                         }
                     } else {
+                        editable = false;
                         format!("Non-text version · {id}")
                     });
                 }
@@ -1023,6 +1038,12 @@ impl GitService {
             path: path.map(str::to_owned),
             conflicts,
             stages,
+            index_fingerprint,
+            editable,
+            result: None,
+            disk_fingerprint: None,
+            result_dirty: false,
+            project_revision: 0,
         })
     }
 
@@ -1031,6 +1052,21 @@ impl GitService {
         if !self.conflicts()?.contains(&path) {
             return Err(GitError::InvalidInput(
                 "This path is no longer conflicted".into(),
+            ));
+        }
+        let absolute = self.root.join(&path);
+        if absolute
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+            && let Ok(content) = crate::development::read_bounded_utf8(
+                &absolute,
+                crate::development::MAX_FILE_BYTES,
+                "conflict resolution",
+            )
+            && conflict::has_conflict_markers(&content)
+        {
+            return Err(GitError::InvalidInput(
+                "Resolve all conflict markers before staging this file".into(),
             ));
         }
         let literal = format!(":(literal){path}");
@@ -1986,6 +2022,12 @@ mod tests {
         );
         assert!(git.finish_recovery(GitOperation::Rebase, true).is_err());
         assert!(git.finish_recovery(GitOperation::Merge, false).is_err());
+        assert!(
+            git.resolve_conflict(path)
+                .unwrap_err()
+                .to_string()
+                .contains("Resolve all conflict markers")
+        );
         git.finish_recovery(GitOperation::Merge, true).unwrap();
         assert_eq!(
             std::fs::read_to_string(root.join(path)).unwrap(),

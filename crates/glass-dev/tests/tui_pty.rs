@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -559,6 +560,18 @@ impl Session {
         }
         if let Some(core_binary) = core_binary {
             command.env("GLASS_CORE_BINARY", core_binary);
+        }
+        // Give the app this PTY as its controlling terminal. Otherwise
+        // /dev/tty can refer to the runner's terminal, with different input
+        // and dimensions from the slave wired to the child's stdio.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let child = command
             .stdin(unsafe { Stdio::from(std::fs::File::from_raw_fd(slave_fd)) })
@@ -6255,6 +6268,159 @@ fn git_recovery_stages_a_saved_resolution_and_continues_a_merge_in_real_pty() {
     );
     drop(session);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn git_conflict_editor_combines_regions_and_saves_a_reviewed_merge_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for (width, height) in [(140, 42), (80, 28)] {
+        let root = git_workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let source = root.join("a-first.txt");
+        let middle =
+            "common 1\ncommon 2\ncommon 3\ncommon 4\ncommon 5\ncommon 6\ncommon 7\ncommon 8\n";
+        let content = |one: &str, two: &str| format!("header\n{one}\n{middle}{two}\nfooter\n");
+        std::fs::write(&source, content("BASE_ONE", "BASE_TWO")).unwrap();
+        assert!(
+            git(&["commit", "-qam", "base conflict regions"])
+                .status
+                .success()
+        );
+        let branch = String::from_utf8(git(&["branch", "--show-current"]).stdout).unwrap();
+        assert!(git(&["switch", "-c", "conflict-topic"]).status.success());
+        std::fs::write(&source, content("THEIRS_ONE", "THEIRS_TWO")).unwrap();
+        assert!(
+            git(&["commit", "-qam", "incoming regions"])
+                .status
+                .success()
+        );
+        assert!(git(&["switch", branch.trim()]).status.success());
+        std::fs::write(&source, content("OURS_ONE", "OURS_TWO")).unwrap();
+        assert!(git(&["commit", "-qam", "current regions"]).status.success());
+        assert!(
+            !git(&["-c", "merge.conflictStyle=diff3", "merge", "conflict-topic"])
+                .status
+                .success()
+        );
+        let conflicted = std::fs::read_to_string(&source).unwrap();
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, height, Some(&fake_core));
+        assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'5');
+        session.send(b"u");
+        assert!(
+            session.wait_for_screen("Conflict 1/2", Duration::from_secs(10)),
+            "{}",
+            session.output_tail()
+        );
+        if width >= 120 {
+            assert!(session.wait_for_screen("Ours · current stage 2", Duration::from_secs(5)));
+            assert!(session.wait_for_screen("Theirs · incoming stage 3", Duration::from_secs(5)));
+        } else {
+            session.send(b"\t");
+            assert!(session.wait_for_screen("OURS_ONE", Duration::from_secs(5)));
+            session.send(b"\t");
+            assert!(session.wait_for_screen("THEIRS_ONE", Duration::from_secs(5)));
+            session.send(b"\t");
+            assert!(session.wait_for_screen("<<<<<<<", Duration::from_secs(5)));
+        }
+        assert!(session.wait_for_screen("Merged result", Duration::from_secs(5)));
+        capture_pty_frame("git-conflict-editor", width, height, &session.buffer);
+        session.send(b"s");
+        assert!(session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("Resolve all conflict markers", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"b");
+        assert!(
+            session.wait_for_screen("Conflict 1/1", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), conflicted);
+        session.send(b"2");
+        assert!(
+            session.wait_for_screen("No conflict regions", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"w");
+        assert!(session.wait_for_screen("Save merged result", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("Merged result saved", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            content("OURS_ONE\nTHEIRS_ONE", "OURS_TWO")
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send_slowly(b"i// REVIEWED\r", Duration::from_millis(35));
+        session.send(b"\x13");
+        let expected = format!(
+            "// REVIEWED\n{}",
+            content("OURS_ONE\nTHEIRS_ONE", "OURS_TWO")
+        );
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while std::fs::read_to_string(&source).unwrap() != expected && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.settle(Duration::from_millis(200));
+        session.send(b"\x1b");
+        assert!(
+            session.wait_for_screen("GIT RECOVERY", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"s");
+        assert!(session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("merge · 0 unresolved", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"c");
+        assert!(session.wait_for_screen("Continue merge", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("No active merge", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(
+            git(&["show", "HEAD:a-first.txt"]).stdout,
+            expected.as_bytes()
+        );
+    }
 }
 
 #[test]

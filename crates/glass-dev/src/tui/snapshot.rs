@@ -74,6 +74,10 @@ enum ActorRequest {
         path: Option<String>,
         reply: Sender<Result<crate::git::GitRecovery, String>>,
     },
+    EditGitConflict {
+        edit: super::git_recovery::ConflictEdit,
+        reply: Sender<Result<crate::git::GitRecovery, String>>,
+    },
     GitHistory {
         tip: Option<String>,
         path: Option<String>,
@@ -780,6 +784,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn edit_git_conflict(
+        &self,
+        edit: super::git_recovery::ConflictEdit,
+    ) -> Result<Receiver<Result<crate::git::GitRecovery, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::EditGitConflict { edit, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
     pub(super) fn submit_git_worktree(
         &self,
         request: super::git_worktrees::Request,
@@ -1110,12 +1125,18 @@ fn worker_loop(
             ActorRequest::GitRecovery { path, reply } => {
                 let result = workspace
                     .lock()
-                    .map(|locked| locked.git().cloned())
                     .map_err(|error| error.to_string())
-                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
-                    .and_then(|git| {
-                        git.recovery(path.as_deref())
-                            .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        super::git_recovery::read_recovery(&workspace, path.as_deref())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::EditGitConflict { edit, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut workspace| {
+                        super::git_recovery::apply_choice(&mut workspace, edit)
                     });
                 let _ = reply.send(result);
             }

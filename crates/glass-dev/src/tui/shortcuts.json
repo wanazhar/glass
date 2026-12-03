@@ -15,7 +15,7 @@
     },
     {
       "keys": ["u"],
-      "text": "Git u conflict recovery · review versions, stage resolutions, continue or abort"
+      "text": "Git u conflict recovery · choose regions, edit and save the result, stage, continue or abort"
     },
     {
       "keys": ["l", "Shift-L", "Ctrl-Shift-L"],

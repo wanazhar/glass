@@ -5408,6 +5408,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Style::default().fg(ERROR),
         ));
     }
+    let mut content_area = None;
     if recovery.pending.is_some() {
         lines.push(Line::from("Reading Git recovery state…"));
     } else if let Some(data) = &recovery.data {
@@ -5438,35 +5439,51 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 .unwrap_or(0);
             lines.push(palette_fixed_line(
                 format!(
-                    "{}/{} {path} · ↑/↓ file · Enter edit · s stage saved",
+                    "{}/{} {path} · ↑/↓ file · Enter edit · w save · s stage saved",
                     index + 1,
                     data.conflicts.len()
                 ),
                 inner.width,
                 Style::default().fg(TEXT),
             ));
-            let name = ["Base", "Current (stage 2)", "Incoming (stage 3)"][recovery.stage];
+            let regions = data
+                .result
+                .as_deref()
+                .map(crate::git::conflict::conflict_regions);
+            let region_text = match &regions {
+                Some(Ok(regions)) if !regions.is_empty() => format!(
+                    "Conflict {}/{} · [/] region · 2 ours · 3 theirs · b both",
+                    recovery.region + 1,
+                    regions.len()
+                ),
+                Some(Ok(_)) => "No conflict regions · review and save the merged result".into(),
+                Some(Err(error)) => error.clone(),
+                None => "Text resolution unavailable for this file".into(),
+            };
             lines.push(palette_fixed_line(
-                format!("{name} · Tab version · PgUp/PgDn scroll"),
+                region_text,
                 inner.width,
                 Style::default().fg(MUTED),
             ));
-            let content = data.stages[recovery.stage]
-                .as_deref()
-                .unwrap_or("This version has no file");
-            let count = usize::from(inner.height).saturating_sub(lines.len());
-            let skip = usize::from(recovery.scroll).min(content.lines().count().saturating_sub(1));
-            for line in content.lines().skip(skip).take(count) {
-                let line: String = line
-                    .chars()
-                    .filter(|ch| !ch.is_control() || *ch == '\t')
-                    .collect();
-                lines.push(palette_fixed_line(
-                    line,
-                    inner.width,
-                    Style::default().fg(TEXT),
-                ));
-            }
+            let saved = if data.result.is_none() {
+                "unavailable"
+            } else if data.result_dirty {
+                "UNSAVED"
+            } else {
+                "saved"
+            };
+            lines.push(palette_fixed_line(
+                format!("Merged result {saved} · Tab version · PgUp/PgDn scroll"),
+                inner.width,
+                Style::default().fg(if data.result_dirty { WARNING } else { MUTED }),
+            ));
+            let top = lines.len().min(usize::from(inner.height)) as u16;
+            content_area = Some(Rect::new(
+                inner.x,
+                inner.y + top,
+                inner.width,
+                inner.height.saturating_sub(top),
+            ));
         }
     }
     frame.render_widget(Clear, modal);
@@ -5476,6 +5493,67 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .block(block),
         modal,
     );
+    if let (Some(data), Some(content)) = (&recovery.data, content_area) {
+        let versions = [
+            ("Base", data.stages[0].as_deref()),
+            ("Ours · current stage 2", data.stages[1].as_deref()),
+            ("Theirs · incoming stage 3", data.stages[2].as_deref()),
+            ("Merged result", data.result.as_deref()),
+        ];
+        if inner.width >= 112 && content.height >= 14 {
+            let rows = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(content);
+            for (index, (title, text)) in versions.iter().enumerate() {
+                let columns =
+                    Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                        .split(rows[index / 2]);
+                let pane = columns[index % 2];
+                let selected = recovery.stage == index;
+                let scroll = if selected { recovery.scroll } else { 0 };
+                let source = text.unwrap_or("This version has no text file");
+                let sanitized: String = source
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_control() && ch != '\n' && ch != '\t' {
+                            ' '
+                        } else {
+                            ch
+                        }
+                    })
+                    .collect();
+                frame.render_widget(
+                    Paragraph::new(sanitized)
+                        .scroll((scroll, 0))
+                        .style(Style::default().bg(PANEL_BACKGROUND))
+                        .block(surface_block(
+                            format!(" {title} "),
+                            if selected { ACCENT_BRIGHT } else { MUTED },
+                        )),
+                    pane,
+                );
+            }
+        } else {
+            let (name, text) = versions[recovery.stage];
+            let source = text.unwrap_or("This version has no text file");
+            let sanitized: String = source
+                .chars()
+                .map(|ch| {
+                    if ch.is_control() && ch != '\n' && ch != '\t' {
+                        ' '
+                    } else {
+                        ch
+                    }
+                })
+                .collect();
+            frame.render_widget(
+                Paragraph::new(sanitized)
+                    .scroll((recovery.scroll, 0))
+                    .style(Style::default().bg(PANEL_BACKGROUND))
+                    .block(surface_block(format!(" {name} "), ACCENT_BRIGHT)),
+                content,
+            );
+        }
+    }
 }
 
 fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {

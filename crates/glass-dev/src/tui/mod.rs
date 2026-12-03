@@ -836,12 +836,12 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.request_problem_quick_fixes(&worker)
                             }
-                            KeyCode::Char('r') if key.modifiers == KeyModifiers::NONE => {
-                                if state.problems.fixes.is_none()
-                                    && state.problems.fix_pending.is_none()
-                                {
-                                    state.rerun_problem_suite();
-                                }
+                            KeyCode::Char('r')
+                                if key.modifiers == KeyModifiers::NONE
+                                    && state.problems.fixes.is_none()
+                                    && state.problems.fix_pending.is_none() =>
+                            {
+                                state.rerun_problem_suite();
                             }
                             _ => {}
                         }
@@ -1876,6 +1876,9 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
+        if state.git_recovery.open_editor {
+            render_requested |= state.open_git_conflict_editor();
+        }
         if state.git_recovery.refresh {
             state.git_recovery.refresh = false;
             if state.git_recovery.open {
@@ -2527,11 +2530,12 @@ fn handle_git_recovery_key(
         KeyCode::Esc => {
             state.git_recovery.open = false;
             state.git_recovery.pending = None;
+            state.git_recovery.open_editor = false;
         }
         KeyCode::Up => state.move_git_conflict(worker, -1),
         KeyCode::Down => state.move_git_conflict(worker, 1),
         KeyCode::Tab => {
-            state.git_recovery.stage = (state.git_recovery.stage + 1) % 3;
+            state.git_recovery.stage = (state.git_recovery.stage + 1) % 4;
             state.git_recovery.scroll = 0;
         }
         KeyCode::PageUp => state.git_recovery.scroll = state.git_recovery.scroll.saturating_sub(10),
@@ -2546,18 +2550,15 @@ fn handle_git_recovery_key(
                 .and_then(|data| data.path.clone());
             state.request_git_recovery(worker, path);
         }
-        KeyCode::Enter if state.git_recovery.pending.is_none() => {
-            if let Some(path) = state
-                .git_recovery
-                .data
-                .as_ref()
-                .and_then(|data| data.path.clone())
-            {
-                state.git_recovery.open = false;
-                let _ = state.open_path(&path);
-            }
+        KeyCode::Enter | KeyCode::Char('e') if state.git_recovery.pending.is_none() => {
+            state.open_git_conflict_editor();
         }
-        KeyCode::Char(key @ ('s' | 'a' | 'c')) if modifiers == KeyModifiers::NONE => {
+        KeyCode::Char(choice @ ('2' | '3' | 'b')) if modifiers.is_empty() => {
+            state.choose_git_conflict_region(worker, choice)
+        }
+        KeyCode::Char('[') => state.move_git_conflict_region(-1),
+        KeyCode::Char(']') => state.move_git_conflict_region(1),
+        KeyCode::Char(key @ ('s' | 'a' | 'c' | 'w')) if modifiers == KeyModifiers::NONE => {
             state.confirm_git_recovery_action(key);
         }
         _ => {}

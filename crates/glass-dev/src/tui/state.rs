@@ -11069,6 +11069,9 @@ impl DevTuiState {
                 if result.tool == "glass.git.recover" {
                     self.git_recovery.refresh = true;
                 }
+                if result.tool == "glass.editor.save" && self.git_recovery.open {
+                    self.git_recovery.refresh = true;
+                }
                 if result.tool == "glass.agent.sessions" {
                     self.open_session_picker(&value);
                     return;
@@ -11372,7 +11375,15 @@ impl DevTuiState {
                     recovery_offered = true;
                 }
                 if result.tool == "glass.git.recover" {
-                    self.git_recovery.error = Some(error.clone());
+                    let detail = error
+                        .strip_prefix("development process error: ")
+                        .unwrap_or(&error);
+                    self.git_recovery.error = Some(
+                        detail
+                            .strip_prefix("invalid Git input: ")
+                            .unwrap_or(detail)
+                            .to_owned(),
+                    );
                 }
                 if result.tool == "glass.git.diff" {
                     self.git_diff = format!("Git diff unavailable: {error}");
@@ -12523,11 +12534,126 @@ impl DevTuiState {
             return;
         }
         recovery.open = true;
+        if recovery.data.as_ref().and_then(|data| data.path.as_ref()) != path.as_ref() {
+            recovery.region = 0;
+        }
         recovery.error = None;
         recovery.scroll = 0;
         match worker.submit_git_recovery(path) {
             Ok(pending) => recovery.pending = Some(pending),
             Err(error) => recovery.error = Some(error),
+        }
+    }
+
+    pub(super) fn choose_git_conflict_region(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        choice: char,
+    ) {
+        use super::git_recovery::ConflictEdit;
+        let view = &mut self.git_recovery;
+        if view.pending.is_some() {
+            return;
+        }
+        let Some(data) = &view.data else { return };
+        let Some((path, original, index, disk)) = data
+            .path
+            .as_ref()
+            .zip(data.result.as_ref())
+            .zip(data.index_fingerprint.as_ref())
+            .zip(data.disk_fingerprint.as_ref())
+            .map(|(((path, result), index), disk)| (path, result, index, disk))
+        else {
+            view.error = Some(
+                "This conflict requires editing or resolving its file outside the text resolver"
+                    .into(),
+            );
+            return;
+        };
+        match crate::git::conflict::choose_region(original, view.region, choice) {
+            Ok(proposed) => {
+                let edit = ConflictEdit {
+                    path: path.clone(),
+                    index: index.clone(),
+                    disk: disk.clone(),
+                    original: original.clone(),
+                    proposed,
+                };
+                view.error = None;
+                view.stage = 3;
+                view.scroll = 0;
+                match worker.edit_git_conflict(edit) {
+                    Ok(pending) => view.pending = Some(pending),
+                    Err(error) => view.error = Some(error),
+                }
+            }
+            Err(error) => view.error = Some(error),
+        }
+    }
+
+    pub(super) fn move_git_conflict_region(&mut self, delta: isize) {
+        let view = &mut self.git_recovery;
+        if view.pending.is_some() {
+            return;
+        }
+        let regions = view
+            .data
+            .as_ref()
+            .and_then(|data| data.result.as_deref())
+            .and_then(|text| crate::git::conflict::conflict_regions(text).ok())
+            .unwrap_or_default();
+        view.region = view
+            .region
+            .saturating_add_signed(delta)
+            .min(regions.len().saturating_sub(1));
+        view.stage = 3;
+        view.scroll = regions.get(view.region).map_or(0, |region| {
+            region.line.saturating_sub(1).min(u16::MAX as usize) as u16
+        });
+    }
+
+    pub(super) fn open_git_conflict_editor(&mut self) -> bool {
+        self.git_recovery.open_editor = false;
+        if self.git_recovery.pending.is_some() {
+            return false;
+        }
+        let Some(data) = &self.git_recovery.data else {
+            return false;
+        };
+        let Some(path) = data.path.clone() else {
+            return false;
+        };
+        if !data.editable || data.result.is_none() {
+            self.git_recovery.error = Some("This file is unavailable in the text resolver".into());
+            return true;
+        }
+        let line = data
+            .result
+            .as_deref()
+            .and_then(|text| crate::git::conflict::conflict_regions(text).ok())
+            .and_then(|regions| {
+                regions
+                    .get(self.git_recovery.region)
+                    .map(|region| region.line)
+            })
+            .unwrap_or(1)
+            .min(u32::MAX as usize) as u32;
+        match self.focus_source_location(&path, line) {
+            Ok(()) => {
+                self.git_recovery.open = false;
+                self.git_recovery.editing_path = Some(path);
+                self.status =
+                    "Merged result · Ctrl-S saves · Esc returns to conflict review".into();
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.git_recovery.open_editor = true;
+                false
+            }
+            Err(error) => {
+                self.git_recovery.error = Some(error.to_string());
+                true
+            }
         }
     }
 
@@ -12561,6 +12687,26 @@ impl DevTuiState {
         let Some(data) = &self.git_recovery.data else {
             return;
         };
+        let revision = data.project_revision;
+        if key == 'w' {
+            let Some(path) = &data.path else { return };
+            if !data.result_dirty {
+                self.git_recovery.error = Some("The merged result has no unsaved changes".into());
+                return;
+            }
+            match self.tool_request("glass.editor.save", serde_json::json!({"path": path}), true) {
+                Ok((call, mut context)) => {
+                    context.expected_project_revision = revision;
+                    let _ = self.queue_or_confirm(
+                        call,
+                        context,
+                        format!("Save merged result for {path}"),
+                    );
+                }
+                Err(error) => self.git_recovery.error = Some(error),
+            }
+            return;
+        }
         let (args, summary) = if key == 's' {
             let Some(path) = &data.path else {
                 return;
@@ -12592,7 +12738,8 @@ impl DevTuiState {
             )
         };
         match self.tool_request("glass.git.recover", args, true) {
-            Ok((call, context)) => {
+            Ok((call, mut context)) => {
+                context.expected_project_revision = revision;
                 let _ = self.queue_or_confirm(call, context, summary);
             }
             Err(error) => self.git_recovery.error = Some(error),
@@ -13591,6 +13738,14 @@ impl DevTuiState {
         self.editor_exit_prompt = None;
         self.surface = DevSurface::Code;
         self.status = "Code navigation · select a file and press Enter to edit".into();
+        if self.git_recovery.editing_path.take().as_deref()
+            == Some(self.focused_editor_path.as_str())
+        {
+            self.surface = DevSurface::Git;
+            self.git_recovery.open = true;
+            self.git_recovery.stage = 3;
+            self.git_recovery.refresh = true;
+        }
     }
 
     pub fn request_editor_exit(&mut self) {

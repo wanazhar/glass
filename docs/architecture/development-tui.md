@@ -224,6 +224,35 @@ payload bound. The chips identify attached paths, and `Ctrl-Shift-X` removes
 the focused attached file or toggles the focused file context. The ordinary
 Agent composer never attaches the last viewed file.
 
+On Git, press **u** to open conflict recovery for a merge, rebase, or
+cherry-pick. The view shows the base, ours (index stage 2), theirs (index
+stage 3), and merged result together on wide terminals. Narrow terminals
+show one version at a time. Press **Tab** to cycle versions. Use
+**PageUp/PageDown** to scroll the selected version. During a rebase, stage 2
+is the branch being rebased onto and stage 3 is the commit being replayed.
+
+Use **Up/Down** to select a conflicted file. Use **[** and **]** to select a
+conflict region in the merged result. Press **2** for ours or **3** for theirs.
+Press **b** to keep ours followed by theirs. Each choice changes only the selected
+region in the editor buffer. Other merged lines remain intact. The result
+stays unsaved until you save it. Choices reject a changed index, file, or
+buffer. Press **F5** to refresh before reviewing the new state.
+
+Press **Enter** or **e** to edit the merged result in Code. Press **Ctrl-S**
+to save. Leave Insert mode with **Esc**, then press **Esc** again to return
+to conflict recovery. Unsaved edits use the normal editor exit choices.
+From recovery, press **w** and confirm to save a result without opening
+Code. Press **s** and confirm to stage the saved resolution. Save dirty
+buffers and remove conflict markers before staging. After staging all
+conflicted files, press **c** and confirm to continue the operation. Press
+**a** and confirm to abort it.
+
+Region choices support bounded UTF-8 text with ordinary, diff3, or zdiff3
+conflict markers. Incomplete or nested markers require manual editing.
+Binary files, oversized versions, missing working files, and non-regular
+index entries require resolving the file outside the text resolver. You
+can then stage the resolution from recovery.
+
 In Git History, press **Tab** to see local branches. Select the base and press
 **b**, then select the target and press **v**. HEAD is the default base. The
 comparison shows commits unique to either branch and the target changes

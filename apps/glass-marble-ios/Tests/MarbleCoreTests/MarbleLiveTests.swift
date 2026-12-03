@@ -548,7 +548,8 @@ extension MarbleLiveTests {
 
         _ = try await post("/api/everyone", ["text": "@Askbot ASK Helper: check the lights"])
 
-        // "Askbot asked Helper to check the lights."
+        // "Askbot asked Helper to check the lights." The asking model words
+        // the instruction itself, so only the frame and topic are fixed.
         let asked = try await waitForEntry {
             $0.kind == "handoff" && $0.handoff?.status == "asked"
         }
@@ -556,10 +557,9 @@ extension MarbleLiveTests {
         let askedHandoff = try XCTUnwrap(askedEntry.handoff)
         XCTAssertEqual(askedHandoff.from, askerId)
         XCTAssertEqual(askedHandoff.to, helperId)
-        XCTAssertEqual(
-            MarbleHandoffLine.render(askedHandoff),
-            "Askbot asked Helper to check the lights."
-        )
+        let askedLine = MarbleHandoffLine.render(askedHandoff)
+        XCTAssertTrue(askedLine.hasPrefix("Askbot asked Helper to "), askedLine)
+        XCTAssertTrue(askedHandoff.instruction.lowercased().contains("light"), askedLine)
 
         // "Helper finished: …" once the ask settles.
         let finished = try await waitForEntry(timeout: 90) {

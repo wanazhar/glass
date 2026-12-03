@@ -545,6 +545,7 @@ fn run_attempt(
         (None, text)
     };
     let (knowledge_action, mut text) = crate::memory::extract_action(text);
+    reasoning = crate::memory::strip_controls(&reasoning);
     if matches!(group_action, Some(crate::threads::GroupAction::Pass)) {
         reasoning.clear();
     }
@@ -785,7 +786,7 @@ fn append_reasoning(reasoning: &mut String, boundary: &mut bool, delta: &str) ->
 }
 
 fn take_commentary(text: &mut String, reasoning: &mut String) -> String {
-    let segment = std::mem::take(text);
+    let segment = crate::memory::strip_controls(&std::mem::take(text));
     if segment.trim().is_empty() {
         return String::new();
     }

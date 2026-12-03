@@ -283,29 +283,49 @@ pub(crate) struct KnowledgeTurn<'a> {
 }
 
 pub(crate) fn extract_action(text: String) -> (Option<AgentKnowledgeAction>, String) {
-    // The control line is meant to lead the reply, but models also put it
-    // last or mid-reply; wherever it is, it is never shown to the person.
+    // The control line is meant to lead the reply. A control written after
+    // the answer ends it: models sometimes follow it with a second copy of
+    // the answer, often translated, which is never shown to the person.
     let mut action = None;
     let mut found = false;
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|line| {
-            let Some(payload) = line.trim().strip_prefix("[[KNOWLEDGE ") else {
-                return true;
-            };
-            found = true;
-            if action.is_none() {
-                action = payload
-                    .strip_suffix("]]")
-                    .and_then(|payload| serde_json::from_str(payload).ok());
-            }
-            false
-        })
-        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let Some(payload) = line.trim().strip_prefix("[[KNOWLEDGE ") else {
+            kept.push(line);
+            continue;
+        };
+        found = true;
+        if action.is_none() {
+            action = payload
+                .strip_suffix("]]")
+                .and_then(|payload| serde_json::from_str(payload).ok());
+        }
+        if kept.iter().any(|line| !line.trim().is_empty()) {
+            break;
+        }
+    }
     if !found {
         return (None, text);
     }
     (action, kept.join("\n").trim().to_owned())
+}
+
+/// Text with every knowledge control taken out, for rows such as reasoning
+/// where a control is never acted on and never shown.
+pub(crate) fn strip_controls(text: &str) -> String {
+    if !text.contains("[[KNOWLEDGE ") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[KNOWLEDGE ") {
+        out.push_str(&rest[..start]);
+        rest = rest[start..]
+            .find("]]")
+            .map_or("", |end| &rest[start + end + 2..]);
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
 }
 
 /// Something Marble noticed and wants permission to keep.
@@ -1144,7 +1164,18 @@ mod tests {
             action,
             Some(AgentKnowledgeAction::Remember { .. })
         ));
-        assert_eq!(text, "Answer first.\n\nWant more?");
+        assert_eq!(text, "Answer first.");
+        let translated = "Two splits today.\n[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"x\"}]]\n# 回答\n今天有两次拆股。";
+        let (action, text) = extract_action(translated.into());
+        assert!(action.is_some());
+        assert_eq!(text, "Two splits today.");
+        let (_, text) =
+            extract_action("[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"x\"}]]\nLeads.".into());
+        assert_eq!(text, "Leads.");
+        assert_eq!(
+            strip_controls("Checking. [[KNOWLEDGE {\"a\":1}]] Done."),
+            "Checking.  Done."
+        );
         let (action, text) = extract_action("[[KNOWLEDGE {broken]]\nHi".into());
         assert!(action.is_none());
         assert_eq!(text, "Hi");

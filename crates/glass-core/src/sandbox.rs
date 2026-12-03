@@ -257,13 +257,31 @@ fn own_test_ruleset_fd(fd: std::os::fd::RawFd) -> std::os::fd::OwnedFd {
     unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
 }
 
-/// macOS keeps each user's compiler and module caches beside their temp
-/// directory (`/var/folders/../C` next to `../T`); swift and clang write there.
+/// macOS keeps each user's compiler and module caches in a private cache
+/// directory (`/var/folders/../C`); swift and clang write there even when
+/// `TMPDIR` points elsewhere.
+#[cfg(target_os = "macos")]
 fn user_cache_dir() -> Option<PathBuf> {
-    let temp = std::env::temp_dir();
-    (cfg!(target_os = "macos") && temp.file_name().is_some_and(|name| name == "T"))
-        .then(|| temp.parent().map(|dir| dir.join("C")))
-        .flatten()
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: confstr writes at most `buf.len()` bytes into the buffer it is given.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len == 0 || len > buf.len() {
+        return None;
+    }
+    buf.truncate(len - 1);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn user_cache_dir() -> Option<PathBuf> {
+    None
 }
 
 /// Paths a confined command may write beneath.

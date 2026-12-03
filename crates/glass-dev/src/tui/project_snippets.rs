@@ -73,7 +73,11 @@ pub(super) fn read(root: &Path, capture: &Capture, all: bool) -> Result<Vec<Cand
                     .filter_map(Value::as_str),
             )
             .collect();
-        if prefixes.is_empty() || prefixes.iter().any(|p| p.len() > 240) {
+        if prefixes.is_empty()
+            || prefixes
+                .iter()
+                .any(|p| p.len() > 240 || p.chars().any(char::is_control))
+        {
             return Err(format!(
                 "Snippet {name} needs a bounded prefix string or array"
             ));
@@ -95,11 +99,11 @@ pub(super) fn read(root: &Path, capture: &Capture, all: bool) -> Result<Vec<Cand
         } else {
             return Err(format!("Snippet {name} needs a body"));
         };
-        if name.len() > 240 || body.len() > 64 * 1024 {
+        if name.len() > 240 || name.chars().any(char::is_control) || body.len() > 64 * 1024 {
             return Err(format!("Snippet {name} exceeds name/body limits"));
         }
         let description = item["description"].as_str().unwrap_or("Project snippet");
-        rows.push(Candidate{label:format!("{} · {name}",prefixes[0]),detail:format!("{description}\n\n{body}"),item:json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true})});
+        rows.push(Candidate{label:format!("{} · {name}",prefixes[0]),detail:super::code_assist::documentation(&json!(format!("{description}\n\n{body}"))),item:json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true})});
     }
     Ok(rows)
 }

@@ -252,7 +252,9 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
         .unwrap_or("unknown")
         .to_owned();
     if !(200..300).contains(&status) {
-        return Err(format!("web_fetch returned HTTP {status} from {final_url}"));
+        return Ok(format!(
+            "URL: {final_url}\nHTTP: {status}\nThe site answered HTTP {status} and returned no readable page. Use another source rather than retrying this URL."
+        ));
     }
     let media_type = content_type
         .split(';')
@@ -266,8 +268,8 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
             "application/json" | "application/xml" | "application/xhtml+xml"
         ))
     {
-        return Err(format!(
-            "web_fetch does not extract {content_type}; use browser tools for visual or interactive pages"
+        return Ok(format!(
+            "URL: {final_url}\nHTTP: {status}\nContent-Type: {content_type}\nweb_fetch does not extract {content_type}; use browser tools for visual or interactive pages, or another source."
         ));
     }
 
@@ -975,9 +977,9 @@ mod tests {
                 "%PDF",
             );
         });
-        let missing = fetch(&json!({"url":format!("http://{address}/missing")})).unwrap_err();
-        assert!(missing.contains("HTTP 404"));
-        let binary = fetch(&json!({"url":format!("http://{address}/report")})).unwrap_err();
+        let missing = fetch(&json!({"url":format!("http://{address}/missing")})).unwrap();
+        assert!(missing.contains("HTTP: 404") && missing.contains("another source"));
+        let binary = fetch(&json!({"url":format!("http://{address}/report")})).unwrap();
         assert!(binary.contains("does not extract application/pdf"));
         server.join().unwrap();
     }

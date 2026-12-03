@@ -456,7 +456,7 @@ pub fn turn_context(
         Mode::Recall => "Memory is recall-only. Do not save or update persistent memory.",
         Mode::Auto if read_only => "Read-only turn: recall memory but do not save learning.",
         Mode::Auto => {
-            "Before finishing or compacting, save a concise reusable user correction or verified lesson with state.neuralnets if this task produced one. Search/update existing entries instead of duplicating. Otherwise save nothing. Do not infer preferences from silence or save secrets, raw transcripts, temporary progress or unverified claims."
+            "Before finishing or compacting, save a concise reusable user correction or verified lesson with state.neuralnets if this task produced one. Search/update existing entries instead of duplicating. Otherwise save nothing. Do not infer preferences from silence or save credentials (passwords, API keys, tokens), raw transcripts, temporary progress or unverified claims. A codeword, name or other detail the person explicitly asks you to remember is not a credential, so save it."
         }
     };
     context.push_str(&format!("\n<memory_policy>{policy}</memory_policy>"));

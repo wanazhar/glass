@@ -711,24 +711,38 @@ pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, s
 /// One plain sentence for a handoff entry, as it appears in chat.
 pub fn handoff_line(entry: &HandoffEntry) -> String {
     match entry.status.as_str() {
-        "asked" => match entry.mode.as_str() {
-            "handoff" => format!(
-                "{} handed this to {}: {}.",
-                entry.from_name, entry.to_name, entry.instruction
-            ),
-            "delegate" => format!(
-                "{} sent {} part of the work: {}. {} will combine the replies.",
-                entry.from_name, entry.to_name, entry.instruction, entry.from_name
-            ),
-            _ => format!(
-                "{} asked {} to {}.",
-                entry.from_name, entry.to_name, entry.instruction
-            ),
-        },
+        "asked" => {
+            let instruction = sentence(&entry.instruction);
+            match entry.mode.as_str() {
+                "handoff" => format!(
+                    "{} handed this to {}: {instruction}",
+                    entry.from_name, entry.to_name
+                ),
+                "delegate" => format!(
+                    "{} sent {} part of the work: {instruction} {} will combine the replies.",
+                    entry.from_name, entry.to_name, entry.from_name
+                ),
+                _ if entry.instruction.trim().starts_with(char::is_lowercase) => format!(
+                    "{} asked {} to {instruction}",
+                    entry.from_name, entry.to_name
+                ),
+                _ => format!("{} asked {}: {instruction}", entry.from_name, entry.to_name),
+            }
+        }
         "finished" if entry.summary.is_empty() => format!("{} replied.", entry.to_name),
         "finished" => format!("{} finished: {}", entry.to_name, entry.summary),
         "refused" => format!("{} couldn't take it: {}.", entry.to_name, entry.summary),
         _ => format!("{} couldn't finish: {}.", entry.to_name, entry.summary),
+    }
+}
+
+/// The instruction as one sentence, ending in exactly one mark.
+fn sentence(instruction: &str) -> String {
+    let text = instruction.trim();
+    if text.ends_with(['.', '?', '!']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
     }
 }
 
@@ -796,6 +810,20 @@ mod tests {
         assert_eq!(
             handoff_line(&entry("ask")),
             "Lead asked Researcher to find today's ex-dates."
+        );
+        let question = HandoffEntry {
+            to_name: "Finance".into(),
+            instruction: "What is 2+2?".into(),
+            ..entry("ask")
+        };
+        assert_eq!(handoff_line(&question), "Lead asked Finance: What is 2+2?");
+        let brief = HandoffEntry {
+            instruction: "For a comparison, list three sources.".into(),
+            ..entry("ask")
+        };
+        assert_eq!(
+            handoff_line(&brief),
+            "Lead asked Researcher: For a comparison, list three sources."
         );
     }
 

@@ -3365,6 +3365,10 @@ impl<'a> Agent<'a> {
         {
             self.reads
                 .observe_at(&command, &outcome.body, cwd, self.tool_call_index);
+            // The command just wrote these, so their contents are known.
+            for path in crate::verify::written_paths(&command, cwd) {
+                self.reads.mark_at(&path, self.tool_call_index);
+            }
         }
 
         body = self.session.secrets.redact(&body);
@@ -5572,6 +5576,17 @@ for line in sys.stdin:
                 arguments: r#"{"command":"printf changed > file.txt"}"#.into(),
             };
             assert!(agent.read_before_write_refusal(&root_write).is_some());
+            std::fs::write(dir.join("sub/made.txt"), "first").unwrap();
+            agent.apply_bash_result(
+                &call("printf first > made.txt", Some("sub")),
+                tools::Outcome::ok(String::new()),
+            );
+            assert!(
+                agent
+                    .read_before_write_refusal(&call("printf second > made.txt", Some("sub")))
+                    .is_none(),
+                "a file the command just wrote may be rewritten"
+            );
         }
         drop(session);
         std::fs::remove_dir_all(dir).unwrap();

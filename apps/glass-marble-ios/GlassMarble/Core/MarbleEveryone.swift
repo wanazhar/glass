@@ -126,7 +126,7 @@ enum MarbleHandoffLine {
         }
         return switch handoff.status {
         case "asked":
-            "\(handoff.fromName) asked \(handoff.toName) to \(handoff.instruction)."
+            askedLine(handoff)
         case "finished":
             "\(handoff.toName) finished: \(handoff.summary)"
         case "refused":
@@ -134,6 +134,15 @@ enum MarbleHandoffLine {
         default:
             "\(handoff.toName) couldn't finish: \(handoff.summary)"
         }
+    }
+
+    /// "Ada asked Ben to check the tests." for a lowercase brief, or
+    /// "Ada asked Ben: What is 2+2?" for a full sentence, with one end mark.
+    private static func askedLine(_ handoff: MarbleHandoff) -> String {
+        let text = handoff.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instruction = text.last.map { ".?!".contains($0) } == true ? text : text + "."
+        let joiner = text.first?.isLowercase == true ? " to " : ": "
+        return "\(handoff.fromName) asked \(handoff.toName)\(joiner)\(instruction)"
     }
 
     /// The quiet row's two parts: who did what, then the instruction or

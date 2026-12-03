@@ -443,7 +443,7 @@ pub fn manual(input: &ManualInput<'_>) -> String {
         }
     }
     if input.is_lead {
-        out.push_str("Routing, pick one mode per request: hand off (glass.marble.handoff) when one Marble owns it, e.g. \"find today's reverse-split ex-dates\" goes to Researcher, which replies directly; orchestrate (glass.marble.delegate) when you need several Marbles' results, then end your turn and combine when you resume; answer directly when you can. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n");
+        out.push_str("Routing, pick one mode per request: hand off (glass.marble.handoff) when one Marble owns it, e.g. \"find today's reverse-split ex-dates\" goes to Researcher, which replies directly; orchestrate (glass.marble.delegate) when you need several Marbles' results, then end your turn and combine when you resume; answer directly only when no other Marble owns the work, such as a quick question you can settle yourself. Anything needing web research, citations or several lookups belongs to Researcher. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n");
     } else if held(MARBLE_ASK) {
         out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
     }

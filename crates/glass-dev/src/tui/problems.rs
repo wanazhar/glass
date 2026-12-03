@@ -30,7 +30,12 @@ pub(super) struct QuickFixes {
 
 pub(super) struct QuickFix {
     pub title: String,
-    pub proposed: String,
+    pub edit: QuickFixEdit,
+}
+
+pub(super) enum QuickFixEdit {
+    File(String),
+    Workspace(std::sync::Arc<super::code_search::ReplacementPreview>),
 }
 
 #[derive(Default)]
@@ -43,6 +48,7 @@ pub(super) struct ProblemsView {
     pub fix_selection: usize,
     pub fix_notice: Option<String>,
     pub preview_requested: bool,
+    pub source_requested: Option<(String, u32)>,
 }
 
 impl ProblemsView {
@@ -57,9 +63,18 @@ impl ProblemsView {
         self.fix_notice = None;
         self.fix_selection = 0;
         self.preview_requested = false;
+        self.source_requested = None;
     }
 
     pub fn update(&mut self, rows: &[Problem]) {
+        if self
+            .source_requested
+            .as_ref()
+            .is_some_and(|source| !rows.iter().any(|row| row.location.as_ref() == Some(source)))
+        {
+            self.source_requested = None;
+            self.fix_notice = None;
+        }
         let current = self.rows.get(self.selection);
         self.selection = current
             .and_then(|old| rows.iter().position(|row| row == old))
@@ -70,6 +85,7 @@ impl ProblemsView {
 
     pub fn move_selection(&mut self, delta: isize) {
         self.preview_requested = false;
+        self.source_requested = None;
         if let Some(fixes) = &self.fixes {
             self.fix_selection = self
                 .fix_selection
@@ -216,9 +232,16 @@ pub(super) fn diagnostic_fixes(
     let original = project
         .buffer_or_file_content(&path)
         .map_err(|err| err.to_string())?;
+    let mut documents = project
+        .buffers()
+        .map(|buffer| (buffer.path.clone(), buffer.content.clone()))
+        .collect::<Vec<_>>();
+    if !documents.iter().any(|(document, _)| document == &path) {
+        documents.push((path.clone(), original.clone()));
+    }
     let response = workspace
         .language()
-        .quick_fixes(diagnostic, &original)
+        .quick_fixes(diagnostic, &original, &documents)
         .map_err(|err| err.to_string())?;
     let mut rows = Vec::new();
     for action in response.result.as_array().into_iter().flatten().take(32) {
@@ -240,25 +263,38 @@ pub(super) fn diagnostic_fixes(
         let Ok(entries) = super::state::lsp_workspace_edit_entries(&action["edit"]) else {
             continue;
         };
-        let [(uri, edits)] = entries.as_slice() else {
-            continue;
-        };
-        let matching_path = url::Url::parse(uri)
-            .ok()
-            .and_then(|uri| uri.to_file_path().ok())
-            .and_then(|path| path.canonicalize().ok())
+        let matching_path = entries
+            .first()
+            .filter(|_| entries.len() == 1)
+            .and_then(|(uri, _)| {
+                url::Url::parse(uri)
+                    .ok()
+                    .and_then(|uri| uri.to_file_path().ok())
+                    .and_then(|path| path.canonicalize().ok())
+            })
             .is_some_and(|path| path == absolute);
-        if !matching_path {
-            continue;
-        }
-        let Ok(proposed) = super::state::apply_lsp_text_edits(&original, edits) else {
-            continue;
-        };
-        if proposed != original && proposed.len() <= crate::development::MAX_BUFFER_BYTES {
-            rows.push(QuickFix { title, proposed });
-            if rows.len() == 8 {
-                break;
+        let edit = if matching_path {
+            let Ok(proposed) = super::state::apply_lsp_text_edits(&original, &entries[0].1) else {
+                continue;
+            };
+            if proposed == original || proposed.len() > crate::development::MAX_BUFFER_BYTES {
+                continue;
             }
+            QuickFixEdit::File(proposed)
+        } else {
+            let Ok(preview) =
+                super::code_search::preview_workspace_edit(workspace.project(), &action["edit"])
+            else {
+                continue;
+            };
+            if preview.files.is_empty() {
+                continue;
+            }
+            QuickFixEdit::Workspace(std::sync::Arc::new(preview))
+        };
+        rows.push(QuickFix { title, edit });
+        if rows.len() == 8 {
+            break;
         }
     }
     Ok(QuickFixes {
@@ -296,6 +332,33 @@ fn location(root: &Path, address: &str) -> Option<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_source_jumps_cancel_when_selection_changes_or_the_problem_disappears() {
+        let row = Problem {
+            label: "Error",
+            message: "missing binding".into(),
+            location: Some(("src/main.rs".into(), 3)),
+            suite: None,
+            test_filter: None,
+            diagnostic: None,
+        };
+        let mut view = ProblemsView {
+            rows: vec![row.clone()],
+            source_requested: row.location.clone(),
+            ..Default::default()
+        };
+        view.update(std::slice::from_ref(&row));
+        assert_eq!(view.source_requested, row.location);
+        view.move_selection(1);
+        assert!(view.source_requested.is_none());
+        view.source_requested = row.location.clone();
+        view.update(&[]);
+        assert!(view.source_requested.is_none());
+        view.source_requested = row.location.clone();
+        view.close();
+        assert!(view.source_requested.is_none());
+    }
 
     fn completed(state: TestRunState, output: &str) -> TestRun {
         TestRun {

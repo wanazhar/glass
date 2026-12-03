@@ -7025,6 +7025,202 @@ fn code_replace_previews_multiple_files_before_applying_in_real_pty() {
 }
 
 #[test]
+fn problems_reviews_multi_file_quick_fixes_with_unsaved_buffers_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    fn command(session: &mut Session, input: &str, tool: &str, confirm: bool) {
+        let offset = session.buffer.len();
+        session.send_slowly(format!(":{input}\r").as_bytes(), Duration::from_millis(15));
+        if confirm {
+            assert!(
+                session.wait_for_output_after(
+                    offset,
+                    "one-use confirmation required",
+                    Duration::from_secs(8)
+                ),
+                "{input}: {}",
+                session.output_tail()
+            );
+            session.send(b"y");
+        }
+        assert!(
+            session.wait_for_screen(&format!("Completed {tool}"), Duration::from_secs(10)),
+            "{input}: {}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+    }
+    fn choose_file(session: &mut Session, name: &str) {
+        session.send(b"\x10");
+        assert!(
+            session.wait_for_screen("OPEN FILE", Duration::from_secs(5)),
+            "picker for {name}: {}",
+            session.output_tail()
+        );
+        session.send(format!("\x1b[200~{name}\x1b[201~\r").as_bytes());
+        assert!(
+            session.wait_for_screen_without("OPEN FILE", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+    }
+    for width in [130, 80] {
+        let root = workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        std::fs::create_dir(root.join("src")).unwrap();
+        let source = root.join("src/main.rs");
+        let helper = root.join("src/helper.rs");
+        let original = "fn main() { let wrong = 1; }\n";
+        let helper_original = "pub const wrong: i32 = 1;\n";
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&helper, helper_original).unwrap();
+        let adapter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake_lsp_workspace_edit.py");
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, 34, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+        command(
+            &mut session,
+            &format!(
+                "lsp start fixture python3 {} --workspace-quick-fix",
+                adapter.display()
+            ),
+            "glass.lsp.start",
+            true,
+        );
+        command(
+            &mut session,
+            "lsp hover fixture src/helper.rs 1 1",
+            "glass.lsp.hover",
+            false,
+        );
+        command(
+            &mut session,
+            "lsp diagnostics fixture src/main.rs",
+            "glass.lsp.diagnostics",
+            false,
+        );
+        choose_file(&mut session, "src/helper.rs");
+        assert!(
+            session.wait_for_screen("pub const wrong", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        // The picker keeps the existing edit/navigation mode. Enter the editor
+        // explicitly when this was opened from Code navigation.
+        if !session.terminal.screen().contents().contains("EDITOR") {
+            session.send(b"i");
+        }
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        session.send(b"\x1b");
+        session.send(b"i");
+        session.send(b"\x1b[200~// unsaved helper\n\x1b[201~");
+        assert!(
+            session.wait_for_screen("// unsaved helper", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.send(b"\x1b[77;6u");
+        assert!(
+            session.wait_for_screen("rename wrong binding", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"a");
+        assert!(
+            session.wait_for_screen("Rename related bindings", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Stale document edit")
+        );
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Unsupported command")
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("QUICK FIX PREVIEW", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("1/2", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("let right = 1", Duration::from_secs(5)));
+        session.send(b"\x1b[C");
+        assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("pub const right", Duration::from_secs(5)));
+        capture_pty_frame("workspace-quick-fix", width, 34, &session.buffer);
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("QUICK FIXES", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), helper_original);
+        session.send(b"\r");
+        assert!(session.wait_for_screen("QUICK FIX PREVIEW", Duration::from_secs(5)));
+        session.send(b"a");
+        assert!(
+            session.wait_for_screen("Applied quick fix in 2", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("let right = 1", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), helper_original);
+        session.send(b"\x13");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&source).unwrap() == original && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            original.replace("wrong", "right"),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen_without("EDITOR", Duration::from_secs(5)));
+        choose_file(&mut session, "src/helper.rs");
+        assert!(
+            session.wait_for_screen("pub const right", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("// unsaved helper", Duration::from_secs(5)));
+        if !session.terminal.screen().contents().contains("EDITOR") {
+            session.send(b"i");
+        }
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        session.send(b"\x13");
+        let expected = format!(
+            "// unsaved helper\n{}",
+            helper_original.replace("wrong", "right")
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&helper).unwrap() != expected && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&helper).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+    }
+}
+
+#[test]
 fn problems_previews_and_accepts_a_language_server_quick_fix_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

@@ -32,9 +32,11 @@ def write_message(message):
 
 
 documents = {}
+versions = {}
 rename_attempts = 0
 slow_references = False
-quick_fix = '--quick-fix' in sys.argv
+workspace_quick_fix = '--workspace-quick-fix' in sys.argv
+quick_fix = '--quick-fix' in sys.argv or workspace_quick_fix
 
 while True:
     request = read_message()
@@ -47,7 +49,8 @@ while True:
         if method == "textDocument/didOpen":
             document = params.get("textDocument", {})
             documents[document.get("uri")] = document.get("text", "")
-            if quick_fix:
+            versions[document.get("uri")] = document["version"]
+            if quick_fix and document["uri"].endswith("main.rs"):
                 assert "let wrong" in document["text"]
                 write_message({
                     "jsonrpc": "2.0",
@@ -63,6 +66,7 @@ while True:
             changes = params.get("contentChanges", [])
             if changes:
                 documents[document.get("uri")] = changes[0].get("text", "")
+                versions[document.get("uri")] = document["version"]
         continue
     if method == "initialize":
         if quick_fix:
@@ -81,6 +85,22 @@ while True:
             {"title": "Rename binding to right", "kind": "quickfix",
              "edit": {"changes": {uri: [{"range": diag["range"], "newText": "right"}]}}},
         ]
+        if workspace_quick_fix:
+            helper = Path(unquote(urlparse(uri).path)).with_name("helper.rs").as_uri()
+            assert versions[uri] == 1 and versions[helper] == 2
+            assert documents[helper].startswith("// unsaved helper\n")
+            helper_line = {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 15}}
+            result = [
+                {"title": "Unsupported command", "command": "fixture.command"},
+                {"title": "Rename related bindings", "kind": "quickfix", "edit": {"documentChanges": [
+                    {"textDocument": {"uri": uri, "version": versions[uri]}, "edits": [{"range": diag["range"], "newText": "right"}]},
+                    {"textDocument": {"uri": helper, "version": versions[helper]}, "edits": [{"range": helper_line, "newText": "right"}]}
+                ]}},
+                {"title": "Stale document edit", "kind": "quickfix", "edit": {"documentChanges": [
+                    {"textDocument": {"uri": uri, "version": versions[uri]}, "edits": [{"range": diag["range"], "newText": "right"}]},
+                    {"textDocument": {"uri": helper, "version": versions[helper] - 1}, "edits": [{"range": helper_line, "newText": "right"}]}
+                ]}},
+            ]
     elif method == "textDocument/references":
         if slow_references:
             time.sleep(0.4)

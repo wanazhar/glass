@@ -25,6 +25,7 @@ pub(super) struct CodeSearch {
     pub replacement_file: usize,
     pub replacement_scroll: usize,
     pub replacement_column: usize,
+    pub quick_fix_title: Option<String>,
 }
 
 pub(super) struct ReplacementPreview {
@@ -196,30 +197,13 @@ pub(super) fn apply_replacement(
     preview: &ReplacementPreview,
 ) -> Result<usize, String> {
     let actor = Actor::local();
-    for file in &preview.files {
-        let disk = project
-            .read_file_snapshot(&file.path)
-            .map_err(|error| error.to_string())?;
-        let stamp: [u8; 32] = Sha256::digest(disk.as_bytes()).into();
-        let current = project
-            .buffer(&file.path)
-            .map_or(disk.as_str(), |buffer| buffer.content.as_str());
-        if stamp != file.disk_stamp || current != file.original {
-            return Err(format!(
-                "{} changed. Build a new replacement preview.",
-                file.path
-            ));
-        }
-    }
+    validate_preview(project, preview)?;
     for file in &preview.files {
         let buffer = project
             .open_buffer(&file.path, actor.clone())
             .map_err(|error| error.to_string())?;
         if buffer.content != file.original {
-            return Err(format!(
-                "{} changed. Build a new replacement preview.",
-                file.path
-            ));
+            return Err(format!("{} changed. Request a new preview.", file.path));
         }
     }
     for file in &preview.files {
@@ -230,9 +214,214 @@ pub(super) fn apply_replacement(
     Ok(preview.files.len())
 }
 
+pub(super) fn validate_preview(
+    project: &ProjectWorkspace,
+    preview: &ReplacementPreview,
+) -> Result<(), String> {
+    for file in &preview.files {
+        let disk = project
+            .read_file_snapshot(&file.path)
+            .map_err(|error| error.to_string())?;
+        let stamp: [u8; 32] = Sha256::digest(disk.as_bytes()).into();
+        let current = project
+            .buffer(&file.path)
+            .map_or(disk.as_str(), |buffer| buffer.content.as_str());
+        if stamp != file.disk_stamp || current != file.original {
+            return Err(format!("{} changed. Request a new preview.", file.path));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn preview_workspace_edit(
+    project: &ProjectWorkspace,
+    edit: &serde_json::Value,
+) -> Result<ReplacementPreview, String> {
+    let mut files = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut bytes = 0usize;
+    for (uri, edits) in super::state::lsp_workspace_edit_entries(edit)? {
+        let uri = url::Url::parse(&uri).map_err(|error| error.to_string())?;
+        if uri.scheme() != "file"
+            || uri
+                .host_str()
+                .is_some_and(|host| host != "localhost" && !host.is_empty())
+        {
+            return Err("Quick fixes require local project files".into());
+        }
+        let absolute = uri
+            .to_file_path()
+            .map_err(|()| "Invalid quick-fix file URI")?
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let relative = super::state::relative_workspace_path(project.root(), &absolute)
+            .ok_or("Quick fix targets a file outside this project")?;
+        let relative = relative
+            .to_str()
+            .ok_or("Quick-fix path is not UTF-8")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let path = project
+            .normalize_existing_file_path(&relative)
+            .map_err(|error| error.to_string())?;
+        if !seen.insert(path.clone()) {
+            return Err("Quick fix addresses the same file more than once".into());
+        }
+        let disk = project
+            .read_file_snapshot(&path)
+            .map_err(|error| error.to_string())?;
+        let disk_stamp = Sha256::digest(disk.as_bytes());
+        if project.buffer(&path).is_some_and(|buffer| {
+            !buffer.original_exists || buffer.original_hash != format!("{disk_stamp:x}")
+        }) {
+            return Err(format!(
+                "{path} changed on disk. Reconcile its buffer before requesting fixes."
+            ));
+        }
+        let original = project
+            .buffer(&path)
+            .map_or(disk, |buffer| buffer.content.clone());
+        let proposed = super::state::apply_lsp_text_edits(&original, &edits)?;
+        if original == proposed {
+            continue;
+        }
+        if proposed.len() > MAX_BUFFER_BYTES || original.contains('\0') || proposed.contains('\0') {
+            return Err("Quick fix exceeds the text buffer limit".into());
+        }
+        let diff = workspace_diff(&path, &original, &proposed);
+        bytes = bytes
+            .saturating_add(original.len())
+            .saturating_add(proposed.len())
+            .saturating_add(diff.len());
+        if bytes > 16 * 1024 * 1024 {
+            return Err("Quick-fix preview exceeds 16 MiB".into());
+        }
+        files.push(ReplacementFile {
+            path,
+            disk_stamp: disk_stamp.into(),
+            original,
+            proposed,
+            diff,
+        });
+    }
+    Ok(ReplacementPreview {
+        files,
+        files_skipped: 0,
+    })
+}
+
+fn workspace_diff(path: &str, original: &str, proposed: &str) -> String {
+    use std::fmt::Write;
+    let old: Vec<_> = original.split_inclusive('\n').collect();
+    let new: Vec<_> = proposed.split_inclusive('\n').collect();
+    let prefix = old
+        .iter()
+        .zip(&new)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let old = &old[prefix..old.len() - suffix];
+    let new = &new[prefix..new.len() - suffix];
+    let mut diff = format!(
+        "--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
+        prefix + usize::from(!old.is_empty()),
+        old.len(),
+        prefix + usize::from(!new.is_empty()),
+        new.len()
+    );
+    for (marker, lines) in [('-', old), ('+', new)] {
+        for line in lines {
+            let _ = write!(diff, "{marker}{line}");
+            if !line.ends_with('\n') {
+                diff.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+    }
+    diff
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_fix_preflights_all_files_and_preserves_unsaved_unicode_text() {
+        let root =
+            std::env::temp_dir().join(crate::thread_store::random_id("workspace-fix").unwrap());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "let wrong = 1;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "// base\n").unwrap();
+        let outside = root.with_extension("rs");
+        std::fs::write(&outside, "outside\n").unwrap();
+        let mut project = ProjectWorkspace::open(&root).unwrap();
+        project.open_buffer("b.rs", Actor::local()).unwrap();
+        project
+            .edit_buffer("b.rs", "// 😀 wrong\n".into(), Actor::local())
+            .unwrap();
+        let uri_a = url::Url::from_file_path(root.join("a.rs"))
+            .unwrap()
+            .to_string();
+        let uri_b = url::Url::from_file_path(root.join("b.rs"))
+            .unwrap()
+            .to_string();
+        let edit_a = serde_json::json!({"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":9}},"newText":"right"});
+        let edit_b = serde_json::json!({"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":11}},"newText":"right"});
+        let edit = serde_json::json!({"documentChanges":[
+            {"textDocument":{"uri":uri_a},"edits":[edit_a.clone()]},
+            {"textDocument":{"uri":uri_b},"edits":[edit_b]}
+        ]});
+        let preview = preview_workspace_edit(&project, &edit).unwrap();
+        assert_eq!(preview.files.len(), 2);
+        assert!(preview.files[1].diff.contains("+// 😀 right"));
+        let outside_edit = serde_json::json!({"documentChanges":[
+            {"textDocument":{"uri":url::Url::from_file_path(&outside).unwrap().to_string()},"edits":[edit_a]}
+        ]});
+        assert!(preview_workspace_edit(&project, &outside_edit).is_err());
+        assert!(
+            preview_workspace_edit(
+                &project,
+                &serde_json::json!({"documentChanges":[{"kind":"create","uri":uri_a}]})
+            )
+            .is_err()
+        );
+
+        std::fs::write(root.join("b.rs"), "// external\n").unwrap();
+        assert!(
+            apply_replacement(&mut project, &preview)
+                .unwrap_err()
+                .contains("b.rs changed")
+        );
+        assert!(project.buffer("a.rs").is_none());
+        assert_eq!(project.buffer("b.rs").unwrap().content, "// 😀 wrong\n");
+        std::fs::write(root.join("b.rs"), "// base\n").unwrap();
+        project
+            .edit_buffer("b.rs", "// changed draft\n".into(), Actor::local())
+            .unwrap();
+        assert!(apply_replacement(&mut project, &preview).is_err());
+        assert!(project.buffer("a.rs").is_none());
+        project
+            .edit_buffer("b.rs", "// 😀 wrong\n".into(), Actor::local())
+            .unwrap();
+        assert_eq!(apply_replacement(&mut project, &preview).unwrap(), 2);
+        assert_eq!(project.buffer("a.rs").unwrap().content, "let right = 1;\n");
+        assert_eq!(project.buffer("b.rs").unwrap().content, "// 😀 right\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.rs")).unwrap(),
+            "let wrong = 1;\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.rs")).unwrap(),
+            "// base\n"
+        );
+        project.undo_buffer("b.rs").unwrap();
+        assert_eq!(project.buffer("b.rs").unwrap().content, "// 😀 wrong\n");
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_file(outside).unwrap();
+    }
 
     #[test]
     fn replacement_refuses_a_stale_file_before_editing_other_buffers() {

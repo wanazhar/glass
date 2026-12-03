@@ -2444,6 +2444,10 @@ fn handle_code_search_key(
             KeyCode::Esc => {
                 search.preview = None;
                 search.error = None;
+                if search.quick_fix_title.take().is_some() {
+                    search.open = false;
+                    state.problems.open = true;
+                }
             }
             KeyCode::Left | KeyCode::Right => {
                 let delta = if code == KeyCode::Left { -1 } else { 1 };

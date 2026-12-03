@@ -319,11 +319,26 @@ to disk. **Esc** returns to search without applying.
 
 Open **Problems** with **Ctrl-Shift-M** in Code. On a managed language-server
 diagnostic, press **a** to list available text quick fixes. Select a fix and
-press **Enter** to preview its edit in Code, then **Enter** to accept or **n**
-to reject. Accepted changes stay in the buffer until you save. This review
-supports fixes that edit the diagnostic's file. If the source has changed,
-refresh diagnostics before requesting a new fix. **r** still reruns the
-check attached to a build or test failure.
+press **Enter** to preview it. A fix that changes only the diagnostic's file
+uses the native editor review. Press **Enter** to accept or **n** to reject.
+Accepted changes stay in the buffer until you save.
+Source jumps wait through temporary workspace contention. Changing the
+selection, closing Problems, or removing the problem cancels a pending jump.
+
+Multi-file fixes open **Quick Fix Preview**. Use the left and right arrows
+to review each file. Use the up and down arrows to scroll, and **h/l** to see long lines.
+Press **a** to apply all reviewed edits to editor buffers. **Esc** returns
+to the quick-fix list without applying changes. Save each buffer to write
+the result to disk. Existing unsaved edits remain part of the reviewed text.
+
+Quick-fix requests synchronize up to 128 open buffers and 16 MiB of text.
+Versioned edits must match each target document's version. Previews support
+up to 16 existing project files, 16,384 text edits, and 16 MiB of preview
+content. File creation, renaming, deletion, and command execution remain
+unsupported in this view. Before applying, Glass checks every file and buffer
+against its preview. A changed target prevents the entire buffer update.
+Refresh diagnostics before requesting a new fix for changed source. **r**
+still reruns the check attached to a build or test failure.
 
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are

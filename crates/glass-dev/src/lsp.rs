@@ -153,7 +153,18 @@ impl LanguageService {
         &mut self,
         diagnostic: &LanguageDiagnostic,
         content: &str,
+        documents: &[(String, String)],
     ) -> DevelopmentResult<LanguageResponse> {
+        if documents.len() > 128
+            || documents
+                .iter()
+                .fold(0usize, |bytes, (_, text)| bytes.saturating_add(text.len()))
+                > 16 * 1024 * 1024
+        {
+            return Err(DevelopmentError::InvalidInput(
+                "Quick-fix context exceeds 128 documents or 16 MiB".into(),
+            ));
+        }
         let hash: [u8; 32] = Sha256::digest(content.as_bytes()).into();
         let batch = self
             .diagnostic_batches
@@ -171,6 +182,9 @@ impl LanguageService {
             ));
         };
         self.position_request(&name, "local", "quickFixes", &diagnostic.path, |client| {
+            for (path, text) in documents {
+                client.sync_document_with_content(path, text)?;
+            }
             client.quick_fixes(diagnostic, raw, content)
         })
     }

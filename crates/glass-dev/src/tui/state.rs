@@ -41,7 +41,7 @@ const MAX_NATIVE_GC_UI_OUTPUT_BYTES: usize = 64 * 1024;
 pub(super) const BROWSER_RECOVERY_STATUS: &str =
     "Browser recovery available · current surface preserved";
 
-fn relative_workspace_path(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(super) fn relative_workspace_path(root: &Path, path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let mut path_components = path.components();
@@ -5961,12 +5961,27 @@ impl DevTuiState {
         else {
             return;
         };
+        self.try_open_problem_source(path, line);
+    }
+
+    fn try_open_problem_source(&mut self, path: String, line: u32) -> bool {
         match self.focus_source_location(&path, line) {
             Ok(()) => {
                 self.problems.close();
                 self.status = format!("Problem · {path}:{line}");
+                true
             }
-            Err(error) => self.status = format!("Could not open problem source: {error}"),
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.problems.source_requested = Some((path, line));
+                self.problems.fix_notice =
+                    Some("Waiting for the workspace to open this source…".into());
+                false
+            }
+            Err(error) => {
+                self.problems.source_requested = None;
+                self.status = format!("Could not open problem source: {error}");
+                true
+            }
         }
     }
 
@@ -5988,6 +6003,9 @@ impl DevTuiState {
     }
 
     pub(super) fn poll_problem_quick_fixes(&mut self) -> bool {
+        if let Some((path, line)) = self.problems.source_requested.take() {
+            return self.try_open_problem_source(path, line);
+        }
         use std::sync::mpsc::TryRecvError;
         if self.problems.preview_requested {
             self.preview_problem_quick_fix();
@@ -6014,12 +6032,24 @@ impl DevTuiState {
     }
 
     pub(super) fn preview_problem_quick_fix(&mut self) {
+        use super::problems::QuickFixEdit;
+        if !self.pending_editor_input.is_empty() {
+            self.problems.preview_requested = true;
+            self.problems.fix_notice =
+                Some("Applying editor input before previewing this fix…".into());
+            return;
+        }
         self.problems.preview_requested = false;
         let Some(fixes) = &self.problems.fixes else {
             return;
         };
         let Some(fix) = fixes.rows.get(self.problems.fix_selection) else {
             return;
+        };
+        let title = fix.title.clone();
+        let workspace_preview = match &fix.edit {
+            QuickFixEdit::Workspace(preview) => Some(preview.clone()),
+            QuickFixEdit::File(_) => None,
         };
         let result = self.workspace.try_lock().and_then(|mut workspace| {
             use crate::development::{Actor, DevelopmentError};
@@ -6041,14 +6071,21 @@ impl DevTuiState {
                     "Source changed. Refresh diagnostics and request a new quick fix.".into(),
                 ));
             }
+            if let Some(preview) = &workspace_preview {
+                super::code_search::validate_preview(project, preview)
+                    .map_err(DevelopmentError::Conflict)?;
+            }
             project.open_buffer(&fixes.path, actor.clone())?;
-            let proposal = project.propose_editor_change(
-                &fixes.path,
-                fixes.original.clone(),
-                fix.proposed.clone(),
-                fix.title.clone(),
-                actor,
-            )?;
+            let proposal = match &fix.edit {
+                QuickFixEdit::File(proposed) => Some(project.propose_editor_change(
+                    &fixes.path,
+                    fixes.original.clone(),
+                    proposed.clone(),
+                    title.clone(),
+                    actor,
+                )?),
+                QuickFixEdit::Workspace(_) => None,
+            };
             let index = project
                 .buffers()
                 .position(|buffer| buffer.path == fixes.path)
@@ -6057,19 +6094,38 @@ impl DevTuiState {
         });
         match result {
             Ok((proposal, index)) => {
-                self.problems.close();
-                self.selected_editor_proposal_id = Some(proposal.id.clone());
+                if workspace_preview.is_some() {
+                    self.problems.open = false;
+                } else {
+                    self.problems.close();
+                }
+                self.selected_editor_proposal_id =
+                    proposal.as_ref().map(|proposal| proposal.id.clone());
                 self.editor_buffer_index = index;
                 self.refresh_editor_projection();
                 self.enter_code_edit_normal();
-                self.editor_engine.begin_pair_apply(
-                    proposal.id,
-                    proposal.actor.name,
-                    proposal.path,
-                    proposal.original,
-                    proposal.proposed,
-                );
-                self.status = format!("Quick fix · {} · Enter accept · n reject", proposal.summary);
+                if let Some(proposal) = proposal {
+                    self.editor_engine.begin_pair_apply(
+                        proposal.id,
+                        proposal.actor.name,
+                        proposal.path,
+                        proposal.original,
+                        proposal.proposed,
+                    );
+                    self.status = format!("Quick fix · {title} · Enter accept · n reject");
+                } else if let Some(preview) = workspace_preview {
+                    let search = &mut self.code_search;
+                    search.open = true;
+                    search.preview = Some(preview);
+                    search.quick_fix_title = Some(title);
+                    search.pending = None;
+                    search.preview_pending = None;
+                    search.replacement_file = 0;
+                    search.replacement_scroll = 0;
+                    search.replacement_column = 0;
+                    search.error = None;
+                    self.status = "Quick fix · review every file · a applies to buffers · Esc returns to fixes".into();
+                }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
                 self.problems.preview_requested = true;
@@ -6519,8 +6575,12 @@ impl DevTuiState {
             match result {
                 Ok(count) => {
                     search.preview = None;
+                    let quick_fix = search.quick_fix_title.take().is_some();
                     search.invalidate();
                     search.open = false;
+                    if quick_fix {
+                        self.problems.clear_fixes();
+                    }
                     let focused = self.workspace.lock().ok().and_then(|workspace| {
                         workspace
                             .project()
@@ -6531,8 +6591,13 @@ impl DevTuiState {
                         self.editor_buffer_index = index;
                     }
                     self.refresh_editor_projection();
-                    self.status =
-                        format!("Replaced in {count} editor buffers · save to write changes");
+                    self.status = if quick_fix {
+                        format!(
+                            "Applied quick fix in {count} editor buffers · save to write changes"
+                        )
+                    } else {
+                        format!("Replaced in {count} editor buffers · save to write changes")
+                    };
                 }
                 Err(error) => search.error = Some(error),
             }
@@ -20536,6 +20601,38 @@ mod tests {
         assert!(state.browser.contains("Two"));
         assert!(state.status.contains("Selection moved"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn problem_source_jump_retries_the_captured_location_after_workspace_contention() {
+        let (mut state, root) = routed_state("problem-source-wait");
+        std::fs::write(root.join("source.txt"), "one\ntwo\nthree\n").unwrap();
+        state.problems.open = true;
+        state.problems.rows.push(super::super::problems::Problem {
+            label: "Error",
+            message: "target".into(),
+            location: Some(("source.txt".into(), 3)),
+            suite: None,
+            test_filter: None,
+            diagnostic: None,
+        });
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_problem_source();
+        assert_eq!(
+            state.problems.source_requested,
+            Some(("source.txt".into(), 3))
+        );
+        assert!(!state.code_edit_mode);
+        assert!(!state.poll_problem_quick_fixes());
+        drop(guard);
+        assert!(state.poll_problem_quick_fixes());
+        assert!(!state.problems.open);
+        assert_eq!(state.focused_editor_path, "source.txt");
+        assert_eq!(state.focused_editor_line, 3);
+        assert!(state.code_edit_mode);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn routed_state(label: &str) -> (DevTuiState, std::path::PathBuf) {

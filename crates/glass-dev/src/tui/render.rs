@@ -1366,9 +1366,21 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         height,
     };
     if let Some(preview) = &search.preview {
-        let block = surface_block(" REPLACE PREVIEW ", ACCENT_BRIGHT);
+        let title = if search.quick_fix_title.is_some() {
+            " QUICK FIX PREVIEW "
+        } else {
+            " REPLACE PREVIEW "
+        };
+        let block = surface_block(title, ACCENT_BRIGHT);
         let inner = block.inner(modal);
         let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
+        if let Some(title) = &search.quick_fix_title {
+            lines.push(palette_fixed_line(
+                title,
+                inner.width,
+                Style::default().fg(TEXT),
+            ));
+        }
         if preview.files_skipped > 0 {
             lines.push(Line::from(format!(
                 "{} unreadable files skipped",
@@ -5329,7 +5341,16 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         for (index, fix) in fixes.rows.iter().enumerate().skip(start).take(visible) {
             let selected = view.fix_selection == index;
             lines.push(palette_fixed_line(
-                format!("{} {}", if selected { "▸" } else { " " }, fix.title),
+                format!(
+                    "{} {}{}",
+                    if selected { "▸" } else { " " },
+                    fix.title,
+                    match &fix.edit {
+                        super::problems::QuickFixEdit::Workspace(preview) =>
+                            format!(" · {} files", preview.files.len()),
+                        super::problems::QuickFixEdit::File(_) => String::new(),
+                    }
+                ),
                 inner.width,
                 if selected {
                     Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)

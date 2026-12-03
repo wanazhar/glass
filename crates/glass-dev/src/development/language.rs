@@ -475,12 +475,21 @@ impl LspClient {
                     .pointer("/edit/documentChanges")
                     .and_then(Value::as_array)
                     .is_none_or(|changes| {
-                        changes.iter().all(|change| {
-                            change
-                                .pointer("/textDocument/version")
-                                .and_then(Value::as_i64)
-                                .is_none_or(|version| version == document.version)
-                        })
+                        changes
+                            .iter()
+                            .all(|change| match change.pointer("/textDocument/version") {
+                                None | Some(Value::Null) => true,
+                                Some(value) => value.as_i64().is_some_and(|version| {
+                                    change
+                                        .pointer("/textDocument/uri")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|uri| {
+                                            self.documents.values().any(|known| {
+                                                known.uri == uri && known.version == version
+                                            })
+                                        })
+                                }),
+                            })
                     })
             });
         }

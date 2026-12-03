@@ -194,8 +194,8 @@ code disagree, so this table cannot drift.
 | Cancellation | `durable/abort`, `tool/cancelled` | Stop cancels the exact task; a stopped host tool is acknowledged as `executionStatus: unknown` | Composer stop, Activity |
 | Live steering | `turn/steer` | `POST /api/turns/steer` targets the running task | Correcting a running turn |
 | Native image and file results | — | Host tools return image blocks to Core and attach images, charts and files to the Marble's reply | Inline images and file cards |
-| Fork | `durable/fork` | `POST /api/conversations/{id}/fork` forks inside a copy of the chat's Core store | Chat options → Fork chat |
-| Rewind | — | Context-only rewind seeds the next Core turn from the kept rows; history stays visible | Message menu → Rewind |
+| Fork | `durable/fork` | `POST /api/conversations/{id}/fork` forks inside a copy of the chat's Core store; messages a rewind dropped stay out of the fork's context | Chat options → Fork chat |
+| Rewind | `durable/fork` | Context-only: the next turn forks Core at the kept message's checkpoint, or seeds a fresh Core conversation from the kept rows; history stays visible | Message menu → Rewind |
 | Compaction | — | Backend only: Core compacts in tiers (trim, summary, eviction of oversized tool output) when context fills, keeping state notes and the todo. `POST /api/conversations/{id}/compact` asks Core to compact before the chat's next turn without resetting it | Nothing is shown |
 | Long-running work | — | No tool-call or time limit; repeated identical calls and runs of failed calls pause the turn with the findings so far; a third identical web read is answered from earlier work; provider and web-search rate limits back off and resume the same task | Plain status line while paused |
 | Models, auth and validation | `models/list`, `auth/status`, `session/validate` | `GET /api/models`, `GET /api/auth/status`, chat stats use Core validation | Settings → Models, model picker, host status |

@@ -128,6 +128,34 @@ pub struct ConversationRecord {
     /// Core compacts this chat's context at the start of its next turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_next: bool,
+    /// Rewinds made in this chat: the rows between each one's target and its
+    /// notice stay visible but are out of context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewinds: Vec<Rewind>,
+}
+
+/// One rewind: the entry the chat went back to and the notice it left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rewind {
+    pub to: String,
+    pub marker: String,
+}
+
+/// The entries still in context once every rewind whose notice is among
+/// them has dropped the rows it rewound past.
+pub(crate) fn in_context(entries: &[TranscriptEntry], rewinds: &[Rewind]) -> Vec<TranscriptEntry> {
+    let at = |id: &str| entries.iter().position(|e| e.id == id);
+    let ranges: Vec<(usize, usize)> = rewinds
+        .iter()
+        .filter_map(|r| Some((at(&r.to)?, at(&r.marker)?)))
+        .collect();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !ranges.iter().any(|(to, marker)| to < i && i < marker))
+        .map(|(_, e)| e.clone())
+        .collect()
 }
 
 /// Where a chat's next Core conversation forks from.

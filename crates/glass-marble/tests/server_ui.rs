@@ -7984,12 +7984,13 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
     if !python3_available() {
         return;
     }
-    for (label, count, everyone, expected) in [(
-        "tools",
-        "8",
-        false,
-        "I paused here: the same tool call repeated without new results.",
-    )] {
+    {
+        let (label, count, everyone, expected) = (
+            "tools",
+            "8",
+            false,
+            "I paused here: the same tool call repeated without new results.",
+        );
         let fixture = NamedTurnFixture::with_args(
             &format!("budget-{label}"),
             vec!["--budget-tools".into(), count.into()],
@@ -10326,6 +10327,101 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
         assert!(rows.iter().any(|t| t.contains("COBALT-914")), "{rows:?}");
         assert!(rows.iter().any(|t| t.contains("Extra turn 3")), "{rows:?}");
     }
+}
+
+#[test]
+fn a_fork_made_after_a_rewind_leaves_the_rewound_messages_out_of_context() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("rewind-then-fork", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+    let last_reply = |fixture: &NamedTurnFixture| {
+        let state = fixture.state.lock().unwrap();
+        state
+            .transcript
+            .iter()
+            .rev()
+            .find(|e| e.conversation_id == source_id && e.kind == "assistant")
+            .unwrap()
+            .id
+            .clone()
+    };
+    let mut target = String::new();
+    for text in [
+        "Remember codeword CONDOR-71",
+        "Replace the codeword with EGRET-72",
+    ] {
+        let (status, _) = fixture.post(
+            "/api/turns",
+            json!({"conversationId": source_id, "text": text}),
+        );
+        assert_eq!(status, 202);
+        fixture.completed(text);
+        if target.is_empty() {
+            target = last_reply(&fixture);
+        }
+    }
+    let (status, body) = fixture.post(
+        &format!("/api/conversations/{source_id}/rewind"),
+        json!({"entryId": target}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": "What is the codeword?"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("What is the codeword?");
+
+    let (status, fork_body) = fixture.post(
+        &format!("/api/conversations/{source_id}/fork"),
+        json!({"entryId": last_reply(&fixture)}),
+    );
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": "What is the codeword in the fork?"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("What is the codeword in the fork?");
+
+    let history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&fork_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let context: Vec<&str> = history["conversations"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|rows| rows.as_array().unwrap())
+        .find(|rows| {
+            rows.iter().any(|row| {
+                row["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("in the fork?"))
+            })
+        })
+        .expect("fork prompt recorded")
+        .iter()
+        .filter_map(|row| row["text"].as_str())
+        .collect();
+    assert!(
+        context.iter().any(|t| t.contains("CONDOR-71")),
+        "fork keeps CONDOR-71: {context:?}"
+    );
+    assert!(
+        !context.iter().any(|t| t.contains("EGRET-72")),
+        "fork drops the rewound EGRET-72: {context:?}"
+    );
 }
 
 #[test]

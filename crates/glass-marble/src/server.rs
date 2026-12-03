@@ -2640,10 +2640,12 @@ impl MarbleServer {
                 .cloned()
                 .collect();
             let mut copied: Vec<crate::state::TranscriptEntry> = Vec::new();
+            let mut renamed = std::collections::HashMap::new();
             for entry in state.transcript.iter().filter(|e| e.conversation_id == id) {
                 let mut cloned = entry.clone();
                 cloned.conversation_id = new_id.clone();
                 cloned.id = format!("fork-{}", crate::next_request_id());
+                renamed.insert(entry.id.clone(), cloned.id.clone());
                 copied.push(cloned);
                 if up_to_entry.is_some_and(|target| entry.id == target) {
                     break;
@@ -2661,6 +2663,16 @@ impl MarbleServer {
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
             record.compaction_summary = source.compaction_summary.clone();
+            record.rewinds = source
+                .rewinds
+                .iter()
+                .filter_map(|r| {
+                    Some(crate::state::Rewind {
+                        to: renamed.get(&r.to)?.clone(),
+                        marker: renamed.get(&r.marker)?.clone(),
+                    })
+                })
+                .collect();
             // A chat with its own Core store forks inside a copy of that store,
             // so Core still owns the forked context.
             let store_ready = !source.private_storage
@@ -2688,10 +2700,13 @@ impl MarbleServer {
                     source.checkpoints.get(&later).copied()
                 });
                 if up_to_entry.is_none() || as_of.is_some() {
-                    record.engine_fork = Some(crate::state::EngineFork {
+                    // A rewind not yet applied to Core is where the chat's
+                    // context really is, so the fork starts there too.
+                    let pending = source.engine_fork.clone().filter(|_| up_to_entry.is_none());
+                    record.engine_fork = Some(pending.unwrap_or(crate::state::EngineFork {
                         conversation: source.engine_conversation_id.clone(),
                         as_of,
-                    });
+                    }));
                     record.needs_engine_session = false;
                     if source.private_storage {
                         record.private_storage = true;
@@ -2706,7 +2721,10 @@ impl MarbleServer {
                 Some(source.compaction_summary.as_str())
             };
             if record.engine_fork.is_none() {
-                record.seed_context = crate::state::format_seed_context(&copied, summary_opt);
+                record.seed_context = crate::state::format_seed_context(
+                    &crate::state::in_context(&copied, &record.rewinds),
+                    summary_opt,
+                );
             }
             let snapshot = record.clone();
             for entry in copied {
@@ -2760,7 +2778,18 @@ impl MarbleServer {
                 .as_ref()
                 .and_then(|task| record.checkpoints.get(task).copied());
             let forked = checkpoint.is_some() && !record.engine_conversation_id.is_empty();
+            let context = crate::state::in_context(&entries[..=pos], &record.rewinds);
+            let marker = format!("rewind-{}", crate::next_request_id());
             let record = state.conversation_mut(id);
+            for later in &entries[pos + 1..] {
+                if later.task_id != kept_task {
+                    record.checkpoints.remove(&later.task_id);
+                }
+            }
+            record.rewinds.push(crate::state::Rewind {
+                to: entry_id.to_string(),
+                marker: marker.clone(),
+            });
             if forked {
                 // Core's rewind is context-only: the engine forks at the
                 // checkpoint before the next turn, and the chat keeps every row.
@@ -2771,10 +2800,10 @@ impl MarbleServer {
             } else {
                 record.engine_conversation_id.clear();
                 record.needs_engine_session = true;
-                record.seed_context = crate::state::format_seed_context(&entries[..=pos], None);
+                record.seed_context = crate::state::format_seed_context(&context, None);
             }
             state.push_transcript(crate::state::TranscriptEntry {
-                id: format!("rewind-{}", crate::next_request_id()),
+                id: marker,
                 conversation_id: id.to_string(),
                 kind: "system".into(),
                 text: "Rewound to an earlier message. The messages after it stay here for reference, but they are no longer in context.".into(),
@@ -6415,6 +6444,20 @@ pub fn pending_approvals(approvals: &ApprovalInbox) -> Vec<PendingApproval> {
     approvals.pending()
 }
 
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6584,18 +6627,4 @@ mod tests {
         assert!(!constant_time_eq("abc", "ab"));
         assert!(constant_time_eq("", ""));
     }
-}
-
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }

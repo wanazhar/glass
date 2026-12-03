@@ -161,8 +161,9 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
     let mut out: Vec<Record> = Vec::new();
 
     // The first user message anchors the task.
-    if let Some(first) = records.iter().find(|r| matches!(r, Record::User(_))) {
-        out.push(first.clone());
+    let first = records.iter().position(|r| matches!(r, Record::User(_)));
+    if let Some(first) = first {
+        out.push(records[first].clone());
     }
 
     // The model's own state, injected as a system message so it reads as
@@ -181,6 +182,14 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
     // Recent tail, skipping a leading orphan tool result whose requesting
     // assistant turn was dropped. Providers reject that pairing.
     let tail_start = records.len().saturating_sub(KEEP_RECENT);
+    // The latest request is the one being worked on; a later turn that the
+    // tail no longer reaches must not lose it to the opening task.
+    if let Some(latest) = records.iter().rposition(|r| matches!(r, Record::User(_)))
+        && Some(latest) != first
+        && latest < tail_start
+    {
+        out.push(records[latest].clone());
+    }
     let mut tail: Vec<Record> = records[tail_start..].to_vec();
     let mut dropped_lead = false;
     while matches!(tail.first(), Some(Record::ToolResult { .. })) {
@@ -946,6 +955,45 @@ mod tests {
         );
         assert!(matches!(out.last().unwrap(), Record::User(t) if t == "msg 49"));
         assert!(out.len() < recs.len(), "compaction must actually shrink");
+    }
+
+    #[test]
+    fn rebuild_keeps_the_latest_request_when_the_tail_is_all_tool_work() {
+        let mut recs = vec![
+            Record::User("compare Apple and Microsoft".into()),
+            Record::Assistant("done".into()),
+            Record::User("find today's reverse split ex-dates".into()),
+        ];
+        for i in 0..20 {
+            recs.push(Record::Assistant(format!("searching {i}")));
+            recs.push(Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: format!("c{i}"),
+                body: "page".into(),
+                is_error: None,
+            });
+        }
+        let mut st = State::new();
+        st.apply(&glass_mod_api::ToolCall {
+            id: "t".into(),
+            name: "state".into(),
+            arguments: r#"{"items":["CHSN ex-date 3 Dec"]}"#.into(),
+        });
+        let out = rebuild(&recs, &st);
+        let users: Vec<_> = out
+            .iter()
+            .filter_map(|r| match r {
+                Record::User(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            users,
+            [
+                "compare Apple and Microsoft",
+                "find today's reverse split ex-dates"
+            ]
+        );
     }
 
     #[test]

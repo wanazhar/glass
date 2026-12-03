@@ -182,6 +182,15 @@ struct MarbleCommand: Decodable, Identifiable, Equatable {
     var description: String?
     var source: String?
     var id: String { name }
+
+    /// The offered command a composer message is, such as `/stats`. Anything
+    /// else, including an unknown `/foo`, stays ordinary text for the agent.
+    static func typed(_ text: String, offered: [MarbleCommand]) -> MarbleCommand? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(where: \.isWhitespace) else { return nil }
+        let name = trimmed.dropFirst()
+        return offered.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
 }
 
 struct MarbleAuthStatus: Decodable, Equatable {

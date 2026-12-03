@@ -1490,7 +1490,11 @@ private struct MarbleFollowLatest: ViewModifier {
             .environment(\.marbleEndVisibility, $endMarkerIsVisible)
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
-            .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
+            // Pin to the end only while the transcript rests there. A row realized
+            // mid-drag or mid-jump grows or shrinks history; bottom-anchoring that
+            // shifts the offset onto rows with other estimates, which can loop
+            // the lazy layout or settle in blank space past the last message.
+            .defaultScrollAnchor(follow.following && phase == .idle ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
@@ -1619,7 +1623,7 @@ private struct MarbleFollowLatest: ViewModifier {
             .overlay(alignment: .bottomTrailing) {
                 if hasMessages && follow.showJumpButton && canScrollToBottom && !transcriptEndIsVisible {
                     Button {
-                        jumpToLatest()
+                        jumpToLatest(using: proxy)
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             .labelStyle(.iconOnly)
@@ -1639,15 +1643,16 @@ private struct MarbleFollowLatest: ViewModifier {
         }
     }
 
-    private func jumpToLatest() {
+    private func jumpToLatest(using proxy: ScrollViewProxy) {
         follow.jumpToLatest()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            if let layout = measurement.layout {
-                position.scrollTo(y: layout.bottomY)
-            } else {
-                position.scrollTo(edge: .bottom)
-            }
+        // Animating across estimated lazy rows makes SwiftUI size each row on
+        // the way, so only a short jump animates. Target the end edge rather
+        // than a y measured against estimates, then check the landing.
+        let short = measurement.layout.map { $0.distanceFromBottom < Double($0.viewport) * 2 } ?? false
+        withAnimation(reduceMotion || !short ? nil : .easeOut(duration: 0.22)) {
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
+        correctBottomAfterSettling(using: proxy, after: .milliseconds(short ? 260 : 60))
     }
 
     private func updateFollow(distance: Double, userMoved: Bool) {
@@ -1665,7 +1670,7 @@ private struct MarbleFollowLatest: ViewModifier {
         position.scrollTo(edge: .bottom)
     }
 
-    private func correctBottomAfterSettling(using proxy: ScrollViewProxy) {
+    private func correctBottomAfterSettling(using proxy: ScrollViewProxy, after delay: Duration = .zero) {
         // A growing lazy row (reply, attachment thumbnail, or keyboard resize) can report
         // its new height before SwiftUI's bottom anchor updates. Pin immediately and verify once settled.
         measurement.settledCorrection?.cancel()
@@ -1673,6 +1678,7 @@ private struct MarbleFollowLatest: ViewModifier {
             defer {
                 if !Task.isCancelled { measurement.settledCorrection = nil }
             }
+            if delay > .zero { try? await Task.sleep(for: delay) }
             await Task.yield()
             guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
             if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
@@ -1687,15 +1693,21 @@ private struct MarbleFollowLatest: ViewModifier {
                 proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
             }
 
-            // SwiftUI can clamp the first position write against a previous
-            // lazy layout. Check the landing once and target the actual end
-            // if the transcript is still short of it.
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, follow.following, phase == .idle,
-                  let landed = measurement.layout,
-                  (landed.distanceFromBottom > 1 || !transcriptEndIsVisible) else { return }
-            scrollToEnd()
-            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            // After a long jump the scroll view can sit at its estimated end
+            // while the lazy stack still places the realized last rows above
+            // the viewport, leaving blank space. Scroll to the end row itself
+            // until it is on screen; that lays out from the row, not estimates.
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, follow.following, phase == .idle,
+                      let landed = measurement.layout else { return }
+                if transcriptEndIsVisible && abs(landed.distanceFromBottom) <= 1 { return }
+                if transcriptEndIsVisible {
+                    position.scrollTo(y: landed.bottomY)
+                } else {
+                    proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+                }
+            }
         }
     }
 
@@ -1970,7 +1982,7 @@ private struct MarbleChartAttachment<Fallback: View>: View {
 
     var body: some View {
         Group {
-            if let spec {
+            if let spec = spec ?? MarbleChartSpecCache.specs[attachment.id] {
                 VStack(alignment: .leading, spacing: 8) {
                     if !spec.title.isEmpty {
                         Text(spec.title)
@@ -1994,9 +2006,12 @@ private struct MarbleChartAttachment<Fallback: View>: View {
             }
         }
         .task(id: attachment.id) {
+            guard MarbleChartSpecCache.specs[attachment.id] == nil else { return }
             do {
                 let data = try await store.loadAttachmentData(attachment)
-                spec = try JSONDecoder().decode(MarbleChartSpec.self, from: data)
+                let decoded = try JSONDecoder().decode(MarbleChartSpec.self, from: data)
+                MarbleChartSpecCache.specs[attachment.id] = decoded
+                spec = decoded
             } catch {
                 failed = true
             }
@@ -2025,6 +2040,12 @@ private struct MarbleChartAttachment<Fallback: View>: View {
         }
         .chartForegroundStyleScale(range: MarbleChartPalette.colors)
     }
+}
+
+/// A lazy transcript row is rebuilt each time it scrolls back into view. Keep
+/// decoded charts so the row returns at its settled height, not the loader's.
+@MainActor private enum MarbleChartSpecCache {
+    static var specs: [String: MarbleChartSpec] = [:]
 }
 
 private enum MarbleChartPalette {

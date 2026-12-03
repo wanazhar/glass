@@ -349,6 +349,8 @@ struct MarbleChatView: View {
     @State private var exportURL: ExportFile?
     @State private var showsInfo = false
     @State private var showsCommands = false
+    @State private var offeredCommands: [MarbleCommand] = []
+    @State private var commandResult: MarbleCommandResult?
 
     private var currentTitle: String {
         conversationId.flatMap { store.state.conversation($0) }?.title ?? ""
@@ -464,6 +466,12 @@ struct MarbleChatView: View {
         .sheet(isPresented: $showsCommands) {
             if let conversationId { MarbleCommandsView(conversationId: conversationId) }
         }
+        .sheet(item: $commandResult) { result in
+            MarbleCommandResultView(result: result)
+        }
+        .task {
+            offeredCommands = await store.commands()
+        }
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
                 .padding()
@@ -476,6 +484,14 @@ struct MarbleChatView: View {
     }
 
     private func sendWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) -> Bool {
+        if attachments.isEmpty, let conversationId,
+           let command = MarbleCommand.typed(text, offered: offeredCommands) {
+            Task {
+                let outcome = await store.runCommand(command.name, conversationId: conversationId)
+                commandResult = MarbleCommandResult(name: command.name, outcome: outcome)
+            }
+            return true
+        }
         return store.send(
             text,
             to: .conversation(conversationId),
@@ -498,6 +514,31 @@ struct MarbleChatView: View {
             marbleId: conversationId.flatMap { store.state.conversation($0)?.marbleId },
             attachments: attachments
         )
+    }
+}
+
+/// A command typed in the composer, answered like the Commands sheet.
+struct MarbleCommandResult: Identifiable {
+    let id = UUID()
+    var name: String
+    var outcome: String
+}
+
+struct MarbleCommandResultView: View {
+    let result: MarbleCommandResult
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Result") { Text(result.outcome).textSelection(.enabled) }
+            }
+            .navigationTitle("/\(result.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .accessibilityIdentifier("command.result")
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -743,7 +784,7 @@ struct MarbleHumanInputSheet: View {
                         .submitLabel(.send)
                         .onSubmit(send)
                 } footer: {
-                    Text(problem ?? "Marble passes it straight to this request. It isn't saved or shown in the chat.")
+                    Text(problem ?? "\(store.agentName(forConversation: request.conversationId) ?? "Marble") passes it straight to this request. It isn't saved or shown in the chat.")
                         .foregroundStyle(problem == nil ? MarbleTheme.muted : MarbleTheme.problem)
                 }
             }

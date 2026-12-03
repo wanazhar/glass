@@ -1979,6 +1979,7 @@ impl<'a> Agent<'a> {
                 if let Some(name) = crate::tool_repair::separator_match(&call.name, schemas) {
                     call.name = name;
                 }
+                crate::tool_repair::unwrap_encoded_arguments(call, schemas);
             }
             let errors: Vec<_> = out
                 .tool_calls

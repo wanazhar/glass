@@ -1,4 +1,5 @@
-//! Validation and bounded feedback for model-issued calls. No execution or coercion.
+//! Validation and bounded feedback for model-issued calls. No execution, and no
+//! coercion beyond unwrapping a JSON-encoded object or array argument.
 use glass_mod_api::ToolCall;
 use serde_json::Value;
 pub const MAX_REPAIRS: usize = 2;
@@ -9,6 +10,40 @@ pub fn wire_arguments(raw: &str) -> String {
     match serde_json::from_str::<Value>(raw) {
         Ok(value @ Value::Object(_)) => value.to_string(),
         _ => "{}".into(),
+    }
+}
+
+/// Models sometimes send an object or array argument JSON-encoded as a string
+/// (`{"todo":"{\"ops\":[...]}"}`). When the schema wants an object or array
+/// there and the string parses as exactly that, use the parsed value. Anything
+/// else is left for `validate` to reject.
+pub fn unwrap_encoded_arguments(call: &mut ToolCall, tools: &[(String, Value)]) {
+    let Some((_, schema)) = tools.iter().find(|(name, _)| name == &call.name) else {
+        return;
+    };
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(&call.arguments) else {
+        return;
+    };
+    let mut changed = false;
+    for (key, value) in &mut args {
+        let Some(text) = value.as_str() else { continue };
+        let wanted = properties
+            .get(key)
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str);
+        let decoded = match (wanted, serde_json::from_str::<Value>(text)) {
+            (Some("object"), Ok(decoded @ Value::Object(_)))
+            | (Some("array"), Ok(decoded @ Value::Array(_))) => decoded,
+            _ => continue,
+        };
+        *value = decoded;
+        changed = true;
+    }
+    if changed {
+        call.arguments = Value::Object(args).to_string();
     }
 }
 
@@ -552,6 +587,40 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_json_encoded_object_argument_is_unwrapped_and_nothing_else() {
+        let tools: Vec<_> = crate::provider::builtin_tools()
+            .into_iter()
+            .map(|(n, _, s)| (n, serde_json::from_str(&s).unwrap()))
+            .collect();
+        let mut encoded = call(
+            "state",
+            r#"{"todo":"{\"ops\":[{\"op\":\"update\",\"id\":\"T1\",\"status\":\"completed\"}]}"}"#,
+        );
+        unwrap_encoded_arguments(&mut encoded, &tools);
+        assert!(validate(&encoded, &tools).is_ok(), "{}", encoded.arguments);
+        assert_eq!(
+            serde_json::from_str::<Value>(&encoded.arguments).unwrap()["todo"]["ops"][0]["id"],
+            "T1"
+        );
+        for raw in [
+            r#"{"todo":"not json"}"#,
+            r#"{"todo":"[1]"}"#,
+            r#"{"command":"{\"a\":1}"}"#,
+        ] {
+            let mut kept = call(
+                if raw.contains("todo") {
+                    "state"
+                } else {
+                    "bash"
+                },
+                raw,
+            );
+            unwrap_encoded_arguments(&mut kept, &tools);
+            assert_eq!(kept.arguments, raw);
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ of the version they recorded and are not rewritten as current user guides.
 | Architecture | `docs/architecture/README.md`, `automation.md`, `browser.md`, `browser-connection.md`, `connection-presentation.md`, `experience.md`, `semantic-core-hardening.md`, `semantic-resource-budgets.md`, `native-engine.md`, `native-journey-corpus.md`, `core-action-presentation.md`, `browser-core.md` | Retain technical contracts and fill only missing error/lifecycle/navigation context. |
 | Evidence and migration | `docs/demo.md`, `docs/migration/issue-31.md`, `docs/migration/0.3.5.md`, `docs/migration/0.3.6.md`, `docs/migration/0.3.7.md`, `docs/migration/0.3.8.md`, `docs/migration/0.3.9.md`, `docs/migration/0.3.10.md`, `docs/migration/0.3.11.md`, `docs/migration/0.3.12.md`, `docs/migration/0.3.13.md`, `docs/migration/0.3.14.md`, `docs/design/v0.3.3/README.md` | Keep intentionally bounded evidence, document package/trust/runtime transitions, route readers to current guides, and label historical scope. |
 | Canonical product workspace | `docs/architecture/browser-workspace.md`, `docs/architecture/product-workspace.md` | Keep browser state/action parity, semantic-first presentation, Agent/Code/App information architecture, phone reduction, and input ownership in one current product contract. |
+| Marble host and phone | `docs/marble.md` | Keep the capability matrix tied to the Core methods Marble calls (checked by `scripts/check-marble-core-matrix.py`); describe tools, routing, budgets, Pebbles and memory as built. |
 
 ## Acceptance gates
 

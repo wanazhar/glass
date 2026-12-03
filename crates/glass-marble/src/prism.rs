@@ -2838,10 +2838,7 @@ impl PrismPool {
             crate::everyone::ensure_session(&mut state, &id);
             return id;
         }
-        if state
-            .conversation_agent(&marble.conversation_id)
-            .is_some_and(|agent| agent.id == marble.id)
-        {
+        if keeps_conversation(&state, marble) {
             return marble.conversation_id.clone();
         }
         let id = state
@@ -2915,8 +2912,48 @@ impl From<MarbleError> for DispatchRefusal {
     }
 }
 
+/// Whether a turn for `marble` stays in the chat it names, such as a
+/// follow-up returning to the default Marble's chat that asked.
+fn keeps_conversation(state: &ProductState, marble: &PrismMarble) -> bool {
+    if marble.conversation_id.is_empty() {
+        return false;
+    }
+    match state.conversation_agent(&marble.conversation_id) {
+        Some(agent) => agent.id == marble.id,
+        None => {
+            marble.id == "marble"
+                && state.conversations.iter().any(|record| {
+                    record.id == marble.conversation_id
+                        && record.marble_id.as_deref().is_none_or(|id| id == "marble")
+                })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_follow_up_returns_to_the_default_marbles_chat_that_asked() {
+        let mut state = ProductState::default();
+        let finance = state
+            .prism
+            .add("Finance", "money", "circle", 20, "", "")
+            .unwrap()
+            .clone();
+        state.conversation_mut("chat-default").marble_id = Some("marble".into());
+        state.conversation_mut("chat-finance").marble_id = Some(finance.id.clone());
+        let mut asker = state.prism.default_marble();
+        asker.conversation_id = "chat-default".into();
+        assert!(keeps_conversation(&state, &asker));
+        asker.conversation_id = "chat-finance".into();
+        assert!(!keeps_conversation(&state, &asker));
+        asker.conversation_id = "chat-missing".into();
+        assert!(!keeps_conversation(&state, &asker));
+        let mut finance = finance;
+        finance.conversation_id = "chat-finance".into();
+        assert!(keeps_conversation(&state, &finance));
+    }
+
     use super::*;
     use crate::control::ControlState;
 

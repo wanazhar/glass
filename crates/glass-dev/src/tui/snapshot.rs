@@ -83,6 +83,10 @@ enum ActorRequest {
         request: super::git_history::StashRequest,
         reply: Sender<Result<super::git_history::StashResult, String>>,
     },
+    GitWorktree {
+        request: super::git_worktrees::Request,
+        reply: Sender<Result<super::git_worktrees::Response, String>>,
+    },
     CommitReview {
         head: String,
         base: Option<String>,
@@ -776,6 +780,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn submit_git_worktree(
+        &self,
+        request: super::git_worktrees::Request,
+    ) -> Result<Receiver<Result<super::git_worktrees::Response, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::GitWorktree { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
     pub(super) fn submit_git_stash(
         &self,
         request: super::git_history::StashRequest,
@@ -1101,6 +1116,16 @@ fn worker_loop(
                     .and_then(|git| {
                         git.recovery(path.as_deref())
                             .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitWorktree { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        let git = workspace.git().ok_or("Git repository unavailable")?;
+                        super::git_worktrees::execute(git, request)
                     });
                 let _ = reply.send(result);
             }

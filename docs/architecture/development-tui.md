@@ -235,6 +235,23 @@ version, or the common-ancestor version for a deleted file. Comparing a
 branch leaves the checkout and index untouched. Use **c** in Branches for a direct diff
 between HEAD and the selected tip.
 
+In Git History, press **Ctrl-W**, or **w** in Branches, to open Worktrees.
+The list shows the branch, path, change count, conflicts, and lock state.
+Press **Enter** to open the selected checkout in another Glass session in
+the same terminal. Quit that session to return to the original workspace.
+
+Press **n** to create a worktree under `.glass/worktrees`. Enter the folder
+and branch names, using **Tab** to switch fields. The default creates a new
+branch from the listed HEAD commit. **Ctrl-B** selects an existing branch
+instead. Press **Enter** to review the request, then confirm it.
+
+Press **d** to remove a clean worktree and keep its branch. Removal checks
+the current registration and repository identity before running Git's
+ordinary removal. It refuses dirty or locked worktrees, the open checkout,
+and worktrees owned by tasks, crews, or experiments. Worktrees containing
+a `.glass` directory require preserving that workspace state before
+removal. Use **r** to refresh the list after changes.
+
 In Git History, press **Ctrl-S** to open Stashes. Select an entry and press
 **Enter** to review its patch, including saved untracked files. Press **a**
 and confirm to apply the selected stash and restore its staged changes.

@@ -18,6 +18,7 @@ pub(super) struct HistoryBrowser {
     pub comparison_base: Option<String>,
     pub comparison: Option<BranchReview>,
     pub stashes: Option<StashView>,
+    pub worktrees: Option<super::git_worktrees::WorktreeView>,
 }
 
 pub(super) enum StashRequest {

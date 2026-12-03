@@ -17,6 +17,7 @@ mod editor;
 mod file_view;
 mod git_history;
 mod git_recovery;
+mod git_worktrees;
 mod overlay;
 mod parse;
 mod playbooks;
@@ -1847,6 +1848,17 @@ pub(crate) fn run_with_browser_policy_and_resume(
             run_external_harness(&mut state, &mut guard, &name);
             worker.request_refresh();
         }
+        if let Some(path) = state
+            .git_history
+            .worktrees
+            .as_mut()
+            .and_then(|view| view.launch.take())
+        {
+            run_worktree_workspace(&mut state, &mut guard, &path);
+            state.request_git_worktree(&worker, git_worktrees::Request::List);
+            worker.request_refresh();
+            render_requested = true;
+        }
 
         let visual_events = visual.poll_events();
         render_requested |= !visual_events.is_empty();
@@ -1862,6 +1874,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history();
         render_requested |= state.poll_git_stashes(&worker);
+        render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
         if state.git_recovery.refresh {
             state.git_recovery.refresh = false;
@@ -2557,6 +2570,10 @@ fn handle_git_history_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if state.git_history.worktrees.is_some() {
+        handle_git_worktree_key(state, worker, code, modifiers);
+        return;
+    }
     if state.git_history.stashes.is_some() {
         handle_git_stash_key(state, worker, code, modifiers);
         return;
@@ -2622,6 +2639,12 @@ fn handle_git_history_key(
         KeyCode::Char('s') if history.branch_pane && modifiers.is_empty() => {
             state.request_git_stash(worker, git_history::StashRequest::List);
         }
+        KeyCode::Char('w') if history.branch_pane && modifiers.is_empty() => {
+            state.request_git_worktree(worker, git_worktrees::Request::List);
+        }
+        KeyCode::Char('w') if modifiers == KeyModifiers::CONTROL => {
+            state.request_git_worktree(worker, git_worktrees::Request::List);
+        }
         KeyCode::Char('s') if modifiers == KeyModifiers::CONTROL => {
             state.request_git_stash(worker, git_history::StashRequest::List);
         }
@@ -2647,6 +2670,135 @@ fn handle_git_history_key(
         {
             append_filter_text(&mut history.filter, ch.encode_utf8(&mut [0; 4]));
             history.selection = 0;
+        }
+        _ => {}
+    }
+}
+
+fn handle_git_worktree_key(
+    state: &mut DevTuiState,
+    worker: &snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    use git_worktrees::{CreateForm, Request};
+    let Some(view) = &mut state.git_history.worktrees else {
+        return;
+    };
+    if view.pending.is_some() {
+        return;
+    }
+    if view.confirmation.is_some() {
+        match code {
+            KeyCode::Enter | KeyCode::Char('y') => {
+                if let Some((request, _)) = view.confirmation.take() {
+                    view.notice = None;
+                    state.request_git_worktree(worker, request);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('n') => view.confirmation = None,
+            _ => {}
+        }
+        return;
+    }
+    if let Some(form) = &mut view.form {
+        match code {
+            KeyCode::Esc => {
+                view.form = None;
+                view.notice = None;
+            }
+            KeyCode::Tab => form.branch_field = !form.branch_field,
+            KeyCode::Char('b') if modifiers == KeyModifiers::CONTROL => {
+                form.existing_branch = !form.existing_branch
+            }
+            KeyCode::Enter => {
+                let base = view.data.as_ref().and_then(|data| data.head.clone());
+                if let Some(base) = base {
+                    if form.folder.is_empty() || form.branch.is_empty() {
+                        view.notice = Some("Enter both a folder name and branch name".into());
+                    } else {
+                        let request = Request::Create {
+                            folder: form.folder.clone(),
+                            branch: form.branch.clone(),
+                            base: base.clone(),
+                            new_branch: !form.existing_branch,
+                        };
+                        let origin = if form.existing_branch {
+                            "existing branch".into()
+                        } else {
+                            format!("new branch from {}", &base[..12])
+                        };
+                        view.confirmation = Some((
+                            request,
+                            format!(
+                                "Create {} at .glass/worktrees/{} · {origin}",
+                                form.branch, form.folder
+                            ),
+                        ));
+                        view.notice = None;
+                    }
+                } else {
+                    view.notice = Some("Worktree creation requires a committed HEAD".into());
+                }
+            }
+            KeyCode::Backspace => {
+                if form.branch_field {
+                    &mut form.branch
+                } else {
+                    &mut form.folder
+                }
+                .pop();
+            }
+            KeyCode::Char(ch) if matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                append_filter_text(
+                    if form.branch_field {
+                        &mut form.branch
+                    } else {
+                        &mut form.folder
+                    },
+                    ch.encode_utf8(&mut [0; 4]),
+                );
+            }
+            _ => {}
+        }
+        return;
+    }
+    match code {
+        KeyCode::Esc => state.git_history.worktrees = None,
+        KeyCode::Up | KeyCode::Char('k') => view.selection = view.selection.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            let count = view.data.as_ref().map_or(0, |data| data.rows.len());
+            view.selection = (view.selection + 1).min(count.saturating_sub(1));
+        }
+        KeyCode::F(5) | KeyCode::Char('r') => state.request_git_worktree(worker, Request::List),
+        KeyCode::Char('n') => {
+            view.form = Some(CreateForm::default());
+            view.notice = None;
+        }
+        KeyCode::Enter => {
+            if let Some(row) = view
+                .data
+                .as_ref()
+                .and_then(|data| data.rows.get(view.selection))
+            {
+                let request = Request::Open(row.tree.clone());
+                state.request_git_worktree(worker, request);
+            }
+        }
+        KeyCode::Char('d') if modifiers.is_empty() => {
+            if let Some(row) = view
+                .data
+                .as_ref()
+                .and_then(|data| data.rows.get(view.selection))
+            {
+                view.confirmation = Some((
+                    Request::Remove(row.tree.clone()),
+                    format!(
+                        "Remove clean worktree {} · keep its branch",
+                        row.tree.path.display()
+                    ),
+                ));
+            }
         }
         _ => {}
     }
@@ -2744,8 +2896,26 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::GitHistory) if state.git_history.worktrees.is_some() => {
+            if let Some(view) = &mut state.git_history.worktrees
+                && view.pending.is_none()
+                && view.confirmation.is_none()
+                && let Some(form) = &mut view.form
+            {
+                append_filter_text(
+                    if form.branch_field {
+                        &mut form.branch
+                    } else {
+                        &mut form.folder
+                    },
+                    text,
+                );
+            }
+        }
         Some(overlay::ActiveOverlay::GitHistory)
-            if !state.git_history.branch_pane && state.git_history.stashes.is_none() =>
+            if !state.git_history.branch_pane
+                && state.git_history.stashes.is_none()
+                && state.git_history.worktrees.is_none() =>
         {
             append_filter_text(&mut state.git_history.filter, text);
             state.git_history.selection = 0;
@@ -2995,6 +3165,39 @@ fn run_core_command_ui(state: &mut DevTuiState, guard: &mut TerminalGuard) {
             state.status = format!("Glass could not resume after the GC command UI · {error}")
         }
     }
+}
+
+fn run_worktree_workspace(
+    state: &mut DevTuiState,
+    guard: &mut TerminalGuard,
+    tree: &crate::git::GitWorktree,
+) {
+    let target = crate::git::GitService::open(state.workspace.root())
+        .map_err(|error| error.to_string())
+        .and_then(|git| git_worktrees::registered(&git, tree));
+    let tree = match target {
+        Ok(tree) => tree,
+        Err(error) => {
+            state.status = format!("Could not open worktree Glass · {error}");
+            return;
+        }
+    };
+    let result = std::env::current_exe().and_then(|binary| {
+        guard.suspend()?;
+        let result = std::process::Command::new(binary)
+            .current_dir(&tree.path)
+            .status();
+        let resume = guard.resume();
+        if let Err(error) = resume {
+            state.quit = true;
+            return Err(error);
+        }
+        result
+    });
+    state.status = match result {
+        Ok(status) => format!("Worktree Glass exited ({status}) · original workspace resumed"),
+        Err(error) => format!("Could not open worktree Glass · {error}"),
+    };
 }
 
 fn run_external_harness(state: &mut DevTuiState, guard: &mut TerminalGuard, name: &str) {

@@ -5492,14 +5492,18 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         render_git_stashes(frame, stashes, modal);
         return;
     }
+    if let Some(view) = &history.worktrees {
+        render_git_worktrees(frame, view, modal, &state.snapshot_root);
+        return;
+    }
     if let Some(review) = &history.comparison {
         render_git_branch_comparison(frame, history, review, modal);
         return;
     }
     let title = if history.branch_pane {
-        " GIT BRANCHES · b base · v compare · s stashes · Tab commits "
+        " GIT BRANCHES · b base · v compare · s stashes · w worktrees "
     } else {
-        " GIT HISTORY · Enter diff · Tab branches · Ctrl-S stashes "
+        " GIT HISTORY · Tab branches · Ctrl-S stashes · Ctrl-W worktrees "
     };
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);
@@ -5622,6 +5626,126 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .style(Style::default().bg(PANEL_BACKGROUND))
             .block(block),
         modal,
+    );
+}
+
+fn render_git_worktrees(
+    frame: &mut Frame<'_>,
+    view: &super::git_worktrees::WorktreeView,
+    area: Rect,
+    root: &str,
+) {
+    let block = surface_block(" GIT WORKTREES ", ACCENT_BRIGHT);
+    let inner = block.inner(area);
+    let mut lines = vec![Line::from(
+        "Enter open Glass · n create · d remove · r refresh · Esc back",
+    )];
+    if let Some(notice) = &view.notice {
+        lines.push(palette_fixed_line(
+            notice,
+            inner.width,
+            Style::default().fg(WARNING),
+        ));
+    }
+    if view.pending.is_some() {
+        lines.push(Line::from("Loading worktree operation…"));
+    }
+    if let Some((_, message)) = &view.confirmation {
+        lines.push(palette_fixed_line(
+            message,
+            inner.width,
+            Style::default().fg(WARNING),
+        ));
+        lines.push(Line::from("Enter/Y approve · Esc/N cancel"));
+    } else if let Some(form) = &view.form {
+        lines.push(Line::from("Create in .glass/worktrees · Tab selects field"));
+        lines.push(palette_fixed_line(
+            format!(
+                "Folder · {}{}",
+                form.folder,
+                if form.branch_field { "" } else { "▏" }
+            ),
+            inner.width,
+            Style::default().fg(if form.branch_field {
+                MUTED
+            } else {
+                ACCENT_BRIGHT
+            }),
+        ));
+        lines.push(palette_fixed_line(
+            format!(
+                "Branch · {}{}",
+                form.branch,
+                if form.branch_field { "▏" } else { "" }
+            ),
+            inner.width,
+            Style::default().fg(if form.branch_field {
+                ACCENT_BRIGHT
+            } else {
+                MUTED
+            }),
+        ));
+        lines.push(Line::from(if form.existing_branch {
+            "Existing branch · Ctrl-B new branch · Enter review"
+        } else {
+            "New branch from HEAD · Ctrl-B existing · Enter review"
+        }));
+    } else if let Some(data) = &view.data {
+        if data.truncated {
+            lines.push(Line::from("Showing first 64 worktrees"));
+        }
+        let visible = usize::from(inner.height).saturating_sub(lines.len()) / 3;
+        let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, row) in data.rows.iter().enumerate().skip(start).take(visible) {
+            let selected = view.selection == index;
+            let status = if row.tree.locked { " · locked" } else { "" };
+            let current = row.tree.path == std::path::Path::new(root);
+            let branch = row.tree.branch.as_deref().unwrap_or(if row.tree.bare {
+                "bare"
+            } else {
+                "detached HEAD"
+            });
+            let style = if selected {
+                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+            } else {
+                Style::default().fg(TEXT)
+            };
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} {branch}{}{}",
+                    if selected { "▸" } else { " " },
+                    if current { " · current" } else { "" },
+                    status
+                ),
+                inner.width,
+                style,
+            ));
+            let path: String = row
+                .tree
+                .path
+                .display()
+                .to_string()
+                .chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect();
+            lines.push(palette_fixed_line(
+                path,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+            lines.push(palette_fixed_line(
+                &row.status,
+                inner.width,
+                Style::default().fg(MUTED),
+            ));
+        }
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(PANEL_BACKGROUND))
+            .block(block),
+        area,
     );
 }
 

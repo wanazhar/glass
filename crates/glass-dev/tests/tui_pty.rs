@@ -6321,6 +6321,143 @@ fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
 }
 
 #[test]
+fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 35, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    session.send_slowly(b"\tw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("GIT WORKTREES", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(
+        b"nreview-folder\treview-branch\r",
+        Duration::from_millis(40),
+    );
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let target = root.join(".glass/worktrees/review-folder");
+    assert!(!target.exists());
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("review-branch", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("Clean", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "review-branch"
+        ])
+        .trim(),
+        "review-branch"
+    );
+
+    session.send(b"j");
+    std::fs::write(target.join("dirty.txt"), "keep this work\n").unwrap();
+    session.send_slowly(b"dy", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Worktree has changes", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(target.join("dirty.txt").exists());
+    std::fs::remove_file(target.join("dirty.txt")).unwrap();
+    session.send_slowly(b"dy", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Removed clean worktree", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        git(&[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "review-branch"
+        ])
+        .trim(),
+        "review-branch"
+    );
+
+    session.send_slowly(
+        b"nreview-folder\treview-branch\x02\r",
+        Duration::from_millis(40),
+    );
+    assert!(
+        session.wait_for_screen("existing branch", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Clean", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j\r");
+    assert!(
+        session.wait_for_screen_without("GIT WORKTREES", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("GLASS", Duration::from_secs(12)));
+    assert!(target.join(".glass/tasks/scheduler.json").is_file());
+    session.send(b"\x03");
+    assert!(
+        session.wait_for_screen("Enter quit", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("GIT WORKTREES", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.child.try_wait().unwrap().is_none());
+    assert!(
+        session.wait_for_screen("original workspace resumed", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
 fn git_stashes_create_preview_and_apply_the_confirmed_object_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

@@ -12631,6 +12631,7 @@ impl DevTuiState {
         history.pending = None;
         history.comparison = None;
         history.stashes = None;
+        history.worktrees = None;
         if let Some(origin) = history.origin.take() {
             self.surface = origin;
         }
@@ -12652,6 +12653,65 @@ impl DevTuiState {
             Ok(pending) => view.pending = Some(pending),
             Err(error) => view.notice = Some(error),
         }
+    }
+
+    pub(super) fn request_git_worktree(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        request: super::git_worktrees::Request,
+    ) {
+        let view = self
+            .git_history
+            .worktrees
+            .get_or_insert_with(Default::default);
+        if view.pending.is_some() {
+            return;
+        }
+        match worker.submit_git_worktree(request) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_git_worktrees(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::git_worktrees::{Request, Response};
+        use std::sync::mpsc::TryRecvError;
+        let Some(view) = &mut self.git_history.worktrees else {
+            return false;
+        };
+        let Some(pending) = &view.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Worktree worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(Response::Listed(data)) => {
+                view.selection = view
+                    .data
+                    .as_ref()
+                    .and_then(|old| old.rows.get(view.selection))
+                    .and_then(|selected| {
+                        data.rows
+                            .iter()
+                            .position(|row| row.tree.path == selected.tree.path)
+                    })
+                    .unwrap_or_else(|| view.selection.min(data.rows.len().saturating_sub(1)));
+                view.data = Some(data);
+            }
+            Ok(Response::Open(path)) => view.launch = Some(path),
+            Ok(Response::Changed(message)) => {
+                view.notice = Some(message);
+                view.form = None;
+                self.request_git_worktree(worker, Request::List);
+                worker.request_refresh();
+            }
+            Err(error) => view.notice = Some(error),
+        }
+        true
     }
 
     pub(super) fn poll_git_stashes(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {

@@ -2110,7 +2110,10 @@ pub(crate) fn tool_requires_mutation(name: &str) -> bool {
     MUTATING.iter().any(|candidate| candidate == name)
 }
 
-fn confined_worktree_path(workspace_root: &Path, path: &Path) -> DevelopmentResult<PathBuf> {
+pub(crate) fn confined_worktree_path(
+    workspace_root: &Path,
+    path: &Path,
+) -> DevelopmentResult<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(DevelopmentError::InvalidInput(
             "worktree path must be a non-empty relative or workspace worktree path".into(),

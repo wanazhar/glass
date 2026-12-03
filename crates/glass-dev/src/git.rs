@@ -1190,6 +1190,14 @@ impl GitService {
         parse_worktrees(&output)
     }
 
+    pub(crate) fn common_git_directory(&self) -> GitResult<PathBuf> {
+        let output = self.run(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            "identify shared Git repository",
+        )?;
+        Ok(Path::new(output.stdout.trim()).canonicalize()?)
+    }
+
     pub(crate) fn create_worktree(
         &self,
         path: &Path,

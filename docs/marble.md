@@ -417,8 +417,9 @@ its queue, so two messages to the same chat never interleave.
 - Lane zero keeps the existing `sessions` directory, so conversations written
   before lanes existed still open. Later lanes keep their store under
   `sessions/lanes/<n>`.
-- A new chat goes to the lane with the fewest turns ahead, and ties rotate, so
-  two fresh chats do not land on the same engine.
+- A new chat, including one Marble opens itself for a hand-off or an ask, goes
+  to the lane with the fewest turns ahead when its first turn arrives, and ties
+  rotate, so two fresh chats do not land on the same engine.
 - Corrections are routed to the lane that admitted the conversation, never
   broadcast: a steer aimed at one chat cannot reach another chat's engine.
 - A poll that finds a running turn in a different conversation does not make the

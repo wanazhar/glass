@@ -37,6 +37,19 @@ pub fn validate(call: &ToolCall, tools: &[(String, Value)]) -> Result<(), String
     })
 }
 
+/// The one advertised tool a call meant when it only swapped `.` and `_` in
+/// the name (`glass_marble.ask` for `glass.marble.ask`).
+pub fn separator_match(name: &str, tools: &[(String, Value)]) -> Option<String> {
+    if tools.iter().any(|(tool, _)| tool == name) {
+        return None;
+    }
+    let fold = |name: &str| name.replace('_', ".");
+    let wanted = fold(name);
+    let mut matches = tools.iter().filter(|(tool, _)| fold(tool) == wanted);
+    let only = matches.next()?;
+    matches.next().is_none().then(|| only.0.clone())
+}
+
 fn unknown_tool_feedback(name: &str, tools: &[(String, Value)]) -> String {
     let Some((namespace, requested)) = name.rsplit_once('.') else {
         return "unknown tool; use the exact names in the current tool catalog".into();
@@ -357,6 +370,23 @@ mod tests {
             name: name.into(),
             arguments: args.into(),
         }
+    }
+    #[test]
+    fn a_name_with_swapped_separators_resolves_to_the_one_tool_it_meant() {
+        let tools = vec![
+            ("glass.marble.ask".to_string(), json!({})),
+            ("web_fetch".to_string(), json!({})),
+        ];
+        assert_eq!(
+            separator_match("glass_marble.ask", &tools).as_deref(),
+            Some("glass.marble.ask")
+        );
+        assert_eq!(
+            separator_match("web.fetch", &tools).as_deref(),
+            Some("web_fetch")
+        );
+        assert_eq!(separator_match("web_fetch", &tools), None);
+        assert_eq!(separator_match("glass.marble.list", &tools), None);
     }
     #[test]
     fn a_misshapen_todo_is_told_the_correct_shape() {

@@ -4909,6 +4909,30 @@ fn invalid_client_message_ids_are_rejected_without_side_effects() {
 }
 
 #[test]
+fn a_client_retry_of_a_send_still_being_accepted_waits_for_its_answer() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::with_persistence("client-send-pending-retry", vec![], true);
+    fixture.install_default_worker();
+    let request = json!({"text":"retry while pending", "clientMessageId":"pending-one"});
+    let (status, first) = fixture.post("/api/turns", request.clone());
+    assert_eq!(status, 202, "{first}");
+    let answer = fixture.state.lock().unwrap().client_sends[0]
+        .response
+        .take();
+    assert!(answer.is_some());
+    let retried = std::thread::scope(|scope| {
+        let retry = scope.spawn(|| fixture.post("/api/turns", request.clone()));
+        std::thread::sleep(Duration::from_millis(300));
+        fixture.state.lock().unwrap().client_sends[0].response = answer;
+        retry.join().unwrap()
+    });
+    assert_eq!(retried, (202, first));
+    assert_eq!(fixture.state.lock().unwrap().client_sends.len(), 1);
+}
+
+#[test]
 fn governed_tools_emit_one_lifecycle_per_private_and_everyone_row() {
     if !python3_available() {
         return;

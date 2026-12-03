@@ -1779,7 +1779,7 @@ impl<'a> Agent<'a> {
         for round in 0..self.max_tool_rounds {
             crate::team::record_notices(self.session).map_err(provider::Error::Config)?;
             let mut pressure_retries = 0;
-            let out = loop {
+            let mut out = loop {
                 let result = match self.turn(&mut pump) {
                     Ok(out) => out,
                     Err(provider::Error::Status(status, ref detail))
@@ -1940,6 +1940,11 @@ impl<'a> Agent<'a> {
             // batch before any side effect, resolve every call, then re-ask.
             let tool_validation_started = std::time::Instant::now();
             let schemas = self.request_tool_schemas.as_deref().unwrap_or_default();
+            for call in &mut out.tool_calls {
+                if let Some(name) = crate::tool_repair::separator_match(&call.name, schemas) {
+                    call.name = name;
+                }
+            }
             let errors: Vec<_> = out
                 .tool_calls
                 .iter()

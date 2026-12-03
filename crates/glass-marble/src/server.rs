@@ -1616,18 +1616,26 @@ impl MarbleServer {
                 }
             }
         };
-        {
+        // A client retry of a send that is still being accepted waits for
+        // that first send's answer instead of failing.
+        let retry_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
             let state = self.lock_state();
-            if let Some(previous) = state
+            let Some(previous) = state
                 .client_sends
                 .iter()
                 .find(|send| send.message.id == id && send.scopes.contains(&scope))
-            {
-                return match &previous.response {
-                    Some(response) => Response::json(previous.status, response.clone()),
-                    None => Response::error(409, "client_message_pending"),
-                };
+            else {
+                break;
+            };
+            if let Some(response) = &previous.response {
+                return Response::json(previous.status, response.clone());
             }
+            if std::time::Instant::now() >= retry_deadline {
+                return Response::error(409, "client_message_pending");
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(100));
         }
         let client = crate::state::ClientMessage {
             id: id.into(),

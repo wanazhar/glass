@@ -5,7 +5,7 @@ pub(super) enum RunTarget {
         suite: String,
         filter: Option<String>,
         rerun: bool,
-        supports_filter: bool,
+        supports_filter: Option<crate::testing::TestFramework>,
     },
     Debug(String),
 }
@@ -46,3 +46,5 @@ impl RunMenu {
             .min(self.rows.len().saturating_sub(1));
     }
 }
+mod test_cursor;
+pub(super) use test_cursor::script_test_at;

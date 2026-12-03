@@ -1,4 +1,6 @@
 //! Resident test discovery and execution service.
+mod selection;
+pub(crate) use selection::supports_cursor;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,22 +232,13 @@ impl TestService {
                 "test timeout must be between 1 ms and 1 hour".into(),
             ));
         }
-        if let Some(filter) = test_filter
-            && (suite.framework != TestFramework::Cargo
-                || filter.is_empty()
-                || filter.len() > 256
-                || !filter
-                    .chars()
-                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':'))
-        {
-            return Err(TestError::InvalidInput(
-                "Test filters require a Cargo suite and a test name".into(),
-            ));
-        }
+        let selected_args = test_filter
+            .map(|filter| selection::arguments(&self.root, suite, filter))
+            .transpose()?;
         let mut command = Command::new(&suite.program);
         command.args(&suite.arguments);
-        if let Some(filter) = test_filter {
-            command.args(["--", filter]);
+        if let Some(args) = selected_args {
+            command.args(args);
         }
         let mut child = command
             .current_dir(&self.root)

@@ -5879,6 +5879,78 @@ fn run_menu_runs_the_cargo_test_at_the_editor_cursor_in_real_pty() {
 }
 
 #[test]
+fn run_menu_selects_python_and_parameterized_typescript_tests_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for (path, source, manifest, line, expected) in [
+        (
+            "00_math_test.py",
+            "import pytest\nclass TestMath:\n @pytest.mark.parametrize('x', [1, 2])\n def test_positive(self, x):\n  assert x > 0\n",
+            "pyproject.toml",
+            5,
+            "TestMath::test_positive",
+        ),
+        (
+            "00_math.test.ts",
+            "describe('math', () => {\n test.each([1, 2])('adds %s', (x) => {\n  expect(x).toBe(x);\n });\n});\n",
+            "package.json",
+            3,
+            "adds .*",
+        ),
+    ] {
+        let root = workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+        std::fs::write(root.join(path), source).unwrap();
+        std::fs::write(
+            root.join(manifest),
+            if manifest == "package.json" {
+                r#"{"scripts":{"test":"vitest run"}}"#
+            } else {
+                "[tool.pytest.ini_options]\n"
+            },
+        )
+        .unwrap();
+        let fake = fake_core_binary(&root);
+        let mut session = Session::start_with_core_binary(&binary(), &root, 120, 30, Some(&fake));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(session.wait_for_screen(path, Duration::from_secs(8)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        for _ in 1..line {
+            session.send(b"j");
+        }
+        assert!(session.wait_for_screen(&format!("Ln {line}"), Duration::from_secs(5)));
+        session.send(b"\x1b[15~");
+        assert!(
+            session.wait_for_screen(expected, Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        capture_pty_frame(
+            if manifest == "package.json" {
+                "cursor-typescript"
+            } else {
+                "cursor-python"
+            },
+            120,
+            30,
+            &session.buffer,
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"n");
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), source);
+    }
+}
+
+#[test]
 fn editor_breakpoints_and_phone_debug_controls_work_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

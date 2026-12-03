@@ -2992,7 +2992,11 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                     (&mut view.message, 16 * 1024)
                 };
                 append_filter_text(message, text);
-                message.truncate(message.floor_char_boundary(limit));
+                let mut end = message.len().min(limit);
+                while !message.is_char_boundary(end) {
+                    end -= 1;
+                }
+                message.truncate(end);
             }
         }
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.worktrees.is_some() => {

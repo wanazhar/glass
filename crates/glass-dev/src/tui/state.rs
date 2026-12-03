@@ -6380,33 +6380,59 @@ impl DevTuiState {
     pub(super) fn open_run_menu(&mut self) {
         use super::run_menu::RunTarget;
         let mut rows = self.run_targets.clone();
-        if !self.focused_editor_dirty
-            && let Some(suite) = rows.iter().find_map(|row| match row {
-                RunTarget::Tests {
+        if !self.focused_editor_dirty {
+            let position = crate::development::TextPosition {
+                line: self.focused_editor_line,
+                column: self.focused_editor_column,
+            };
+            for row in &self.run_targets {
+                let RunTarget::Tests {
                     suite,
-                    supports_filter: true,
+                    supports_filter: Some(framework),
                     ..
-                } => Some(suite.clone()),
-                _ => None,
-            })
-            && let Some(test) = self.syntax.rust_test_at(
-                &self.focused_editor_path,
-                &self.focused_editor_content,
-                crate::development::TextPosition {
-                    line: self.focused_editor_line,
-                    column: self.focused_editor_column,
-                },
-            )
-        {
-            rows.insert(
-                0,
-                RunTarget::Tests {
-                    suite,
-                    filter: Some(test),
-                    rerun: false,
-                    supports_filter: false,
-                },
-            );
+                } = row
+                else {
+                    continue;
+                };
+                let path = &self.focused_editor_path;
+                let test = match framework {
+                    crate::testing::TestFramework::Cargo => {
+                        self.syntax
+                            .rust_test_at(path, &self.focused_editor_content, position)
+                    }
+                    crate::testing::TestFramework::Pytest if path.ends_with(".py") => {
+                        super::run_menu::script_test_at(
+                            path,
+                            &self.focused_editor_content,
+                            position,
+                        )
+                    }
+                    crate::testing::TestFramework::Npm
+                    | crate::testing::TestFramework::Pnpm
+                    | crate::testing::TestFramework::Yarn
+                        if !path.ends_with(".py") =>
+                    {
+                        super::run_menu::script_test_at(
+                            path,
+                            &self.focused_editor_content,
+                            position,
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(test) = test {
+                    rows.insert(
+                        0,
+                        RunTarget::Tests {
+                            suite: suite.clone(),
+                            filter: Some(test),
+                            rerun: false,
+                            supports_filter: None,
+                        },
+                    );
+                    break;
+                }
+            }
         }
         self.run_menu.rows = rows;
         self.run_menu.selection = 0;

@@ -1721,7 +1721,7 @@ fn compute_snapshot(
             suite: suite.clone(),
             filter: filter.clone(),
             rerun: true,
-            supports_filter: false,
+            supports_filter: None,
         });
     }
     snapshot
@@ -1730,7 +1730,7 @@ fn compute_snapshot(
             suite: suite.id.clone(),
             filter: None,
             rerun: false,
-            supports_filter: suite.framework == crate::testing::TestFramework::Cargo,
+            supports_filter: crate::testing::supports_cursor(suite).then_some(suite.framework),
         }));
     snapshot.run_targets.extend(
         config

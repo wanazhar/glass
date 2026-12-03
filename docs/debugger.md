@@ -45,7 +45,24 @@ the development graph and replay service rather than invented by the debugger.
 Press **F5** in Code to open Run and Debug. The menu lists detected and
 configured test suites, saved commands, and DAP launch profiles. It can
 rerun an unresolved failed check or filter the detected Cargo suite by the
-name of the saved Rust `#[test]` at the cursor.
+name of the saved Rust `#[test]` at the cursor. Saved Python test functions
+and methods in `Test*` classes select a pytest node ID. Saved JavaScript and
+TypeScript `test`/`it` calls select their file and full test name, including
+static enclosing `describe` names. Direct `jest` and `vitest` package test
+scripts are supported through npm, pnpm, or Yarn. Custom test-script wrappers
+keep the whole-suite action. Install the project's runner before launching.
+
+Pytest parameterized functions run all their parameter cases. JavaScript
+`.each` tests use the static title and its placeholders to select the family.
+Names computed from variables or interpolated template strings have no
+cursor action. Syntax parsing excludes comments and unrelated helper functions.
+Dirty buffers must be saved before a cursor action appears. The confirmation
+shows the selected target; existing failed-test reruns keep that selector.
+Selection arguments are passed directly to the runner without a shell.
+
+The selector follows [pytest node IDs](https://docs.pytest.org/en/stable/how-to/usage.html),
+[Jest name and path filters](https://jestjs.io/docs/cli), and
+[Vitest filtering](https://vitest.dev/guide/filtering.html).
 
 Press **F9** in a saved Code buffer to toggle a breakpoint at the cursor.
 Glass keeps the breakpoint by file and line across workspace restarts and

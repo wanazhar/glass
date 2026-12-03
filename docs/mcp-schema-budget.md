@@ -14,8 +14,8 @@ reports:
 | Metric | Measured value |
 |---|---:|
 | Negotiated tools | 346 |
-| Serialized `tools` array | 190,690 UTF-8 bytes |
-| Four-bytes-per-token estimate | 47,673 tokens (rounded up) |
+| Serialized `tools` array | 190,741 UTF-8 bytes |
+| Four-bytes-per-token estimate | 47,686 tokens (rounded up) |
 | JSON-RPC framing | excluded |
 
 This is a reproducible local measurement, not a guarantee for another commit,
@@ -61,7 +61,7 @@ workspace catalog. This is a regression alarm, not permission to consume the
 remaining space. Any increase must include the before/after scoreboard and
 explain why a new public tool is preferable to an existing typed verb or a
 namespaced resource.
-The measured full-product catalog is 26,850 bytes above the 160 KiB ceiling on this checkout. Treat that as an active budget exception: release documentation must not call the catalog within budget until the catalog is reduced or the ceiling is deliberately changed with compatibility and release evidence.
+The measured full-product catalog is 26,901 bytes above the 160 KiB ceiling on this checkout. Treat that as an active budget exception: release documentation must not call the catalog within budget until the catalog is reduced or the ceiling is deliberately changed with compatibility and release evidence.
 
 The increase from the published 0.3.4 measurement of 129,444 bytes to the
 344-tool, 188,585-byte development inventory covered autonomous tasks, measured
@@ -76,7 +76,7 @@ to the preceding 341-tool, 187,923-byte measurement.
 The opt-in `consoleText` diagnostics argument adds a further 147 schema bytes,
 without changing the tool count.
 The 346-tool inventory includes Git operation recovery and task worktree
-release. Saved DAP launches and Cargo test filters extend existing tools.
+release. Saved DAP launches, source test selectors, and revert recovery extend existing tools.
 Glass no longer exposes a separate resident-agent trust or coding-permission
 gate; Core owns resident tool decisions and permissions.
 `glass` exposes the same typed resident services used by Glass Core, the TUI, CLI, and

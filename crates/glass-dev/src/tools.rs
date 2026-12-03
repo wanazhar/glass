@@ -2351,7 +2351,7 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
         (description.to_string(), schema)
     } else if name == "glass.test.run" {
         (
-            "Run a registered test suite, optionally filtering a Cargo suite by test name".into(),
+            "Run a registered test suite, optionally selecting a Cargo test name, pytest node ID, or Jest/Vitest file::name-pattern".into(),
             serde_json::json!({"type":"object","properties":{
                 "runId":{"type":"string"}, "suiteId":{"type":"string"},
                 "timeoutSeconds":{"type":"integer","minimum":1,"maximum":3600},

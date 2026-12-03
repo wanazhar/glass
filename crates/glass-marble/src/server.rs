@@ -2713,20 +2713,22 @@ impl MarbleServer {
                         .iter()
                         .map(|e| e.task_id.clone())
                         .find(|task| !task.is_empty() && *task != kept)?;
-                    source.checkpoints.get(&later).copied()
+                    source.checkpoint_at(&later)
                 });
                 if up_to_entry.is_none() || as_of.is_some() {
                     // A rewind not yet applied to Core is where the chat's
                     // context really is, so the fork starts there too.
                     let pending = source.engine_fork.clone().filter(|_| up_to_entry.is_none());
-                    record.engine_fork = Some(pending.unwrap_or(crate::state::EngineFork {
-                        conversation: source.engine_conversation_id.clone(),
-                        as_of,
-                    }));
+                    record.engine_fork = Some(pending.or_else(|| as_of.clone()).unwrap_or(
+                        crate::state::EngineFork {
+                            conversation: source.engine_conversation_id.clone(),
+                            as_of: None,
+                        },
+                    ));
                     record.needs_engine_session = false;
                     if source.private_storage {
                         record.private_storage = true;
-                        if let Some(as_of) = as_of
+                        if let Some(as_of) = &as_of
                             && let Some(root) = self
                                 .store
                                 .as_ref()
@@ -2736,7 +2738,7 @@ impl MarbleServer {
                                 &root,
                                 &root,
                                 &root.join("workspace"),
-                                as_of,
+                                &as_of.memory_key(),
                             );
                         }
                     } else {
@@ -2813,17 +2815,17 @@ impl MarbleServer {
                 .count();
             let checkpoint = later_task
                 .as_ref()
-                .and_then(|task| record.checkpoints.get(task).copied());
-            let forked = checkpoint.is_some() && !record.engine_conversation_id.is_empty();
+                .and_then(|task| record.checkpoint_at(task));
+            let forked = checkpoint.is_some();
             if record.private_storage
-                && let Some(checkpoint) = checkpoint
+                && let Some(checkpoint) = &checkpoint
                 && let Some(root) = self.store.as_ref().and_then(|s| s.conversation_root(id))
             {
                 crate::conversation::restore_memory_at(
                     &root,
                     &root,
                     &self.chat_workspace(id, &root),
-                    checkpoint,
+                    &checkpoint.memory_key(),
                 );
             }
             let context = crate::state::in_context(&entries[..=pos], &record.rewinds);
@@ -2831,20 +2833,17 @@ impl MarbleServer {
             let record = state.conversation_mut(id);
             for later in &entries[pos + 1..] {
                 if later.task_id != kept_task {
-                    record.checkpoints.remove(&later.task_id);
+                    record.remove_checkpoint(&later.task_id);
                 }
             }
             record.rewinds.push(crate::state::Rewind {
                 to: entry_id.to_string(),
                 marker: marker.clone(),
             });
-            if forked {
+            if let Some(checkpoint) = checkpoint {
                 // Core's rewind is context-only: the engine forks at the
                 // checkpoint before the next turn, and the chat keeps every row.
-                record.engine_fork = Some(crate::state::EngineFork {
-                    conversation: record.engine_conversation_id.clone(),
-                    as_of: checkpoint,
-                });
+                record.engine_fork = Some(checkpoint);
             } else {
                 record.engine_conversation_id.clear();
                 record.needs_engine_session = true;

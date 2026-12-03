@@ -375,8 +375,8 @@ fn run_attempt(
     {
         let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
         let record = state.conversation_mut(&conversation_id);
-        if let Some(checkpoint) = record.checkpoints.get(&engine_task_id).copied() {
-            record.checkpoints.insert(task_id.clone(), checkpoint);
+        if let Some(at) = record.checkpoint_at(&engine_task_id) {
+            record.set_checkpoint(task_id.clone(), at);
         }
     }
     conversation.set_active(&conversation_id, &task_id);

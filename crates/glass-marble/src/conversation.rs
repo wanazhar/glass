@@ -970,7 +970,7 @@ pub(crate) fn chat_memory_file(conversation_root: &Path, cwd: &Path) -> Option<P
 
 /// Keep the chat's memories as they were before the turn at `checkpoint`, so
 /// a rewind or fork to that point does not bring back what later turns saved.
-pub(crate) fn keep_memory_at(conversation_root: &Path, cwd: &Path, checkpoint: u64) {
+pub(crate) fn keep_memory_at(conversation_root: &Path, cwd: &Path, checkpoint: &str) {
     if let Some(file) = chat_memory_file(conversation_root, cwd) {
         keep_file_at(&file, &conversation_root.join(".memory-at"), checkpoint);
     }
@@ -981,13 +981,13 @@ pub(crate) fn restore_memory_at(
     snapshots: &Path,
     conversation_root: &Path,
     cwd: &Path,
-    checkpoint: u64,
+    checkpoint: &str,
 ) -> bool {
     chat_memory_file(conversation_root, cwd)
         .is_some_and(|file| restore_file_at(&file, &snapshots.join(".memory-at"), checkpoint))
 }
 
-fn keep_file_at(file: &Path, dir: &Path, checkpoint: u64) {
+fn keep_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) {
     let kept = dir.join(format!("{checkpoint}.json"));
     let absent = dir.join(format!("{checkpoint}.none"));
     if kept.exists() || absent.exists() || std::fs::create_dir_all(dir).is_err() {
@@ -1003,7 +1003,7 @@ fn keep_file_at(file: &Path, dir: &Path, checkpoint: u64) {
     }
 }
 
-fn restore_file_at(file: &Path, dir: &Path, checkpoint: u64) -> bool {
+fn restore_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) -> bool {
     let kept = dir.join(format!("{checkpoint}.json"));
     let restored = if kept.is_file() {
         file.parent()
@@ -1222,6 +1222,7 @@ impl Conversation {
             record.needs_engine_session = true;
             record.engine_conversation_id.clear();
             record.checkpoints.clear();
+            record.checkpoint_engines.clear();
             record.retry_task_id.clear();
         }
         drop(state);
@@ -1887,14 +1888,13 @@ impl Conversation {
                     })
                     .is_some_and(|t| t.id == record.retry_task_id)
             });
-            if let Some(sequence) = record
-                .checkpoints
-                .get(&record.retry_task_id)
+            if let Some(at) = record
+                .checkpoint_at(&record.retry_task_id)
                 .filter(|_| latest)
             {
                 let request = self.client.request(
                     "durable/fork",
-                    value!({"conversationId":engine_id,"asOf":sequence}),
+                    value!({"conversationId":at.conversation,"asOf":at.as_of}),
                 );
                 let id = self.issue(request)?;
                 let result = self.pump(&id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
@@ -2061,7 +2061,11 @@ impl Conversation {
                 .as_ref()
                 .and_then(|store| store.conversation_root(conversation_id))
         {
-            keep_memory_at(&root, &self.cwd, checkpoint);
+            let at = crate::state::EngineFork {
+                conversation: engine_id.clone(),
+                as_of: Some(checkpoint),
+            };
+            keep_memory_at(&root, &self.cwd, &at.memory_key());
         }
         input.compact_first = record.as_ref().is_some_and(|record| record.compact_next);
         let submitted = self.client.durable_submit(&engine_id, request_id, &input);
@@ -2079,8 +2083,14 @@ impl Conversation {
         if let Some(product) = &self.product {
             let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
             let record = state.conversation_mut(conversation_id);
+            record.set_checkpoint(
+                task_id.clone(),
+                crate::state::EngineFork {
+                    conversation: engine_id.clone(),
+                    as_of: Some(checkpoint),
+                },
+            );
             record.engine_conversation_id = engine_id;
-            record.checkpoints.insert(task_id.clone(), checkpoint);
             if input.compact_first {
                 record.compact_next = false;
             }

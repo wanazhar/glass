@@ -2765,11 +2765,11 @@ impl PrismPool {
                                 && !task.id.starts_with("queued-")
                         })
                         .filter(|task| task.id == record.retry_task_id && task.prompt == text)
-                        .and_then(|task| record.checkpoints.get(&task.id).copied())
+                        .and_then(|task| record.checkpoint_at(&task.id))
                 });
             let conversation = state.conversation_mut(&conversation_id);
             if let Some(checkpoint) = checkpoint {
-                conversation.checkpoints.insert(task_id.clone(), checkpoint);
+                conversation.set_checkpoint(task_id.clone(), checkpoint);
             }
             if conversation.title.is_empty() {
                 conversation.title = format!("{} · {}", marble.name, truncate(text, 64));

@@ -111,6 +111,10 @@ pub struct ConversationRecord {
     pub private_storage: bool,
     #[serde(default)]
     pub checkpoints: std::collections::BTreeMap<String, u64>,
+    /// The Core conversation each checkpoint's sequence belongs to: a rewind
+    /// or fork moves the chat to a new Core conversation with its own sequences.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub checkpoint_engines: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub retry_task_id: String,
     /// Retained or compacted transcript context to seed into the next fresh
@@ -223,6 +227,39 @@ pub(crate) fn format_seed_context(
 
 impl ConversationRecord {
     pub(crate) const UNASSIGNED_LANE: u8 = u8::MAX;
+
+    /// The Core conversation and sequence to fork at to undo `task`.
+    pub(crate) fn checkpoint_at(&self, task: &str) -> Option<EngineFork> {
+        let as_of = *self.checkpoints.get(task)?;
+        let conversation = self
+            .checkpoint_engines
+            .get(task)
+            .unwrap_or(&self.engine_conversation_id)
+            .clone();
+        (!conversation.is_empty()).then_some(EngineFork {
+            conversation,
+            as_of: Some(as_of),
+        })
+    }
+
+    pub(crate) fn set_checkpoint(&mut self, task: String, at: EngineFork) {
+        if let Some(as_of) = at.as_of {
+            self.checkpoints.insert(task.clone(), as_of);
+            self.checkpoint_engines.insert(task, at.conversation);
+        }
+    }
+
+    pub(crate) fn remove_checkpoint(&mut self, task: &str) {
+        self.checkpoints.remove(task);
+        self.checkpoint_engines.remove(task);
+    }
+}
+
+impl EngineFork {
+    /// Names this checkpoint's memory snapshot; sequences repeat across Core conversations.
+    pub(crate) fn memory_key(&self) -> String {
+        format!("{}@{}", self.conversation, self.as_of.unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1319,6 +1356,9 @@ impl ProductState {
                 conversation
                     .checkpoints
                     .retain(|id, _| known.contains(id.as_str()));
+                conversation
+                    .checkpoint_engines
+                    .retain(|id, _| known.contains(id.as_str()));
             }
         }
 
@@ -1615,6 +1655,29 @@ impl ProductState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_checkpoint_keeps_the_core_conversation_it_was_taken_in() {
+        let mut record = ConversationRecord {
+            engine_conversation_id: "first".into(),
+            ..Default::default()
+        };
+        record.set_checkpoint(
+            "condor".into(),
+            EngineFork {
+                conversation: "first".into(),
+                as_of: Some(12),
+            },
+        );
+        // A rewind moved the chat to a fresh Core conversation.
+        record.engine_conversation_id = "second".into();
+        let at = record.checkpoint_at("condor").unwrap();
+        assert_eq!((at.conversation.as_str(), at.as_of), ("first", Some(12)));
+        assert_eq!(at.memory_key(), "first@12");
+        record.remove_checkpoint("condor");
+        assert!(record.checkpoint_at("condor").is_none());
+        assert!(record.checkpoint_engines.is_empty());
+    }
+
     #[test]
     fn tool_tips_belong_to_the_marble_and_survive_a_restart() {
         let mut state = super::ProductState::default();

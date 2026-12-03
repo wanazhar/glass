@@ -498,6 +498,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "return to the previous hierarchy tree",
     },
     SurfaceAction {
+        label: "Insert project snippet",
+        command: "code-assist snippets",
+        key: ":",
+        description: "choose a snippet from .glass/snippets.json",
+    },
+    SurfaceAction {
         label: "Complete code",
         command: "code-assist complete",
         key: ":",

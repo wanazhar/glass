@@ -11188,3 +11188,45 @@ fn advanced_breakpoints_apply_logpoints_functions_exceptions_and_data_in_real_pt
     assert!(receipts.contains("setDataBreakpoints"));
     assert!(receipts.contains("count={count}"));
 }
+
+#[test]
+fn project_snippets_link_mirrors_nested_fields_and_transforms_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fu").unwrap();
+    std::fs::create_dir_all(root.join(".glass")).unwrap();
+    std::fs::write(root.join(".glass/snippets.json"),r#"{"Linked":{"prefix":"fun","scope":"rust","body":"let ${1:name} = \"$1 ${1/(.*)/${1:/upcase}/}\"; ${2:${3:inner}}$0"}}"#).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x1b[F");
+    s.send(b"\x0b");
+    s.send_slowly(b"Insert project snippet\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("fun · Linked", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(s.wait_for_screen("Completion applied", Duration::from_secs(10)));
+    s.send(b"\x1b[200~value\x1b[201~");
+    assert!(
+        s.wait_for_screen("value VALUE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\t\t");
+    s.send(b"\x1b[200~nested\x1b[201~\t\x13");
+    s.settle(Duration::from_secs(1));
+    capture_pty_frame("linked-project-snippet", 110, 34, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-main.rs")).unwrap(),
+        "let value = \"value VALUE\"; nested"
+    );
+}

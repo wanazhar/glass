@@ -291,6 +291,17 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Insert project snippet** reads `.glass/snippets.json` without requiring a
+language server. The JSON object maps names to `prefix` (string or array),
+`body` (string or line array), optional `description`, and optional comma-separated
+language `scope`. The normal completion picker also includes matching project
+prefixes. Catalogs are limited to 256 entries/256 KiB; paths cannot follow
+symlinks. Snippets support numbered/final fields, linked occurrences, nested
+defaults, choices, filename/path/current-line/selection variables and fallbacks.
+Transforms support captures, global/case flags, conditional replacements and
+upcase/downcase/capitalize/camelcase/pascalcase. Patterns use Rust's linear-time
+regex syntax; unsupported expressions are reported before insertion.
+
 **Advanced breakpoints** in the Code palette provides Logpoints, Functions,
 Exceptions and Data sections. Tab switches sections, **n** edits/adds an entry,
 **d** removes one, and Enter toggles an advertised exception filter. Enter in

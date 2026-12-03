@@ -1,14 +1,12 @@
 //! Buffer-pinned language assistance; adapters never run on the render thread.
 use crate::development::{Actor, TextPosition, TextSelection};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, mpsc::Receiver},
-};
+use std::sync::{Arc, mpsc::Receiver};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Complete,
+    Snippets,
     Signature,
     References,
     Implementations,
@@ -18,7 +16,7 @@ pub(super) enum Kind {
 impl Kind {
     fn method(self) -> &'static str {
         match self {
-            Self::Complete => "textDocument/completion",
+            Self::Complete | Self::Snippets => "textDocument/completion",
             Self::Signature => "textDocument/signatureHelp",
             Self::References => "textDocument/references",
             Self::Implementations => "textDocument/implementation",
@@ -84,6 +82,10 @@ pub(super) struct Snippet {
     text: String,
     ranges: Vec<std::ops::Range<usize>>,
     index: usize,
+    model: super::snippets::Model,
+    ids: Vec<u32>,
+    start: usize,
+    end: usize,
 }
 
 pub(super) fn documentation(value: &Value) -> String {
@@ -124,88 +126,11 @@ fn protocol(content: &str, offset: usize) -> Value {
         .count();
     json!({"line":line,"character":character})
 }
+#[cfg(test)]
 pub(super) fn expand_snippet(input: &str) -> Result<(String, Vec<std::ops::Range<usize>>), String> {
-    let mut output = String::new();
-    let mut fields = BTreeMap::new();
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            output.push(chars.next().ok_or("Incomplete snippet escape")?);
-            continue;
-        }
-        if c != '$' {
-            output.push(c);
-            continue;
-        }
-        let braced = chars.peek() == Some(&'{');
-        if braced {
-            chars.next();
-        }
-        let mut number = String::new();
-        while chars.peek().is_some_and(char::is_ascii_digit) {
-            number.push(chars.next().unwrap());
-        }
-        if number.is_empty() {
-            return Err("Snippet variables and transforms are not supported".into());
-        }
-        let number: u32 = number.parse().map_err(|_| "Invalid snippet tab stop")?;
-        if fields.contains_key(&number) {
-            return Err(
-                "Mirrored snippet fields require a server-provided plain text alternative".into(),
-            );
-        }
-        let start = output.len();
-        if braced {
-            match chars.next() {
-                Some('}') => {}
-                Some(':') => {
-                    let mut closed = false;
-                    while let Some(c) = chars.next() {
-                        match c {
-                            '}' => {
-                                closed = true;
-                                break;
-                            }
-                            '\\' => output.push(chars.next().ok_or("Incomplete snippet escape")?),
-                            '$' | '{' => {
-                                return Err("Nested snippet fields are not supported".into());
-                            }
-                            _ => output.push(c),
-                        }
-                    }
-                    if !closed {
-                        return Err("Unclosed snippet field".into());
-                    }
-                }
-                Some('|') => {
-                    let mut choices = String::new();
-                    let mut closed = false;
-                    while let Some(c) = chars.next() {
-                        if c == '|' && chars.peek() == Some(&'}') {
-                            chars.next();
-                            closed = true;
-                            break;
-                        }
-                        if c == '\\' {
-                            choices.push(chars.next().ok_or("Incomplete snippet choice")?);
-                        } else {
-                            choices.push(c);
-                        }
-                    }
-                    if !closed {
-                        return Err("Unclosed snippet choice".into());
-                    }
-                    output.push_str(choices.split(',').next().unwrap_or_default());
-                }
-                _ => return Err("Unsupported snippet transform".into()),
-            }
-        }
-        fields.insert(number, start..output.len());
-    }
-    let final_field = fields.remove(&0);
-    let mut ranges: Vec<_> = fields.into_values().collect();
-    ranges.extend(final_field);
-    Ok((output, ranges))
+    let expansion =
+        super::snippets::Model::parse(input, std::collections::BTreeMap::new())?.expand()?;
+    Ok((expansion.text, expansion.ranges))
 }
 fn completion_edit(capture: &Capture, item: &Value) -> Result<(String, Option<Snippet>), String> {
     if !item["command"].is_null() {
@@ -229,11 +154,22 @@ fn completion_edit(capture: &Capture, item: &Value) -> Result<(String, Option<Sn
         .or_else(|| item["insertText"].as_str())
         .or_else(|| item["label"].as_str())
         .ok_or("Completion has no text")?;
-    let (text, ranges) = if item["insertTextFormat"].as_u64() == Some(2) {
-        expand_snippet(raw)?
+    let (text, ranges, ids, model) = if item["insertTextFormat"].as_u64() == Some(2) {
+        let mut variables = super::snippets::variables(capture);
+        if let Some(extra) = item["__glassVariables"].as_object() {
+            for (key, value) in extra {
+                if let Some(value) = value.as_str() {
+                    variables.insert(key.clone(), value.into());
+                }
+            }
+        }
+        let model = super::snippets::Model::parse(raw, variables)?;
+        let expanded = model.expand()?;
+        (expanded.text, expanded.ranges, expanded.ids, Some(model))
     } else {
-        (raw.into(), Vec::new())
+        (raw.into(), Vec::new(), Vec::new(), None)
     };
+    let inserted_len = text.len();
     let main_start = byte(&capture.content, &range["start"])?;
     let mut shift: isize = 0;
     let mut edits = item["additionalTextEdits"]
@@ -270,6 +206,10 @@ fn completion_edit(capture: &Capture, item: &Value) -> Result<(String, Option<Sn
             .map(|r| r.start + start..r.end + start)
             .collect(),
         index: 0,
+        model: model.expect("snippet has a model"),
+        ids,
+        start,
+        end: start + inserted_len,
     });
     Ok((proposed, snippet))
 }
@@ -317,8 +257,25 @@ pub(super) fn execute(
             {
                 return Err("Language context exceeds workspace limits".into());
             }
+            let snippets = if matches!(kind, Kind::Complete | Kind::Snippets) {
+                super::project_snippets::read(
+                    workspace.project().root(),
+                    &capture,
+                    kind == Kind::Snippets,
+                )?
+            } else {
+                Vec::new()
+            };
+            if kind == Kind::Snippets {
+                return Ok(Response::Items(Arc::new(capture), snippets));
+            }
             let names: Vec<_> = workspace.language().names().map(str::to_owned).collect();
-            let name = names.first().ok_or("Start a language server first")?;
+            let Some(name) = names.first() else {
+                if kind == Kind::Complete && !snippets.is_empty() {
+                    return Ok(Response::Items(Arc::new(capture), snippets));
+                }
+                return Err("Start a language server first, or add .glass/snippets.json".into());
+            };
             capture.server = name.clone();
             let client = workspace
                 .language()
@@ -392,6 +349,7 @@ pub(super) fn execute(
                     })
                 })
                 .collect();
+            rows.extend(snippets);
             rows.sort_by_key(|row| {
                 row.item["sortText"]
                     .as_str()
@@ -405,6 +363,9 @@ pub(super) fn execute(
                 .map(Response::Jumped)
         }
         Request::Details(capture, item) => {
+            if item["__glassProjectSnippet"] == true {
+                return Ok(Response::Details(item));
+            }
             let value = workspace
                 .language()
                 .client_mut(&capture.server)
@@ -414,12 +375,24 @@ pub(super) fn execute(
             Ok(Response::Details(value))
         }
         Request::Apply(capture, item) => {
-            let item = workspace
-                .language()
-                .client_mut(&capture.server)
-                .map_err(|e| e.to_string())?
-                .resolve_editor_completion(item)
-                .map_err(|e| e.to_string())?;
+            let mut item = if item["__glassProjectSnippet"] == true {
+                item
+            } else {
+                workspace
+                    .language()
+                    .client_mut(&capture.server)
+                    .map_err(|e| e.to_string())?
+                    .resolve_editor_completion(item)
+                    .map_err(|e| e.to_string())?
+            };
+            let root = workspace.project().root();
+            let selected = workspace
+                .project()
+                .selected_editor_text(&capture.path)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            item["__glassVariables"] = json!({"TM_FILEPATH":root.join(&capture.path).to_string_lossy(),"TM_DIRECTORY":root.join(&capture.path).parent().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default(),"WORKSPACE_NAME":root.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default(),"TM_SELECTED_TEXT":selected});
             let project = workspace.project_mut();
             if project
                 .buffer_or_file_content(&capture.path)
@@ -510,6 +483,7 @@ impl super::state::DevTuiState {
         if self.editor_input_pending() {
             return false;
         }
+        let snippet_changed = self.sync_linked_snippet();
         if let Some(kind) = self.code_assist.requested.take() {
             let capture = self
                 .workspace
@@ -544,7 +518,7 @@ impl super::state::DevTuiState {
             return true;
         }
         let Some(rx) = &self.code_assist.pending else {
-            return false;
+            return snippet_changed;
         };
         let result = match rx.try_recv() {
             Ok(r) => r,
@@ -601,7 +575,7 @@ impl super::state::DevTuiState {
         }
         true
     }
-    pub(super) fn advance_snippet(&mut self, back: bool) -> bool {
+    pub(super) fn sync_linked_snippet(&mut self) -> bool {
         let Some(mut snippet) = self.code_assist.snippet.take() else {
             return false;
         };
@@ -617,6 +591,9 @@ impl super::state::DevTuiState {
                     .project()
                     .buffer_or_file_content(&snippet.path)
                     .map_err(|e| e.to_string())?;
+                if content == snippet.text {
+                    return Ok(false);
+                }
                 let old = snippet.ranges[snippet.index].clone();
                 let prefix = &snippet.text[..old.start];
                 let suffix = &snippet.text[old.end..];
@@ -624,43 +601,111 @@ impl super::state::DevTuiState {
                     || !content.ends_with(suffix)
                     || content.len() < prefix.len() + suffix.len()
                 {
-                    return Err("Snippet ended because text outside its field changed".into());
+                    return Err(
+                        "Snippet ended because text outside its active field changed".into(),
+                    );
                 }
-                let delta = content.len() as isize - snippet.text.len() as isize;
-                for (i, range) in snippet.ranges.iter_mut().enumerate() {
-                    if i == snippet.index {
-                        range.end = range
-                            .end
-                            .checked_add_signed(delta)
-                            .ok_or("Invalid snippet range")?;
-                    } else if range.start >= old.end {
-                        range.start = range
-                            .start
-                            .checked_add_signed(delta)
-                            .ok_or("Invalid snippet range")?;
-                        range.end = range
-                            .end
-                            .checked_add_signed(delta)
-                            .ok_or("Invalid snippet range")?;
-                    }
+                let edited_end = content.len() - suffix.len();
+                let value = content[old.start..edited_end].to_owned();
+                let id = snippet.ids[snippet.index];
+                snippet.model.set(id, value)?;
+                let expansion = snippet.model.expand()?;
+                let new_index = expansion
+                    .ids
+                    .iter()
+                    .position(|field| *field == id)
+                    .ok_or("Snippet field was removed")?;
+                let tail = &snippet.text[snippet.end..];
+                let proposed = format!(
+                    "{}{}{}",
+                    &snippet.text[..snippet.start],
+                    expansion.text,
+                    tail
+                );
+                let buffer = ws
+                    .project()
+                    .buffer(&snippet.path)
+                    .cloned()
+                    .ok_or("Snippet buffer closed")?;
+                let cursor = crate::development::editor::text_position_offset(
+                    &content,
+                    crate::development::TextPosition {
+                        line: buffer.cursor_line,
+                        column: buffer.cursor_column,
+                    },
+                )
+                .unwrap_or(old.start);
+                let relative = cursor.saturating_sub(old.start);
+                snippet.end = snippet.start + expansion.text.len();
+                snippet.ids = expansion.ids;
+                snippet.ranges = expansion
+                    .ranges
+                    .into_iter()
+                    .map(|r| r.start + snippet.start..r.end + snippet.start)
+                    .collect();
+                snippet.index = new_index;
+                let range = &snippet.ranges[new_index];
+                let offset = range.start + relative.min(range.len());
+                let position =
+                    crate::development::editor::text_position_at_offset(&proposed, offset)
+                        .ok_or("Snippet cursor is invalid")?;
+                if proposed != content {
+                    ws.project_mut()
+                        .edit_buffer(&snippet.path, proposed.clone(), Actor::local())
+                        .map_err(|e| e.to_string())?;
+                    ws.project_mut()
+                        .set_buffer_cursor(&snippet.path, position.line, position.column)
+                        .map_err(|e| e.to_string())?;
                 }
-                snippet.text = content;
-                snippet.index = if back {
-                    snippet.index.saturating_sub(1)
-                } else {
-                    snippet.index + 1
-                };
-                if snippet.index >= snippet.ranges.len() {
-                    return Ok(false);
-                }
-                select_field(ws.project_mut(), &snippet)?;
+                snippet.text = proposed;
                 Ok(true)
             });
         match result {
-            Ok(true) => self.code_assist.snippet = Some(snippet),
-            Ok(false) => {}
-            Err(e) => self.status = e,
+            Ok(changed) => {
+                self.code_assist.snippet = Some(snippet);
+                if changed {
+                    self.refresh_editor_projection();
+                }
+                changed
+            }
+            Err(e) if e.contains("workspace busy") => {
+                self.code_assist.snippet = Some(snippet);
+                false
+            }
+            Err(e) => {
+                self.status = e;
+                true
+            }
         }
+    }
+    pub(super) fn advance_snippet(&mut self, back: bool) -> bool {
+        if self.code_assist.snippet.is_none() {
+            return false;
+        }
+        self.sync_linked_snippet();
+        let Some(mut snippet) = self.code_assist.snippet.take() else {
+            return true;
+        };
+        let next = if back {
+            snippet.index.saturating_sub(1)
+        } else {
+            snippet.index + 1
+        };
+        if next >= snippet.ranges.len() {
+            return true;
+        }
+        let previous = snippet.index;
+        snippet.index = next;
+        let result = self
+            .workspace
+            .try_lock()
+            .map_err(|e| e.to_string())
+            .and_then(|mut ws| select_field(ws.project_mut(), &snippet));
+        if let Err(e) = result {
+            snippet.index = previous;
+            self.status = format!("Snippet field could not be selected: {e} · retry Tab");
+        }
+        self.code_assist.snippet = Some(snippet);
         self.refresh_editor_projection();
         true
     }
@@ -698,7 +743,7 @@ pub(super) fn handle_key(
             }
             view.selection = 0;
         }
-        KeyCode::Right if view.kind == Some(Kind::Complete) => {
+        KeyCode::Right if matches!(view.kind, Some(Kind::Complete | Kind::Snippets)) => {
             if let Some(row) = view
                 .indices()
                 .get(view.selection)
@@ -718,11 +763,13 @@ pub(super) fn handle_key(
                 .and_then(|i| view.rows.get(*i))
                 && let Some(capture) = view.capture.clone()
             {
-                match worker.code_assist(if view.kind == Some(Kind::Complete) {
-                    Request::Apply(capture, row.item.clone())
-                } else {
-                    Request::Jump(capture, row.item.clone())
-                }) {
+                match worker.code_assist(
+                    if matches!(view.kind, Some(Kind::Complete | Kind::Snippets)) {
+                        Request::Apply(capture, row.item.clone())
+                    } else {
+                        Request::Jump(capture, row.item.clone())
+                    },
+                ) {
                     Ok(rx) => view.pending = Some(rx),
                     Err(e) => view.notice = Some(e),
                 }
@@ -812,8 +859,8 @@ mod tests {
         assert_eq!(&text[ranges[0].clone()], "name");
         assert_eq!(&text[ranges[1].clone()], "x");
         assert!(ranges[2].is_empty());
-        assert!(expand_snippet("${1:a} $1").is_err());
-        assert!(expand_snippet("${1/regexp/x/}").is_err());
+        assert_eq!(expand_snippet("${1:a} $1").unwrap().0, "a a");
+        assert!(expand_snippet("${1/regexp/x/}").is_ok());
     }
     #[test]
     fn completions_apply_utf16_edits_and_additional_imports() {

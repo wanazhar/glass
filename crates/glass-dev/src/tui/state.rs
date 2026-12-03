@@ -4737,6 +4737,7 @@ impl DevTuiState {
                 match input.trim_start_matches("code-assist ") {
                     "results" => self.restore_code_locations(),
                     action => self.open_code_assist(match action {
+                        "snippets" => Kind::Snippets,
                         "signature" => Kind::Signature,
                         "references" => Kind::References,
                         "implementations" => Kind::Implementations,

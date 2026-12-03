@@ -10,6 +10,8 @@
 
 mod bindings;
 mod code_assist;
+mod snippets;
+mod project_snippets;
 mod code_debug;
 mod debug_advanced;
 mod code_hierarchy;

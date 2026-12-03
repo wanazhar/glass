@@ -725,6 +725,7 @@ pub fn handoff_line(entry: &HandoffEntry) -> String {
                 entry.from_name, entry.to_name, entry.instruction
             ),
         },
+        "finished" if entry.summary.is_empty() => format!("{} replied.", entry.to_name),
         "finished" => format!("{} finished: {}", entry.to_name, entry.summary),
         "refused" => format!("{} couldn't take it: {}.", entry.to_name, entry.summary),
         _ => format!("{} couldn't finish: {}.", entry.to_name, entry.summary),

@@ -1345,6 +1345,13 @@ final class MarbleHandoffLineTests: XCTestCase {
         XCTAssertEqual(MarbleHandoffLine.title(handoff("failed")), "Ben couldn't finish")
     }
 
+    func testCollapsedPreviewIsOnePlainLine() {
+        let reply = "**Answer: five splits** today.\n\n| Ticker | Ratio |\n|---|---|\n| CHSN | 1:100 |"
+        XCTAssertEqual(MarbleHandoffLine.preview(reply), "Answer: five splits today.")
+        XCTAssertEqual(MarbleHandoffLine.preview("| a | b |\n## Summary of `x`"), "Summary of x")
+        XCTAssertEqual(MarbleHandoffLine.preview("- **CHSN** 1-for-100"), "CHSN 1-for-100")
+    }
+
     func testRefusedAndFailed() {
         XCTAssertEqual(
             MarbleHandoffLine.render(handoff("refused", summary: "busy with another task")),

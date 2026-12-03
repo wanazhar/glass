@@ -154,6 +154,22 @@ enum MarbleHandoffLine {
         handoff.status == "asked" ? handoff.instruction : handoff.summary
     }
 
+    /// The collapsed row's one plain line: the reply's first prose line,
+    /// without Markdown markers or table rows.
+    static func preview(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && !$0.hasPrefix("|") && !$0.hasPrefix("```") } ?? ""
+        var plain = Substring(line)
+        while let first = plain.first, "#>-+ ".contains(first) || (first == "*" && !plain.hasPrefix("**")) {
+            plain.removeFirst()
+        }
+        return plain
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+    }
+
     /// A finished ask expands to the whole reply it brought back.
     static func isExpandable(_ handoff: MarbleHandoff) -> Bool {
         handoff.status == "finished" && !handoff.summary.isEmpty

@@ -25,9 +25,10 @@ struct HandoffLine: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                         if !expanded && !detail.isEmpty {
-                            Text(detail)
+                            Text(MarbleHandoffLine.preview(detail))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
                     }
                     Spacer(minLength: 4)

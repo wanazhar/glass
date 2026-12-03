@@ -566,6 +566,10 @@ impl PrismPool {
         };
         if ticket.mode == RouteMode::Handoff {
             entry.note = format!("{} handed this to {}.", entry.from_name, target.name);
+            if outcome.is_ok() {
+                // The reply itself lands in the chat; the card only says so.
+                entry.summary.clear();
+            }
         }
         self.record_ask(
             &ticket.asker_id,
@@ -577,24 +581,35 @@ impl PrismPool {
             if let Ok((text, attachments)) = outcome
                 && (!text.trim().is_empty() || !attachments.is_empty())
             {
-                let snapshot = {
+                let (snapshot, reply, removed) = {
                     let mut state = self.lock_state();
-                    state.push_transcript(TranscriptEntry {
-                        conversation_id: ticket.asker_conversation.clone(),
-                        kind: "assistant".into(),
-                        text,
-                        task_id: task_id.to_string(),
-                        at: now_millis(),
-                        speaker: target.id.clone(),
-                        speaker_name: target.name.clone(),
-                        attachments,
-                        ..Default::default()
-                    });
+                    let reply = handoff_reply(
+                        &mut state,
+                        TranscriptEntry {
+                            conversation_id: ticket.asker_conversation.clone(),
+                            kind: "assistant".into(),
+                            text,
+                            task_id: task_id.to_string(),
+                            at: now_millis(),
+                            speaker: target.id.clone(),
+                            speaker_name: target.name.clone(),
+                            attachments,
+                            ..Default::default()
+                        },
+                    );
                     state.bump();
-                    state.clone()
+                    (state.clone(), reply.0, reply.1)
                 };
                 self.persist(&snapshot);
-                if let Some(entry) = snapshot.transcript.last() {
+                for (id, thread) in removed {
+                    self.events.publish(
+                        &ticket.asker_conversation,
+                        task_id,
+                        "entry_removed",
+                        serde_json::json!({"id": id, "thread_id": thread}),
+                    );
+                }
+                if let Some(entry) = reply {
                     self.events.publish(
                         &ticket.asker_conversation,
                         task_id,
@@ -785,5 +800,77 @@ impl PrismPool {
             .with_image("image/png", &bytes),
             Err(error) => ToolOutcome::error(error),
         }
+    }
+}
+
+/// Put a hand-off's reply in the asker's main chat, where the person reads
+/// it, rather than in the thread that holds the routed turn's working rows.
+/// Returns the placed entry and the placeholders it replaced.
+fn handoff_reply(
+    state: &mut crate::state::ProductState,
+    mut entry: TranscriptEntry,
+) -> (Option<TranscriptEntry>, Vec<(String, Option<String>)>) {
+    let mut removed = Vec::new();
+    state.transcript.retain(|existing| {
+        let placeholder = existing.kind == "pending"
+            && existing.conversation_id == entry.conversation_id
+            && existing.task_id == entry.task_id;
+        if placeholder {
+            removed.push((existing.id.clone(), existing.thread_id.clone()));
+        }
+        !placeholder
+    });
+    let id = format!("entry-{}", crate::next_request_id());
+    entry.id.clone_from(&id);
+    state.push_transcript(entry);
+    let mut threads: Vec<String> = removed.iter().filter_map(|(_, t)| t.clone()).collect();
+    let placed = state.transcript.iter_mut().find(|e| e.id == id).map(|e| {
+        threads.extend(e.thread_id.take());
+        e.clone()
+    });
+    threads.sort();
+    threads.dedup();
+    for thread in threads {
+        state.refresh_thread(&thread);
+    }
+    (placed, removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handoff_reply_lands_in_the_main_chat_not_the_working_thread() {
+        let mut state = crate::state::ProductState::default();
+        state.task_threads.insert("t-r".into(), "thread-r".into());
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat-lead".into(),
+            kind: "pending".into(),
+            task_id: "t-r".into(),
+            ..Default::default()
+        });
+        let (placed, removed) = handoff_reply(
+            &mut state,
+            TranscriptEntry {
+                conversation_id: "chat-lead".into(),
+                kind: "assistant".into(),
+                text: "**Five** splits".into(),
+                task_id: "t-r".into(),
+                speaker: "researcher".into(),
+                ..Default::default()
+            },
+        );
+        let placed = placed.unwrap();
+        assert_eq!(placed.thread_id, None);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].1.as_deref(), Some("thread-r"));
+        let rows: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == "chat-lead")
+            .map(|e| (e.kind.as_str(), e.thread_id.clone()))
+            .collect();
+        assert_eq!(rows, [("assistant", None)]);
     }
 }

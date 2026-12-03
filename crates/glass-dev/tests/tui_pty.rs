@@ -10935,7 +10935,11 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
         "{}",
         reopened.output_tail()
     );
-    assert!(reopened.wait_for_screen("Ln 2", Duration::from_secs(6)));
+    assert!(
+        reopened.wait_for_screen("Ln 2", Duration::from_secs(6)),
+        "{}",
+        reopened.output_tail()
+    );
     assert!(reopened.wait_for_screen("right file", Duration::from_secs(6)));
 }
 
@@ -11265,7 +11269,7 @@ fn project_snippets_link_mirrors_nested_fields_and_transforms_in_real_pty() {
         "{}",
         s.output_tail()
     );
-    s.send(b"\x1b[F");
+    s.send(b"\x1b[C\x1b[C");
     assert!(
         s.wait_for_screen("Col 3", Duration::from_secs(5)),
         "{}",

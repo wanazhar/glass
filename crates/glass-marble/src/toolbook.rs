@@ -76,10 +76,10 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
         ),
         "state" => info(
             name,
-            "Task list",
-            "Keep a short checklist for multi-step work.",
-            "Work with three or more steps you need to track.",
-            json!({"items": [{"text": "Find sources", "done": false}]}),
+            "Notes and task list",
+            "Keep a checklist with todo.ops (init, add, update by id) and durable notes as items, a list of strings. One of todo or items per call.",
+            "Work with three or more steps you need to track, or facts to keep.",
+            json!({"todo": {"ops": [{"op": "init", "items": [{"title": "Find sources", "phase": "Research"}, {"title": "Write the cited answer", "phase": "Report"}]}]}}),
             "Private to you; the person sees your reply.",
         ),
         "checkpoint" => info(
@@ -159,7 +159,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "Desktop screenshot",
             "Capture the managed desktop; the image is saved under .gc-artifacts/desktop.",
             "When the person wants to see the managed desktop.",
-            json!({}),
+            json!({"sessionId": "<from desktop_status>"}),
             "Then call glass.reply.attach with the saved path so it shows inline. Never paste the path.",
         ),
         "desktop_observe" => info(
@@ -167,7 +167,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "Read the desktop",
             "Read the managed desktop's accessibility tree.",
             "To find on-screen text or controls.",
-            json!({}),
+            json!({"sessionId": "<from desktop_status>", "query": "Save button"}),
             IN_REPLY,
         ),
         SCREEN_CAPTURE => info(
@@ -495,6 +495,35 @@ pub fn describe_answer(tools: &[ToolInfo], name: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_glass_tool_example_matches_its_schema() {
+        for tool in crate::tools::ToolRouter::catalog_for(&["Finance".into(), "Researcher".into()])
+        {
+            let Some(entry) = describe(&tool.name) else {
+                continue;
+            };
+            let example = entry.example.as_object().expect("example is an object");
+            let schema = &tool.input_schema;
+            for key in schema["required"].as_array().into_iter().flatten() {
+                let key = key.as_str().unwrap();
+                assert!(
+                    example.contains_key(key),
+                    "{} example lacks {key}",
+                    tool.name
+                );
+            }
+            if schema["additionalProperties"] == json!(false) {
+                for key in example.keys() {
+                    assert!(
+                        schema["properties"].get(key).is_some(),
+                        "{} example has unknown {key}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn secret_tools_have_manual_entries_that_point_to_each_other() {

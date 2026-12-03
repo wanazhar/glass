@@ -46,6 +46,8 @@ CASES = [
         "prompt": "Ask Finance how a 1-for-10 reverse split changes a holder's share count and cost basis, then tell me.",
         "tools": [r"^glass\.marble\.(ask|handoff|delegate)$"],
         "rendered": "answer",
+        # The asker's last reply carries Finance's answer, not just "asked".
+        "expect": r"(?i)\bbasis\b",
         "self": "finance",
     },
     {
@@ -111,7 +113,8 @@ def score(case, role, rows):
     elif kind == "links":
         rendered = len(set(LINK.findall(text))) >= (3 if case["id"] == "pebbles" else 1)
     else:
-        rendered = len(text.strip()) > 40
+        last = (replies[-1].get("text") or "") if replies else ""
+        rendered = len(last.strip()) > 40 and bool(re.search(case.get("expect", "."), last))
     everything = json.dumps(rows)
     clean = not RAW_ALIAS.search(everything) and not (
         tools and "No tool calls completed" in text
@@ -142,6 +145,7 @@ def run_case(host, role, case, timeout):
                 raise
             time.sleep(10)
     rows = []
+    settled = False
     while time.time() - started < timeout:
         time.sleep(5)
         state = host.state()
@@ -154,13 +158,17 @@ def run_case(host, role, case, timeout):
             row for row in transcript
             if row.get("conversationId") != conversation and row.get("taskId") in task_ids
         ]
+        # Cases run one at a time, so any busy task is this case's work: an
+        # asked Marble answering in its own chat, or the asker's follow-up.
         busy = [
             t for t in state.get("tasks", [])
-            if (t.get("conversationId") == conversation or t.get("id") in task_ids)
-            and t.get("status") in ("queued", "running", "waiting", "pending")
+            if t.get("status") in ("queued", "running", "waiting", "pending")
         ]
-        if not busy and any(row.get("kind") == "assistant" for row in rows) and time.time() - started > 15:
+        done = not busy and any(row.get("kind") == "assistant" for row in rows) and time.time() - started > 15
+        # Settled twice in a row, so a follow-up queued between polls counts.
+        if done and settled:
             break
+        settled = done
     result = score(case, role, rows)
     result.update({
         "role": role, "case": case["id"], "conversationId": conversation,

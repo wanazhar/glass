@@ -359,8 +359,9 @@ off the input loop; missing authentication/network errors remain visible.
 On a current file diff, **c** drafts a line comment. In a thread, **r** drafts a
 reply and **x** reviews resolve/reopen. **C**, **A**, **X** draft a PR comment,
 approval or request-changes review. Enter adds a draft line; Ctrl-S previews the
-feedback, repository, PR and head, then **y** publishes. Esc parks the draft. A failed
-write keeps the draft; writes are never retried automatically. Publishing
+feedback, repository, PR and head. **y** queues line comments locally or publishes
+replies and complete reviews. Esc parks the draft. A failed write keeps the
+draft; writes are never retried automatically. Publishing
 rechecks origin, open state and the exact loaded head commit. Refreshed PRs
 must be reviewed again if their head changes. The workbench does not merge PRs.
 
@@ -394,7 +395,7 @@ IDs when those entries still exist; head/base changes invalidate publishing.
   checked-out content, and missing local objects. **f** reviews downloading the
   selected committed SHA-256 object from origin (an exact path filter and pinned
   HEAD, with recent-ref fetching disabled); **c** reviews checkout from local storage.
-  Modified file contents are preserved by Git LFS.
+  Checkout refuses locally modified content and preserves the file.
 - LFS patterns shows Git LFS's pattern catalog. **n** tracks a pattern and **e**
   untracks one. Changes are generated in an isolated temporary repository and
   the before/after `.gitattributes` contents are reviewed before **y** applies.

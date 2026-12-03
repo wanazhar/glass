@@ -5819,6 +5819,87 @@ fn render_git_commit_action(
     );
 }
 
+fn render_git_sync(frame: &mut Frame<'_>, view: &super::git_sync::View, area: Rect) {
+    let block = surface_block(
+        " REMOTES · Enter review · f fetch · l pull · p push · u publish · r refresh · Esc back ",
+        ACCENT_BRIGHT,
+    );
+    let inner = block.inner(area);
+    let mut lines = Vec::new();
+    if let Some(snapshot) = &view.snapshot {
+        lines.push(Line::from(format!(
+            "{} · upstream {} · {}",
+            snapshot.branch,
+            snapshot.upstream.as_deref().unwrap_or("not set"),
+            &snapshot.head[..12]
+        )));
+        if let Some(target) = snapshot.targets.get(view.selection) {
+            lines.push(Line::from(format!(
+                "Source {} → destination {}/{}",
+                snapshot.branch, target.remote, target.branch
+            )));
+        }
+        lines.push(Line::from(
+            "Incoming = remote only · Outgoing = current branch only",
+        ));
+        if snapshot.truncated {
+            lines.push(Line::from(
+                "Showing first 128 branches across up to 32 remotes",
+            ));
+        }
+        if snapshot.targets.is_empty() {
+            lines.push(Line::from("No remotes configured"));
+        }
+        let visible = inner.height.saturating_sub(8) as usize;
+        let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, target) in snapshot
+            .targets
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+        {
+            let counts = if target.tip.is_some() {
+                format!(
+                    "{} incoming · {} outgoing",
+                    target.incoming, target.outgoing
+                )
+            } else {
+                "unpublished · u to publish".into()
+            };
+            let line = Line::from(format!(
+                "{} {}/{} · {counts}",
+                if index == view.selection { "›" } else { " " },
+                target.remote,
+                target.branch
+            ));
+            lines.push(if index == view.selection {
+                line.style(Style::default().fg(ACCENT_BRIGHT))
+            } else {
+                line
+            });
+        }
+    }
+    if view.pending.is_some() {
+        lines.push(Line::from("Working…"));
+    }
+    if let Some(operation) = view.confirmation {
+        lines.push(
+            Line::from(format!(
+                "{} to the selected destination? y confirm · n cancel",
+                operation.label()
+            ))
+            .style(Style::default().fg(ACCENT_BRIGHT)),
+        );
+    }
+    if let Some(notice) = &view.notice {
+        lines.push(Line::from(notice.as_str()));
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
 fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let history = &state.git_history;
     let width = area.width.saturating_sub(4).min(110);
@@ -5849,10 +5930,14 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         render_git_branch_comparison(frame, history, review, modal);
         return;
     }
+    if let Some(view) = &history.sync {
+        render_git_sync(frame, view, modal);
+        return;
+    }
     let title = if history.branch_pane {
         " GIT BRANCHES · b base · v compare · s stashes · w worktrees "
     } else {
-        " GIT HISTORY · Ctrl-P pick · Ctrl-R revert · Ctrl-A amend · Tab branches "
+        " GIT HISTORY · Ctrl-U remotes · Ctrl-P pick · Ctrl-R revert · Tab branches "
     };
     let block = surface_block(title, ACCENT_BRIGHT);
     let inner = block.inner(modal);

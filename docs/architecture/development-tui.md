@@ -282,6 +282,20 @@ mainline and are not supported by these actions. Conflicts open Git recovery,
 where you can resolve, continue, or abort cherry-pick and revert operations.
 Amend rewrites local history; it does not push changes.
 
+In Git History, **Ctrl-U** opens the remote workbench. It lists remote tracking
+branches, the current upstream, and incoming/outgoing commit counts. **Enter**
+reviews the selected fetched tip against the current branch using the existing
+file and commit comparison panes. **f** fetches the selected remote, **l** pulls
+the exact fetched tip with a fast-forward-only merge, **p** pushes the current
+branch to the selected destination, and **u** publishes the matching branch and
+sets its upstream after a successful push. Each operation requires **y** to
+confirm. **r** refreshes local tracking data. Pull requires saved Code buffers
+and a clean tracked checkout. Diverged branches must be reviewed and reconciled
+first. Push uses the existing protected-branch and remote-destination checks;
+it never forces a remote update. A changed HEAD, remote tip, or remote
+configuration requires a fresh review. The workbench shows up to 128 branches
+across 32 remotes and does not display remote URLs.
+
 For interactive rebase, select an older base commit in Git History and press
 **Ctrl-E**. The planner lists up to 32 later commits, oldest first, and excludes
 the selected base. Use **j/k** to select rows and **J/K** to reorder them.

@@ -96,6 +96,10 @@ enum ActorRequest {
         request: super::git_worktrees::Request,
         reply: Sender<Result<super::git_worktrees::Response, String>>,
     },
+    GitSync {
+        request: super::git_sync::Request,
+        reply: Sender<Result<super::git_sync::Response, String>>,
+    },
     GitCommitAction {
         request: super::git_actions::Request,
         reply: Sender<Result<super::git_actions::Response, String>>,
@@ -805,6 +809,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn git_sync(
+        &self,
+        request: super::git_sync::Request,
+    ) -> Result<Receiver<Result<super::git_sync::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitSync { request, reply })
+            .map_err(|_| "Remote worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn commit_action(
         &self,
         request: super::git_actions::Request,
@@ -1180,6 +1195,13 @@ fn worker_loop(
                         let git = workspace.git().ok_or("Git repository unavailable")?;
                         super::git_worktrees::execute(git, request)
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitSync { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| super::git_sync::execute(&workspace, request));
                 let _ = reply.send(result);
             }
             ActorRequest::GitCommitAction { request, reply } => {

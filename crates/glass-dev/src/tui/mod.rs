@@ -19,6 +19,7 @@ mod git_actions;
 mod git_blame;
 mod git_history;
 mod git_recovery;
+mod git_sync;
 mod git_worktrees;
 mod overlay;
 mod parse;
@@ -1893,6 +1894,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history(&worker);
         render_requested |= state.poll_commit_actions(&worker);
+        render_requested |= state.poll_git_sync();
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.git_recovery.poll();
@@ -2698,8 +2700,15 @@ fn handle_git_history_key(
         }
         return;
     }
+    if history.sync.is_some() {
+        git_sync::handle_key(state, worker, code);
+        return;
+    }
     match code {
         KeyCode::Esc => state.close_git_history(),
+        KeyCode::Char('u') if modifiers == KeyModifiers::CONTROL => {
+            state.request_git_sync(worker, git_sync::Request::List)
+        }
         KeyCode::Char('e') if modifiers == KeyModifiers::CONTROL => {
             state.request_rebase_plan(worker)
         }
@@ -2981,6 +2990,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::GitHistory) if state.git_history.sync.is_some() => {}
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.actions.is_some() => {
             if let Some(view) = &mut state.git_history.actions
                 && view.editing

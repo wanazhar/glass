@@ -10015,3 +10015,106 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     let _ = std::fs::remove_file(fake_core);
     std::fs::remove_dir_all(root).expect("remove isolated resident subagents PTY workspace");
 }
+
+#[test]
+fn remote_workbench_reviews_fetches_and_pulls_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let remote = root.with_extension("sync-remote");
+    let _remote_cleanup = TemporaryProjectGuard(remote.clone());
+    let other = root.with_extension("sync-other");
+    let _other_cleanup = TemporaryProjectGuard(other.clone());
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&root, &["restore", "."]);
+    git(
+        &root,
+        &[
+            "clone",
+            "--bare",
+            root.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&root, &["fetch", "origin"]);
+    git(
+        &root,
+        &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    git(&other, &["config", "user.name", "Glass Test"]);
+    git(&other, &["config", "user.email", "glass@example.invalid"]);
+    std::fs::write(
+        other.join("incoming.txt"),
+        "remote work
+",
+    )
+    .unwrap();
+    git(&other, &["add", "incoming.txt"]);
+    git(&other, &["commit", "-qm", "incoming remote work"]);
+    git(&other, &["push"]);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\x15");
+    assert!(
+        session.wait_for_screen("0 incoming", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"f");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("1 incoming", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("remote-workbench", 110, 34, &session.buffer);
+    session.send(b"v");
+    assert!(session.wait_for_screen("incoming.txt", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("REMOTES", Duration::from_secs(5)));
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("fast-forward only", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen(
+            "Pull fetched tip (fast-forward only) completed",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("incoming.txt")).unwrap(),
+        "remote work
+"
+    );
+}

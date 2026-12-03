@@ -12989,6 +12989,7 @@ impl DevTuiState {
         history.worktrees = None;
         history.blame = None;
         history.actions = None;
+        history.sync = None;
         if let Some(origin) = history.origin.take() {
             self.surface = origin;
         }

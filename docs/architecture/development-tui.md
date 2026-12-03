@@ -323,10 +323,27 @@ off the input loop; missing authentication/network errors remain visible.
 On a current file diff, **c** drafts a line comment. In a thread, **r** drafts a
 reply and **x** reviews resolve/reopen. **C**, **A**, **X** draft a PR comment,
 approval or request-changes review. Enter adds a draft line; Ctrl-S previews the
-feedback, repository, PR and head, then **y** publishes. Esc cancels. A failed
+feedback, repository, PR and head, then **y** publishes. Esc parks the draft. A failed
 write keeps the draft; writes are never retried automatically. Publishing
 rechecks origin, open state and the exact loaded head commit. Refreshed PRs
 must be reviewed again if their head changes. The workbench does not merge PRs.
+
+PR composer drafts and pending inline comments are saved locally beside the
+project timeline in `pr-review-drafts.json`, scoped to repository, PR number,
+head and base commits. Esc parks the composer; **E** resumes it, **Z** reviews
+discarding it, **v** lists queued comments for edit/removal, and **D** opens saved
+reviews for the PR. Old-head drafts remain readable; their line anchors are
+never moved automatically onto another revision. Up to 64 saved reviews, 100
+inline comments per review, and 2 MiB total are retained; storage failures are
+visible and prevent leaving unsaved review content through normal quit.
+
+Ctrl-S and **y** on an inline comment queue it locally. **C/A/X** supplies the
+review summary/event and previews all queued comments, then **y** sends one
+batched review. A durable submitting marker is written before network access.
+A transport failure or restart during submission leaves an uncertain result;
+inspect the PR before explicitly confirming another attempt. No submission is
+retried automatically. Successful refreshes retain selected files and thread
+IDs when those entries still exist; head/base changes invalidate publishing.
 
 **Repository management** in the Git command palette has Branches, Tags,
 Remotes and Bisect sections; Tab cycles between them. Use j/k to select and

@@ -2786,6 +2786,11 @@ impl DevTuiState {
     }
 
     pub fn request_quit(&mut self) {
+        if !self.flush_pr_review_drafts() {
+            self.status =
+                "PR draft save failed · open PR review to retry or remove the local draft".into();
+            return;
+        }
         if self.quit {
             return;
         }

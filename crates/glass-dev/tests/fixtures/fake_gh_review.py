@@ -12,7 +12,7 @@ fields = dict(arg.split('=', 1) for arg in args if '=' in arg)
 head_file = root / '.fake-gh-head'
 head = head_file.read_text().strip() if head_file.exists() else 'a' * 40
 pull = dict(number=7, title='Native review fixture', headRefOid=head,
-            headRefName='topic', baseRefName='main',
+            headRefName='topic', baseRefName='main', baseRefOid='c' * 40,
             url='https://github.com/test-owner/test-repo/pull/7',
             body='Review this change from the terminal.', state='OPEN',
             statusCheckRollup=[dict(name='fixture-ci', status='COMPLETED', conclusion='SUCCESS')])
@@ -47,6 +47,13 @@ elif args[:2] == ['api', 'graphql']:
         result = dict(data=dict(repository=dict(pullRequest=dict(headRefOid=head,
                       reviewThreads=dict(nodes=threads, pageInfo=dict(hasNextPage=bool(threads), endCursor='threads-2'))))))
 elif args and args[0] == 'api' and '--method' in args:
+    if '--input' in args:
+        payload = json.loads(pathlib.Path(args[args.index('--input') + 1]).read_text())
+        with (root / '.fake-gh-review-payloads').open('a') as log:
+            log.write(json.dumps(payload) + '\n')
+        if (root / '.fake-gh-fail-review').exists():
+            print('fixture transport failed after sending', file=sys.stderr)
+            sys.exit(1)
     result = dict(id=1000)
 elif args and args[0] == 'api' and any('/files?' in arg for arg in args):
     if any('page=2' in arg for arg in args):

@@ -4,6 +4,7 @@
 //! operations are explicit, bounded subprocess calls used by the command
 //! palette, task loop, and private cockpit; no shell is involved.
 
+pub(crate) mod pending_review;
 pub(crate) mod pr_workbench;
 
 use crate::development::{DevelopmentError, DevelopmentResult};

@@ -10792,17 +10792,25 @@ fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_p
     assert_eq!(posted(), 0);
     capture_pty_frame("pr-comment-preview", 110, 34, &session.buffer);
     session.send(b"y");
+    assert!(session.wait_for_screen("Comment queued locally", Duration::from_secs(5)));
+    assert_eq!(posted(), 0);
+    session.send(b"C");
+    session.send_slowly(b"Batched review summary", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Submit COMMENT review", Duration::from_secs(5)));
+    session.send(b"y");
     assert!(
         session.wait_for_screen("Review feedback published", Duration::from_secs(12)),
         "{}",
         session.output_tail()
     );
-    assert!(session.wait_for_screen("File page 1", Duration::from_secs(12)));
+    assert!(session.wait_for_screen("new value", Duration::from_secs(12)));
     assert_eq!(posted(), 1);
-    assert!(requests().iter().any(|a| {
-        let s = a.to_string();
-        s.contains("side=RIGHT") && s.contains("line=1") && s.contains("commit_id=aaaaaaaa")
-    }));
+    let payload = std::fs::read_to_string(root.join(".fake-gh-review-payloads")).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(payload.lines().next().unwrap()).unwrap();
+    assert_eq!(payload["comments"][0]["line"], 1);
+    assert_eq!(payload["comments"][0]["side"], "RIGHT");
+    assert_eq!(payload["commit_id"], "a".repeat(40));
     session.send(b"t");
     assert!(session.wait_for_screen("Please explain this line", Duration::from_secs(5)));
     session.send(b"\r");
@@ -10920,4 +10928,127 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     );
     assert!(reopened.wait_for_screen("Ln 2", Duration::from_secs(6)));
     assert!(reopened.wait_for_screen("right file", Duration::from_secs(6)));
+}
+
+#[test]
+fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let directory = root.join("fake-bin");
+    std::fs::create_dir(&directory).unwrap();
+    let gh = directory.join("gh");
+    std::fs::write(&gh, include_str!("fixtures/fake_gh_review.py")).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&directory.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let open = |session: &mut Session| {
+        session.wait_for_agent_surface();
+        send_alt_digit(session, b'5');
+        session.send(b"\x0b");
+        session.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
+        assert!(
+            session.wait_for_screen("#7 Native review fixture", Duration::from_secs(15)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("[Summary]", Duration::from_secs(15)),
+            "{}",
+            session.output_tail()
+        );
+    };
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    open(&mut session);
+    session.send(b"f\r");
+    assert!(session.wait_for_screen("new value", Duration::from_secs(5)));
+    session.send(b"jjc");
+    session.send_slowly(b"First pending comment", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Comment queued locally", Duration::from_secs(5)));
+    session.send(b"jc");
+    session.send_slowly(b"Second pending comment", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("2 pending", Duration::from_secs(5)));
+    session.send(b"C");
+    session.send_slowly(b"Restored review summary", Duration::from_millis(10));
+    session.settle(Duration::from_millis(800));
+    session.kill();
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    open(&mut session);
+    assert!(
+        session.wait_for_screen("Restored review summary", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b");
+    session.send(b"v");
+    assert!(
+        session.wait_for_screen("2 pending inline comments", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pending-pr-review", 110, 34, &session.buffer);
+    session.send(b"E\x13");
+    assert!(session.wait_for_screen("Submit COMMENT review", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-gh-fail-review"), "").unwrap();
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("outcome uncertain", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(600));
+    let payloads = std::fs::read_to_string(root.join(".fake-gh-review-payloads")).unwrap();
+    assert_eq!(payloads.lines().count(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.lines().next().unwrap()).unwrap();
+    assert_eq!(payload["comments"].as_array().unwrap().len(), 2);
+    session.kill();
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 58, 24, Some(&fake));
+    open(&mut session);
+    assert!(session.wait_for_screen("Restored review summary", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    session.send(b"v");
+    assert!(
+        session.wait_for_screen("delivery uncertain", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pending-pr-uncertain-phone", 58, 24, &session.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join(".fake-gh-review-payloads"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }

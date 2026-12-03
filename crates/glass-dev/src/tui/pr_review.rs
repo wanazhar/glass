@@ -17,6 +17,8 @@ enum Pane {
     Threads,
     Discussion,
     Checks,
+    Drafts,
+    Saved,
 }
 impl Pane {
     fn next(self) -> Self {
@@ -24,7 +26,7 @@ impl Pane {
             Self::Summary => Self::Files,
             Self::Files => Self::Threads,
             Self::Threads | Self::Discussion => Self::Checks,
-            Self::Checks | Self::Diff => Self::Summary,
+            Self::Checks | Self::Diff | Self::Drafts | Self::Saved => Self::Summary,
         }
     }
     fn label(self) -> &'static str {
@@ -35,35 +37,38 @@ impl Pane {
             Self::Threads => "Threads",
             Self::Discussion => "Discussion",
             Self::Checks => "Checks",
+            Self::Drafts => "Draft review",
+            Self::Saved => "Saved drafts",
         }
     }
 }
-enum Compose {
-    Inline(Anchor),
-    Reply(u64),
-    Review(&'static str),
-}
-struct Draft {
-    kind: Compose,
-    body: String,
-}
+use super::pr_drafts::{Delivery, Draft, Kind as Compose, Record};
+mod drafts;
 pub(super) enum Request {
-    List,
+    List(std::path::PathBuf),
     Load {
         repository: String,
         number: u64,
         page: u32,
         after: Option<String>,
-        expected: Option<String>,
+        expected: Option<(String, String)>,
     },
     More(Arc<Detail>, Thread),
     Publish(Arc<Detail>, Write),
 }
 pub(super) enum Response {
-    Listed(String, Vec<Pull>),
+    Listed(
+        String,
+        Vec<Pull>,
+        std::collections::BTreeMap<String, Record>,
+        std::path::PathBuf,
+    ),
     Loaded(Arc<Detail>, Option<String>),
     More(Thread),
-    Published,
+    Published {
+        clear_comments: bool,
+        clear_draft: bool,
+    },
 }
 #[derive(Default)]
 pub(super) struct View {
@@ -89,13 +94,20 @@ pub(super) struct View {
     confirmation: Option<Write>,
     notice: Option<String>,
     refresh: bool,
+    record: Record,
+    store: Option<super::pr_drafts::Store>,
+    compose_visible: bool,
+    deletion: Option<drafts::Deletion>,
+    saved_text: Option<String>,
 }
 pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String> {
     let run = || -> crate::development::DevelopmentResult<Response> {
         Ok(match request {
-            Request::List => {
+            Request::List(path) => {
+                let records = super::pr_drafts::read(&path)
+                    .map_err(crate::development::DevelopmentError::Config)?;
                 let (repo, pulls) = service::list(root)?;
-                Response::Listed(repo, pulls)
+                Response::Listed(repo, pulls, records, path)
             }
             Request::Load {
                 repository,
@@ -105,7 +117,9 @@ pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String>
                 expected,
             } => {
                 let detail = service::detail(root, &repository, number, page, after.as_deref())?;
-                if expected.is_some_and(|h| h != detail.pull.head_ref_oid) {
+                if expected.is_some_and(|(head, base)| {
+                    head != detail.pull.head_ref_oid || base != detail.pull.base_ref_oid
+                }) {
                     return Err(crate::development::DevelopmentError::Conflict(
                         "PR head changed. Refresh the review before changing pages.".into(),
                     ));
@@ -117,7 +131,10 @@ pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String>
             }
             Request::Publish(detail, action) => {
                 service::write(root, &detail, &action)?;
-                Response::Published
+                Response::Published {
+                    clear_comments: matches!(&action, Write::BatchReview { .. }),
+                    clear_draft: !matches!(&action, Write::Resolve { .. }),
+                }
             }
         })
     };
@@ -131,7 +148,7 @@ impl View {
             number: d.pull.number,
             page,
             after,
-            expected: pin.then(|| d.pull.head_ref_oid.clone()),
+            expected: pin.then(|| (d.pull.head_ref_oid.clone(), d.pull.base_ref_oid.clone())),
         })
     }
     fn action(&self) -> Option<Write> {
@@ -146,15 +163,21 @@ impl View {
                 comment: *comment,
                 body,
             },
-            Compose::Review(event) => Write::Review {
-                event: (*event).into(),
+            Compose::Review(event) => Write::BatchReview {
+                event: event.clone(),
                 body,
+                comments: self.record.comments.clone(),
             },
         })
     }
 }
 impl super::state::DevTuiState {
     pub(super) fn open_pr_review(&mut self) {
+        if !self.persist_pr_review() {
+            return;
+        }
+        self.pr_review.record = Record::default();
+        self.pr_review.compose_visible = false;
         self.pr_review.open = true;
         self.pr_review.requested = true;
         self.pr_review.detail = None;
@@ -163,9 +186,16 @@ impl super::state::DevTuiState {
         self.pr_review.notice = None;
     }
     fn queue_pr_review(&mut self, worker: &super::snapshot::SnapshotWorker, request: Request) {
+        if matches!(&request, Request::Load { .. } | Request::List(_)) && !self.persist_pr_review()
+        {
+            return;
+        }
         match worker.pr_review(request) {
             Ok(rx) => self.pr_review.pending = Some(rx),
-            Err(e) => self.pr_review.notice = Some(e),
+            Err(e) => {
+                self.pr_review.record.delivery = Delivery::Draft;
+                self.pr_review.notice = Some(e);
+            }
         }
     }
     pub(super) fn poll_pr_review(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
@@ -173,14 +203,27 @@ impl super::state::DevTuiState {
         if view.pending.is_none() {
             if view.requested {
                 view.requested = false;
-                self.queue_pr_review(worker, Request::List);
+                let path = match self.workspace.try_lock() {
+                    Ok(ws) => ws
+                        .project()
+                        .timeline()
+                        .path()
+                        .with_file_name("pr-review-drafts.json"),
+                    Err(e) => {
+                        view.notice = Some(e.to_string());
+                        return true;
+                    }
+                };
+                self.queue_pr_review(worker, Request::List(path));
                 return true;
             }
             if view.refresh {
                 view.refresh = false;
-                if let Some(request) = view.load(1, None, false) {
-                    view.thread_cursor = None;
-                    view.previous_cursors.clear();
+                if let Some(request) = view.load(
+                    view.detail.as_ref().map_or(1, |d| d.file_page),
+                    view.thread_cursor.clone(),
+                    false,
+                ) {
                     self.queue_pr_review(worker, request);
                     return true;
                 }
@@ -196,25 +239,20 @@ impl super::state::DevTuiState {
         };
         view.pending = None;
         match result {
-            Ok(Response::Listed(repo, pulls)) => {
+            Ok(Response::Listed(repo, pulls, records, path)) => {
+                if view.store.is_none() {
+                    view.store = Some(super::pr_drafts::Store::new(path, records));
+                }
                 view.repository = repo;
                 view.pulls = pulls;
                 view.pull_selection = view.pull_selection.min(view.pulls.len().saturating_sub(1));
             }
             Ok(Response::Loaded(detail, after)) => {
-                if view.pane == Pane::Diff {
-                    view.pane = Pane::Files;
+                if let Err(error) = view.replace_detail(detail, after) {
+                    view.notice = Some(error);
                 }
-                view.thread_cursor = after;
-                if let Some(history) = view.next_history.take() {
-                    view.previous_cursors = history;
-                }
-                view.selection = 0;
-                view.file_selection = 0;
-                view.thread_selection = 0;
-                view.rows.clear();
-                view.detail = Some(detail);
             }
+
             Ok(Response::More(thread)) => {
                 if let Some(detail) = view.detail.as_mut()
                     && let Some(old) = Arc::make_mut(detail)
@@ -240,22 +278,46 @@ impl super::state::DevTuiState {
                     *old = updated;
                 }
             }
-            Ok(Response::Published) => {
+            Ok(Response::Published {
+                clear_comments,
+                clear_draft,
+            }) => {
+                if clear_comments {
+                    view.record.comments.clear();
+                }
+                if clear_draft {
+                    view.draft = None;
+                    view.record.composing = None;
+                    view.compose_visible = false;
+                    view.record.delivery = Delivery::Draft;
+                }
                 view.confirmation = None;
-                view.draft = None;
                 view.notice = Some("Review feedback published · refreshing".into());
-                view.thread_cursor = None;
-                view.previous_cursors.clear();
-                if let Some(request) = view.load(1, None, false) {
+                if let Some(request) = view.load(
+                    view.detail.as_ref().map_or(1, |d| d.file_page),
+                    view.thread_cursor.clone(),
+                    false,
+                ) {
                     self.queue_pr_review(worker, request);
                 }
             }
             Err(e) => {
                 view.next_history = None;
+                if view.record.delivery == Delivery::Submitting {
+                    view.record.delivery = if e.contains("Review was not sent")
+                        || e.contains("head or state changed")
+                        || e.contains("Repository changed")
+                    {
+                        Delivery::Draft
+                    } else {
+                        Delivery::Uncertain
+                    };
+                }
                 view.notice = Some(e);
                 view.confirmation = None;
             }
         }
+        self.persist_pr_review();
         true
     }
 }
@@ -275,36 +337,35 @@ pub(super) fn handle_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    handle_key_inner(state, worker, code, modifiers);
+    state.persist_pr_review();
+}
+fn handle_key_inner(
+    state: &mut super::state::DevTuiState,
+    worker: &super::snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
     let view = &mut state.pr_review;
     if view.pending.is_some() {
         return;
     }
-    if let Some(action) = view.confirmation.clone() {
-        match code {
-            KeyCode::PageDown | KeyCode::Down => {
-                view.review_scroll = view.review_scroll.saturating_add(5)
-            }
-            KeyCode::PageUp | KeyCode::Up => {
-                view.review_scroll = view.review_scroll.saturating_sub(5)
-            }
-            KeyCode::Esc | KeyCode::Char('n') => view.confirmation = None,
-            KeyCode::Char('y') => {
-                if let Some(detail) = view.detail.clone() {
-                    state.queue_pr_review(worker, Request::Publish(detail, action));
-                }
-            }
-            _ => {}
-        }
+    if view.deletion.is_some() || view.confirmation.is_some() {
+        drafts::confirm(state, worker, code);
         return;
     }
-    if let Some(draft) = &mut view.draft {
+    if view.compose_visible
+        && let Some(draft) = &mut view.draft
+    {
         match code {
             KeyCode::Esc => {
-                view.draft = None;
-                view.notice = Some("Draft discarded".into());
+                view.compose_visible = false;
+                view.notice = Some("Draft saved locally · E resumes editing".into());
             }
             KeyCode::Char('s') if modifiers == KeyModifiers::CONTROL => {
-                if draft.body.trim().is_empty() {
+                if draft.body.trim().is_empty()
+                    && !matches!(&draft.kind,Compose::Review(event) if event=="APPROVE")
+                {
                     view.notice = Some("Enter review feedback before continuing".into());
                 } else {
                     view.review_scroll = 0;
@@ -351,7 +412,7 @@ pub(super) fn handle_key(
                         number: p.number,
                         page: 1,
                         after: None,
-                        expected: Some(p.head_ref_oid.clone()),
+                        expected: Some((p.head_ref_oid.clone(), p.base_ref_oid.clone())),
                     };
                     view.pane = Pane::Summary;
                     view.thread_cursor = None;
@@ -363,9 +424,17 @@ pub(super) fn handle_key(
         }
         return;
     }
+    if drafts::handle(state, code) {
+        return;
+    }
+    let view = &mut state.pr_review;
     let mut request = None;
     match code {
         KeyCode::Esc => {
+            if !state.persist_pr_review() {
+                return;
+            }
+            let view = &mut state.pr_review;
             if view.pane == Pane::Diff {
                 view.pane = if view.thread_diff {
                     Pane::Threads
@@ -400,7 +469,6 @@ pub(super) fn handle_key(
         KeyCode::Char('R') => {
             view.refresh = true;
             view.notice = None;
-            view.pane = Pane::Summary;
         }
         KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => {
             view.selection =
@@ -428,6 +496,8 @@ pub(super) fn handle_key(
                         + 5
                 }),
                 Pane::Summary => wrapped_lines(&d.body, state.terminal_width) + 10,
+                Pane::Drafts => view.record.comments.len(),
+                Pane::Saved => view.saved_records().len(),
             };
             view.selection = (view.selection + if code == KeyCode::PageDown { 10 } else { 1 })
                 .min(count.saturating_sub(1));
@@ -522,11 +592,7 @@ pub(super) fn handle_key(
                 })
                 .and_then(|t| t.comments.first())
             {
-                view.review_scroll = 0;
-                view.draft = Some(Draft {
-                    kind: Compose::Reply(comment.id),
-                    body: String::new(),
-                });
+                view.begin_draft(Compose::Reply(comment.id), String::new(), None);
             }
         }
         KeyCode::Char('x') if matches!(view.pane, Pane::Threads | Pane::Discussion) => {
@@ -550,25 +616,24 @@ pub(super) fn handle_key(
         }
         KeyCode::Char('c') if view.pane == Pane::Diff && !view.thread_diff => {
             if let Some(anchor) = view.rows.get(view.selection).and_then(|(_, a)| a.clone()) {
-                view.review_scroll = 0;
-                view.draft = Some(Draft {
-                    kind: Compose::Inline(anchor),
-                    body: String::new(),
-                });
+                view.begin_draft(Compose::Inline(anchor), String::new(), None);
             } else {
                 view.notice = Some("Select an added, deleted, or context line to comment".into());
             }
         }
         KeyCode::Char(c @ ('C' | 'A' | 'X')) => {
-            view.review_scroll = 0;
-            view.draft = Some(Draft {
-                kind: Compose::Review(match c {
-                    'A' => "APPROVE",
-                    'X' => "REQUEST_CHANGES",
-                    _ => "COMMENT",
-                }),
-                body: String::new(),
-            });
+            view.begin_draft(
+                Compose::Review(
+                    match c {
+                        'A' => "APPROVE",
+                        'X' => "REQUEST_CHANGES",
+                        _ => "COMMENT",
+                    }
+                    .into(),
+                ),
+                String::new(),
+                None,
+            );
         }
         _ => {}
     }
@@ -581,13 +646,16 @@ pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
     if v.pending.is_some() || v.confirmation.is_some() {
         return;
     }
-    if let Some(draft) = &mut v.draft {
+    if v.compose_visible
+        && let Some(draft) = &mut v.draft
+    {
         for c in text.chars().filter(|c| !c.is_control() || *c == '\n') {
             if draft.body.len() + c.len_utf8() <= 16 * 1024 {
                 draft.body.push(c);
             }
         }
     }
+    state.persist_pr_review();
 }
 fn action_label(action: &Write) -> String {
     match action {
@@ -600,7 +668,9 @@ fn action_label(action: &Write) -> String {
             "{} thread {thread}",
             if *resolved { "Resolve" } else { "Reopen" }
         ),
-        Write::Review { event, .. } => format!("Submit {event} review"),
+        Write::BatchReview {
+            event, comments, ..
+        } => format!("Submit {event} review · {} inline comments", comments.len()),
     }
 }
 pub(super) fn render(
@@ -623,6 +693,7 @@ pub(super) fn render(
             d.pull.base_ref_name,
             &d.pull.head_ref_oid[..d.pull.head_ref_oid.len().min(12)]
         ));
+        body.push(format!("Base {}", d.pull.base_ref_oid));
         body.push(format!(
             "Summary · Files · Threads · Checks    [{}]",
             v.pane.label()
@@ -630,6 +701,19 @@ pub(super) fn render(
         footer=vec!["Tab section · f files · t threads · R refresh · C comment / A approve / X request changes · Esc back".into()];
         if let Some(action) = &v.confirmation {
             body.push(action_label(action));
+            if matches!(action, Write::BatchReview { .. }) {
+                body.extend(
+                    v.record
+                        .comments
+                        .iter()
+                        .map(|c| format!("{}:{} {} · {}", c.path, c.line, c.side, c.body)),
+                );
+            }
+            if v.record.delivery == Delivery::Uncertain {
+                body.push(
+                    "Prior delivery outcome is uncertain. Check the PR before retrying.".into(),
+                );
+            }
             if let Some(draft) = &v.draft {
                 body.extend(draft.body.lines().map(str::to_owned));
             }
@@ -640,7 +724,15 @@ pub(super) fn render(
                 d.pull.number,
                 &d.pull.head_ref_oid[..d.pull.head_ref_oid.len().min(12)]
             )];
-        } else if let Some(draft) = &v.draft {
+            if matches!(action, Write::Comment { .. }) {
+                footer = vec![
+                    "Queue this comment locally? y confirm · n/Esc cancel · PgUp/PgDn review"
+                        .into(),
+                ];
+            }
+        } else if v.compose_visible
+            && let Some(draft) = &v.draft
+        {
             let label = v.action().as_ref().map(action_label).unwrap_or_default();
             body.push(label);
             body.extend(draft.body.lines().map(str::to_owned));
@@ -652,6 +744,14 @@ pub(super) fn render(
             let available = usize::from(area.height).saturating_sub(12).max(1);
             let start = v.selection.saturating_sub(available - 1);
             match v.pane {
+                Pane::Drafts | Pane::Saved => {
+                    drafts::render(v, &mut body, &mut footer);
+                    scroll = if v.saved_text.is_some() {
+                        v.selection
+                    } else {
+                        0
+                    };
+                }
                 Pane::Summary => {
                     body.push(d.pull.url.clone());
                     body.extend(d.body.lines().map(str::to_owned));
@@ -769,11 +869,24 @@ pub(super) fn render(
             body.push("No open pull requests loaded".into());
         }
     }
+    if v.deletion.is_some() {
+        body = vec![drafts::deletion_label(v)];
+        footer = vec!["Delete this saved draft content? y confirm · n/Esc cancel".into()];
+    }
     if v.pending.is_some() {
         footer = vec!["Loading GitHub data…".into()];
     }
+    if v.detail.is_some() && !v.compose_visible && v.confirmation.is_none() && v.deletion.is_none()
+    {
+        footer.push(format!(
+            "{} pending comments · v draft review · D saved drafts · E resume draft",
+            v.record.comments.len()
+        ));
+    }
     if let Some(notice) = &v.notice {
-        footer.extend(notice.lines().take(2).map(str::to_owned));
+        let mut lines: Vec<_> = notice.lines().take(2).map(str::to_owned).collect();
+        lines.extend(footer);
+        footer = lines;
     }
     super::repository_manager::draw(
         frame,

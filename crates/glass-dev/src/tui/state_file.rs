@@ -44,6 +44,7 @@ pub(super) struct Writer {
     latest: Arc<Mutex<Option<Vec<u8>>>>,
     worker: Option<JoinHandle<()>>,
     errors: Receiver<String>,
+    failure: Arc<Mutex<Option<String>>>,
 }
 impl Writer {
     pub fn new(path: PathBuf) -> Self {
@@ -51,17 +52,24 @@ impl Writer {
         let (errors, error_rx) = mpsc::sync_channel(4);
         let latest = Arc::new(Mutex::new(None::<Vec<u8>>));
         let pending = latest.clone();
+        let failure = Arc::new(Mutex::new(None));
+        let failed = failure.clone();
         let worker = std::thread::spawn(move || {
             while rx.recv().is_ok() {
                 let bytes = pending.lock().ok().and_then(|mut p| p.take());
-                if let Some(bytes) = bytes
-                    && let Err(e) = crate::thread_store::write_private_document(
+                if let Some(bytes) = bytes {
+                    let result = crate::thread_store::write_private_document(
                         &path,
                         path.parent().expect("UI state parent"),
                         &bytes,
-                    )
-                {
-                    let _ = errors.try_send(e.to_string());
+                    );
+                    let message = result.err().map(|e| e.to_string());
+                    if let Some(error) = &message {
+                        let _ = errors.try_send(error.clone());
+                    }
+                    if let Ok(mut slot) = failed.lock() {
+                        *slot = message;
+                    }
                 }
             }
         });
@@ -70,6 +78,7 @@ impl Writer {
             latest,
             worker: Some(worker),
             errors: error_rx,
+            failure,
         }
     }
     pub fn submit(&self, bytes: Vec<u8>) -> Result<(), String> {
@@ -87,18 +96,29 @@ impl Writer {
             Err(_) => Err("UI state writer stopped".into()),
         }
     }
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.signal.take();
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| "UI state writer failed".to_owned())?;
+        }
+        self.failure
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone()
+            .map_or(Ok(()), Err)
+    }
     pub fn error(&self) -> Option<String> {
         self.errors.try_iter().last()
     }
 }
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.signal.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.finish();
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

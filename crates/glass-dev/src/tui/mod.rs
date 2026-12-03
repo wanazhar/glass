@@ -31,6 +31,7 @@ mod overlay;
 mod parse;
 mod playbooks;
 mod pointer;
+mod pr_drafts;
 mod pr_review;
 mod problems;
 mod project_search;
@@ -2138,6 +2139,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
     }
 
     state.flush_editor_layout();
+    state.flush_pr_review_drafts();
     let kitty_cleanup = visual.shutdown();
     guard.write_bytes(&kitty_cleanup)?;
     drop(worker);

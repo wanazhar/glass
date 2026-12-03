@@ -9,6 +9,8 @@ pub(crate) struct Pull {
     pub head_ref_oid: String,
     pub head_ref_name: String,
     pub base_ref_name: String,
+    #[serde(default)]
+    pub base_ref_oid: String,
     pub url: String,
 }
 #[derive(Clone, Debug)]
@@ -46,7 +48,7 @@ pub(crate) struct Detail {
     pub next_threads: Option<String>,
     pub checks: Vec<String>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Anchor {
     pub path: String,
     pub line: u64,
@@ -54,10 +56,23 @@ pub(crate) struct Anchor {
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Write {
-    Comment { anchor: Anchor, body: String },
-    Reply { comment: u64, body: String },
-    Resolve { thread: String, resolved: bool },
-    Review { event: String, body: String },
+    Comment {
+        anchor: Anchor,
+        body: String,
+    },
+    Reply {
+        comment: u64,
+        body: String,
+    },
+    Resolve {
+        thread: String,
+        resolved: bool,
+    },
+    BatchReview {
+        event: String,
+        body: String,
+        comments: Vec<super::pending_review::Comment>,
+    },
 }
 pub(crate) fn repository(root: &Path) -> DevelopmentResult<String> {
     match read_origin(root) {
@@ -71,7 +86,7 @@ pub(crate) fn repository(root: &Path) -> DevelopmentResult<String> {
         _ => Err(DevelopmentError::Config("GitHub origin unavailable".into())),
     }
 }
-fn request(root: &Path, mut args: Vec<String>) -> DevelopmentResult<Value> {
+pub(super) fn request(root: &Path, mut args: Vec<String>) -> DevelopmentResult<Value> {
     if args.first().is_some_and(|arg| arg == "api") {
         args.extend(["--hostname".into(), "github.com".into()]);
     }
@@ -129,7 +144,7 @@ pub(crate) fn list(root: &Path) -> DevelopmentResult<(String, Vec<Pull>)> {
             "--limit".into(),
             "50".into(),
             "--json".into(),
-            "number,title,headRefOid,headRefName,baseRefName,url".into(),
+            "number,title,headRefOid,headRefName,baseRefName,baseRefOid,url".into(),
         ],
     )?;
     Ok((repo, serde_json::from_value(value)?))
@@ -144,7 +159,7 @@ fn pull(root: &Path, repo: &str, number: u64) -> DevelopmentResult<Value> {
             "--repo".into(),
             format!("github.com/{repo}"),
             "--json".into(),
-            "number,title,headRefOid,headRefName,baseRefName,url,body,statusCheckRollup,state"
+            "number,title,headRefOid,headRefName,baseRefName,baseRefOid,url,body,statusCheckRollup,state"
                 .into(),
         ],
     )
@@ -265,7 +280,8 @@ pub(crate) fn detail(
             )
         })
         .collect();
-    if self_head(root, repo, number)? != pull.head_ref_oid {
+    let latest = self_head(root, repo, number)?;
+    if latest.0 != pull.head_ref_oid || latest.1 != pull.base_ref_oid {
         return Err(DevelopmentError::Conflict(
             "PR changed while loading file patches. Refresh.".into(),
         ));
@@ -311,13 +327,14 @@ pub(crate) fn more_comments(
     }
     Ok(parse_thread(node))
 }
-fn self_head(root: &Path, repo: &str, number: u64) -> DevelopmentResult<String> {
-    Ok(pull(root, repo, number)?["headRefOid"]
-        .as_str()
-        .unwrap_or_default()
-        .into())
+fn self_head(root: &Path, repo: &str, number: u64) -> DevelopmentResult<(String, String)> {
+    let value = pull(root, repo, number)?;
+    Ok((
+        value["headRefOid"].as_str().unwrap_or_default().into(),
+        value["baseRefOid"].as_str().unwrap_or_default().into(),
+    ))
 }
-fn check_head(root: &Path, detail: &Detail) -> DevelopmentResult<()> {
+pub(super) fn check_head(root: &Path, detail: &Detail) -> DevelopmentResult<()> {
     if repository(root)? != detail.repository {
         return Err(DevelopmentError::Conflict(
             "Repository changed. Reload PR review.".into(),
@@ -325,6 +342,8 @@ fn check_head(root: &Path, detail: &Detail) -> DevelopmentResult<()> {
     }
     let current = pull(root, &detail.repository, detail.pull.number)?;
     if current["headRefOid"].as_str() != Some(&detail.pull.head_ref_oid)
+        || current["baseRefOid"].as_str() != Some(&detail.pull.base_ref_oid)
+        || detail.pull.base_ref_oid.is_empty()
         || current["state"].as_str() != Some("OPEN")
     {
         return Err(DevelopmentError::Conflict(
@@ -334,13 +353,20 @@ fn check_head(root: &Path, detail: &Detail) -> DevelopmentResult<()> {
     Ok(())
 }
 pub(crate) fn write(root: &Path, detail: &Detail, action: &Write) -> DevelopmentResult<()> {
+    if let Write::BatchReview {
+        event,
+        body,
+        comments,
+    } = action
+    {
+        return super::pending_review::submit(root, detail, event, body, comments)
+            .map_err(DevelopmentError::Process);
+    }
     check_head(root, detail)?;
     let repo = &detail.repository;
     let number = detail.pull.number;
     let body = match action {
-        Write::Comment { body, .. } | Write::Reply { body, .. } | Write::Review { body, .. } => {
-            Some(body)
-        }
+        Write::Comment { body, .. } | Write::Reply { body, .. } => Some(body),
         _ => None,
     };
     if body.is_some_and(|body| body.trim().is_empty() || body.len() > 16 * 1024) {
@@ -393,18 +419,13 @@ pub(crate) fn write(root: &Path, detail: &Detail, action: &Write) -> Development
             fields.push(("body", body.clone()));
             format!("repos/{repo}/pulls/{number}/comments/{comment}/replies")
         }
-        Write::Review { event, body } => {
-            if !matches!(event.as_str(), "COMMENT" | "APPROVE" | "REQUEST_CHANGES") {
-                return Err(DevelopmentError::InvalidInput(
-                    "Invalid review event".into(),
-                ));
-            }
-            fields.extend([
-                ("body", body.clone()),
-                ("event", event.clone()),
-                ("commit_id", detail.pull.head_ref_oid.clone()),
-            ]);
-            format!("repos/{repo}/pulls/{number}/reviews")
+        Write::BatchReview {
+            event,
+            body,
+            comments,
+        } => {
+            return super::pending_review::submit(root, detail, event, body, comments)
+                .map_err(DevelopmentError::Process);
         }
         Write::Resolve { thread, resolved } => {
             if !detail.threads.iter().any(|t| t.id == *thread) {

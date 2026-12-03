@@ -488,6 +488,10 @@ mod tests {
         assert!(s.editor_layout.split);
         assert_eq!(s.focused_editor_path, "a.rs");
         assert_eq!(s.focused_editor_line, 2);
+        s.files = vec!["b.rs".into(), "a.rs".into()];
+        s.show_surface(super::super::state::DevSurface::Code);
+        assert_eq!(s.focused_editor_path, "a.rs");
+        assert_eq!(s.focused_editor_line, 2);
         s.editor_layout_action("other").unwrap();
         assert_eq!(s.focused_editor_path, "b.rs");
         assert_eq!(s.focused_editor_column, 3);

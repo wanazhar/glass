@@ -11724,6 +11724,13 @@ impl DevTuiState {
             self.pending_open_file = None;
         }
         if surface == DevSurface::Code && !self.code_edit_mode {
+            if let Some(index) = self
+                .files
+                .iter()
+                .position(|path| path == &self.focused_editor_path)
+            {
+                self.selected_file = index;
+            }
             self.queue_selected_file_preview();
         }
         if surface == DevSurface::Git {

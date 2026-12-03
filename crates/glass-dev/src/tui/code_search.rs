@@ -30,6 +30,7 @@ pub(super) struct CodeSearch {
 }
 
 pub(super) struct ReplacementPreview {
+    pub resource: Option<Arc<crate::development::project::resource_edits::Plan>>,
     pub files: Vec<ReplacementFile>,
     pub files_skipped: usize,
 }
@@ -147,6 +148,7 @@ pub(super) fn preview_replacement(
         }
     }
     Ok(ReplacementPreview {
+        resource: None,
         files,
         files_skipped: results.files_skipped,
     })
@@ -197,6 +199,9 @@ pub(super) fn apply_replacement(
     project: &mut ProjectWorkspace,
     preview: &ReplacementPreview,
 ) -> Result<usize, String> {
+    if let Some(plan) = &preview.resource {
+        return project.apply_resource_plan(plan);
+    }
     let actor = Actor::local();
     validate_preview(project, preview)?;
     for file in &preview.files {
@@ -219,6 +224,9 @@ pub(super) fn validate_preview(
     project: &ProjectWorkspace,
     preview: &ReplacementPreview,
 ) -> Result<(), String> {
+    if let Some(plan) = &preview.resource {
+        return plan.validate(project);
+    }
     for file in &preview.files {
         let disk = project
             .read_file_snapshot(&file.path)
@@ -238,6 +246,51 @@ pub(super) fn preview_workspace_edit(
     project: &ProjectWorkspace,
     edit: &serde_json::Value,
 ) -> Result<ReplacementPreview, String> {
+    let edit_value = edit.get("result").unwrap_or(edit);
+    if edit_value["documentChanges"]
+        .as_array()
+        .is_some_and(|changes| changes.iter().any(|change| change.get("kind").is_some()))
+    {
+        let plan = crate::development::project::resource_edits::Plan::prepare(project, edit)?;
+        let files = plan
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let original = plan.original_text(&node.path).unwrap_or_default();
+                let proposed = node.content.as_deref().unwrap_or_default();
+                let operation = match (&node.content, &node.origin) {
+                    (None, _) => "DELETE",
+                    (Some(_), Some(origin)) if origin != &node.path => "RENAME",
+                    (Some(_), None) => "CREATE",
+                    _ => "EDIT",
+                };
+                if original == proposed && operation == "EDIT" {
+                    return None;
+                }
+                Some(ReplacementFile {
+                    path: node.path.clone(),
+                    diff: format!(
+                        "{operation} {}{}\n{}",
+                        node.path,
+                        node.origin
+                            .as_ref()
+                            .filter(|origin| *origin != &node.path)
+                            .map(|origin| format!(" from {origin}"))
+                            .unwrap_or_default(),
+                        workspace_diff(&node.path, original, proposed)
+                    ),
+                    disk_stamp: [0; 32],
+                    original: original.into(),
+                    proposed: proposed.into(),
+                })
+            })
+            .collect();
+        return Ok(ReplacementPreview {
+            files,
+            files_skipped: 0,
+            resource: Some(Arc::new(plan)),
+        });
+    }
     let mut files = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut bytes = 0usize;
@@ -305,6 +358,7 @@ pub(super) fn preview_workspace_edit(
         });
     }
     Ok(ReplacementPreview {
+        resource: None,
         files,
         files_skipped: 0,
     })

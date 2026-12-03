@@ -82,36 +82,7 @@ pub(super) fn apply_lsp_text_edits(
     original: &str,
     edits: &[serde_json::Value],
 ) -> Result<String, String> {
-    if edits.len() > MAX_LSP_WORKSPACE_EDIT_EDITS {
-        return Err("LSP formatter returned too many edits".into());
-    }
-    let mut resolved = Vec::with_capacity(edits.len());
-    for edit in edits {
-        let range = edit
-            .get("range")
-            .ok_or_else(|| "LSP TextEdit omitted its range".to_string())?;
-        let start = lsp_position_byte_offset(original, &range["start"])?;
-        let end = lsp_position_byte_offset(original, &range["end"])?;
-        if start > end {
-            return Err("LSP TextEdit range ends before it starts".into());
-        }
-        let new_text = edit
-            .get("newText")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "LSP TextEdit omitted newText".to_string())?;
-        resolved.push((start, end, new_text.to_string()));
-    }
-    resolved.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
-    for pair in resolved.windows(2) {
-        if pair[1].1 > pair[0].0 || pair[1].0 == pair[0].0 {
-            return Err("LSP formatter returned overlapping edits".into());
-        }
-    }
-    let mut proposed = original.to_string();
-    for (start, end, new_text) in resolved {
-        proposed.replace_range(start..end, &new_text);
-    }
-    Ok(proposed)
+    crate::development::editor::apply_lsp_text_edits(original, edits)
 }
 
 pub(super) fn lsp_workspace_edit_entries(
@@ -186,44 +157,7 @@ pub(super) fn lsp_position_byte_offset(
     text: &str,
     position: &serde_json::Value,
 ) -> Result<usize, String> {
-    let line = position
-        .get("line")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "LSP position has no numeric line".to_string())?;
-    let character = position
-        .get("character")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "LSP position has no numeric character".to_string())?;
-    let line = usize::try_from(line).map_err(|_| "LSP line exceeds platform limits".to_string())?;
-    let character = usize::try_from(character)
-        .map_err(|_| "LSP character exceeds platform limits".to_string())?;
-    let mut line_start = 0usize;
-    for _ in 0..line {
-        let newline = text[line_start..]
-            .find('\n')
-            .ok_or_else(|| "LSP position line is outside the document".to_string())?;
-        line_start += newline + 1;
-    }
-    let line_end = text[line_start..]
-        .find('\n')
-        .map(|offset| line_start + offset)
-        .unwrap_or(text.len());
-    let line_text = &text[line_start..line_end];
-    let mut utf16_offset = 0usize;
-    for (byte_offset, character_at) in line_text.char_indices() {
-        if utf16_offset == character {
-            return Ok(line_start + byte_offset);
-        }
-        utf16_offset += character_at.len_utf16();
-        if utf16_offset > character {
-            return Err("LSP position splits a UTF-16 surrogate pair".into());
-        }
-    }
-    if utf16_offset == character {
-        Ok(line_end)
-    } else {
-        Err("LSP position character is outside the line".into())
-    }
+    crate::development::editor::lsp_position_byte_offset(text, position)
 }
 
 pub struct PendingConfirmation {
@@ -6648,6 +6582,22 @@ impl DevTuiState {
             search.apply_pending = None;
             match result {
                 Ok(count) => {
+                    let resource = search
+                        .preview
+                        .as_ref()
+                        .and_then(|preview| preview.resource.as_ref());
+                    let receipt = resource.map(|plan| plan.receipt.clone());
+                    let focus = resource
+                        .and_then(|plan| {
+                            plan.nodes
+                                .iter()
+                                .find(|node| {
+                                    node.content.is_some()
+                                        && node.origin.as_deref() == Some(&self.focused_editor_path)
+                                })
+                                .map(|node| node.path.clone())
+                        })
+                        .unwrap_or_else(|| self.focused_editor_path.clone());
                     search.preview = None;
                     let rename = std::mem::take(&mut search.rename_preview);
                     let quick_fix = search.quick_fix_title.take().is_some();
@@ -6661,13 +6611,17 @@ impl DevTuiState {
                         workspace
                             .project()
                             .buffers()
-                            .position(|buffer| buffer.path == self.focused_editor_path)
+                            .position(|buffer| buffer.path == focus)
                     });
                     if let Some(index) = focused {
                         self.editor_buffer_index = index;
                     }
                     self.refresh_editor_projection();
-                    self.status = if rename {
+                    self.status = if let Some(receipt) = receipt {
+                        format!(
+                            "Applied file refactor across {count} paths · recovery receipt {receipt}"
+                        )
+                    } else if rename {
                         format!("Applied rename in {count} editor buffers · save to write changes")
                     } else if refactor {
                         format!(

@@ -1,3 +1,4 @@
+pub(crate) mod resource_edits;
 use super::editor::{selection_offsets, text_position_at_offset, text_position_offset};
 use super::{
     Actor, DevelopmentError, DevelopmentEventKind, DevelopmentGraph, DevelopmentResult,

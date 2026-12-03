@@ -10487,3 +10487,66 @@ fn code_locations_jump_and_return_to_results_in_real_pty() {
             .contains("\"contents\"")
     );
 }
+
+#[test]
+fn resource_refactor_reviews_and_applies_file_operations_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "obsolete\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_resources.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Refactor selected code\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen(
+            "Move source and update related files",
+            Duration::from_secs(8)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen(
+            "Apply writes reviewed file operations",
+            Duration::from_secs(8)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert!(root.join("00-main.rs").exists());
+    assert!(!root.join("renamed.rs").exists());
+    session.send(b"\x1b[C\x1b[C\x1b[C");
+    capture_pty_frame("resource-refactor", 110, 34, &session.buffer);
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied file refactor", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("00-main.rs").exists());
+    assert!(!root.join("helper.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("renamed.rs")).unwrap(),
+        "// moved\nfn main() {}\n"
+    );
+    assert!(root.join("new_helper.rs").exists());
+}

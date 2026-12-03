@@ -264,8 +264,19 @@ pub(super) fn diagnostic_fixes(
         if title.is_empty() {
             continue;
         }
-        let Ok(entries) = super::state::lsp_workspace_edit_entries(&action["edit"]) else {
-            continue;
+        let entries = match super::state::lsp_workspace_edit_entries(&action["edit"]) {
+            Ok(entries) => entries,
+            Err(_)
+                if action
+                    .pointer("/edit/documentChanges")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|changes| {
+                        changes.iter().any(|change| change.get("kind").is_some())
+                    }) =>
+            {
+                Vec::new()
+            }
+            Err(_) => continue,
         };
         let matching_path = entries
             .first()

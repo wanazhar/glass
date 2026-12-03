@@ -1379,6 +1379,15 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         let block = surface_block(title, ACCENT_BRIGHT);
         let inner = block.inner(modal);
         let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
+        if let Some(plan) = &preview.resource {
+            lines.push(Line::from(
+                "Apply writes reviewed file operations and text to disk",
+            ));
+            lines.push(Line::from(format!(
+                "Recovery: .glass/resource-recovery/{}",
+                plan.receipt
+            )));
+        }
 
         if let Some(title) = &search.quick_fix_title {
             lines.push(palette_fixed_line(
@@ -1417,7 +1426,11 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 "h/l horizontal · column {}",
                 search.replacement_column + 1
             )));
-            lines.push(Line::from("Apply updates buffers · save to write to disk"));
+            lines.push(Line::from(if preview.resource.is_some() {
+                "Apply writes files · original text stays in the recovery receipt"
+            } else {
+                "Apply updates buffers · save to write to disk"
+            }));
             let visible = usize::from(inner.height).saturating_sub(lines.len());
             for line in file
                 .diff

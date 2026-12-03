@@ -1265,7 +1265,17 @@ fn worker_loop(
                     .lock()
                     .map_err(|error| error.to_string())
                     .and_then(|mut locked| {
-                        super::code_search::apply_replacement(locked.project_mut(), &preview)
+                        let count=super::code_search::apply_replacement(locked.project_mut(), &preview)?;
+                        if let Some(plan)=&preview.resource {
+                            let mut retired=std::collections::BTreeSet::new();
+                            for node in &plan.nodes { if node.content.is_none() {retired.insert(node.path.clone());} if let Some(origin)=&node.origin && origin!=&node.path {retired.insert(origin.clone());} }
+                            let names:Vec<_>=locked.language().names().map(str::to_owned).collect();
+                            for name in names { if let Ok(client)=locked.language().client_mut(&name) {
+                                for path in &retired { if let Err(error)=client.retire_editor_document(path) {tracing::warn!(%error,"file refactor committed but LSP close failed");} }
+                                for node in &plan.nodes { if let Some(content)=&node.content && let Err(error)=client.sync_document_with_content(&node.path,content) {tracing::warn!(%error,"file refactor committed but LSP refresh failed");} }
+                            }}
+                        }
+                        Ok(count)
                     });
                 let _ = reply.send(result);
             }

@@ -386,8 +386,8 @@ the result to disk. Existing unsaved edits remain part of the reviewed text.
 Quick-fix requests synchronize up to 128 open buffers and 16 MiB of text.
 Versioned edits must match each target document's version. Previews support
 up to 16 existing project files, 16,384 text edits, and 16 MiB of preview
-content. File creation, renaming, deletion, and command execution remain
-unsupported in this view. Before applying, Glass checks every file and buffer
+content. File operations use the resource preview described below. Command execution
+remains unsupported in this view. Before applying, Glass checks every file and buffer
 against its preview. A changed target prevents the entire buffer update.
 Refresh diagnostics before requesting a new fix for changed source. **r**
 still reruns the check attached to a build or test failure.
@@ -416,6 +416,17 @@ workspace are excluded. Changed source or target content requires a refresh.
 **Hover documentation** renders language-server prose and code without a raw
 JSON envelope. Normal-mode hover and reference keys use these same views.
 
+Workspace edits with file operations open a **resource preview**. It simulates
+ordered create, rename, delete, and text edits before touching files. **a** writes
+all reviewed text and file operations to disk, unlike text-only previews that
+update buffers. Existing destinations, directories, symlinks, paths outside the
+workspace, and Glass/Git state paths are refused. Renamed open buffers keep their
+reviewed unsaved text and follow their new paths. Stale files or buffers prevent
+apply. Requests are bounded to 64 operations, 32 paths, and 16 MiB of captured text.
+Original disk text and unsaved buffers are retained in a private resource-recovery
+receipt under `.glass/resource-recovery/ID`. A failed installation rolls files
+back; if an external edit prevents restoration, the receipt remains available.
+
 In Code, **Complete code** in the command palette opens a filterable LSP
 candidate list. Arrow keys select a candidate and its documentation. **Enter**
 applies its text edit and additional edits to the captured buffer; a changed
@@ -438,7 +449,7 @@ multi-file preview, **Left/Right** visits every file, and **a** applies the
 reviewed edits to buffers. Save buffers to write them to disk. The same path,
 size, overlap, and stale-source checks used for rename apply to these actions.
 The picker supports 16 actions and previews up to 16 files per action. File
-create, rename, and delete operations are not applied by this text-edit flow.
+create, rename, and delete operations use a resource preview with a recovery receipt.
 
 The Code command `lsp rename SERVER PATH LINE CHARACTER NAME` opens one
 **Rename Preview** for the returned text edits. Use the left and right arrows
@@ -448,7 +459,7 @@ synchronizes open unsaved buffers, bounded to 128 documents and 16 MiB.
 The preview supports 16 existing project files and 16,384 edits. Glass checks
 request revisions and captured contents before previewing and rechecks every
 target before applying any edits. Resource creation, renaming, and deletion
-remain unsupported. A stale target requires a new rename request.
+use the same reviewed resource transaction. A stale target requires a new rename request.
 
 `/` at an empty composer opens a live catalogue: GC entries come from the
 selected Core session and Glass entries describe workspace actions. The menu

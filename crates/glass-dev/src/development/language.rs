@@ -497,6 +497,62 @@ impl LspClient {
         )
     }
 
+    fn action_versions_match(&self, action: &Value) -> bool {
+        let mut versions: BTreeMap<String, i64> = self
+            .documents
+            .values()
+            .map(|document| (document.uri.clone(), document.version))
+            .collect();
+        for change in action
+            .pointer("/edit/documentChanges")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match change["kind"].as_str() {
+                Some("rename") => {
+                    let Some(old) = change["oldUri"].as_str() else {
+                        return false;
+                    };
+                    let Some(new) = change["newUri"].as_str() else {
+                        return false;
+                    };
+                    if let Some(version) = versions.remove(old) {
+                        versions.insert(new.into(), version);
+                    }
+                }
+                Some("create" | "delete") => {
+                    if let Some(uri) = change["uri"].as_str() {
+                        versions.remove(uri);
+                    }
+                }
+                _ => {
+                    if let Some(version) = change
+                        .pointer("/textDocument/version")
+                        .filter(|value| !value.is_null())
+                    {
+                        let Some(uri) = change.pointer("/textDocument/uri").and_then(Value::as_str)
+                        else {
+                            return false;
+                        };
+                        if version.as_i64().is_none()
+                            || version.as_i64() != versions.get(uri).copied()
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+    pub(crate) fn retire_editor_document(&mut self, path: &str) -> DevelopmentResult<()> {
+        if let Some(document) = self.documents.remove(path) {
+            self.notify(serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":document.uri}}}))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn refactor_actions(
         &mut self,
         path: &str,
@@ -542,28 +598,7 @@ impl LspClient {
                     }
                 }
             }
-            actions.retain(|action| {
-                action
-                    .pointer("/edit/documentChanges")
-                    .and_then(Value::as_array)
-                    .is_none_or(|changes| {
-                        changes
-                            .iter()
-                            .all(|change| match change.pointer("/textDocument/version") {
-                                None | Some(Value::Null) => true,
-                                Some(value) => value.as_i64().is_some_and(|version| {
-                                    change
-                                        .pointer("/textDocument/uri")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|uri| {
-                                            self.documents.values().any(|known| {
-                                                known.uri == uri && known.version == version
-                                            })
-                                        })
-                                }),
-                            })
-                    })
-            });
+            actions.retain(|action| self.action_versions_match(action));
         }
         Ok(response)
     }
@@ -581,28 +616,7 @@ impl LspClient {
             "context": {"diagnostics": [raw], "only": ["quickfix"], "triggerKind": 1}
         }))?;
         if let Some(actions) = response.result.as_array_mut() {
-            actions.retain(|action| {
-                action
-                    .pointer("/edit/documentChanges")
-                    .and_then(Value::as_array)
-                    .is_none_or(|changes| {
-                        changes
-                            .iter()
-                            .all(|change| match change.pointer("/textDocument/version") {
-                                None | Some(Value::Null) => true,
-                                Some(value) => value.as_i64().is_some_and(|version| {
-                                    change
-                                        .pointer("/textDocument/uri")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|uri| {
-                                            self.documents.values().any(|known| {
-                                                known.uri == uri && known.version == version
-                                            })
-                                        })
-                                }),
-                            })
-                    })
-            });
+            actions.retain(|action| self.action_versions_match(action));
         }
         Ok(response)
     }
@@ -902,7 +916,7 @@ impl LspClient {
                 "workspace": {
                     "configuration": true,
                     "workspaceFolders": true,
-                    "workspaceEdit": {"documentChanges": true}
+                    "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"]}
                 },
                 "textDocument": {
                     "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},

@@ -28,7 +28,13 @@ pub fn validate(call: &ToolCall, tools: &[(String, Value)]) -> Result<(), String
     if !args.is_object() {
         return Err("arguments must be a JSON object".into());
     }
-    check(&schema.1, &args, "$", 0)
+    check(&schema.1, &args, "$", 0).map_err(|error| {
+        if call.name == "state" && error.starts_with("$.todo") {
+            format!("{error}. {}", crate::todo::CHECKLIST_USAGE)
+        } else {
+            error
+        }
+    })
 }
 
 fn unknown_tool_feedback(name: &str, tools: &[(String, Value)]) -> String {
@@ -344,12 +350,30 @@ pub fn feedback(error: &str, attempt: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn call(name: &str, args: &str) -> ToolCall {
         ToolCall {
             id: "c".into(),
             name: name.into(),
             arguments: args.into(),
         }
+    }
+    #[test]
+    fn a_misshapen_todo_is_told_the_correct_shape() {
+        let tools = vec![(
+            "state".to_string(),
+            json!({"type":"object","properties":{"todo":crate::todo::schema()}}),
+        )];
+        let error = validate(
+            &call(
+                "state",
+                r#"{"todo":{"ops":[{"op":"init","items":[{"id":"1","title":"Look","status":"pending"}]}]}}"#,
+            ),
+            &tools,
+        )
+        .unwrap_err();
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(error.contains("Core assigns ids"), "{error}");
     }
     #[test]
     fn malformed_advertised_schemas_fail_closed() {

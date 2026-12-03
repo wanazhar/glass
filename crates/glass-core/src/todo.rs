@@ -142,7 +142,7 @@ struct NewTask {
     workspace_task: Option<u32>,
 }
 /// Returned with every malformed checklist call so the model can retry correctly.
-const CHECKLIST_USAGE: &str = r#"Correct shape: {"todo":{"ops":[{"op":"init","items":[{"title":"Gather sources","phase":"Research"}]},{"op":"update","id":"T1","status":"completed"}]}}. init and add take only items (put phase on each item); update takes id plus title, phase, status, blocker or owner; remove takes id."#;
+pub(crate) const CHECKLIST_USAGE: &str = r#"Correct shape: {"todo":{"ops":[{"op":"init","items":[{"title":"Gather sources","phase":"Research"}]},{"op":"update","id":"T1","status":"completed"}]}}. init and add take only items, each with title and optional phase or owner (put phase on each item; Core assigns ids T1, T2, ... and every item starts pending; set status afterwards with update); update takes id plus title, phase, status, blocker or owner; remove takes id."#;
 fn default_phase() -> String {
     "Tasks".into()
 }

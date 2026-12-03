@@ -897,7 +897,7 @@ fn sandbox_conversation_runtime(
     (regex #"^/private/var/folders/[^/]+/[^/]+/T/tmp\.[A-Za-z0-9]+(/|$)")
     (regex #"^/private/var/folders/[^/]+/[^/]+/T/TemporaryItems/NSIRD_xcodebuild_")
     (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/")
-    (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang/ModuleCache(/|$)")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang(/|$)")
     (literal (param "GITCONFIG"))
     (literal "/dev/null")
     (literal "/dev/random")
@@ -912,7 +912,7 @@ fn sandbox_conversation_runtime(
         (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/tmp\.[A-Za-z0-9]+(/|$)"))
         (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/TemporaryItems/NSIRD_xcodebuild_"))
         (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/"))
-        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang/ModuleCache(/|$)"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang(/|$)"))
         (require-not (literal "/dev/null"))))
 (deny file-read-data
     (require-all

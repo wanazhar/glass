@@ -1,0 +1,504 @@
+//! Local repository management, with a pinned plan before each mutation.
+use crate::git::repository_admin::{Action, Plan, Snapshot};
+use crossterm::event::{KeyCode, KeyModifiers};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError},
+};
+#[derive(Clone, Copy, Default)]
+enum Pane {
+    #[default]
+    Branches,
+    Tags,
+    Remotes,
+    Bisect,
+}
+impl Pane {
+    fn next(self) -> Self {
+        match self {
+            Self::Branches => Self::Tags,
+            Self::Tags => Self::Remotes,
+            Self::Remotes => Self::Bisect,
+            Self::Bisect => Self::Branches,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Branches => "Branches",
+            Self::Tags => "Tags",
+            Self::Remotes => "Remotes",
+            Self::Bisect => "Bisect",
+        }
+    }
+}
+struct Form {
+    kind: &'static str,
+    values: Vec<(&'static str, String)>,
+    field: usize,
+}
+impl Form {
+    fn action(&self) -> Action {
+        let v = |i: usize| self.values[i].1.clone();
+        match self.kind {
+            "branch" => Action::CreateBranch {
+                name: v(0),
+                target: v(1),
+            },
+            "rename" => Action::RenameBranch {
+                from: v(0),
+                to: v(1),
+            },
+            "tag" => Action::CreateTag {
+                name: v(0),
+                target: v(1),
+            },
+            "remote" => Action::AddRemote {
+                name: v(0),
+                url: v(1),
+            },
+            "url" => Action::SetRemote {
+                name: v(0),
+                url: v(1),
+            },
+            _ => Action::BisectStart {
+                bad: v(0),
+                good: v(1),
+            },
+        }
+    }
+}
+pub(super) enum Request {
+    List,
+    Prepare(Action, String),
+    Apply(Arc<Plan>),
+    Inspect(&'static str, String),
+}
+pub(super) enum Response {
+    Listed(Snapshot),
+    Prepared(Arc<Plan>),
+    Changed(String),
+    Inspected(String),
+}
+#[derive(Default)]
+pub(super) struct View {
+    pub open: bool,
+    pub requested: bool,
+    pub pending: Option<Receiver<Result<Response, String>>>,
+    snapshot: Option<Snapshot>,
+    pane: Pane,
+    selection: usize,
+    form: Option<Form>,
+    plan: Option<Arc<Plan>>,
+    inspection: Option<String>,
+    scroll: usize,
+    notice: Option<String>,
+}
+pub(super) fn execute(
+    ws: &crate::workspace::DevelopmentWorkspace,
+    request: Request,
+) -> Result<Response, String> {
+    let git = ws.git().ok_or("Git repository unavailable")?;
+    match request {
+        Request::List => git
+            .admin_snapshot()
+            .map(Response::Listed)
+            .map_err(|e| e.to_string()),
+        Request::Prepare(action, stamp) => {
+            if git.admin_snapshot().map_err(|e| e.to_string())?.stamp != stamp {
+                return Err("Repository changed. Refresh before preparing an action.".into());
+            }
+            git.prepare_admin(action)
+                .map(|p| Response::Prepared(Arc::new(p)))
+                .map_err(|e| e.to_string())
+        }
+        Request::Apply(plan) => {
+            if matches!(
+                &plan.action,
+                Action::BisectStart { .. } | Action::BisectMark(_) | Action::BisectReset
+            ) && ws.project().buffers().any(|b| b.dirty)
+            {
+                return Err("Save or discard Code buffers before moving bisect HEAD".into());
+            }
+            git.apply_admin(&plan)
+                .map(Response::Changed)
+                .map_err(|e| e.to_string())
+        }
+        Request::Inspect(kind, name) => git
+            .inspect_admin(kind, &name)
+            .map(Response::Inspected)
+            .map_err(|e| e.to_string()),
+    }
+}
+impl super::state::DevTuiState {
+    pub(super) fn open_repository_manager(&mut self) {
+        self.repository_manager.open = true;
+        self.repository_manager.requested = true;
+        self.repository_manager.plan = None;
+        self.repository_manager.form = None;
+        self.repository_manager.inspection = None;
+    }
+    fn queue_repository_manager(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        request: Request,
+    ) {
+        match worker.repository_manager(request) {
+            Ok(rx) => self.repository_manager.pending = Some(rx),
+            Err(e) => self.repository_manager.notice = Some(e),
+        }
+    }
+    pub(super) fn poll_repository_manager(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+    ) -> bool {
+        let view = &mut self.repository_manager;
+        if view.requested && view.pending.is_none() {
+            view.requested = false;
+            self.queue_repository_manager(worker, Request::List);
+            return true;
+        }
+        let Some(rx) = &view.pending else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return false,
+            Err(_) => Err("Repository worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(Response::Listed(s)) => {
+                view.snapshot = Some(s);
+                view.selection = view.selection.min(view.rows().len().saturating_sub(1));
+            }
+            Ok(Response::Prepared(plan)) => {
+                view.plan = Some(plan);
+                view.notice = None;
+            }
+            Ok(Response::Inspected(text)) => {
+                view.inspection = Some(text);
+                view.scroll = 0;
+            }
+            Ok(Response::Changed(text)) => {
+                view.plan = None;
+                view.form = None;
+                view.notice = Some(text);
+                view.requested = true;
+            }
+            Err(e) => {
+                view.notice = Some(e);
+                view.plan = None;
+            }
+        }
+        true
+    }
+}
+impl View {
+    fn rows(&self) -> Vec<String> {
+        let Some(s) = &self.snapshot else {
+            return Vec::new();
+        };
+        match self.pane {
+            Pane::Branches => s
+                .branches
+                .iter()
+                .map(|(name, id)| format!("{name}  {}", &id[..id.len().min(12)]))
+                .collect(),
+            Pane::Tags => s
+                .tags
+                .iter()
+                .map(|(name, id)| format!("{name}  {}", &id[..id.len().min(12)]))
+                .collect(),
+            Pane::Remotes => s.remotes.clone(),
+            Pane::Bisect => s.bisect.lines().map(str::to_owned).collect(),
+        }
+    }
+    fn selected(&self) -> Option<String> {
+        let s = self.snapshot.as_ref()?;
+        match self.pane {
+            Pane::Branches => s.branches.get(self.selection).map(|r| r.0.clone()),
+            Pane::Tags => s.tags.get(self.selection).map(|r| r.0.clone()),
+            Pane::Remotes => s.remotes.get(self.selection).cloned(),
+            Pane::Bisect => None,
+        }
+    }
+}
+pub(super) fn handle_key(
+    state: &mut super::state::DevTuiState,
+    worker: &super::snapshot::SnapshotWorker,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let view = &mut state.repository_manager;
+    if view.pending.is_some() {
+        return;
+    }
+    if let Some(plan) = view.plan.clone() {
+        match code {
+            KeyCode::Esc | KeyCode::Char('n') => view.plan = None,
+            KeyCode::Char('y') => state.queue_repository_manager(worker, Request::Apply(plan)),
+            _ => {}
+        }
+        return;
+    }
+    if view.inspection.is_some() {
+        match code {
+            KeyCode::Esc => view.inspection = None,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => {
+                view.scroll = view.scroll.saturating_add(5)
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => {
+                view.scroll = view.scroll.saturating_sub(5)
+            }
+            _ => {}
+        }
+        return;
+    }
+    if let Some(form) = &mut view.form {
+        match code {
+            KeyCode::Esc => view.form = None,
+            KeyCode::Tab => form.field = (form.field + 1) % form.values.len(),
+            KeyCode::BackTab => {
+                form.field = (form.field + form.values.len() - 1) % form.values.len()
+            }
+            KeyCode::Char('u') if modifiers == KeyModifiers::CONTROL => {
+                form.values[form.field].1.clear()
+            }
+            KeyCode::Backspace => {
+                form.values[form.field].1.pop();
+            }
+            KeyCode::Enter => {
+                if let Some(s) = &view.snapshot {
+                    let request = Request::Prepare(form.action(), s.stamp.clone());
+                    state.queue_repository_manager(worker, request);
+                }
+            }
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && (modifiers.is_empty() || modifiers == KeyModifiers::SHIFT) =>
+            {
+                let v = &mut form.values[form.field].1;
+                if v.len() + c.len_utf8() <= 4096 {
+                    v.push(c);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    let mut action = None;
+    match code {
+        KeyCode::Esc => view.open = false,
+        KeyCode::Tab => {
+            view.pane = view.pane.next();
+            view.selection = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => view.selection = view.selection.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            view.selection = (view.selection + 1).min(view.rows().len().saturating_sub(1))
+        }
+        KeyCode::Char('r') => {
+            view.requested = true;
+            view.notice = None;
+        }
+        KeyCode::Enter => {
+            if let Some(name) = view.selected() {
+                let kind = match view.pane {
+                    Pane::Branches => "branch",
+                    Pane::Tags => "tag",
+                    _ => "remote",
+                };
+                state.queue_repository_manager(worker, Request::Inspect(kind, name));
+            }
+        }
+        KeyCode::Char('n') => {
+            let (kind, values) = match view.pane {
+                Pane::Branches => (
+                    "branch",
+                    vec![("Name", String::new()), ("Target", "HEAD".into())],
+                ),
+                Pane::Tags => (
+                    "tag",
+                    vec![("Name", String::new()), ("Target", "HEAD".into())],
+                ),
+                Pane::Remotes => (
+                    "remote",
+                    vec![("Name", String::new()), ("URL", String::new())],
+                ),
+                Pane::Bisect => (
+                    "bisect",
+                    vec![
+                        ("Bad commit", "HEAD".into()),
+                        ("Good commit", String::new()),
+                    ],
+                ),
+            };
+            view.form = Some(Form {
+                kind,
+                values,
+                field: 0,
+            });
+        }
+        KeyCode::Char('e') => {
+            if let Some(name) = view.selected() {
+                let form = match view.pane {
+                    Pane::Branches => Some(Form {
+                        kind: "rename",
+                        values: vec![("From", name), ("To", String::new())],
+                        field: 1,
+                    }),
+                    Pane::Remotes => Some(Form {
+                        kind: "url",
+                        values: vec![("Remote", name), ("URL", String::new())],
+                        field: 1,
+                    }),
+                    _ => None,
+                };
+                view.form = form;
+            }
+        }
+        KeyCode::Char('d') => {
+            if let Some(name) = view.selected() {
+                action = match view.pane {
+                    Pane::Branches => Some(Action::DeleteBranch(name)),
+                    Pane::Tags => Some(Action::DeleteTag(name)),
+                    Pane::Remotes => Some(Action::RemoveRemote(name)),
+                    _ => None,
+                };
+            }
+        }
+        KeyCode::Char(c) if matches!(view.pane, Pane::Bisect) => {
+            action = match c {
+                'g' => Some(Action::BisectMark("good")),
+                'b' => Some(Action::BisectMark("bad")),
+                's' => Some(Action::BisectMark("skip")),
+                'x' => Some(Action::BisectReset),
+                _ => None,
+            };
+        }
+        _ => {}
+    }
+    if let (Some(action), Some(s)) = (action, &state.repository_manager.snapshot) {
+        let stamp = s.stamp.clone();
+        state.queue_repository_manager(worker, Request::Prepare(action, stamp));
+    }
+}
+pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
+    let view = &mut state.repository_manager;
+    if view.pending.is_some() || view.plan.is_some() {
+        return;
+    }
+    if let Some(form) = &mut view.form {
+        let value = &mut form.values[form.field].1;
+        for c in text.chars().filter(|c| !c.is_control()) {
+            if value.len() + c.len_utf8() <= 4096 {
+                value.push(c);
+            }
+        }
+    }
+}
+/// Shared bounded terminal workbench layout. The action footer stays visible.
+pub(super) fn draw(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    title: &str,
+    body: Vec<String>,
+    footer: Vec<String>,
+    scroll: usize,
+) {
+    use ratatui::{
+        layout::Rect,
+        style::{Color, Style},
+        text::Line,
+        widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    };
+    fn clean(s: String) -> Line<'static> {
+        let mut chars = s.chars().filter(|c| !c.is_control());
+        let mut text: String = chars.by_ref().take(65536).collect();
+        if chars.next().is_some() {
+            text.push_str(" … [line truncated]");
+        }
+        Line::from(text)
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title.to_owned());
+    let inner = block.inner(area);
+    let height = 5.min(inner.height);
+    let content = Rect {
+        height: inner.height.saturating_sub(height),
+        ..inner
+    };
+    let foot = Rect {
+        y: inner.y + content.height,
+        height,
+        ..inner
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(body.into_iter().take(4096).map(clean).collect::<Vec<_>>())
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        content,
+    );
+    frame.render_widget(
+        Paragraph::new(footer.into_iter().map(clean).collect::<Vec<_>>())
+            .style(Style::default().fg(Color::Yellow))
+            .wrap(Wrap { trim: false }),
+        foot,
+    );
+}
+pub(super) fn render(
+    frame: &mut ratatui::Frame<'_>,
+    state: &super::state::DevTuiState,
+    area: ratatui::layout::Rect,
+) {
+    let view = &state.repository_manager;
+    let mut body = vec![format!(
+        "Branches · Tags · Remotes · Bisect     [{}]",
+        view.pane.label()
+    )];
+    let mut footer=vec!["Tab section · j/k select · Enter inspect · n new · e edit · d delete · r refresh · Esc close".into()];
+    let mut scroll = 0;
+    if let Some(plan) = &view.plan {
+        body.extend(plan.description.lines().map(str::to_owned));
+        footer = vec!["Apply this repository action? y confirm · n/Esc cancel".into()];
+    } else if let Some(text) = &view.inspection {
+        body = text.lines().map(str::to_owned).collect();
+        scroll = view.scroll;
+        footer = vec!["j/k or PgUp/PgDn scroll · Esc return".into()];
+    } else if let Some(form) = &view.form {
+        body.push(format!("New/edit {}", form.kind));
+        for (i, (label, value)) in form.values.iter().enumerate() {
+            body.push(format!(
+                "{} {label}: {value}",
+                if i == form.field { "›" } else { " " }
+            ));
+        }
+        footer = vec!["Tab/Shift-Tab field · Ctrl-U clear · Enter review · Esc cancel".into()];
+    } else {
+        let rows = view.rows();
+        let available = usize::from(area.height).saturating_sub(10).max(1);
+        let start = view.selection.saturating_sub(available - 1);
+        if rows.is_empty() {
+            body.push("No entries in this section".into());
+        }
+        for (i, row) in rows.into_iter().enumerate().skip(start).take(available) {
+            body.push(format!(
+                "{} {row}",
+                if i == view.selection { "›" } else { " " }
+            ));
+        }
+        if matches!(view.pane, Pane::Bisect) {
+            footer=vec!["n start · g good · b bad · s skip · x finish/reset · Tab section · r refresh · Esc".into()];
+        }
+    }
+    if view.pending.is_some() {
+        footer = vec!["Working…".into()];
+    }
+    if let Some(notice) = &view.notice {
+        footer.extend(notice.lines().take(2).map(str::to_owned));
+    }
+    draw(frame, area, " REPOSITORY MANAGEMENT ", body, footer, scroll);
+}

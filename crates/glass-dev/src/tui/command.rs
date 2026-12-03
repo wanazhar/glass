@@ -732,6 +732,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "list project branches",
     },
     SurfaceAction {
+        label: "Repository management",
+        command: "git-tools admin",
+        key: ":",
+        description: "manage branches, tags, remotes and bisect",
+    },
+    SurfaceAction {
         label: "Reflog recovery",
         command: "git-tools reflog",
         key: ":",

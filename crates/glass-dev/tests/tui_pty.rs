@@ -10621,3 +10621,84 @@ fn reflog_workbench_recovers_branches_and_resets_reviewed_commits_in_real_pty() 
     );
     assert!(!root.join("two.txt").exists());
 }
+
+#[test]
+fn repository_manager_manages_tags_remotes_and_bisect_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    let good = git(&["rev-parse", "HEAD"]);
+    for i in 0..3 {
+        std::fs::write(root.join("bisect.txt"), i.to_string()).unwrap();
+        git(&["add", "bisect.txt"]);
+        git(&["commit", "-qm", &format!("step {i}")]);
+    }
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Repository management\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("[Branches]", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(500));
+    session.send(b"\tnv-pty\r");
+    assert!(
+        session.wait_for_screen("Create local lightweight tag v-pty", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("repository-tag", 110, 34, &session.buffer);
+    session.send(b"y");
+    assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
+    assert_eq!(git(&["rev-parse", "v-pty"]), head);
+    session.settle(Duration::from_millis(400));
+    session.send(b"d");
+    assert!(session.wait_for_screen("Delete local tag v-pty", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Deleted tag", Duration::from_secs(8)));
+    session.settle(Duration::from_millis(400));
+    session.send(b"\tnlocal\t/tmp/fixture-local-repo\r");
+    assert!(session.wait_for_screen("Add remote local", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
+    assert!(git(&["remote"]).contains("local"));
+    session.settle(Duration::from_millis(400));
+    session.send(b"\tn\t");
+    session.send(good.trim().as_bytes());
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Start bisect:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Bisecting:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("repository-bisect", 110, 34, &session.buffer);
+    session.settle(Duration::from_millis(400));
+    session.send(b"x");
+    assert!(session.wait_for_screen("Finish bisect and restore", Duration::from_secs(8)));
+    session.send(b"y");
+    session.settle(Duration::from_secs(2));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+}

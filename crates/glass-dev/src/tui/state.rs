@@ -2119,6 +2119,7 @@ pub struct DevTuiState {
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
     pub(super) git_diff_side: Option<bool>,
+    pub(super) repository_manager: super::repository_manager::View,
     pub(super) git_tools: super::git_tools::View,
     pub(super) git_hunk: Option<usize>,
     pub(super) git_lines: Option<super::git_lines::Selection>,
@@ -2699,6 +2700,7 @@ impl DevTuiState {
             git_diff_path: None,
             git_diff_side: None,
             git_hunk: None,
+            repository_manager: Default::default(),
             git_tools: Default::default(),
             git_lines: None,
             git_diff: String::new(),
@@ -4685,6 +4687,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "git-tools admin" => {
+                self.close_palette();
+                self.open_repository_manager();
+                None
+            }
             "git-tools reflog" => {
                 self.close_palette();
                 self.open_git_tools();

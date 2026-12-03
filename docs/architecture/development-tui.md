@@ -291,6 +291,25 @@ and other staged files stay intact. The operation rechecks the complete diff
 before applying. Binary files, renames, new files, and mode-only changes use
 whole-file staging. Line selection supports up to 8,192 changed lines per hunk.
 
+**Repository management** in the Git command palette has Branches, Tags,
+Remotes and Bisect sections; Tab cycles between them. Use j/k to select and
+Enter to inspect a commit/patch or masked remote URLs. **n** opens a creation
+form, **e** renames a branch or changes a remote fetch URL, and **d** reviews a
+deletion. Tab switches form fields, Ctrl-U clears one, Enter prepares the
+specific action, and **y** applies the displayed plan. Branch/tag targets are
+resolved to immutable commits. Ref, HEAD, configuration or bisect changes
+invalidate a plan. Branch deletion uses Git's merged-only check; deleted
+branch/tag objects are retained under `refs/glass/deleted-branches` and
+`refs/glass/deleted-tags`. Tags are local lightweight tags; publishing remains
+an explicit push. Remote URL credentials are omitted from inspection/preview.
+
+In Bisect, **n** supplies bad and good commits; **g**, **b**, **s** mark the
+current test commit good/bad/skipped, and **x** finishes and restores the
+original checkout. Each move has a preview and confirmation, requires clean
+tracked files and saved Code buffers, and reports Git's result/log. Branch
+renames/deletions are unavailable during an active bisect. These controls do
+not execute a test command automatically.
+
 **Reflog recovery** in the Git command palette lists the last 200 HEAD
 positions. **b** creates a recovery branch at the selected immutable commit
 without changing the checkout. **Enter** opens a reset preview with the exact

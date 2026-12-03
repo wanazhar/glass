@@ -108,6 +108,10 @@ enum ActorRequest {
         request: super::git_worktrees::Request,
         reply: Sender<Result<super::git_worktrees::Response, String>>,
     },
+    RepoManager {
+        request: super::repository_manager::Request,
+        reply: Sender<Result<super::repository_manager::Response, String>>,
+    },
     GitTools {
         request: super::git_tools::Request,
         reply: Sender<Result<super::git_tools::Response, String>>,
@@ -858,6 +862,17 @@ impl SnapshotWorker {
         Ok(result)
     }
 
+    pub(super) fn repository_manager(
+        &self,
+        request: super::repository_manager::Request,
+    ) -> Result<Receiver<Result<super::repository_manager::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RepoManager { request, reply })
+            .map_err(|_| "Repository worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn git_tools(
         &self,
         request: super::git_tools::Request,
@@ -1320,6 +1335,13 @@ fn worker_loop(
                         let git = workspace.git().ok_or("Git repository unavailable")?;
                         super::git_worktrees::execute(git, request)
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::RepoManager { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|ws| super::repository_manager::execute(&ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::GitTools { request, reply } => {

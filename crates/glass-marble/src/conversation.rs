@@ -358,7 +358,7 @@ impl RunBudget {
                     self.errors.clear();
                     self.batch_worked = true;
                     let label = crate::toolbook::label(tool);
-                    if !tool.is_empty() && !self.completed.iter().any(|known| *known == label) {
+                    if !tool.is_empty() && !self.completed.contains(&label) {
                         self.completed.push(label);
                     }
                 }
@@ -1476,7 +1476,7 @@ impl Conversation {
             .prism
             .marbles
             .iter()
-            .filter(|marble| self.roster.iter().any(|name| *name == marble.name))
+            .filter(|marble| self.roster.contains(&marble.name))
             .map(|marble| (marble.name.clone(), marble.role.clone()))
             .collect();
         let tips: Vec<String> = state

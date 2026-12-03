@@ -337,7 +337,7 @@ impl PrismPool {
                     "you cannot ask yourself; answer directly".into(),
                 );
             }
-            if chain.iter().any(|id| *id == target.id) {
+            if chain.contains(&target.id) {
                 let path: Vec<String> = chain
                     .iter()
                     .filter_map(|id| self.marble_by_id(id).map(|marble| marble.name))

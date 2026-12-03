@@ -73,6 +73,7 @@ impl MarbleReply {
 pub type AcceptedHook<'a> = &'a mut dyn FnMut(&str, &str);
 
 /// Per-turn execution controls.
+#[derive(Default)]
 pub struct TurnOptions<'a> {
     pub group: bool,
     pub cancel: Option<&'a AtomicBool>,
@@ -82,18 +83,6 @@ pub struct TurnOptions<'a> {
     /// Where to journal the turn while it runs, so a crash keeps the partial
     /// reply instead of losing everything written since admission.
     pub live: Option<&'a mut LiveTurn>,
-}
-
-impl<'a> Default for TurnOptions<'a> {
-    fn default() -> Self {
-        Self {
-            group: false,
-            cancel: None,
-            round_cancel: None,
-            on_accepted: None,
-            live: None,
-        }
-    }
 }
 
 /// Run one durable turn, streaming every runtime event to the product bus.

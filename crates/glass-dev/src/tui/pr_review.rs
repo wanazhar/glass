@@ -209,6 +209,10 @@ impl super::state::DevTuiState {
                         .timeline()
                         .path()
                         .with_file_name("pr-review-drafts.json"),
+                    Err(e) if e.to_string().contains("workspace busy") => {
+                        view.requested = true;
+                        return false;
+                    }
                     Err(e) => {
                         view.notice = Some(e.to_string());
                         return true;
@@ -724,6 +728,13 @@ pub(super) fn render(
                 d.pull.number,
                 &d.pull.head_ref_oid[..d.pull.head_ref_oid.len().min(12)]
             )];
+            if v.record.delivery == Delivery::Uncertain {
+                footer.insert(
+                    0,
+                    "Prior outcome uncertain: inspect the PR before y retries this submission."
+                        .into(),
+                );
+            }
             if matches!(action, Write::Comment { .. }) {
                 footer = vec![
                     "Queue this comment locally? y confirm · n/Esc cancel · PgUp/PgDn review"
@@ -737,9 +748,8 @@ pub(super) fn render(
             body.push(label);
             body.extend(draft.body.lines().map(str::to_owned));
             scroll = v.review_scroll;
-            footer = vec![
-                "Enter new line · Ctrl-S review · PgUp/PgDn scroll · Esc discard draft".into(),
-            ];
+            footer =
+                vec!["Enter new line · Ctrl-S review · PgUp/PgDn scroll · Esc park draft".into()];
         } else {
             let available = usize::from(area.height).saturating_sub(12).max(1);
             let start = v.selection.saturating_sub(available - 1);

@@ -58,9 +58,12 @@ impl View {
         after: Option<String>,
     ) -> Result<(), String> {
         self.save_current()?;
+        let compose_visible = self.compose_visible;
         let old = self.detail.as_ref();
         let same = old.is_some_and(|old| {
-            old.pull.head_ref_oid == detail.pull.head_ref_oid
+            old.repository == detail.repository
+                && old.pull.number == detail.pull.number
+                && old.pull.head_ref_oid == detail.pull.head_ref_oid
                 && old.pull.base_ref_oid == detail.pull.base_ref_oid
         });
         let file = old
@@ -96,7 +99,7 @@ impl View {
             .cloned()
             .unwrap_or(record);
         self.draft = self.record.composing.clone();
-        self.compose_visible = self.draft.is_some();
+        self.compose_visible = self.draft.is_some() && (!same || compose_visible);
         self.review_scroll = 0;
         self.file_selection = file
             .and_then(|p| detail.files.iter().position(|f| f.path == p))

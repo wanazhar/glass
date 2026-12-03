@@ -5663,6 +5663,87 @@ fn render_git_commit_action(
     view: &super::git_actions::ActionView,
     area: Rect,
 ) {
+    if let Some(plan) = &view.plan {
+        let block = surface_block(
+            " REBASE PLAN · selected commit is the base, excluded from the plan ",
+            ACCENT_BRIGHT,
+        );
+        let inner = block.inner(area);
+        let mut lines = vec![
+            palette_fixed_line(
+                format!("Base {} · HEAD {}", &plan.base[..12], &plan.head[..12]),
+                inner.width,
+                Style::default().fg(ACCENT_BRIGHT),
+            ),
+            palette_fixed_line(
+                format!("Undo ref {}", plan.backup),
+                inner.width,
+                Style::default().fg(MUTED),
+            ),
+            palette_fixed_line(
+                "j/k select · J/K reorder · p pick · s squash · f fixup · r reword · d drop",
+                inner.width,
+                Style::default().fg(TEXT),
+            ),
+            Line::from(
+                "Enter reviews confirmation · Esc cancels · reword: Ctrl-U clear, Enter finish",
+            ),
+        ];
+        if let Some(error) = &view.notice {
+            lines.push(palette_fixed_line(
+                error,
+                inner.width,
+                Style::default().fg(ERROR),
+            ));
+        }
+        if view.pending.is_some() {
+            lines.push(Line::from("Applying reviewed rebase plan…"));
+        }
+        if view.confirming {
+            lines.push(Line::from(
+                "Rewrite this local history? Y/Enter apply · N/Esc back",
+            ));
+        }
+        if view.editing {
+            lines.push(palette_fixed_line(
+                format!("Message {}", plan.entries[view.selection].message),
+                inner.width,
+                Style::default().fg(WARNING),
+            ));
+        }
+        let visible = usize::from(inner.height).saturating_sub(lines.len());
+        let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        for (index, entry) in plan.entries.iter().enumerate().skip(start).take(visible) {
+            let selected = view.selection == index;
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} {:<6} {} {}",
+                    if selected { "▸" } else { " " },
+                    entry.action.label(),
+                    &entry.id[..8],
+                    if entry.action == crate::git::rebase_plan::RebaseAction::Reword {
+                        &entry.message
+                    } else {
+                        &entry.subject
+                    }
+                ),
+                inner.width,
+                if selected {
+                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                } else {
+                    Style::default().fg(TEXT)
+                },
+            ));
+        }
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().bg(PANEL_BACKGROUND))
+                .block(block),
+            area,
+        );
+        return;
+    }
     let block = surface_block(
         " COMMIT ACTION · Enter review confirmation · Esc back ",
         ACCENT_BRIGHT,

@@ -2700,6 +2700,9 @@ fn handle_git_history_key(
     }
     match code {
         KeyCode::Esc => state.close_git_history(),
+        KeyCode::Char('e') if modifiers == KeyModifiers::CONTROL => {
+            state.request_rebase_plan(worker)
+        }
         KeyCode::Char('p') if modifiers == KeyModifiers::CONTROL => {
             state.request_commit_action(worker, crate::git::actions::CommitAction::CherryPick)
         }
@@ -2983,9 +2986,13 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 && view.editing
                 && view.pending.is_none()
             {
-                append_filter_text(&mut view.message, text);
-                view.message
-                    .truncate(view.message.floor_char_boundary(16 * 1024));
+                let (message, limit) = if let Some(plan) = &mut view.plan {
+                    (&mut plan.entries[view.selection].message, 512)
+                } else {
+                    (&mut view.message, 16 * 1024)
+                };
+                append_filter_text(message, text);
+                message.truncate(message.floor_char_boundary(limit));
             }
         }
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.worktrees.is_some() => {

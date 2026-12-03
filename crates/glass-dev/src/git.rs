@@ -2,6 +2,7 @@
 pub(crate) mod actions;
 pub(crate) mod blame;
 pub(crate) mod conflict;
+pub(crate) mod rebase_plan;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

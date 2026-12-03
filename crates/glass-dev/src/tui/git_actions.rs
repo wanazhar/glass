@@ -1,12 +1,16 @@
 use crate::git::actions::{ActionReview, CommitAction};
+use crate::git::rebase_plan::{RebaseAction, RebasePlan};
 use std::sync::{Arc, mpsc::Receiver};
 
 pub(super) enum Request {
     Prepare(CommitAction, String),
     Apply(Arc<ActionReview>, String),
+    Plan(String),
+    Rebase(RebasePlan),
 }
 pub(super) enum Response {
     Prepared(Arc<ActionReview>),
+    Planned(RebasePlan),
     Finished { recovery: bool, message: String },
 }
 #[derive(Default)]
@@ -18,6 +22,8 @@ pub(super) struct ActionView {
     pub pending: Option<Receiver<Result<Response, String>>>,
     pub notice: Option<String>,
     pub scroll: u16,
+    pub plan: Option<RebasePlan>,
+    pub selection: usize,
 }
 pub(super) fn execute(
     workspace: &crate::workspace::DevelopmentWorkspace,
@@ -25,6 +31,32 @@ pub(super) fn execute(
 ) -> Result<Response, String> {
     let git = workspace.git().ok_or("Git repository unavailable")?;
     match request {
+        Request::Plan(base) => git
+            .prepare_rebase_plan(&base)
+            .map(Response::Planned)
+            .map_err(|error| error.to_string()),
+        Request::Rebase(plan) => {
+            if workspace.project().buffers().any(|buffer| buffer.dirty) {
+                return Err("Save or discard unsaved Code buffers before rebasing".into());
+            }
+            let result = git.apply_rebase_plan(&plan);
+            let recovery = git
+                .recovery(None)
+                .map_err(|error| error.to_string())?
+                .operation
+                .is_some();
+            match result {
+                Ok(()) => Ok(Response::Finished {
+                    recovery,
+                    message: format!("Rebase completed · undo ref {}", plan.backup),
+                }),
+                Err(error) if recovery => Ok(Response::Finished {
+                    recovery,
+                    message: format!("Rebase paused · undo ref {} · {error}", plan.backup),
+                }),
+                Err(error) => Err(error.to_string()),
+            }
+        }
         Request::Prepare(action, id) => git
             .prepare_commit_action(action, &id)
             .map(|review| Response::Prepared(Arc::new(review)))
@@ -58,6 +90,26 @@ pub(super) fn execute(
 }
 
 impl super::state::DevTuiState {
+    pub(super) fn request_rebase_plan(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &self.git_history;
+        if history.branch_pane || history.pending.is_some() {
+            return;
+        }
+        let Some(id) = history
+            .data
+            .as_ref()
+            .and_then(|data| {
+                history
+                    .commit_indices()
+                    .get(history.selection)
+                    .and_then(|index| data.commits.get(*index))
+            })
+            .map(|commit| commit.id.clone())
+        else {
+            return;
+        };
+        self.queue_commit_action(worker, Request::Plan(id));
+    }
     pub(super) fn request_commit_action(
         &mut self,
         worker: &super::snapshot::SnapshotWorker,
@@ -108,6 +160,9 @@ impl super::state::DevTuiState {
         };
         view.pending = None;
         match result {
+            Ok(Response::Planned(plan)) => {
+                view.plan = Some(plan);
+            }
             Ok(Response::Prepared(review)) => {
                 view.message = review.message.clone();
                 view.review = Some(review);
@@ -142,12 +197,61 @@ pub(super) fn handle_key(
     if view.confirming {
         match code {
             KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                if let Some(review) = &view.review {
+                if let Some(plan) = &view.plan {
+                    let request = Request::Rebase(plan.clone());
+                    state.queue_commit_action(worker, request);
+                } else if let Some(review) = &view.review {
                     let request = Request::Apply(review.clone(), view.message.clone());
                     state.queue_commit_action(worker, request);
                 }
             }
             KeyCode::Esc | KeyCode::Char('n' | 'N') => view.confirming = false,
+            _ => {}
+        }
+        return;
+    }
+    if let Some(plan) = &mut view.plan {
+        let selection = view.selection;
+        match code {
+            KeyCode::Esc if view.editing => view.editing = false,
+            KeyCode::Esc => state.git_history.actions = None,
+            KeyCode::Enter if view.editing => view.editing = false,
+            KeyCode::Enter => view.confirming = true,
+            KeyCode::Char('u') if view.editing && modifiers == KeyModifiers::CONTROL => {
+                plan.entries[selection].message.clear()
+            }
+            KeyCode::Backspace if view.editing => {
+                plan.entries[selection].message.pop();
+            }
+            KeyCode::Char(ch)
+                if view.editing
+                    && matches!(modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    && plan.entries[selection].message.len() < 512 =>
+            {
+                plan.entries[selection].message.push(ch)
+            }
+            KeyCode::Up | KeyCode::Char('k') => view.selection = selection.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => {
+                view.selection = (selection + 1).min(plan.entries.len() - 1)
+            }
+            KeyCode::Char('K') if selection > 0 => {
+                plan.entries.swap(selection, selection - 1);
+                view.selection -= 1;
+            }
+            KeyCode::Char('J') if selection + 1 < plan.entries.len() => {
+                plan.entries.swap(selection, selection + 1);
+                view.selection += 1;
+            }
+            KeyCode::Char(ch @ ('p' | 's' | 'f' | 'r' | 'd')) if modifiers.is_empty() => {
+                plan.entries[selection].action = match ch {
+                    's' => RebaseAction::Squash,
+                    'f' => RebaseAction::Fixup,
+                    'r' => RebaseAction::Reword,
+                    'd' => RebaseAction::Drop,
+                    _ => RebaseAction::Pick,
+                };
+                view.editing = ch == 'r';
+            }
             _ => {}
         }
         return;

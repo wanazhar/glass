@@ -6617,6 +6617,72 @@ fn git_history_picks_reverts_and_amends_reviewed_commits_in_real_pty() {
 }
 
 #[test]
+fn git_history_rebases_a_reviewed_plan_with_undo_reference_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join(".git/info/exclude"), ".glass/\n").unwrap();
+    for name in ["one", "two", "three", "four"] {
+        std::fs::write(root.join(name), name).unwrap();
+        git(&["add", name]);
+        git(&["commit", "-qm", name]);
+    }
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\x1b[B\x1b[B\x1b[B\x1b[B\x05");
+    assert!(
+        session.wait_for_screen("Undo ref", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"r\x15");
+    session.send(b"\x1b[200~reworded one\x1b[201~\r");
+    session.send(b"jJsjd");
+    assert!(session.wait_for_screen("squash", Duration::from_secs(5)));
+    capture_pty_frame("rebase-plan", 110, 34, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Rewrite this local history", Duration::from_secs(5)));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Rebase completed", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["log", "-2", "--format=%s"]).trim(),
+        "three\nreworded one"
+    );
+    assert!(root.join("two").exists());
+    assert!(!root.join("four").exists());
+    assert_eq!(
+        git(&["rev-parse", &format!("refs/glass/undo/{}", head.trim())]),
+        head
+    );
+}
+
+#[test]
 fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;

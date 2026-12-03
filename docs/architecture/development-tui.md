@@ -282,6 +282,23 @@ mainline and are not supported by these actions. Conflicts open Git recovery,
 where you can resolve, continue, or abort cherry-pick and revert operations.
 Amend rewrites local history; it does not push changes.
 
+For interactive rebase, select an older base commit in Git History and press
+**Ctrl-E**. The planner lists up to 32 later commits, oldest first, and excludes
+the selected base. Use **j/k** to select rows and **J/K** to reorder them.
+Choose **p** pick, **s** squash, **f** fixup, **r** reword, or **d** drop.
+Reword opens a single-line message field; **Ctrl-U** clears it and **Enter**
+finishes editing. Squash and fixup require a preceding kept commit. Squash
+keeps the combined messages; fixup keeps the preceding commit's message.
+Press **Enter** to review confirmation, then **Y** to apply. **Esc** cancels.
+
+The planner requires clean tracked files, saved Code buffers, an unchanged
+HEAD, and a linear ancestor range. Merge-preserving plans are not supported.
+Before applying, Glass preserves the original HEAD at the displayed
+`refs/glass/undo/COMMIT` reference. You can inspect that reference or create a
+recovery branch from it with Git. No remote is pushed. Conflicts use the normal
+rebase recovery view. Continue resumes the remaining plan, including message
+changes, and abort restores the pre-rebase checkout.
+
 For line attribution, press **b** on Git or **Ctrl-Shift-B** in Code. In file
 history, **Ctrl-B** opens the same blame browser. It annotates the captured
 buffer, including unsaved edits. Uncommitted lines have no commit to open.

@@ -40,6 +40,12 @@ scroll projection, browser workspace controller, and the latest display fields.
 jobs. It publishes the latest versioned `DisplaySnapshot`; rendering never
 waits for a refresh. UI callbacks use `try_lock`; a workspace lock held by an
 actor becomes a visible wait/error status rather than a terminal freeze.
+Native tool commands submitted from the palette retain one pending request
+while the workspace is busy. Glass prepares the request after queued editor
+input is applied and the workspace becomes available. A mutating request
+still opens its normal confirmation before execution. Repeated submissions
+cannot replace the pending request. A changed workspace generation cancels
+the request and asks the user to submit it again.
 Attention proposal activation keeps the inbox open when path verification hits
 temporary workspace contention, and asks the user to retry. Follow-up queue
 editing may use its last observed RunId while the workspace is busy; every

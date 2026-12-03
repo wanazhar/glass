@@ -88,7 +88,7 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 | Launching or delegating to coding harnesses | [Development Runtime](development-runtime.md) | [CLI](cli.md), [Glass Core resident harness](glass-core-harness.md) |
 | Running resident agents and inspecting GC durable tasks | [Glass Core resident harness](glass-core-harness.md) | [CLI](cli.md), [Development Runtime](development-runtime.md), [daemon](daemon.md) |
 | Searching the web or reading an online source | [Glass Core web tools](../products/glass-core/docs/web-tools.md) | [Glass Core resident harness](glass-core-harness.md) |
-| Understanding Core and Glass ownership | [Glass Core resident harness](glass-core-harness.md) | [Development TUI](architecture/development-tui.md), [Development Runtime](development-runtime.md) |
+| Understanding Core ownership and Glass command dispatch | [Glass Core resident harness](glass-core-harness.md) | [Development TUI](architecture/development-tui.md), [Development Runtime](development-runtime.md) |
 | Building or installing the standalone coding harness | [Standalone Glass Core](glass-core-product.md) | [Glass Core resident harness](glass-core-harness.md) |
 | Reviewing the repository migration evidence | [Glass Core monorepo migration](migration/glass-core-monorepo.md) | [Maintainer handbook](maintainers/README.md) |
 | Automating a repair DAG | [Autonomous task DAGs](task-dag.md) | [Glass Core resident harness](glass-core-harness.md), [daemon](daemon.md) |

@@ -1883,6 +1883,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
             handle_herdr_event(&mut state, &mut visual, event);
         }
         render_requested |= state.flush_pending_editor_input();
+        render_requested |= command::resume_deferred_tool(&mut state);
         #[cfg(unix)]
         {
             render_requested |= state.poll_composer_draft_io();

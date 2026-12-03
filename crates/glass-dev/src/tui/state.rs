@@ -2077,6 +2077,7 @@ pub struct DevTuiState {
         crate::tools::DevelopmentToolContext,
     )>,
     pub running_tool_job: Option<u64>,
+    pub(super) deferred_native_tool: Option<super::command::DeferredTool>,
     active_selection_preview: Option<ActiveSelectionPreview>,
     pending_selection_preview: Option<PendingSelectionPreview>,
     pub surface_scroll: std::collections::BTreeMap<DevSurface, usize>,
@@ -2661,6 +2662,7 @@ impl DevTuiState {
             process_urls: Vec::new(),
             queued_tool_request: None,
             running_tool_job: None,
+            deferred_native_tool: None,
             active_selection_preview: None,
             pending_selection_preview: None,
             surface_scroll: std::collections::BTreeMap::new(),
@@ -5011,7 +5013,8 @@ impl DevTuiState {
     }
 
     pub fn background_action_running(&self) -> bool {
-        self.pending_confirmation.is_some()
+        self.deferred_native_tool.is_some()
+            || self.pending_confirmation.is_some()
             || self.running_tool_job.is_some()
             || self.queued_tool_request.is_some()
             || self.agent_send_job.is_some()
@@ -14168,6 +14171,10 @@ impl DevTuiState {
             }
         }
         processed
+    }
+
+    pub(super) fn editor_input_pending(&self) -> bool {
+        !self.pending_editor_input.is_empty()
     }
 
     fn apply_editor_paste(&mut self, text: &str) {

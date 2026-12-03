@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TUI_TOOL: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct DeferredTool {
+    call: ToolCall,
+    mutating: bool,
+    generation: u64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceAction {
     pub label: &'static str,
@@ -3329,11 +3335,43 @@ fn run_tool(
     arguments: Value,
     mutating: bool,
 ) -> Result<Value, String> {
+    if state.background_action_running() {
+        return Err("another tool action is already awaiting or running".into());
+    }
+    let call = ToolCall {
+        id: format!("tui-{}", NEXT_TUI_TOOL.fetch_add(1, Ordering::Relaxed)),
+        name: name.into(),
+        arguments,
+    };
+    if state.editor_input_pending() {
+        return Ok(defer_tool(state, call, mutating));
+    }
+    match fresh_tool_context(state, mutating) {
+        Ok(context) => prepare_tool(state, call, context, mutating),
+        Err(error) if error.contains("workspace busy") => Ok(defer_tool(state, call, mutating)),
+        Err(error) => Err(error),
+    }
+}
+
+fn defer_tool(state: &mut DevTuiState, call: ToolCall, mutating: bool) -> Value {
+    let name = call.name.clone();
+    state.deferred_native_tool = Some(DeferredTool {
+        call,
+        mutating,
+        generation: state.snapshot_generation,
+    });
+    json!({"queued":true,"tool":name,"waitingForWorkspace":true})
+}
+
+fn fresh_tool_context(
+    state: &DevTuiState,
+    mutating: bool,
+) -> Result<DevelopmentToolContext, String> {
     let workspace = state.ws()?;
     let expected_generation = workspace.generation();
     let expected_project_revision = workspace.project().revision();
     drop(workspace);
-    let context = DevelopmentToolContext {
+    Ok(DevelopmentToolContext {
         authorization: ToolAuthorization::from_user_confirmation(
             Actor::local(),
             mutating,
@@ -3342,16 +3380,17 @@ fn run_tool(
         initiator: None,
         expected_generation,
         expected_project_revision,
-    };
-    let call = ToolCall {
-        id: format!("tui-{}", NEXT_TUI_TOOL.fetch_add(1, Ordering::Relaxed)),
-        name: name.into(),
-        arguments,
-    };
+    })
+}
+
+fn prepare_tool(
+    state: &mut DevTuiState,
+    call: ToolCall,
+    context: DevelopmentToolContext,
+    mutating: bool,
+) -> Result<Value, String> {
+    let name = call.name.clone();
     if mutating {
-        if state.background_action_running() {
-            return Err("another tool action is already awaiting or running".into());
-        }
         let summary = format!(
             "{} · {}",
             name,
@@ -3371,7 +3410,56 @@ fn run_tool(
     Ok(json!({"queued": true, "tool": name}))
 }
 
+pub(super) fn resume_deferred_tool(state: &mut DevTuiState) -> bool {
+    if state.editor_input_pending() {
+        return false;
+    }
+    let Some(deferred) = state.deferred_native_tool.take() else {
+        return false;
+    };
+    if state.background_action_running() {
+        state.deferred_native_tool = Some(deferred);
+        return false;
+    }
+    let result = match fresh_tool_context(state, deferred.mutating) {
+        Err(error) if error.contains("workspace busy") => {
+            state.deferred_native_tool = Some(deferred);
+            return false;
+        }
+        Err(error) => Err(error),
+        Ok(context) if context.expected_generation != deferred.generation => {
+            Err("Workspace changed before this tool command was prepared. Submit it again.".into())
+        }
+        Ok(context) => prepare_tool(state, deferred.call, context, deferred.mutating),
+    };
+    match result {
+        Ok(value) => {
+            state.palette_error = None;
+            let name = state
+                .pending_confirmation
+                .as_ref()
+                .map(|pending| pending.call.name.as_str())
+                .or_else(|| {
+                    state
+                        .queued_tool_request
+                        .as_ref()
+                        .map(|(call, _)| call.name.as_str())
+                })
+                .unwrap_or("Tool");
+            state.status = compact_result(name, &value);
+        }
+        Err(error) => {
+            state.palette_error = Some(error.clone());
+            state.status = error;
+        }
+    }
+    true
+}
+
 fn compact_result(tool: &str, value: &Value) -> String {
+    if value["waitingForWorkspace"] == true {
+        return format!("{tool} · waiting for workspace");
+    }
     if value.get("confirmationRequired").and_then(Value::as_bool) == Some(true) {
         return format!("{tool} · one-use confirmation required");
     }
@@ -3439,6 +3527,71 @@ mod tests {
         fs::create_dir_all(&root).expect("create test root");
         let state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).expect("open state");
         (state, root)
+    }
+
+    #[test]
+    fn native_tool_commands_wait_for_refresh_and_keep_mutation_review() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut state, root) = test_state("deferred-tools");
+        fs::write(root.join("draft.txt"), "before\n").unwrap();
+        state.open_path("draft.txt").unwrap();
+        state.enter_code_edit();
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.edit_code_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        let result = execute(&mut state, "project read draft.txt").unwrap();
+        assert!(result.contains("waiting for workspace"));
+        assert!(state.queued_tool_request.is_none());
+        assert!(execute(&mut state, "lsp list").is_err());
+        assert!(!resume_deferred_tool(&mut state));
+        drop(guard);
+        assert!(!resume_deferred_tool(&mut state));
+        assert!(state.flush_pending_editor_input());
+        assert!(resume_deferred_tool(&mut state));
+        let (call, context) = state.queued_tool_request.take().unwrap();
+        assert_eq!(call.name, "glass.file.read");
+        assert_eq!(
+            context.expected_project_revision,
+            workspace.lock().unwrap().project().revision()
+        );
+        assert!(!resume_deferred_tool(&mut state));
+
+        let guard = workspace.lock().unwrap();
+        assert!(
+            execute(&mut state, "project edit draft.txt replacement")
+                .unwrap()
+                .contains("waiting for workspace")
+        );
+        assert!(state.pending_confirmation.is_none());
+        drop(guard);
+        assert!(resume_deferred_tool(&mut state));
+        assert_eq!(
+            state.pending_confirmation.as_ref().unwrap().call.name,
+            "glass.file.write"
+        );
+        assert!(state.queued_tool_request.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("draft.txt")).unwrap(),
+            "before\n"
+        );
+        assert!(!resume_deferred_tool(&mut state));
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deferred_tool_commands_stop_when_workspace_generation_changes() {
+        let (mut state, root) = test_state("deferred-generation");
+        let workspace = state.workspace.clone();
+        let mut guard = workspace.lock().unwrap();
+        execute(&mut state, "lsp list").unwrap();
+        guard.advance_generation().unwrap();
+        drop(guard);
+        assert!(resume_deferred_tool(&mut state));
+        assert!(state.queued_tool_request.is_none());
+        assert!(state.deferred_native_tool.is_none());
+        assert!(state.status.contains("Workspace changed"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

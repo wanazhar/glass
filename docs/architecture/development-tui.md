@@ -381,6 +381,30 @@ inspect the PR before explicitly confirming another attempt. No submission is
 retried automatically. Successful refreshes retain selected files and thread
 IDs when those entries still exist; head/base changes invalidate publishing.
 
+**Submodules and Git LFS** in the Git palette has three sections (Tab cycles):
+
+- Submodules lists up to 128 registered gitlinks with recorded/current commits
+  and nested change status. Enter inspects a nested repository's status/diff;
+  **f** reviews fetching its origin, and **u** reviews initialization or checkout
+  of the parent's recorded commit. Checkout preserves an undo ref, requires a
+  clean child worktree, and refuses overwriting ignored files. Initialization
+  requires a missing/empty directory and permits normal network protocols;
+  local file/ext transports are disabled. Parent gitlinks are not staged.
+- LFS objects lists up to 256 current files and distinguishes pointers,
+  checked-out content, and missing local objects. **f** reviews downloading the
+  selected committed SHA-256 object from origin (an exact path filter and pinned
+  HEAD, with recent-ref fetching disabled); **c** reviews checkout from local storage.
+  Modified file contents are preserved by Git LFS.
+- LFS patterns shows Git LFS's pattern catalog. **n** tracks a pattern and **e**
+  untracks one. Changes are generated in an isolated temporary repository and
+  the before/after `.gitattributes` contents are reviewed before **y** applies.
+  Existing file history is not rewritten or migrated.
+
+All asset actions recheck the reviewed configuration, metadata, index and
+submodule positions. Save Code buffers before checkout/attribute changes.
+Git LFS is optional; unavailable/failed LFS commands have a visible reason.
+Network operations run off the input loop with bounded execution/output.
+
 **Repository management** in the Git command palette has Branches, Tags,
 Remotes and Bisect sections; Tab cycles between them. Use j/k to select and
 Enter to inspect a commit/patch or masked remote URLs. **n** opens a creation
@@ -552,8 +576,9 @@ applies its text edit and additional edits to the captured buffer; a changed
 buffer or disk file requires a fresh request. Snippets support numbered fields,
 defaults, choices, and a final stop. **Tab/Shift-Tab** visits fields while keeping
 edits inside the current field. Editing outside a field ends the snippet.
-Unsupported transforms, variables, and mirrored fields produce an explicit
-message instead of inserting snippet syntax. **Signature help** opens the
+Mirrored fields, variables, nested defaults and supported transforms expand
+locally. Malformed snippets and unsupported regex syntax produce an explicit
+message before insertion. **Signature help** opens the
 current call signature and documentation. **PageUp/PageDown** scrolls details.
 These requests synchronize unsaved buffers and use UTF-16 source positions.
 

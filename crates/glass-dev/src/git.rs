@@ -1,5 +1,6 @@
 //! Native bounded Git and worktree service for Glass Dev.
 pub(crate) mod actions;
+pub(crate) mod assets;
 pub(crate) mod blame;
 pub(crate) mod conflict;
 pub(crate) mod lines;

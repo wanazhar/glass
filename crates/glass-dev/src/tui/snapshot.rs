@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    RepositoryAssets {
+        request: super::repository_assets::Request,
+        reply: Sender<Result<super::repository_assets::Response, String>>,
+    },
     DebugAdvanced {
         request: super::debug_advanced::Request,
         reply: Sender<Result<super::debug_advanced::Response, String>>,
@@ -655,6 +659,16 @@ impl SnapshotWorker {
         Ok(receipt)
     }
 
+    pub(super) fn repository_assets(
+        &self,
+        request: super::repository_assets::Request,
+    ) -> Result<Receiver<Result<super::repository_assets::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RepositoryAssets { request, reply })
+            .map_err(|_| "Repository asset worker stopped".to_owned())?;
+        Ok(result)
+    }
     pub(super) fn debug_advanced(
         &self,
         request: super::debug_advanced::Request,
@@ -1181,6 +1195,13 @@ fn worker_loop(
                     tool,
                     result,
                 });
+            }
+            ActorRequest::RepositoryAssets { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::repository_assets::execute(&mut ws, request));
+                let _ = reply.send(result);
             }
             ActorRequest::DebugAdvanced { request, reply } => {
                 let result = workspace

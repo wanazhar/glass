@@ -42,6 +42,7 @@ pub(super) enum ActiveOverlay {
     PrReview = 33,
     CodeHierarchy = 34,
     DebugAdvanced = 35,
+    RepositoryAssets = 36,
 }
 
 impl ActiveOverlay {
@@ -94,6 +95,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::ThreadGitReview)
     } else if state.git_recovery.open {
         Some(ActiveOverlay::GitRecovery)
+    } else if state.repository_assets.open {
+        Some(ActiveOverlay::RepositoryAssets)
     } else if state.debug_advanced.open {
         Some(ActiveOverlay::DebugAdvanced)
     } else if state.code_hierarchy.open {

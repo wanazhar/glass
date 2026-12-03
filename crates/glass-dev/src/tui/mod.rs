@@ -44,6 +44,7 @@ mod refactors;
 /// Rendering primitives and frame composition for the development TUI.
 pub mod render;
 mod repository_manager;
+mod repository_assets;
 mod run_menu;
 mod snapshot;
 /// Public reducer state and surface-selection types for the development TUI.
@@ -890,6 +891,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::RepositoryAssets) {
+                        repository_assets::key(&mut state,&worker,key.code,key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugAdvanced) {
                         debug_advanced::key(&mut state,&worker,key.code,key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeHierarchy) {
@@ -1940,6 +1943,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_git_sync();
         render_requested |= state.poll_git_tools(&worker);
         render_requested |= state.poll_repository_manager(&worker);
+        render_requested |= state.poll_repository_assets(&worker);
         render_requested |= state.poll_pr_review(&worker);
         render_requested |= state.tick_editor_layout();
         render_requested |= state.poll_git_stashes(&worker);
@@ -3060,6 +3064,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
+        Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state,text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state,text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}
         Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),

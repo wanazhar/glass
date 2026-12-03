@@ -11230,3 +11230,143 @@ fn project_snippets_link_mirrors_nested_fields_and_transforms_in_real_pty() {
         "let value = \"value VALUE\"; nested"
     );
 }
+
+#[test]
+fn repository_assets_review_submodule_checkout_missing_objects_and_lfs_patterns_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    if !Command::new("git")
+        .args(["lfs", "version"])
+        .output()
+        .is_ok_and(|r| r.status.success())
+    {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let child = root.join("deps/lib");
+    std::fs::create_dir_all(&child).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    git(&root, &["restore", "."]);
+    git(&child, &["init", "-q"]);
+    git(&child, &["config", "user.name", "Test"]);
+    git(&child, &["config", "user.email", "test@example.invalid"]);
+    std::fs::write(child.join("a"), "old child").unwrap();
+    git(&child, &["add", "a"]);
+    git(&child, &["commit", "-qm", "one"]);
+    let old = git(&child, &["rev-parse", "HEAD"]);
+    std::fs::write(child.join("a"), "new child").unwrap();
+    git(&child, &["commit", "-qam", "two"]);
+    let target = git(&child, &["rev-parse", "HEAD"]);
+    git(&child, &["checkout", "--detach", old.trim()]);
+    std::fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"lib\"]\npath = deps/lib\nurl = https://example.invalid/lib.git\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("missing.bin"),
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 16\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    git(
+        &root,
+        &[
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.clean=",
+            "-c",
+            "filter.lfs.required=false",
+            "add",
+            ".gitmodules",
+            ".gitattributes",
+            "missing.bin",
+        ],
+    );
+    git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},deps/lib", target.trim()),
+        ],
+    );
+    git(&root, &["commit", "-qm", "asset fixtures"]);
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Submodules and Git LFS\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("deps/lib", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"u");
+    assert!(
+        s.wait_for_screen("Check out recorded commit", Duration::from_secs(12)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(child.join("a")).unwrap(),
+        "old child"
+    );
+    capture_pty_frame("submodule-checkout-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Repository asset action completed", Duration::from_secs(15)));
+    assert_eq!(
+        std::fs::read_to_string(child.join("a")).unwrap(),
+        "new child"
+    );
+    s.settle(Duration::from_secs(1));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("object missing", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"c");
+    assert!(s.wait_for_screen("Download this LFS object", Duration::from_secs(10)));
+    s.send(b"\t");
+    assert!(s.wait_for_screen("[LFS patterns]", Duration::from_secs(8)));
+    s.send(b"n*.asset\r");
+    assert!(
+        s.wait_for_screen("Track LFS pattern *.asset", Duration::from_secs(12)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        !std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .contains("*.asset")
+    );
+    capture_pty_frame("lfs-pattern-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Repository asset action completed", Duration::from_secs(12)));
+    assert!(
+        std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .contains("*.asset filter=lfs")
+    );
+}

@@ -792,6 +792,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "browse PR files, review threads, checks and publish reviewed feedback",
     },
     SurfaceAction {
+        label: "Submodules and Git LFS",
+        command: "repository-assets",
+        key: ":",
+        description: "inspect nested repositories, review checkouts, manage LFS patterns and objects",
+    },
+    SurfaceAction {
         label: "Repository management",
         command: "git-tools admin",
         key: ":",

@@ -48,6 +48,7 @@ pub struct LanguageDiagnostic {
 pub(crate) struct LspClient {
     root: PathBuf,
     server_settings: Value,
+    server_capabilities: Value,
     child: Child,
     input: ChildStdin,
     output: Receiver<Value>,
@@ -130,6 +131,7 @@ impl LspClient {
             child,
             input,
             output: receiver,
+            server_capabilities: Value::Null,
             next_id: 1,
             documents: BTreeMap::new(),
             shutdown: false,
@@ -455,6 +457,77 @@ impl LspClient {
                 "context":{"diagnostics":diagnostics}
             }),
         )
+    }
+
+    pub(crate) fn refactor_actions(
+        &mut self,
+        path: &str,
+        start: DiagnosticPosition,
+        end: DiagnosticPosition,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let uri = self
+            .documents
+            .get(path)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "Sync the source buffer before requesting actions".into(),
+                )
+            })?
+            .uri
+            .clone();
+        let mut response = self.request_result("textDocument/codeAction", serde_json::json!({
+            "textDocument": {"uri": uri}, "range": {"start": protocol_position(&start), "end": protocol_position(&end)},
+            "context": {"diagnostics": [], "only": ["refactor", "source.organizeImports", "source.fixAll"], "triggerKind": 1}
+        }))?;
+        if let Some(actions) = response.result.as_array_mut() {
+            actions.truncate(32);
+            if self
+                .server_capabilities
+                .pointer("/codeActionProvider/resolveProvider")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let mut resolved = 0;
+                for action in actions.iter_mut() {
+                    if resolved < 8
+                        && action["edit"].is_null()
+                        && action["command"].is_null()
+                        && action["disabled"].is_null()
+                        && !action["data"].is_null()
+                    {
+                        resolved += 1;
+                        if let Ok(response) =
+                            self.request_result("codeAction/resolve", action.clone())
+                        {
+                            *action = response.result;
+                        }
+                    }
+                }
+            }
+            actions.retain(|action| {
+                action
+                    .pointer("/edit/documentChanges")
+                    .and_then(Value::as_array)
+                    .is_none_or(|changes| {
+                        changes
+                            .iter()
+                            .all(|change| match change.pointer("/textDocument/version") {
+                                None | Some(Value::Null) => true,
+                                Some(value) => value.as_i64().is_some_and(|version| {
+                                    change
+                                        .pointer("/textDocument/uri")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|uri| {
+                                            self.documents.values().any(|known| {
+                                                known.uri == uri && known.version == version
+                                            })
+                                        })
+                                }),
+                            })
+                    })
+            });
+        }
+        Ok(response)
     }
 
     pub(crate) fn quick_fixes(
@@ -799,6 +872,7 @@ impl LspClient {
                     "signatureHelp": {},
                     "codeAction": {
                         "dataSupport": true,
+                        "resolveSupport": {"properties": ["edit"]},
                         "disabledSupport": true,
                         "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}
                     },
@@ -818,6 +892,7 @@ impl LspClient {
                 response["error"]
             )));
         }
+        self.server_capabilities = response["result"]["capabilities"].clone();
         self.notify(serde_json::json!({
             "jsonrpc": "2.0",
             "method": "initialized",

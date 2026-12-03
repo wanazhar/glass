@@ -62,6 +62,10 @@ enum ActorRequest {
         replacement: String,
         reply: Sender<Result<super::code_search::ReplacementPreview, String>>,
     },
+    RefactorActions {
+        request: super::refactors::Request,
+        reply: Sender<Result<super::problems::QuickFixes, String>>,
+    },
     ProblemQuickFixes {
         diagnostic: crate::development::LanguageDiagnostic,
         reply: Sender<Result<super::problems::QuickFixes, String>>,
@@ -601,6 +605,17 @@ pub struct SnapshotWorker {
 }
 
 impl SnapshotWorker {
+    pub(super) fn refactor_actions(
+        &self,
+        request: super::refactors::Request,
+    ) -> Result<Receiver<Result<super::problems::QuickFixes, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RefactorActions { request, reply })
+            .map_err(|_| "Refactor worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn problem_quick_fixes(
         &self,
         diagnostic: crate::development::LanguageDiagnostic,
@@ -1328,6 +1343,13 @@ fn worker_loop(
                         git.comparison_source(&commit, &path)
                             .map_err(|error| error.to_string())
                     });
+                let _ = reply.send(result);
+            }
+            ActorRequest::RefactorActions { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut workspace| super::refactors::execute(&mut workspace, request));
                 let _ = reply.send(result);
             }
             ActorRequest::ProblemQuickFixes { diagnostic, reply } => {

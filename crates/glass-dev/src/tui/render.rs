@@ -1368,6 +1368,8 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if let Some(preview) = &search.preview {
         let title = if search.rename_preview {
             " RENAME PREVIEW "
+        } else if search.quick_fix_title.is_some() && state.problems.refactors {
+            " REFACTOR PREVIEW "
         } else if search.quick_fix_title.is_some() {
             " QUICK FIX PREVIEW "
         } else {
@@ -5312,7 +5314,9 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     );
-    let title = if view.fixes.is_some() {
+    let title = if view.refactors {
+        " REFACTOR ACTIONS · Enter preview · Esc close "
+    } else if view.fixes.is_some() {
         " QUICK FIXES · Enter preview · Esc back "
     } else {
         " PROBLEMS · Enter source · a quick fixes · r rerun suite · Esc close "
@@ -5328,9 +5332,11 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         ));
     }
     if view.fix_pending.is_some() {
-        lines.push(Line::from(
-            "Requesting quick fixes from the language server…",
-        ));
+        lines.push(Line::from(if view.refactors {
+            "Requesting refactor actions from the language server…"
+        } else {
+            "Requesting quick fixes from the language server…"
+        }));
     }
     if let Some(fixes) = &view.fixes {
         lines.push(palette_fixed_line(

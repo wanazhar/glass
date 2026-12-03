@@ -22,7 +22,7 @@ pub(super) struct Problem {
 
 pub(super) struct QuickFixes {
     pub path: String,
-    pub diagnostic: LanguageDiagnostic,
+    pub diagnostic: Option<LanguageDiagnostic>,
     pub original: String,
     pub disk: String,
     pub rows: Vec<QuickFix>,
@@ -49,6 +49,8 @@ pub(super) struct ProblemsView {
     pub fix_notice: Option<String>,
     pub preview_requested: bool,
     pub source_requested: Option<(String, u32)>,
+    pub refactors: bool,
+    pub refactor_request: Option<String>,
 }
 
 impl ProblemsView {
@@ -58,6 +60,8 @@ impl ProblemsView {
     }
 
     pub fn clear_fixes(&mut self) {
+        self.refactors = false;
+        self.refactor_request = None;
         self.fixes = None;
         self.fix_pending = None;
         self.fix_notice = None;
@@ -299,7 +303,7 @@ pub(super) fn diagnostic_fixes(
     }
     Ok(QuickFixes {
         path,
-        diagnostic: diagnostic.clone(),
+        diagnostic: Some(diagnostic.clone()),
         original,
         disk,
         rows,

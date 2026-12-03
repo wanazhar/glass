@@ -29,6 +29,7 @@ mod pointer;
 mod problems;
 mod project_search;
 mod projection;
+mod refactors;
 /// Rendering primitives and frame composition for the development TUI.
 pub mod render;
 mod run_menu;
@@ -827,6 +828,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     {
                     } else if active_overlay == Some(overlay::ActiveOverlay::Problems) {
                         match key.code {
+                            KeyCode::Esc if state.problems.refactors => state.problems.close(),
                             KeyCode::Esc
                                 if state.problems.fixes.is_some()
                                     || state.problems.fix_pending.is_some() =>
@@ -1926,6 +1928,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         render_requested |= state.poll_project_search();
         render_requested |= state.poll_code_search();
+        render_requested |= state.poll_refactor_request(&worker);
         render_requested |= state.poll_problem_quick_fixes();
         if last_editor_reconcile.elapsed() >= Duration::from_millis(500) {
             render_requested |= state.tick_editor_reconcile();

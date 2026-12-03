@@ -403,6 +403,19 @@ The command `lsp range-format SERVER` uses the selected range in the focused
 Code buffer and also sends the unsaved buffer contents. Its returned edits use
 the same exact-base diff and explicit acceptance flow.
 
+Use **Refactor selected code** from the Code command palette, or run
+`lsp actions [SERVER]`, to request actions for the current selection or cursor.
+A single running server is chosen automatically. The picker includes text-based
+extract, inline, rewrite, organize-imports, and fix-all actions offered by that
+server. Glass syncs unsaved open buffers and converts the selection to UTF-16
+coordinates. Supported lazy actions are resolved before review. Disabled,
+command-backed, and stale versioned actions are excluded. **Enter** opens a
+multi-file preview, **Left/Right** visits every file, and **a** applies the
+reviewed edits to buffers. Save buffers to write them to disk. The same path,
+size, overlap, and stale-source checks used for rename apply to these actions.
+The picker supports 16 actions and previews up to 16 files per action. File
+create, rename, and delete operations are not applied by this text-edit flow.
+
 The Code command `lsp rename SERVER PATH LINE CHARACTER NAME` opens one
 **Rename Preview** for the returned text edits. Use the left and right arrows
 to review affected files. Press **a** to apply the entire preview to buffers,

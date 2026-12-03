@@ -5978,7 +5978,14 @@ impl DevTuiState {
         view.fix_pending = None;
         match result {
             Ok(fixes) if fixes.rows.is_empty() => {
-                view.fix_notice = Some("No supported text quick fixes for this diagnostic".into())
+                view.fix_notice = Some(
+                    if view.refactors {
+                        "No supported text refactors for this selection"
+                    } else {
+                        "No supported text quick fixes for this diagnostic"
+                    }
+                    .into(),
+                )
             }
             Ok(fixes) => view.fixes = Some(fixes),
             Err(error) => view.fix_notice = Some(error),
@@ -6010,11 +6017,12 @@ impl DevTuiState {
             use crate::development::{Actor, DevelopmentError};
             let actor = Actor::local();
             let project = workspace.project_mut();
-            if !project
-                .diagnostics()
-                .get(&fixes.path)
-                .is_some_and(|rows| rows.contains(&fixes.diagnostic))
-            {
+            if fixes.diagnostic.as_ref().is_some_and(|diagnostic| {
+                !project
+                    .diagnostics()
+                    .get(&fixes.path)
+                    .is_some_and(|rows| rows.contains(diagnostic))
+            }) {
                 return Err(DevelopmentError::Conflict(
                     "The diagnostic changed. Return to Problems and choose it again.".into(),
                 ));
@@ -6080,7 +6088,7 @@ impl DevTuiState {
                     search.replacement_scroll = 0;
                     search.replacement_column = 0;
                     search.error = None;
-                    self.status = "Quick fix · review every file · a applies to buffers · Esc returns to fixes".into();
+                    self.status = if self.problems.refactors { "Refactor · review every file · a applies to buffers · Esc returns to actions" } else { "Quick fix · review every file · a applies to buffers · Esc returns to fixes" }.into();
                 }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
@@ -6559,6 +6567,7 @@ impl DevTuiState {
                     search.preview = None;
                     let rename = std::mem::take(&mut search.rename_preview);
                     let quick_fix = search.quick_fix_title.take().is_some();
+                    let refactor = quick_fix && self.problems.refactors;
                     search.invalidate();
                     search.open = false;
                     if quick_fix {
@@ -6576,6 +6585,10 @@ impl DevTuiState {
                     self.refresh_editor_projection();
                     self.status = if rename {
                         format!("Applied rename in {count} editor buffers · save to write changes")
+                    } else if refactor {
+                        format!(
+                            "Applied refactor in {count} editor buffers · save to write changes"
+                        )
                     } else if quick_fix {
                         format!(
                             "Applied quick fix in {count} editor buffers · save to write changes"

@@ -10194,3 +10194,96 @@ fn git_lines_stage_and_unstage_selected_changes_in_real_pty() {
         "ONE\ntwo\nTHREE\nfour\n"
     );
 }
+
+#[test]
+fn code_refactors_review_resolved_multi_file_actions_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir(root.join("src")).unwrap();
+    let original = "// unsaved\nfn old() {}\n";
+    for path in ["src/main.rs", "src/helper.rs"] {
+        std::fs::write(root.join(path), original).unwrap();
+    }
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_refactors.py");
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    for path in ["src/helper.rs", "src/main.rs"] {
+        session.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    }
+    session.send_slowly(
+        format!(
+            ":lsp start fixture python3 {} --cursor\r",
+            fixture.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(10)));
+    session.send_slowly(b":lsp actions\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("REFACTOR ACTIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("Extract shared helper", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Organize imports", Duration::from_secs(5)));
+    let screen = session.terminal.screen().contents();
+    for excluded in ["Command action", "Disabled action", "Stale action"] {
+        assert!(!screen.contains(excluded));
+    }
+    session.send(b"\x1b[B\r");
+    assert!(
+        session.wait_for_screen("REFACTOR PREVIEW", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("fn extracted()", Duration::from_secs(5)));
+    session.send(b"\x1b[C");
+    assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+    capture_pty_frame("refactor-preview", 110, 34, &session.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+        original
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied refactor in 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+        original
+    );
+}

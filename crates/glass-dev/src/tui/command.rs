@@ -426,6 +426,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "save open buffers as an undoable checkpoint",
     },
     SurfaceAction {
+        label: "Refactor selected code",
+        command: "lsp actions",
+        key: ":",
+        description: "review organize imports, extract, and other LSP text actions",
+    },
+    SurfaceAction {
         label: "Diagnostics",
         command: "lsp diagnostics",
         key: ":",
@@ -2742,6 +2748,12 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
                 false,
             )
         }
+        "actions" | "refactor" => {
+            if state.focused_editor_path.is_empty() { return Err("Open a Code buffer before requesting refactors".into()); }
+            state.problems.refactor_request = Some(server.unwrap_or_default().to_owned());
+            state.status = "Requesting refactors for the Code selection…".into();
+            return Ok("Requesting refactors for the Code selection…".into());
+        }
         "workspace-symbols" => ("glass.lsp.workspace_symbols", json!({"server":server.ok_or("lsp workspace-symbols requires SERVER QUERY")?,"query":parts.get(2..).unwrap_or_default().join(" ")}), false),
         "hover" | "complete" | "definition" | "declaration" | "implementation" | "references" | "signature" => {
             let tool = match action {
@@ -2756,7 +2768,7 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             (tool, json!({"server":server.ok_or("lsp position action requires SERVER PATH LINE CHARACTER")?,"path":parts.get(2).ok_or("missing PATH")?,"line":parse_u64(parts.get(3), "LINE")?,"character":parse_u64(parts.get(4), "CHARACTER")?}), false)
         }
         "rename" => ("glass.lsp.rename", json!({"server":server.ok_or("lsp rename requires SERVER PATH LINE CHARACTER NAME")?,"path":parts.get(2).ok_or("missing PATH")?,"line":parse_u64(parts.get(3), "LINE")?,"character":parse_u64(parts.get(4), "CHARACTER")?,"newName":parts.get(5).ok_or("missing NAME")?}), false),
-        _ => return Err("lsp actions: start, stop, list, events, diagnostics, hover, complete, definition, declaration, implementation, references, symbols, workspace-symbols, inlay, signature, format, range-format, tokens, rename".into()),
+        _ => return Err("lsp actions: start, stop, list, events, diagnostics, hover, complete, definition, declaration, implementation, references, symbols, workspace-symbols, inlay, signature, format, range-format, tokens, rename, actions".into()),
     };
     if tool == "glass.lsp.diagnostics" {
         let (call, context) = state.tool_request(tool, arguments, false)?;

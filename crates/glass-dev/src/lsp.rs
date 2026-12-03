@@ -149,6 +149,32 @@ impl LanguageService {
         Ok(diagnostics)
     }
 
+    pub(crate) fn refactor_actions(
+        &mut self,
+        name: &str,
+        path: &str,
+        start: DiagnosticPosition,
+        end: DiagnosticPosition,
+        documents: &[(String, String)],
+    ) -> DevelopmentResult<LanguageResponse> {
+        if documents.len() > 128
+            || documents
+                .iter()
+                .fold(0usize, |total, (_, text)| total.saturating_add(text.len()))
+                > 16 * 1024 * 1024
+        {
+            return Err(DevelopmentError::InvalidInput(
+                "Refactor context exceeds 128 documents or 16 MiB".into(),
+            ));
+        }
+        self.position_request(name, "local", "refactors", path, |client| {
+            for (path, text) in documents {
+                client.sync_document_with_content(path, text)?;
+            }
+            client.refactor_actions(path, start, end)
+        })
+    }
+
     pub(crate) fn quick_fixes(
         &mut self,
         diagnostic: &LanguageDiagnostic,

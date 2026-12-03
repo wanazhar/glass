@@ -539,7 +539,7 @@ impl MemoryState {
         prompt: &str,
     ) -> String {
         let mut instructions = String::from(
-            "\nIf you identify a lasting fact or reusable method in this conversation, save it by starting your final reply with one [[KNOWLEDGE <JSON>]] line, followed by your normal answer. Use {\"action\":\"remember\",\"text\":\"one lasting fact\"} or {\"action\":\"saveSkill\",\"name\":\"name\",\"whenToUse\":\"use case\",\"steps\":[\"step and why it matters\"]}. Never keep secrets, temporary details or private facts inside a skill. Do not repeat these controls in the answer.\n",
+            "\nIf you identify a lasting fact or reusable method in this conversation, save it by starting your final reply with one [[KNOWLEDGE <JSON>]] line, followed by your normal answer. Use {\"action\":\"remember\",\"text\":\"one lasting fact\"} or {\"action\":\"saveSkill\",\"name\":\"name\",\"whenToUse\":\"use case\",\"steps\":[\"step and why it matters\"]}. Never keep secrets, temporary details or private facts inside a skill. Do not repeat these controls in the answer, and never mention memory, saving or whether you saved anything; the answer is only for the person's request.\n",
         );
         if shared_chat {
             instructions.push_str("You cannot access private memories here. If asked to use one, first ask permission without guessing or disclosing the fact and use {\"action\":\"askToShare\"}.\n");

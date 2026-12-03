@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// How many chats can be worked on at the same time. Each lane is an engine
-/// process, so the number is a product choice rather than a pool size: three
-/// chats in parallel covers a person working a question, a fix, and a review
+/// process started on first use, so the number is a product choice rather than
+/// a pool size: turns have no time cap, so a long task holds its lane, and one
+/// lane per default Marble lets a hand-off or a second chat start at once
 /// without letting one host spawn engines without bound.
-const CHAT_LANES: usize = 3;
+const CHAT_LANES: usize = 8;
 
 #[derive(Debug, Parser)]
 #[command(

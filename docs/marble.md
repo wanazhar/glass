@@ -408,8 +408,9 @@ A conversation belongs to the engine that created its session, so Marble keeps a
 small pool of lanes instead of one serial worker. Each lane is its own runtime
 process with its own durable store, and the lane a conversation was admitted on
 is recorded on the conversation record, so a later turn or a correction returns
-to the same engine. Three lanes are available: a person working a question, a
-fix, and a review does not have to wait for the first answer to finish. Within
+to the same engine. Eight lanes are available, one per default Marble, and each
+starts on first use: turns have no time cap, so a long task holds its lane, and a
+hand-off or a second chat does not have to wait for it to finish. Within
 one conversation turns stay serial and in arrival order, and a busy lane keeps
 its queue, so two messages to the same chat never interleave.
 
@@ -1009,8 +1010,9 @@ until the conversation ends; the alternative hides that trade-off rather than
 making it visible.
 
 The pool is now built, deliberately small and keyed rather than free-floating.
-Three lanes are enough for a personal host to work a question, a fix, and a
-review at once without letting one process spawn engines without bound. The
+Eight lanes, one per default Marble and each started on first use, let a
+long task, a hand-off and another chat run at once without letting one process
+spawn engines without bound. The
 mapping stays explicit: the conversation record names the lane that owns it, so
 history, corrections, and later turns never land on an engine that has not heard
 of the chat. Approvals, the cancel table, presence, and the ledger were already

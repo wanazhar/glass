@@ -266,7 +266,7 @@ pub fn request(
         "update" => {
             validate_text(&r.text)?;
             if r.expected.is_none() {
-                return Err("Update requires expected revision from read or search".into());
+                return Err("Update needs expected: read or search this memory first, then pass its revision as expected with the same id".into());
             }
             let entry = store
                 .entries
@@ -285,7 +285,7 @@ pub fn request(
         }
         "purge" => {
             if r.expected.is_none() {
-                return Err("Purge requires expected revision from list".into());
+                return Err("Purge needs expected: list memories first, then pass the revision it returns as expected".into());
             }
             let before = store.entries.len();
             store.entries.retain(|e| e.status != "forgotten");
@@ -293,7 +293,7 @@ pub fn request(
         }
         "approve" | "forget" | "remove" | "restore" => {
             if r.expected.is_none() {
-                return Err("Memory changes require expected revision from read or list".into());
+                return Err("This change needs expected: read or list this memory first, then pass its revision as expected".into());
             }
             let entry = store
                 .entries

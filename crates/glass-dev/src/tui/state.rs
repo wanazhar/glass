@@ -12681,7 +12681,9 @@ impl DevTuiState {
         let selected_path = self.files.get(self.selected_file).cloned();
         self.open_selected_file();
         self.pending_open_file_edit = self.pending_open_file.is_some();
-        if selected_path.as_deref() == Some(self.focused_editor_path.as_str()) {
+        if !self.pending_open_file_edit
+            && selected_path.as_deref() == Some(self.focused_editor_path.as_str())
+        {
             self.surface = DevSurface::Code;
             self.enter_code_edit_normal();
         }

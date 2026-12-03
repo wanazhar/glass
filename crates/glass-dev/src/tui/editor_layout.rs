@@ -40,6 +40,7 @@ pub(super) struct View {
     file: Option<PathBuf>,
     document: Vec<u8>,
     last_tick: Option<Instant>,
+    pending_focus: Option<(String, usize)>,
 }
 pub(super) fn areas(view: &View, area: ratatui::layout::Rect) -> [ratatui::layout::Rect; 2] {
     use ratatui::layout::{Constraint, Direction, Layout};
@@ -153,6 +154,17 @@ impl DevTuiState {
         Ok(())
     }
     pub(super) fn editor_layout_action(&mut self, action: &str) -> Result<String, String> {
+        self.editor_layout.pending_focus = None;
+        match self.try_editor_layout_action(action) {
+            Err(error) if action == "other" && error.contains("workspace busy") => {
+                self.editor_layout.pending_focus =
+                    Some((self.focused_editor_path.clone(), self.editor_layout.active));
+                Ok("Editor pane focus queued until the workspace is free".into())
+            }
+            result => result,
+        }
+    }
+    fn try_editor_layout_action(&mut self, action: &str) -> Result<String, String> {
         if action == "restore-layout" {
             self.restore_editor_layout();
             return Ok("Editor layout restored".into());
@@ -310,6 +322,21 @@ impl DevTuiState {
         self.tick_editor_layout();
     }
     pub(super) fn tick_editor_layout(&mut self) -> bool {
+        if let Some((path, active)) = self.editor_layout.pending_focus.take() {
+            if path != self.focused_editor_path || active != self.editor_layout.active {
+                self.status = "Editor pane focus canceled because the source changed".into();
+                return true;
+            }
+            match self.try_editor_layout_action("other") {
+                Err(error) if error.contains("workspace busy") => {
+                    self.editor_layout.pending_focus = Some((path, active));
+                    return false;
+                }
+                Ok(message) => self.status = message,
+                Err(error) => self.status = format!("Editor pane focus failed: {error}"),
+            }
+            return true;
+        }
         if self
             .editor_layout
             .last_tick
@@ -444,7 +471,13 @@ mod tests {
                 None,
             )
             .unwrap();
-            s.editor_layout_action("other").unwrap();
+            let workspace = s.workspace.clone();
+            let guard = workspace.lock().unwrap();
+            assert!(s.editor_layout_action("other").unwrap().contains("queued"));
+            assert_eq!(s.focused_editor_path, "b.rs");
+            assert!(!s.tick_editor_layout());
+            drop(guard);
+            assert!(s.tick_editor_layout());
             assert_eq!(s.focused_editor_path, "a.rs");
             assert_eq!(s.focused_editor_line, 2);
             s.editor_layout.last_tick = None;

@@ -1655,7 +1655,10 @@ fn worker_loop(
                 dirty.store(false, Ordering::Release);
             }
             ActorRequest::Refresh => {
-                refresh_requested.store(false, Ordering::Release);
+                // Coalesce requests throughout the pass, including timer-driven passes.
+                // Clearing this before compute queues back-to-back snapshots and can
+                // starve editor operations waiting for the workspace between passes.
+                refresh_requested.store(true, Ordering::Release);
                 let started = Instant::now();
                 let mut snapshot = compute_snapshot(
                     &workspace,
@@ -1718,6 +1721,7 @@ fn worker_loop(
                     *slot = Some(snapshot);
                 }
                 dirty.store(false, Ordering::Release);
+                refresh_requested.store(false, Ordering::Release);
             }
         }
     }

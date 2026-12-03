@@ -673,7 +673,9 @@ struct MarbleHumanQuestionSheet: View {
                     }
                 }
             }
-            .navigationTitle("Question")
+            .navigationTitle(
+                store.agentName(forConversation: request.conversationId).map { "\($0) asks" } ?? "Question"
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -745,7 +747,10 @@ struct MarbleHumanInputSheet: View {
                         .foregroundStyle(problem == nil ? MarbleTheme.muted : MarbleTheme.problem)
                 }
             }
-            .navigationTitle("Secret needed")
+            .navigationTitle(
+                store.agentName(forConversation: request.conversationId).map { "\($0) needs a secret" }
+                    ?? "Secret needed"
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

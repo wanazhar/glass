@@ -1040,6 +1040,20 @@ mod tests {
         assert!(out.body.contains("put phase on each item"));
     }
     #[test]
+    fn init_then_update_in_one_call_sets_the_new_item() {
+        let mut board = Board::default();
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"init","items":[{"title":"Find sources","phase":"Research"},{"title":"Write the cited answer","phase":"Report"}]},{"op":"update","id":"T1","status":"in_progress"}]}}),
+        ));
+        assert!(!out.body.starts_with("error:"), "{}", out.body);
+        assert!(
+            out.body
+                .contains("`T1` [Research] Find sources — in_progress"),
+            "{}",
+            out.body
+        );
+    }
+    #[test]
     fn atomic_batches_ids_receipts_and_guards() {
         let mut b = Board::default();
         let initial = b.clone();

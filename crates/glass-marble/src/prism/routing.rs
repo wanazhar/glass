@@ -181,10 +181,7 @@ impl PrismPool {
             SCREEN_CAPTURE => self.capture(scope, arguments),
             _ => ToolOutcome::error(format!("{name} is not a Marble tool")),
         };
-        if outcome.is_error && !outcome.text.contains("Use ") {
-            return ToolOutcome::error(toolbook::misuse(name, &outcome.text));
-        }
-        outcome
+        teach(name, outcome)
     }
 
     fn save_tip(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
@@ -841,6 +838,15 @@ fn handoff_reply(
     (placed, removed)
 }
 
+/// A misused tool's error says how to use it; a guard's refusal is passed on
+/// as it is, since nothing was misused.
+fn teach(name: &str, outcome: ToolOutcome) -> ToolOutcome {
+    if outcome.is_error && !outcome.refused && !outcome.text.contains("Use ") {
+        return ToolOutcome::error(toolbook::misuse(name, &outcome.text));
+    }
+    outcome
+}
+
 /// Resolve a file to attach and the workspace it must stay inside. Core's
 /// file and shell tools work in the chat's own workspace, so a relative path is
 /// looked up there first, then in the Marble's root.
@@ -871,6 +877,18 @@ fn attach_target(chat: Option<&Path>, root: &Path, path: &str) -> Option<(PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_ask_stays_refused_rather_than_misused() {
+        let refused = teach(
+            MARBLE_ASK,
+            ToolOutcome::refused("Finance is already waiting"),
+        );
+        assert!(refused.refused && refused.is_error);
+        assert_eq!(refused.text, "Finance is already waiting");
+        let misused = teach(MARBLE_ASK, ToolOutcome::error("to is required"));
+        assert!(!misused.refused && misused.text.contains("Use glass.marble.ask like this"));
+    }
 
     #[test]
     fn attach_finds_a_relative_file_in_the_chat_workspace_first() {

@@ -333,6 +333,10 @@ pub struct TranscriptEntry {
         skip_serializing_if = "Option::is_none"
     )]
     pub thread_id: Option<String>,
+    /// The asker's thread a routed Marble's row also shows in, while the
+    /// row itself stays in that Marble's own chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed_thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<crate::threads::ThreadSummary>,
     pub conversation_id: String,
@@ -1135,8 +1139,14 @@ impl ProductState {
         if entry.kind != "user" && entry.speaker_name.is_empty() {
             entry.speaker_name = self.entry_sender(&entry);
         }
-        if entry.thread_id.is_none() {
-            entry.thread_id = self.task_threads.get(&entry.task_id).cloned();
+        if entry.thread_id.is_none()
+            && let Some(thread) = self.task_threads.get(&entry.task_id).cloned()
+        {
+            if self.thread_elsewhere(&thread, &entry.conversation_id) {
+                entry.routed_thread = Some(thread);
+            } else {
+                entry.thread_id = Some(thread);
+            }
         }
         let key = format!("task:{}", entry.task_id);
         if entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION

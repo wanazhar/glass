@@ -531,7 +531,9 @@ impl MarbleServer {
             state.prune_threads();
             parts.events.attach_replies(&mut state);
             for (task, thread) in &state.task_threads {
-                parts.events.bind_thread(task, thread);
+                parts
+                    .events
+                    .bind_thread(task, thread, state.thread_chat(thread).as_deref());
             }
         }
         Self {
@@ -3470,7 +3472,7 @@ impl MarbleServer {
             }
             for (task, thread) in &deleted.task_threads {
                 if !state.task_threads.contains_key(task) {
-                    events.bind_thread(task, thread);
+                    events.bind_thread(task, thread, deleted.thread_chat(thread).as_deref());
                 }
             }
             events.publish_replies(&deleted);

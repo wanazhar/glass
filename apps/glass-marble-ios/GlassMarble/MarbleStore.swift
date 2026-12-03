@@ -2016,10 +2016,12 @@ final class MarbleStore: ObservableObject {
     }
 
     /// Answer the open request; returns a problem to show, or nil once sent.
-    func answerHumanInput(_ request: MarbleHumanInputRequest, secret: String?) async -> String? {
+    func answerHumanInput(
+        _ request: MarbleHumanInputRequest, secret: String?, answers: [[String]]? = nil
+    ) async -> String? {
         guard let client else { return "Marble isn't connected to your host." }
         do {
-            try await client.answerHumanInput(ticket: request.ticket, secret: secret)
+            try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
             humanInput = nil
             await refreshHumanInput()
             return nil

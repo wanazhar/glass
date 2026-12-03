@@ -298,10 +298,16 @@ final class MarbleClient: @unchecked Sendable {
         return reply.requests
     }
 
-    /// Send the person's secret, or decline when `secret` is nil.
-    func answerHumanInput(ticket: String, secret: String?) async throws {
+    /// Send the person's secret or answers, or decline when both are nil.
+    func answerHumanInput(ticket: String, secret: String?, answers: [[String]]? = nil) async throws {
         var object: [String: Any] = ["ticket": ticket]
-        if let secret { object["secret"] = secret } else { object["cancel"] = true }
+        if let answers {
+            object["answers"] = answers
+        } else if let secret {
+            object["secret"] = secret
+        } else {
+            object["cancel"] = true
+        }
         var request = try makeRequest(
             path: "/api/human-input", method: "POST",
             body: try JSONSerialization.data(withJSONObject: object))

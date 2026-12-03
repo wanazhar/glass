@@ -1345,6 +1345,17 @@ final class MarbleHandoffLineTests: XCTestCase {
         XCTAssertEqual(MarbleHandoffLine.title(handoff("failed")), "Ben couldn't finish")
     }
 
+    func testAQuestionPromptDecodesAndBuildsItsAnswers() throws {
+        let json = #"{"ticket":"s/human-1","kind":"question","purpose":"","destination":"","questions":[{"question":"Which account?","options":[{"label":"Work"},{"label":"Personal"}]},{"question":"Which days?","multiSelect":true,"options":[{"label":"Mon"},{"label":"Tue"}]}]}"#
+        let request = try JSONDecoder().decode(MarbleHumanInputRequest.self, from: Data(json.utf8))
+        XCTAssertTrue(request.isQuestion)
+        let questions = try XCTUnwrap(request.questions)
+        XCTAssertEqual(questions[0].answers(chosen: ["Personal"], typed: ""), ["Personal"])
+        XCTAssertEqual(questions[0].answers(chosen: [], typed: " Shared "), ["Shared"])
+        XCTAssertEqual(questions[1].answers(chosen: ["Tue", "Mon"], typed: "Fri"), ["Mon", "Tue", "Fri"])
+        XCTAssertEqual(questions[1].answers(chosen: [], typed: ""), [])
+    }
+
     func testEmphasisNextToCJKPunctuationStillParses() {
         XCTAssertEqual(
             MarbleMarkdown.flankingFixed("**GoGo (GOGAF)**也在"),

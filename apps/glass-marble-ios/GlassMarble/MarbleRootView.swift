@@ -78,7 +78,11 @@ struct MarbleRootView: View {
         .marbleSurface()
         .tint(MarbleTheme.tint)
         .sheet(item: $store.humanInput) { request in
-            MarbleHumanInputSheet(request: request)
+            if request.isQuestion {
+                MarbleHumanQuestionSheet(request: request)
+            } else {
+                MarbleHumanInputSheet(request: request)
+            }
         }
         .alert("Couldn’t change host pause", isPresented: Binding(
             get: { store.hostPauseError != nil },
@@ -600,6 +604,115 @@ struct MarbleCommandsView: View {
 
 /// Core asked for a secret mid-task. It goes only to the named destination
 /// and is never saved or shown in the chat.
+struct MarbleHumanQuestionSheet: View {
+    let request: MarbleHumanInputRequest
+    @EnvironmentObject private var store: MarbleStore
+    @State private var chosen: [Int: Set<String>] = [:]
+    @State private var typed: [Int: String] = [:]
+    @State private var sending = false
+    @State private var problem: String?
+
+    private var questions: [MarbleHumanQuestion] { request.questions ?? [] }
+
+    private var answers: [[String]] {
+        questions.enumerated().map { index, question in
+            question.answers(chosen: chosen[index] ?? [], typed: typed[index] ?? "")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                    Section {
+                        Text(question.question)
+                            .foregroundStyle(MarbleTheme.ink)
+                        ForEach(question.options ?? [], id: \.label) { option in
+                            Button {
+                                toggle(option.label, in: index, multiple: question.multiSelect == true)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(option.label).foregroundStyle(MarbleTheme.ink)
+                                        if let detail = option.description, !detail.isEmpty {
+                                            Text(detail)
+                                                .font(.footnote)
+                                                .foregroundStyle(MarbleTheme.muted)
+                                        }
+                                    }
+                                    Spacer()
+                                    if chosen[index]?.contains(option.label) == true {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(MarbleTheme.tint)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(
+                                chosen[index]?.contains(option.label) == true ? .isSelected : []
+                            )
+                        }
+                        TextField(
+                            (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                            text: Binding(
+                                get: { typed[index] ?? "" },
+                                set: { value in
+                                    typed[index] = value
+                                    if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
+                                }
+                            ),
+                            axis: .vertical
+                        )
+                    } header: {
+                        if let header = question.header, !header.isEmpty { Text(header) }
+                    } footer: {
+                        if index == questions.count - 1, let problem {
+                            Text(problem).foregroundStyle(MarbleTheme.problem)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Question")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Skip") { answer(nil) }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Send") { answer(answers) }
+                            .disabled(answers.isEmpty || answers.contains { $0.isEmpty })
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled()
+    }
+
+    private func toggle(_ label: String, in index: Int, multiple: Bool) {
+        var set = chosen[index] ?? []
+        if set.contains(label) {
+            set.remove(label)
+        } else {
+            if !multiple { set = []; typed[index] = "" }
+            set.insert(label)
+        }
+        chosen[index] = set
+    }
+
+    private func answer(_ value: [[String]]?) {
+        sending = true
+        Task {
+            problem = await store.answerHumanInput(request, secret: nil, answers: value)
+            sending = false
+        }
+    }
+}
+
 struct MarbleHumanInputSheet: View {
     let request: MarbleHumanInputRequest
     @EnvironmentObject private var store: MarbleStore

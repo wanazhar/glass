@@ -131,8 +131,30 @@ struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var operation: String?
     var expiresAtMs: Double?
     var maxBytes: Int?
+    var questions: [MarbleHumanQuestion]?
     var id: String { ticket }
     var host: String { URLComponents(string: destination)?.host ?? destination }
+    var isQuestion: Bool { kind == "question" }
+}
+
+/// One question a Marble asks the person through Core's `ask_user_question`.
+struct MarbleHumanQuestion: Decodable, Equatable {
+    struct Option: Decodable, Equatable {
+        var label: String
+        var description: String?
+    }
+    var question: String
+    var header: String?
+    var multiSelect: Bool?
+    var options: [Option]?
+
+    /// The answers to send: chosen options, then any typed answer.
+    func answers(chosen: Set<String>, typed: String) -> [String] {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        var picked = (options ?? []).map(\.label).filter(chosen.contains)
+        if !text.isEmpty { picked.append(text) }
+        return multiSelect == true ? Array(picked.prefix(5)) : Array(picked.suffix(1))
+    }
 }
 
 struct MarbleHumanInputError: LocalizedError {

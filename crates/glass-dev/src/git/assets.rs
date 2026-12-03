@@ -218,6 +218,7 @@ impl GitService {
             text(&self.root().join(".gitattributes"))?,
             text(&self.root().join(".gitmodules"))?
         );
+        state.push_str(&format!("{:?}", text(&self.root().join(".lfsconfig"))?));
         state.push_str(
             &self
                 .run(&["ls-files", "--stage", "-z"], "snapshot asset index")?
@@ -251,7 +252,7 @@ impl GitService {
     }
     pub(crate) fn assets_snapshot(&self) -> GitResult<Snapshot> {
         let modules = self.asset_modules()?;
-        let stamp = self.asset_stamp(&modules)?;
+        let mut stamp = self.asset_stamp(&modules)?;
         let lfs = self.run(&["lfs", "ls-files", "--json"], "list Git LFS objects");
         let (mut files, mut error) = (Vec::new(), None);
         match lfs {
@@ -282,6 +283,12 @@ impl GitService {
         } else {
             String::new()
         };
+        let files_stamp = files
+            .iter()
+            .map(|f| format!("{}:{}:{}:{}", f.path, f.oid, f.downloaded, f.checkout))
+            .collect::<Vec<_>>()
+            .join("\n");
+        stamp = diff_fingerprint(&format!("{stamp}\n{files_stamp}\n{patterns}"));
         Ok(Snapshot {
             modules,
             files,
@@ -372,14 +379,14 @@ impl GitService {
                     _ => {}
                 }
                 format!(
-                    "{} submodule {path}\nRecorded commit {}\nCurrent {:?}\nConfigured URL {}\n{}",
+                    "{} submodule {path}\nRecorded commit {}\nCurrent {}\nConfigured URL {}\n{}",
                     match action {
                         Action::Initialize(_) => "Initialize",
                         Action::Checkout(_) => "Check out recorded commit for",
                         _ => "Fetch origin objects for",
                     },
                     module.index,
-                    module.head,
+                    module.head.as_deref().unwrap_or("not initialized"),
                     display_url(&module.url),
                     if matches!(action, Action::FetchModule(_)) {
                         "Fetch updates objects/tracking refs; the checkout stays on its current commit."
@@ -423,10 +430,13 @@ impl GitService {
                 if matches!(action, Action::Download(_)) {
                     self.run(&["remote", "get-url", "origin"], "read LFS origin")?;
                     self.lfs_fetch_arguments(file)?;
-                } else if !file.downloaded {
-                    return Err(invalid(
-                        "Download this LFS object before checking out its content",
-                    ));
+                } else {
+                    if !file.downloaded {
+                        return Err(invalid(
+                            "Download this LFS object before checking out its content",
+                        ));
+                    }
+                    self.require_lfs_checkout_content(file)?;
                 }
                 format!(
                     "{} LFS object {} for {path}\nCheckout never replaces modified file contents.",
@@ -546,13 +556,59 @@ impl GitService {
             }
             Action::CheckoutLfs(path) => {
                 self.asset_path(path, true)?;
-                self.run(
+                let file = snapshot
+                    .files
+                    .iter()
+                    .find(|f| &f.path == path)
+                    .ok_or_else(|| invalid("LFS file disappeared"))?;
+                self.require_lfs_checkout_content(file)?;
+                // Enable only the installed LFS filter commands for this explicit operation.
+                let mut command = super::git_command(self.root());
+                command.args(super::git_safety_overrides("lfs"));
+                command.args([
+                    "-c",
+                    "filter.lfs.process=git-lfs filter-process",
+                    "-c",
+                    "filter.lfs.smudge=git-lfs smudge -- %f",
+                    "-c",
+                    "filter.lfs.clean=git-lfs clean -- %f",
+                ]);
+                let output = super::run_git_command(
+                    command,
                     &["lfs", "checkout", "--", &literal_pattern(path)],
+                    self.timeout,
                     "check out downloaded LFS object",
                 )?;
+                if self
+                    .assets_snapshot()?
+                    .files
+                    .iter()
+                    .find(|f| &f.path == path)
+                    .is_none_or(|f| !f.checkout)
+                {
+                    return Err(invalid(format!(
+                        "LFS checkout left this file as a pointer: {}",
+                        output.stdout.chars().take(1024).collect::<String>()
+                    )));
+                }
             }
         }
         Ok("Repository asset action completed".into())
+    }
+    fn require_lfs_checkout_content(&self, file: &LfsFile) -> GitResult<()> {
+        if !file.checkout {
+            let path = self.asset_path(&file.path, true)?;
+            let pointer = self.run(
+                &["show", &format!(":{}", file.path)],
+                "read indexed LFS pointer",
+            )?;
+            if fs::metadata(&path)?.len() > 1024 || fs::read(path)? != pointer.stdout.as_bytes() {
+                return Err(invalid(
+                    "LFS checkout refused: preserve or restore locally modified contents first",
+                ));
+            }
+        }
+        Ok(())
     }
     fn lfs_fetch_arguments(&self, file: &LfsFile) -> GitResult<Vec<String>> {
         if file.path.contains(',') {
@@ -925,6 +981,18 @@ mod lfs_download_tests {
         assert_eq!(
             fs::read_to_string(root.join("data[1].bin")).unwrap(),
             content
+        );
+        fs::write(root.join("data[1].bin"), "local modified file").unwrap();
+        assert!(
+            git.prepare_asset(Action::CheckoutLfs("data[1].bin".into()))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("locally modified contents")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("data[1].bin")).unwrap(),
+            "local modified file"
         );
         assert!(
             fs::read_to_string(root.join("data1.bin"))

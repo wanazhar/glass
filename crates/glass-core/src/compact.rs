@@ -162,8 +162,16 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
 
     // The first user message anchors the task.
     let first = records.iter().position(|r| matches!(r, Record::User(_)));
+    let tail_start = records.len().saturating_sub(KEEP_RECENT);
     if let Some(first) = first {
         out.push(records[first].clone());
+        // A finished opening request keeps its final reply, so it never
+        // reads as still open once the work between is dropped.
+        if let Some(answer) = final_reply(records, first)
+            && answer < tail_start
+        {
+            out.push(records[answer].clone());
+        }
     }
 
     // The model's own state, injected as a system message so it reads as
@@ -181,7 +189,6 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
 
     // Recent tail, skipping a leading orphan tool result whose requesting
     // assistant turn was dropped. Providers reject that pairing.
-    let tail_start = records.len().saturating_sub(KEEP_RECENT);
     // The latest request is the one being worked on; a later turn that the
     // tail no longer reaches must not lose it to the opening task.
     if let Some(latest) = records.iter().rposition(|r| matches!(r, Record::User(_)))
@@ -214,6 +221,31 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
         out.remove(0);
     }
     crate::reasoning::retain(records, out)
+}
+
+/// The reply that settled the request at `request`, when a later request
+/// followed it: the last assistant message before that next request, with no
+/// tool work after it.
+fn final_reply(records: &[Record], request: usize) -> Option<usize> {
+    let next = request
+        + 1
+        + records[request + 1..]
+            .iter()
+            .position(|r| matches!(r, Record::User(_)))?;
+    let answer = request
+        + 1
+        + records[request + 1..next]
+            .iter()
+            .rposition(|r| matches!(r, Record::Assistant(_) | Record::AssistantTail { .. }))?;
+    records[answer + 1..next]
+        .iter()
+        .all(|r| {
+            !matches!(
+                r,
+                Record::ToolCall { .. } | Record::ToolResult { .. } | Record::Bash { .. }
+            )
+        })
+        .then_some(answer)
 }
 
 /// Replace oversized tool results with a placeholder.
@@ -980,20 +1012,48 @@ mod tests {
             arguments: r#"{"items":["CHSN ex-date 3 Dec"]}"#.into(),
         });
         let out = rebuild(&recs, &st);
-        let users: Vec<_> = out
+        let messages: Vec<_> = out
             .iter()
             .filter_map(|r| match r {
-                Record::User(t) => Some(t.as_str()),
+                Record::User(t) | Record::Assistant(t) if !t.starts_with("searching") => {
+                    Some(t.as_str())
+                }
                 _ => None,
             })
             .collect();
         assert_eq!(
-            users,
+            messages,
             [
                 "compare Apple and Microsoft",
+                "done",
                 "find today's reverse split ex-dates"
             ]
         );
+    }
+
+    #[test]
+    fn rebuild_keeps_no_reply_for_an_opening_request_still_in_progress() {
+        let mut recs = vec![
+            Record::User("find today's reverse split ex-dates".into()),
+            Record::Assistant("searching".into()),
+            Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: "c".into(),
+                body: "page".into(),
+                is_error: None,
+            },
+            Record::User("also include OTC".into()),
+        ];
+        for i in 0..20 {
+            recs.push(Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: format!("c{i}"),
+                body: "page".into(),
+                is_error: None,
+            });
+        }
+        let out = rebuild(&recs, &noted("CHSN ex-date 3 Dec"));
+        assert!(!out.iter().any(|r| matches!(r, Record::Assistant(_))));
     }
 
     #[test]

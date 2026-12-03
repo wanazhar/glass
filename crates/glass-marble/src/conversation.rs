@@ -940,6 +940,88 @@ fn sandbox_conversation_runtime(
     sandbox
 }
 
+/// The file where Core keeps a private chat's saved memories (neuralnets):
+/// Core's data home, keyed by the chat workspace's path.
+pub(crate) fn chat_memory_file(conversation_root: &Path, cwd: &Path) -> Option<PathBuf> {
+    let home = if cfg!(target_os = "macos") {
+        Some(conversation_root.join(".core-data"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    }?;
+    let cwd = cwd.canonicalize().ok()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, cwd.as_os_str().as_encoded_bytes());
+    let name: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(
+        home.join("glass-core/neuralnets")
+            .join(format!("{name}.json")),
+    )
+}
+
+/// Keep the chat's memories as they were before the turn at `checkpoint`, so
+/// a rewind or fork to that point does not bring back what later turns saved.
+pub(crate) fn keep_memory_at(conversation_root: &Path, cwd: &Path, checkpoint: u64) {
+    if let Some(file) = chat_memory_file(conversation_root, cwd) {
+        keep_file_at(&file, &conversation_root.join(".memory-at"), checkpoint);
+    }
+}
+
+/// Put the chat's memories back as they were before the turn at `checkpoint`.
+pub(crate) fn restore_memory_at(
+    snapshots: &Path,
+    conversation_root: &Path,
+    cwd: &Path,
+    checkpoint: u64,
+) -> bool {
+    chat_memory_file(conversation_root, cwd)
+        .is_some_and(|file| restore_file_at(&file, &snapshots.join(".memory-at"), checkpoint))
+}
+
+fn keep_file_at(file: &Path, dir: &Path, checkpoint: u64) {
+    let kept = dir.join(format!("{checkpoint}.json"));
+    let absent = dir.join(format!("{checkpoint}.none"));
+    if kept.exists() || absent.exists() || std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let saved = match std::fs::read(file) {
+        Ok(bytes) => std::fs::write(&kept, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::write(&absent, b""),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not keep this chat's memories for rewind");
+    }
+}
+
+fn restore_file_at(file: &Path, dir: &Path, checkpoint: u64) -> bool {
+    let kept = dir.join(format!("{checkpoint}.json"));
+    let restored = if kept.is_file() {
+        file.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(&kept, file).map(drop))
+    } else if dir.join(format!("{checkpoint}.none")).exists() {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    } else {
+        return false;
+    };
+    restored
+        .inspect_err(|error| tracing::warn!(%error, "could not rewind this chat's memories"))
+        .is_ok()
+}
+
 impl Conversation {
     pub fn spawn(
         command: Command,
@@ -1961,6 +2043,14 @@ impl Conversation {
         let checkpoint = snapshot["sequence"]
             .as_u64()
             .ok_or_else(|| MarbleError::Protocol("durable/inspect returned no sequence".into()))?;
+        if record.as_ref().is_some_and(|record| record.private_storage)
+            && let Some(root) = self
+                .store
+                .as_ref()
+                .and_then(|store| store.conversation_root(conversation_id))
+        {
+            keep_memory_at(&root, &self.cwd, checkpoint);
+        }
         input.compact_first = record.as_ref().is_some_and(|record| record.compact_next);
         let submitted = self.client.durable_submit(&engine_id, request_id, &input);
         let submit_id = self.issue(submitted)?;
@@ -2882,6 +2972,26 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rewind_puts_memories_back_as_they_were_before_the_turn() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-memory-at-{}", crate::next_request_id()));
+        let file = dir.join("data/glass-core/neuralnets/chat.json");
+        let kept = dir.join(".memory-at");
+        keep_file_at(&file, &kept, 3);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "CONDOR").unwrap();
+        keep_file_at(&file, &kept, 7);
+        std::fs::write(&file, "EGRET").unwrap();
+        keep_file_at(&file, &kept, 7);
+        assert!(restore_file_at(&file, &kept, 7));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "CONDOR");
+        assert!(restore_file_at(&file, &kept, 3));
+        assert!(!file.exists());
+        assert!(!restore_file_at(&file, &kept, 9));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires GLASS_CORE_TEST_BINARY pointing to a built Core"]

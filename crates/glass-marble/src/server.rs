@@ -2688,7 +2688,19 @@ impl MarbleServer {
                         ))
                     })
                     .filter(|(from, _)| from.is_dir())
-                    .is_some_and(|(from, to)| copy_dir(&from, &to).is_ok());
+                    .is_some_and(|(from, to)| {
+                        copy_dir(&from, &to).is_ok() && {
+                            let memory = crate::conversation::chat_memory_file;
+                            if let Some((old, new)) = memory(&from, &self.chat_workspace(id, &from))
+                                .zip(memory(&to, &to.join("workspace")))
+                                .filter(|(old, _)| old.is_file())
+                            {
+                                let _ = new.parent().map(std::fs::create_dir_all);
+                                let _ = std::fs::copy(old, new);
+                            }
+                            true
+                        }
+                    });
             if !source.engine_conversation_id.is_empty() && store_ready {
                 let as_of = up_to_entry.and_then(|target| {
                     let entries: Vec<&crate::state::TranscriptEntry> =
@@ -2712,6 +2724,19 @@ impl MarbleServer {
                     record.needs_engine_session = false;
                     if source.private_storage {
                         record.private_storage = true;
+                        if let Some(as_of) = as_of
+                            && let Some(root) = self
+                                .store
+                                .as_ref()
+                                .and_then(|s| s.conversation_root(&new_id))
+                        {
+                            crate::conversation::restore_memory_at(
+                                &root,
+                                &root,
+                                &root.join("workspace"),
+                                as_of,
+                            );
+                        }
                     } else {
                         record.lane = source.lane;
                     }
@@ -2743,6 +2768,14 @@ impl MarbleServer {
             json!({"forkedFrom": id, "created": new_id}),
         );
         Response::json(201, json!({"ok": true, "conversation": created}))
+    }
+
+    /// The workspace a private chat's Core works in; group chats share one.
+    fn chat_workspace(&self, id: &str, root: &std::path::Path) -> std::path::PathBuf {
+        crate::everyone::group_session_thread(id)
+            .and_then(|thread| self.store.as_ref()?.conversation_root(thread))
+            .unwrap_or_else(|| root.to_path_buf())
+            .join("workspace")
     }
 
     fn rewind_conversation(&self, id: &str, body: &str) -> Response {
@@ -2780,6 +2813,17 @@ impl MarbleServer {
                 .as_ref()
                 .and_then(|task| record.checkpoints.get(task).copied());
             let forked = checkpoint.is_some() && !record.engine_conversation_id.is_empty();
+            if record.private_storage
+                && let Some(checkpoint) = checkpoint
+                && let Some(root) = self.store.as_ref().and_then(|s| s.conversation_root(id))
+            {
+                crate::conversation::restore_memory_at(
+                    &root,
+                    &root,
+                    &self.chat_workspace(id, &root),
+                    checkpoint,
+                );
+            }
             let context = crate::state::in_context(&entries[..=pos], &record.rewinds);
             let marker = format!("rewind-{}", crate::next_request_id());
             let record = state.conversation_mut(id);

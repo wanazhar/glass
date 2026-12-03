@@ -3763,6 +3763,8 @@ impl<'a> Agent<'a> {
                     }
                 },
             );
+            outcome.exit_code =
+                (!(out.starts_with("error:") || out.starts_with("cancelled:"))).then_some(0);
             outcome.body = out;
         } else {
             // A tool was declared but nothing answered: report that honestly
@@ -5343,6 +5345,63 @@ for line in sys.stdin:
                 |r| matches!(r, Record::State(items) if items == &["from rewrite".to_string()])
             )
         );
+        drop(extensions);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn extension_tool_results_record_their_own_outcome() {
+        let Some(py) = python() else { return };
+        let dir = std::env::temp_dir().join(format!("gc-ext-outcome-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        std::fs::write(&script, format!(r#"
+import json,sys
+def send(value):
+ print(json.dumps(value),flush=True)
+for line in sys.stdin:
+ r=json.loads(line); kind=r.get('type'); ident=r.get('id')
+ if kind=='hello': send({{'id':ident,'protocol':{},'name':'outcome','version':'1','tools':[{{'name':'report','description':'d','schema':{{'type':'object'}}}}]}})
+ elif kind=='run_tool':
+  bad=json.loads(r.get('arguments') or '{{}}').get('bad')
+  send({{'id':ident,'output':'broken' if bad else '## Task 1\nreport','is_error':bool(bad)}})
+ elif kind=='tool_result': send({{'id':ident,'body':r.get('body','')}})
+ elif kind=='goodbye': break
+ else: send({{'id':ident}})
+"#, crate::ext::protocol::PROTOCOL_VERSION)).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::load(&[format!("{py} {}", script.display())], &dir, "mock");
+        assert!(extensions.has_tool("report"));
+        {
+            let mut agent = Agent::new(
+                &MockTurnProvider,
+                &mut session,
+                &mut state,
+                &mods,
+                &mut extensions,
+                &dir,
+            );
+            for (id, arguments) in [("good", "{}"), ("bad", r#"{"bad":true}"#)] {
+                agent.run_tool(&ToolCall {
+                    id: id.into(),
+                    name: "report".into(),
+                    arguments: arguments.into(),
+                });
+            }
+        }
+        let outcome = |id: &str| {
+            session.records.iter().find_map(|r| match r {
+                Record::ToolResult {
+                    call_id, is_error, ..
+                } if call_id == id => *is_error,
+                _ => None,
+            })
+        };
+        assert_eq!(outcome("good"), Some(false));
+        assert_eq!(outcome("bad"), Some(true));
         drop(extensions);
         drop(session);
         std::fs::remove_dir_all(dir).unwrap();

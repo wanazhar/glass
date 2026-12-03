@@ -724,31 +724,17 @@ impl PrismPool {
         else {
             return ToolOutcome::error("path is required");
         };
-        // Core's file and shell tools work in the chat's own workspace, so a
-        // relative path is looked up there first, then in the Marble's root.
         let chat = self
             .store
             .as_ref()
-            .and_then(|store| store.conversation_root(&scope.conversation_id))
+            .and_then(|store| {
+                store.conversation_root(
+                    crate::everyone::group_session_thread(&scope.conversation_id)
+                        .unwrap_or(&scope.conversation_id),
+                )
+            })
             .map(|dir| dir.join("workspace"));
-        let candidate = if Path::new(path).is_absolute() {
-            PathBuf::from(path)
-        } else {
-            chat.as_ref()
-                .map(|dir| dir.join(path))
-                .filter(|file| file.is_file())
-                .unwrap_or_else(|| root.join(path))
-        };
-        let in_chat = chat
-            .and_then(|dir| dir.canonicalize().ok())
-            .zip(candidate.canonicalize().ok())
-            .is_some_and(|(dir, file)| file.starts_with(dir));
-        let root = if in_chat {
-            candidate.parent().unwrap_or(root)
-        } else {
-            root
-        };
-        let (Ok(file), Ok(base)) = (candidate.canonicalize(), root.canonicalize()) else {
+        let Some((file, base)) = attach_target(chat.as_deref(), root, path) else {
             return ToolOutcome::error(format!(
                 "{path} does not exist in {}'s workspace",
                 marble.name
@@ -855,9 +841,57 @@ fn handoff_reply(
     (placed, removed)
 }
 
+/// Resolve a file to attach and the workspace it must stay inside. Core's
+/// file and shell tools work in the chat's own workspace, so a relative path is
+/// looked up there first, then in the Marble's root.
+fn attach_target(chat: Option<&Path>, root: &Path, path: &str) -> Option<(PathBuf, PathBuf)> {
+    if Path::new(path).is_absolute() {
+        let file = Path::new(path).canonicalize().ok()?;
+        let chat = chat.and_then(|dir| dir.canonicalize().ok());
+        let base = chat
+            .filter(|dir| file.starts_with(dir))
+            .or_else(|| root.canonicalize().ok())?;
+        return Some((file, base));
+    }
+    chat.and_then(|dir| {
+        Some((
+            dir.join(path).canonicalize().ok()?,
+            dir.canonicalize().ok()?,
+        ))
+    })
+    .filter(|(file, _)| file.is_file())
+    .or_else(|| {
+        Some((
+            root.join(path).canonicalize().ok()?,
+            root.canonicalize().ok()?,
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_finds_a_relative_file_in_the_chat_workspace_first() {
+        let dir = std::env::temp_dir().join(format!("marble-attach-{}", std::process::id()));
+        let chat = dir.join("chat/workspace");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(chat.join("hello.swift"), "print(1)").unwrap();
+        std::fs::write(root.join("notes.md"), "n").unwrap();
+        let (file, base) = attach_target(Some(&chat), &root, "hello.swift").unwrap();
+        assert!(file.ends_with("chat/workspace/hello.swift"));
+        assert!(file.starts_with(base));
+        let (file, base) = attach_target(Some(&chat), &root, "notes.md").unwrap();
+        assert!(file.ends_with("root/notes.md") && file.starts_with(base));
+        let absolute = chat.join("hello.swift");
+        let (file, base) = attach_target(Some(&chat), &root, absolute.to_str().unwrap()).unwrap();
+        assert!(file.starts_with(base));
+        assert!(attach_target(Some(&chat), &root, "missing.txt").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_handoff_reply_lands_in_the_main_chat_not_the_working_thread() {

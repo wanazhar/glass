@@ -558,7 +558,8 @@ extension MarbleLiveTests {
         XCTAssertEqual(askedHandoff.from, askerId)
         XCTAssertEqual(askedHandoff.to, helperId)
         let askedLine = MarbleHandoffLine.render(askedHandoff)
-        XCTAssertTrue(askedLine.hasPrefix("Askbot asked Helper to "), askedLine)
+        XCTAssertTrue(askedLine.hasPrefix("Askbot asked Helper"), askedLine)
+        XCTAssertTrue(askedLine.hasSuffix(askedHandoff.instruction) || askedLine.hasSuffix("\(askedHandoff.instruction)."), askedLine)
         XCTAssertTrue(askedHandoff.instruction.lowercased().contains("light"), askedLine)
 
         // "Helper finished: …" once the ask settles.

@@ -1345,6 +1345,18 @@ final class MarbleHandoffLineTests: XCTestCase {
         XCTAssertEqual(MarbleHandoffLine.title(handoff("failed")), "Ben couldn't finish")
     }
 
+    func testEmphasisNextToCJKPunctuationStillParses() {
+        XCTAssertEqual(
+            MarbleMarkdown.flankingFixed("**GoGo (GOGAF)**也在"),
+            "**GoGo (GOGAF)**\u{200A}也在"
+        )
+        XCTAssertEqual(
+            MarbleMarkdown.flankingFixed("也**(GOGAF)**"),
+            "也\u{200A}**(GOGAF)**"
+        )
+        XCTAssertEqual(MarbleMarkdown.flankingFixed("**Five** splits"), "**Five** splits")
+    }
+
     func testCollapsedPreviewIsOnePlainLine() {
         let reply = "**Answer: five splits** today.\n\n| Ticker | Ratio |\n|---|---|\n| CHSN | 1:100 |"
         XCTAssertEqual(MarbleHandoffLine.preview(reply), "Answer: five splits today.")

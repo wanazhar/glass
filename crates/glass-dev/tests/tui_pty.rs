@@ -10365,3 +10365,64 @@ fn code_refactors_review_resolved_multi_file_actions_in_real_pty() {
         original
     );
 }
+
+#[test]
+fn code_completion_selects_candidates_and_visits_snippet_fields_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-assist.rs"), "fo").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_assist.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-assist.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Complete code\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("foo(value)", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[B");
+    assert!(session.wait_for_screen("Call foo with a value", Duration::from_secs(5)));
+    capture_pty_frame("completion-picker", 100, 30, &session.buffer);
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Completion applied", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[200~42\x1b[201~\t");
+    assert!(
+        session.wait_for_screen("foo(42)", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x13");
+    session.settle(Duration::from_millis(500));
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-assist.rs")).unwrap(),
+        "foo(42)"
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Signature help\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("foo(value: int) -> int", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+}

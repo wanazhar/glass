@@ -9,6 +9,7 @@
 //! `Esc` from NORMAL leaves the editor; unsaved work still asks.
 
 mod bindings;
+mod code_assist;
 mod code_debug;
 mod code_search;
 mod code_watches;
@@ -485,7 +486,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
     let mut last_visual = Instant::now();
     let mut last_render = Instant::now() - Duration::from_millis(33);
     let mut render_requested = true;
-    let mut previous_overlay_mask = 0_u32;
+    let mut previous_overlay_mask = 0_u64;
     let mut previous_active_overlay = overlay::active_overlay(&state);
     let mut pointer = pointer::PointerState::default();
     let mut previous_visual_pane_visible = None;
@@ -807,6 +808,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             KeyCode::Enter => state.activate_run_target(),
                             _ => {}
                         }
+                    } else if active_overlay == Some(overlay::ActiveOverlay::CodeAssist) {
+                        code_assist::handle_key(&mut state, &worker, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeDebug) {
                         handle_code_debug_panel_key(&mut state, &worker, key);
                     } else if state.surface == DevSurface::Code
@@ -1937,6 +1940,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         }
         state.flush_pending_open_file();
         render_requested |= state.flush_pending_editor_breakpoint();
+        render_requested |= state.poll_code_assist(&worker);
         render_requested |= state.poll_debug_settings(&worker);
         render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
@@ -2117,7 +2121,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
     drop(worker);
     Ok(())
 }
-fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
+fn terminal_overlay_mask(state: &DevTuiState) -> u64 {
     let overlay = overlay::active_overlay(state)
         .map(|active| {
             let bit = match active {
@@ -2137,12 +2141,12 @@ fn terminal_overlay_mask(state: &DevTuiState) -> u32 {
                 // 28..30 for the three independently tracked inbox states.
                 _ => 8 + active as u32,
             };
-            1_u32 << bit
+            1_u64 << bit
         })
         .unwrap_or_default();
     // Preserve the pre-existing Git diff presentation bit while reserving the
     // upper bits for the single resolver-selected overlay.
-    let git_diff = if state.git_diff_open { 1_u32 << 7 } else { 0 };
+    let git_diff = if state.git_diff_open { 1_u64 << 7 } else { 0 };
     overlay | git_diff
 }
 
@@ -3012,6 +3016,16 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         return;
     }
     match overlay {
+        Some(overlay::ActiveOverlay::CodeAssist) => {
+            if state.code_assist.pending.is_none() {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    if state.code_assist.filter.len() + c.len_utf8() <= 256 {
+                        state.code_assist.filter.push(c);
+                    }
+                }
+                state.code_assist.selection = 0;
+            }
+        }
         Some(overlay::ActiveOverlay::CodeDebug) => code_watches::paste(state, text),
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.sync.is_some() => {}
         Some(overlay::ActiveOverlay::GitHistory) if state.git_history.actions.is_some() => {

@@ -408,6 +408,17 @@ hit-count breakpoints and **w** for saved watch expressions evaluated in the
 selected stopped frame. The [debugger guide](../debugger.md) documents editing,
 frame refresh, adapter support, and persistence.
 
+In Code, **Complete code** in the command palette opens a filterable LSP
+candidate list. Arrow keys select a candidate and its documentation. **Enter**
+applies its text edit and additional edits to the captured buffer; a changed
+buffer or disk file requires a fresh request. Snippets support numbered fields,
+defaults, choices, and a final stop. **Tab/Shift-Tab** visits fields while keeping
+edits inside the current field. Editing outside a field ends the snippet.
+Unsupported transforms, variables, and mirrored fields produce an explicit
+message instead of inserting snippet syntax. **Signature help** opens the
+current call signature and documentation. **PageUp/PageDown** scrolls details.
+These requests synchronize unsaved buffers and use UTF-16 source positions.
+
 Use **Refactor selected code** from the Code command palette, or run
 `lsp actions [SERVER]`, to request actions for the current selection or cursor.
 A single running server is chosen automatically. The picker includes text-based

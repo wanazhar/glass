@@ -303,6 +303,32 @@ impl LspClient {
         self.notify(serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":document.uri}}}))
     }
 
+    pub(crate) fn resolve_editor_completion(&mut self, item: Value) -> DevelopmentResult<Value> {
+        if self
+            .server_capabilities
+            .pointer("/completionProvider/resolveProvider")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            Ok(self.request_result("completionItem/resolve", item)?.result)
+        } else {
+            Ok(item)
+        }
+    }
+
+    pub(crate) fn editor_request(
+        &mut self,
+        method: &str,
+        path: &str,
+        position: Value,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let document = self
+            .documents
+            .get(path)
+            .ok_or_else(|| DevelopmentError::InvalidInput("Sync the source buffer first".into()))?;
+        self.request_result(method, serde_json::json!({"textDocument":{"uri":document.uri},"position":position,"context":{"triggerKind":1}}))
+    }
+
     pub fn hover(
         &mut self,
         path: &str,
@@ -868,7 +894,7 @@ impl LspClient {
                 },
                 "textDocument": {
                     "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
-                    "completion": {"completionItem": {"snippetSupport": false}},
+                    "completion": {"completionItem": {"snippetSupport": true}},
                     "signatureHelp": {},
                     "codeAction": {
                         "dataSupport": true,

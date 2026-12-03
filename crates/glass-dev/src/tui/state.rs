@@ -182,7 +182,10 @@ pub(super) fn lsp_workspace_edit_entries(
     Ok(entries)
 }
 
-fn lsp_position_byte_offset(text: &str, position: &serde_json::Value) -> Result<usize, String> {
+pub(super) fn lsp_position_byte_offset(
+    text: &str,
+    position: &serde_json::Value,
+) -> Result<usize, String> {
     let line = position
         .get("line")
         .and_then(serde_json::Value::as_u64)
@@ -1961,6 +1964,7 @@ pub struct DevTuiState {
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
     followed_debug_frame: Option<(u32, u64)>,
+    pub(super) code_assist: super::code_assist::View,
     pub(super) code_debug: super::code_debug::CodeDebug,
     saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
     pending_editor_breakpoint: Option<(String, u32)>,
@@ -2560,6 +2564,7 @@ impl DevTuiState {
             transcript_search: super::core_conversation::TranscriptSearch::default(),
             followed_debug_frame: None,
             code_debug: Default::default(),
+            code_assist: Default::default(),
             saved_breakpoints: Default::default(),
             pending_editor_breakpoint: None,
             verified_breakpoints: Default::default(),
@@ -4744,6 +4749,15 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            input if input.starts_with("code-assist ") => {
+                self.close_palette();
+                self.open_code_assist(if input.ends_with("signature") {
+                    super::code_assist::Kind::Signature
+                } else {
+                    super::code_assist::Kind::Complete
+                });
+                None
+            }
             input if input.starts_with("code-debug ") => {
                 self.close_palette();
                 self.code_debug_action(input.trim_start_matches("code-debug "));
@@ -14336,6 +14350,14 @@ impl DevTuiState {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) {
+        if matches!(
+            code,
+            crossterm::event::KeyCode::Tab | crossterm::event::KeyCode::BackTab
+        ) && self.advance_snippet(code == crossterm::event::KeyCode::BackTab)
+        {
+            return;
+        }
+
         if code == crossterm::event::KeyCode::Char('w')
             && modifiers.contains(crossterm::event::KeyModifiers::ALT)
         {

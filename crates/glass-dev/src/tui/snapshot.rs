@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    CodeAssist {
+        request: super::code_assist::Request,
+        reply: Sender<Result<super::code_assist::Response, String>>,
+    },
     DebugSettings {
         request: super::code_watches::Request,
         reply: Sender<Result<super::code_watches::Response, String>>,
@@ -631,6 +635,17 @@ impl SnapshotWorker {
         Ok(receipt)
     }
 
+    pub(super) fn code_assist(
+        &self,
+        request: super::code_assist::Request,
+    ) -> Result<Receiver<Result<super::code_assist::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CodeAssist { request, reply })
+            .map_err(|_| "Language worker stopped".to_owned())?;
+        Ok(result)
+    }
+
     pub(super) fn debug_settings(
         &self,
         request: super::code_watches::Request,
@@ -1093,6 +1108,13 @@ fn worker_loop(
                     tool,
                     result,
                 });
+            }
+            ActorRequest::CodeAssist { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_assist::execute(&mut ws, request));
+                let _ = reply.send(result);
             }
             ActorRequest::DebugSettings { request, reply } => {
                 let result =

@@ -426,6 +426,18 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "save open buffers as an undoable checkpoint",
     },
     SurfaceAction {
+        label: "Complete code",
+        command: "code-assist complete",
+        key: ":",
+        description: "choose an LSP completion and edit snippet fields",
+    },
+    SurfaceAction {
+        label: "Signature help",
+        command: "code-assist signature",
+        key: ":",
+        description: "show the active call signature and documentation",
+    },
+    SurfaceAction {
         label: "Refactor selected code",
         command: "lsp actions",
         key: ":",

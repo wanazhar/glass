@@ -698,6 +698,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::AttentionInbox) => render_attention_inbox(frame, state, area),
         Some(ActiveOverlay::TranscriptSearch) => render_transcript_search(frame, state, area),
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
+        Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
         Some(ActiveOverlay::GitRecovery) => render_git_recovery(frame, state, area),
         Some(ActiveOverlay::Problems) => render_problems(frame, state, area),

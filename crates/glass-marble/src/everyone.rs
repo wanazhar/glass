@@ -740,7 +740,13 @@ pub fn record_handoff(
     entry: &HandoffEntry,
 ) {
     let text = handoff_line(entry);
-    if !asker_conversation.is_empty() && asker_conversation != EVERYONE_CONVERSATION {
+    // A finished hand-off's reply sits right under the hand-off line, so the
+    // chat needs no second card saying it replied.
+    let replied_in_chat = entry.mode == "handoff" && entry.status == "finished";
+    if !asker_conversation.is_empty()
+        && asker_conversation != EVERYONE_CONVERSATION
+        && !replied_in_chat
+    {
         state.push_transcript(TranscriptEntry {
             conversation_id: asker_conversation.to_string(),
             kind: "handoff".to_string(),
@@ -791,6 +797,37 @@ mod tests {
             handoff_line(&entry("ask")),
             "Lead asked Researcher to find today's ex-dates."
         );
+    }
+
+    #[test]
+    fn a_finished_hand_off_adds_no_second_card_to_the_askers_chat() {
+        let mut state = ProductState::default();
+        let mut entry = HandoffEntry {
+            from: "lead".into(),
+            from_name: "Lead".into(),
+            to_name: "Researcher".into(),
+            instruction: "find today's ex-dates".into(),
+            status: "asked".into(),
+            mode: "handoff".into(),
+            ..HandoffEntry::default()
+        };
+        record_handoff(&mut state, "chat-lead", "t-1", &entry);
+        entry.status = "finished".into();
+        record_handoff(&mut state, "chat-lead", "t-1", &entry);
+        let cards = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
+            .count();
+        assert_eq!(cards, 1);
+        entry.mode = "ask".into();
+        record_handoff(&mut state, "chat-lead", "t-2", &entry);
+        let cards = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
+            .count();
+        assert_eq!(cards, 2);
     }
 
     fn roster() -> ProductState {

@@ -450,7 +450,7 @@ private struct ChatsThreadRow: View {
                         .foregroundStyle(MarbleTheme.muted)
                         .lineLimit(1)
                 } else {
-                    Text(thread.summary.replyCount == 1 ? "1 reply" : "\(thread.summary.replyCount) replies")
+                    Text(thread.summary.replyLabel)
                         .font(MarbleFont.caption)
                         .foregroundStyle(MarbleTheme.muted)
                 }

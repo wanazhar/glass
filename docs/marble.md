@@ -888,7 +888,8 @@ on the phone or iPad.
 
 For private chats and Everyone’s scoped sessions on a macOS host, Marble uses
 `sandbox-exec`. Shells can read the current session, the current chat or shared
-group workspace, and designated system and toolchain files. They can write to
+group workspace, and designated system and toolchain files, including Homebrew
+and the host user's rustup and Cargo homes. They can write to
 that session and workspace, with a temporary directory inside the session.
 Reads of file contents elsewhere, including other chats and unrelated files
 in the host user’s home directory, are denied. File metadata and outbound

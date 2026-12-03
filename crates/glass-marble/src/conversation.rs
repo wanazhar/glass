@@ -844,9 +844,20 @@ fn sandbox_conversation_runtime(
     let gitconfig = std::env::var_os("HOME")
         .map(|home| Path::new(&home).join(".gitconfig"))
         .unwrap_or_else(|| PathBuf::from("/dev/null"));
+    let toolchain = |variable: &str, folder: &str| {
+        std::env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(folder)))
+            .unwrap_or_else(|| PathBuf::from("/dev/null"))
+    };
+    let rustup = toolchain("RUSTUP_HOME", ".rustup");
+    let cargo = toolchain("CARGO_HOME", ".cargo");
     for (key, path) in [
         ("EXECUTABLE", program.as_path()),
         ("GITCONFIG", gitconfig.as_path()),
+        ("RUSTUP_HOME", rustup.as_path()),
+        ("CARGO_HOME", cargo.as_path()),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
         parameter.push(path);
@@ -884,6 +895,11 @@ fn sandbox_conversation_runtime(
     (subpath "/opt/homebrew/bin")
     (subpath "/opt/homebrew/lib")
     (subpath "/opt/homebrew/Cellar")
+    (subpath "/opt/homebrew/opt")
+    (subpath "/opt/homebrew/etc")
+    (subpath "/opt/homebrew/share")
+    (subpath (param "RUSTUP_HOME"))
+    (subpath (param "CARGO_HOME"))
     (subpath "/private/etc/ssl")
     (literal "/private/etc/hosts")
     (literal "/private/etc/resolv.conf")

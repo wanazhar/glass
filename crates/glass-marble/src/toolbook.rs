@@ -106,6 +106,14 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             json!({"seconds": 5}),
             IN_REPLY,
         ),
+        "ask_user_question" => info(
+            name,
+            "Ask the person",
+            "Pause and ask the person 1 to 4 questions, with choices or free text.",
+            "Only when a decision or detail only they can give blocks the task. Ask once, clearly; never for routine steps you can decide yourself.",
+            json!({"questions": [{"question": "Which account should I use?", "options": [{"label": "Work"}, {"label": "Personal"}]}]}),
+            "The person answers in a native prompt and the answer comes back to you; call it alone.",
+        ),
         "subagent" => info(
             name,
             "Run pebbles",
@@ -304,6 +312,7 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
     if tools.browser() {
         names.extend(browser.iter().cloned());
     }
+    names.push(ASK_PERSON.into());
     for tool in ToolRouter::catalog() {
         let lead_only = LEAD_TOOLS.contains(&tool.name.as_str());
         let held = if MARBLE_TOOLS.contains(&tool.name.as_str()) {
@@ -331,6 +340,10 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
         })
         .collect()
 }
+
+/// Core's question tool, which every Marble holds because Marble always
+/// negotiates human input.
+pub const ASK_PERSON: &str = "ask_user_question";
 
 /// Tools every Marble holds whatever its card says: discovery and showing
 /// results are what make the rest usable.
@@ -469,6 +482,7 @@ mod tests {
         assert!(!names.contains(&"bash"));
         assert!(names.contains(&TOOLS_LIST));
         assert!(names.contains(&REPLY_ATTACH));
+        assert!(names.contains(&ASK_PERSON));
         assert!(!names.contains(&MARBLE_HANDOFF), "only Lead hands off");
         let text = manual(&ManualInput {
             name: "Researcher",

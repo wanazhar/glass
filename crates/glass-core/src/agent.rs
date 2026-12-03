@@ -768,7 +768,12 @@ impl<'a> Agent<'a> {
             tools.push(crate::team::schema());
         }
         if let Some(allow) = &self.native_allow {
-            tools.retain(|(name, _, _)| allow.contains(name));
+            // Asking the person is the host's negotiated channel, not a
+            // native capability a tool selection can take away.
+            tools.retain(|(name, _, _)| {
+                allow.contains(name)
+                    || matches!(name.as_str(), "ask_user_question" | "request_secret")
+            });
         }
         if let Some((host_tools, _)) = &self.mixed_hosted {
             tools.extend(host_tools.iter().cloned());

@@ -2839,6 +2839,7 @@ impl PrismPool {
             return id;
         }
         if keeps_conversation(&state, marble) {
+            claim_conversation(&mut state, &marble.conversation_id, &marble.id);
             return marble.conversation_id.clone();
         }
         let id = state
@@ -2851,9 +2852,12 @@ impl PrismPool {
             if let Some(marble) = state.prism.find_mut(&marble.id) {
                 marble.conversation_id.clone_from(&id);
             }
-            state.conversation_mut(&id).needs_engine_session = true;
+            let record = state.conversation_mut(&id);
+            record.needs_engine_session = true;
+            record.marble_id = Some(marble.id.clone());
             return id;
         }
+        claim_conversation(&mut state, &id, &marble.id);
         id
     }
 
@@ -2914,6 +2918,19 @@ impl From<MarbleError> for DispatchRefusal {
 
 /// Whether a turn for `marble` stays in the chat it names, such as a
 /// follow-up returning to the default Marble's chat that asked.
+/// The chat a Marble's turn runs in belongs to that Marble, so the chat list
+/// and header name it rather than the default Marble.
+fn claim_conversation(state: &mut ProductState, id: &str, marble: &str) {
+    if let Some(record) = state
+        .conversations
+        .iter_mut()
+        .find(|record| record.id == id)
+        && record.marble_id.is_none()
+    {
+        record.marble_id = Some(marble.to_string());
+    }
+}
+
 fn keeps_conversation(state: &ProductState, marble: &PrismMarble) -> bool {
     if marble.conversation_id.is_empty() {
         return false;
@@ -2932,6 +2949,24 @@ fn keeps_conversation(state: &ProductState, marble: &PrismMarble) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_marbles_turn_claims_an_unowned_chat_but_never_takes_one_over() {
+        let mut state = ProductState::default();
+        state.conversation_mut("chat-ask").marble_id = None;
+        state.conversation_mut("chat-lead").marble_id = Some("lead".into());
+        claim_conversation(&mut state, "chat-ask", "reviewer");
+        claim_conversation(&mut state, "chat-lead", "reviewer");
+        let owner = |id: &str| {
+            state
+                .conversations
+                .iter()
+                .find(|record| record.id == id)
+                .and_then(|record| record.marble_id.clone())
+        };
+        assert_eq!(owner("chat-ask").as_deref(), Some("reviewer"));
+        assert_eq!(owner("chat-lead").as_deref(), Some("lead"));
+    }
+
     #[test]
     fn a_follow_up_returns_to_the_default_marbles_chat_that_asked() {
         let mut state = ProductState::default();

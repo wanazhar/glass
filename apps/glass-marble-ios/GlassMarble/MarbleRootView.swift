@@ -352,6 +352,9 @@ struct MarbleChatView: View {
 
     private var agent: MarblePrismMarble? {
         let id = conversationId.flatMap { store.state.conversation($0)?.marbleId }
+            ?? conversationId.flatMap { chat in
+                store.prism.marbles.first { !$0.isDefault && $0.conversationId == chat }?.id
+            }
         return store.prism.marbles.first { id == nil ? $0.isDefault : $0.id == id }
     }
 

@@ -275,6 +275,11 @@ fn check(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), 
                     "{path}: expected a JSON boolean (true or false), not a string"
                 ));
             }
+            if matches!(types.as_str(), Some("object" | "array")) && value.is_string() {
+                return Err(format!(
+                    "{path}: expected a JSON {types}, not a string; send the {types} itself, unquoted"
+                ));
+            }
             return Err(format!("{path}: expected {types}"));
         }
     }
@@ -439,6 +444,8 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("unknown field"), "{error}");
         assert!(error.contains("Core assigns ids"), "{error}");
+        let error = validate(&call("state", r#"{"todo":"{\"ops\":["}"#), &tools).unwrap_err();
+        assert!(error.contains("not a string; send the"), "{error}");
     }
     #[test]
     fn malformed_advertised_schemas_fail_closed() {

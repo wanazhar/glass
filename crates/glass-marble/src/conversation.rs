@@ -139,6 +139,9 @@ struct ToolRows {
     details: HashMap<String, (Instant, crate::state::ToolDetails)>,
 }
 
+/// How Core's answer to a call from a rejected, unexecuted batch begins.
+const REJECTED_BEFORE_RUNNING: &str = "error: tool call validation failed:";
+
 impl ToolRows {
     fn normalize(&self, event: &mut RuntimeEvent) {
         if !matches!(event.kind.as_str(), "tool_start" | "tool_end") {
@@ -167,6 +170,19 @@ impl ToolRows {
         let id = data["callId"].as_str().unwrap_or_default();
         if id.is_empty() {
             return false;
+        }
+        // Core rejects a malformed batch before running any of it and asks the
+        // model again; the corrected calls get their own rows. A call that
+        // never ran is not a tool failure the person should see.
+        if event.kind == "tool_end"
+            && data["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(REJECTED_BEFORE_RUNNING))
+        {
+            self.details.remove(id);
+            let before = self.rows.len();
+            self.rows.retain(|row| row.0 != id);
+            return self.rows.len() != before;
         }
         if event.kind == "tool_start" {
             self.details.entry(id.to_string()).or_insert_with(|| {
@@ -3303,6 +3319,28 @@ mod tests {
                 .contains("Read a web page (error: HTTP 429 Too Many Requests)"),
             "a pause names what blocked it"
         );
+    }
+
+    #[test]
+    fn calls_core_rejected_before_running_leave_no_row() {
+        let mut tools = ToolRows::default();
+        for id in ["bad", "mate"] {
+            assert!(tools.observe(&RuntimeEvent {
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                kind: "tool_start".into(),
+                data: value!({"callId": id, "name": "state"}),
+            }));
+        }
+        for id in ["bad", "mate"] {
+            assert!(tools.observe(&RuntimeEvent {
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                kind: "tool_end".into(),
+                data: value!({"callId": id, "isError": true, "text": "error: tool call validation failed: $.todo: expected \"object\". No calls in this batch executed."}),
+            }));
+        }
+        assert!(tools.rows.is_empty() && tools.details.is_empty());
     }
 
     #[test]

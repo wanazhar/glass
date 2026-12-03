@@ -811,6 +811,7 @@ impl ProductState {
         self.conversations.push(ConversationRecord {
             id: id.to_string(),
             chat_model: Some(self.model.trim().to_owned()),
+            lane: ConversationRecord::UNASSIGNED_LANE,
             ..ConversationRecord::default()
         });
         self.conversations
@@ -2395,6 +2396,15 @@ mod everyone_tests {
             handoff: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_conversation_record_has_no_lane_until_its_first_turn() {
+        let mut state = ProductState::default();
+        assert_eq!(
+            state.conversation_mut("handoff").lane,
+            ConversationRecord::UNASSIGNED_LANE
+        );
     }
 
     #[test]

@@ -76,6 +76,13 @@ struct MarbleTask: Decodable, Identifiable, Equatable {
     var isRunning: Bool { status == "running" }
 }
 
+extension Array where Element == MarbleTask {
+    /// Paused with nothing running in this chat, so its queued messages are only waiting.
+    func heldByPause(_ paused: Bool, in conversationId: String?) -> Bool {
+        paused && !contains { $0.isRunning && $0.conversationId == conversationId }
+    }
+}
+
 struct MarbleApproval: Decodable, Identifiable, Equatable {
     var requestId: String
     var callId: String

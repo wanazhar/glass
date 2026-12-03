@@ -67,7 +67,7 @@ struct TranscriptView: View {
                         $0.kind == "assistant" && $0.taskId == store.activeTaskId
                     }
                     let hasReservedReply = entries.contains { $0.kind == "pending" }
-                    if !hasReservedReply && !store.isHeldByPause && store.liveText.isEmpty
+                    if !hasReservedReply && !store.isHeldByPause(in: conversationId) && store.liveText.isEmpty
                         && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
                         MarbleThinkingBubble(name: workingAgent, status: store.activeTaskId.flatMap { store.workingLines[$0] })

@@ -780,7 +780,7 @@ struct MarbleChatScreen: View {
         let followUps = store.followUpPresentation(entries, conversationId: marble.conversationId, marbleId: marble.id)
         let working = store.isAgentWorking(marble)
         let active = store.latestTurn(in: marble.conversationId)
-        let thinking = !store.isHeldByPause && (!presentation.responders.isEmpty || working
+        let thinking = !store.isHeldByPause(in: marble.conversationId) && (!presentation.responders.isEmpty || working
             || store.isAwaitingReply(in: marble.conversationId, entries: entries))
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {

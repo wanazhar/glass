@@ -51,6 +51,13 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertTrue(MarbleRunReconciliation.isActive(ada, settled: ["ben"], entries: [reply]))
         XCTAssertFalse(MarbleRunReconciliation.isActive(ada, settled: ["ada"], entries: []))
     }
+    func testPauseHoldsOnlyChatsWithNothingRunning() {
+        let tasks = [MarbleTask(id: "long", conversationId: "researcher", status: "running", owner: "prism", prompt: "", at: 1)]
+        XCTAssertTrue(tasks.heldByPause(true, in: "engineer"))
+        XCTAssertFalse(tasks.heldByPause(true, in: "researcher"))
+        XCTAssertFalse(tasks.heldByPause(false, in: "engineer"))
+    }
+
     func testRevealPreservesOriginalValidatedTextAndBoundsFrameCount() {
         let text = "  A 👩🏽‍💻 reply.\n\n- Next item"
         XCTAssertEqual(MarbleReplyReveal.frames(for: text), [

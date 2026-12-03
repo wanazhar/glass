@@ -222,8 +222,9 @@ final class MarbleStore: ObservableObject {
 
     var isWorking: Bool { activeTaskId != nil }
 
-    /// Paused with nothing running, so queued messages are only waiting.
-    var isHeldByPause: Bool { control.paused && !state.tasks.contains { $0.status == "running" } }
+    func isHeldByPause(in conversationId: String?) -> Bool {
+        state.tasks.heldByPause(control.paused, in: conversationId)
+    }
 
     var everyoneHistoryLoading: Bool {
         #if DEBUG

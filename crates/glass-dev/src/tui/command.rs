@@ -3414,6 +3414,7 @@ fn execute_git(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
         return Ok("Git status refreshed".into());
     };
     if action == "diff" && parts.get(1) == Some(&"selected") {
+        state.git_diff_expanded = true;
         state.git_diff_requested = true;
         state.surface = DevSurface::Git;
         return Ok("Git diff queued · loading off-thread".into());
@@ -3478,6 +3479,9 @@ fn execute_git(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             );
         }
     };
+    if action == "diff" {
+        state.git_diff_expanded = true;
+    }
     let result = run_tool(state, tool, arguments, mutating)?;
     if tool.contains("git") {
         state.git = format!("{}\n{}", state.git, projection::git(Some(&result)));

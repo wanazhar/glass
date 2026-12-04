@@ -1603,6 +1603,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                 );
                             }
                             (KeyCode::Char('d'), _) if state.surface == DevSurface::Git => {
+                                state.git_diff_expanded = true;
                                 state.queue_git_diff(&mut worker);
                             }
                             (KeyCode::Char('c'), _)
@@ -1661,6 +1662,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                 state.move_git_selection(1);
                             }
                             (KeyCode::Enter, _) if state.surface == DevSurface::Git => {
+                                state.git_diff_expanded = true;
                                 state.queue_git_diff(&mut worker);
                             }
                             (KeyCode::Up, _) | (KeyCode::Char('k'), _)

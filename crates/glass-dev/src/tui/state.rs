@@ -2142,6 +2142,7 @@ pub struct DevTuiState {
     pub(super) git_lines: Option<super::git_lines::Selection>,
     pub git_diff: String,
     pub git_diff_open: bool,
+    pub(super) git_diff_expanded: bool,
     pub git_diff_requested: bool,
     pub(super) git_recovery: super::git_recovery::RecoveryView,
     pub(super) git_history: super::git_history::HistoryBrowser,
@@ -2739,6 +2740,7 @@ impl DevTuiState {
             git_lines: None,
             git_diff: String::new(),
             git_diff_open: false,
+            git_diff_expanded: false,
             git_diff_requested: false,
             git_recovery: super::git_recovery::RecoveryView::default(),
             git_history: super::git_history::HistoryBrowser::default(),
@@ -9477,6 +9479,7 @@ impl DevTuiState {
         self.git_diff = text;
         self.git_diff_path = Some("REVIEW".into());
         self.git_diff_open = true;
+        self.git_diff_expanded = true;
         self.status = "REVIEW · :review accept applies the pack · ship TITLE · ask".into();
     }
 
@@ -13855,6 +13858,7 @@ impl DevTuiState {
 
     /// Synchronous helper retained for callers outside the terminal event loop.
     pub fn open_git_diff(&mut self) {
+        self.git_diff_expanded = true;
         let diff = self.workspace.try_lock().and_then(|workspace| {
             workspace
                 .git()
@@ -13883,6 +13887,7 @@ impl DevTuiState {
     }
 
     pub fn close_git_diff(&mut self) {
+        self.git_diff_expanded = false;
         self.git_diff_side = None;
         self.git_hunk = None;
         self.git_lines = None;
@@ -13959,6 +13964,7 @@ impl DevTuiState {
                     self.git_diff = diff.clone();
                     self.git_diff_open = true;
                     self.git_diff_path = Some(format!("{path} · local vs disk"));
+                    self.git_diff_expanded = true;
                     self.surface_scroll.insert(DevSurface::Git, 0);
                     self.surface = DevSurface::Git;
                     self.status =

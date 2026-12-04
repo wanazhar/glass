@@ -366,6 +366,7 @@ fn apply_primary(state: &mut DevTuiState, hit: &HitRegion) -> bool {
             true
         }
         HitRegion::Git(_) => {
+            state.git_diff_expanded = true;
             state.git_diff_requested = true;
             true
         }
@@ -550,6 +551,7 @@ mod tests {
             HitRegion::Other,
             "diff panel must not select a file"
         );
+        state.git_diff_expanded = true;
         for (layout, width, height) in [(TuiLayout::Compact, 80, 24), (TuiLayout::Mobile, 42, 20)] {
             set_viewport(&mut state, layout, width, height);
             let geometry = super::super::render::screen_geometry(&state, screen(&state));

@@ -6775,7 +6775,17 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             ),
             None => (
                 state.git_diff.as_str(),
-                format!(" {side} · {path} · [/] hunk · v lines · s side "),
+                if state.git_diff_expanded && area.width < 96 {
+                    format!(
+                        " {side} · {} · Esc back ",
+                        path_suffix(
+                            path,
+                            usize::from(area.width).saturating_sub(side.len() + 18)
+                        )
+                    )
+                } else {
+                    format!(" {side} · {path} · [/] hunk · v lines · s side ")
+                },
             ),
         };
         let diff = if diff.is_empty() {
@@ -6825,7 +6835,7 @@ struct GitSurfaceGeometry {
 }
 
 fn git_surface_geometry(state: &DevTuiState, area: Rect) -> GitSurfaceGeometry {
-    if state.git_diff_open && area.width < 96 {
+    if state.git_diff_open && state.git_diff_expanded && area.width < 96 {
         return GitSurfaceGeometry {
             summary: Rect::default(),
             files: Rect::default(),
@@ -6883,7 +6893,7 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         render_git_diff_panel(frame, state, area);
         return;
     }
-    if state.git_diff_open && area.width < 96 {
+    if state.git_diff_open && state.git_diff_expanded && area.width < 96 {
         render_git_diff_panel(frame, state, area);
         return;
     }
@@ -10057,16 +10067,43 @@ mod tests {
         assert!(code.editor.height >= 17);
         state.surface = DevSurface::Git;
         state.snapshot_ready = true;
+        state.git_entries = vec![crate::git::GitStatusEntry {
+            path: "src/long/path/invoice.py".into(),
+            original_path: None,
+            index_status: ' ',
+            worktree_status: 'M',
+            untracked: false,
+        }];
         state.git_diff_open = true;
         state.git_diff_path = Some("src/long/path/invoice.py".into());
         state.git_diff = "diff --git a/invoice.py b/invoice.py\nindex aaaaaaa..bbbbbbb 100644\n--- a/invoice.py\n+++ b/invoice.py\n@@ -1 +1 @@\n-before_value\n+after_value\n".into();
+        // Automatic selection previews leave the file list available.
+        assert!(
+            !git_surface_geometry(&state, Rect::new(0, 2, 42, 15))
+                .files
+                .is_empty()
+        );
+        state.git_diff_expanded = true;
         let output = rendered(&state, 42, 20);
         assert!(output.contains("before_value"), "{output}");
         assert!(output.contains("after_value"), "{output}");
         assert!(!output.contains("diff --git"), "{output}");
+        assert!(output.contains("Esc back"), "{output}");
         let geometry = git_surface_geometry(&state, Rect::new(0, 2, 42, 15));
         assert!(geometry.files.is_empty());
         assert_eq!(geometry.diff.height, 15);
+        state.close_git_diff();
+        state.show_surface(DevSurface::Git);
+        assert!(state.git_diff_open, "the selection preview may reload");
+        assert!(
+            !state.git_diff_expanded,
+            "Escape keeps the file list available"
+        );
+        assert!(
+            !git_surface_geometry(&state, Rect::new(0, 2, 42, 15))
+                .files
+                .is_empty()
+        );
     }
 
     #[test]

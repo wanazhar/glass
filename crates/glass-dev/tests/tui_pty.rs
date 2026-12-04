@@ -12646,6 +12646,52 @@ fn phone_workflows_keep_drafts_selections_editor_state_and_fields_visible() {
         s.output_tail()
     );
     send_alt_digit(&mut s, b'5');
+    assert!(
+        s.wait_for_screen("CHANGES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Esc back", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(!s.output_tail().contains("CHANGES"));
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("CHANGES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_millis(1200));
+    assert!(s.output_tail().contains("CHANGES"), "{}", s.output_tail());
+    capture_pty_frame("phone-fixed-diff-return-to-files", 42, 20, &s.buffer);
+    s.send(b"\x0b");
+    s.send_slowly(b"Selective stash\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("a-first.txt", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjjjjjjj");
+    assert!(
+        s.wait_for_screen("batch_05.py", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail()
+            .split_once('›')
+            .unwrap()
+            .1
+            .contains("batch_05.py")
+    );
+    s.send(b" ");
+    assert!(s.wait_for_screen("› [x]", Duration::from_secs(5)));
+    capture_pty_frame("phone-fixed-stash-ninth-selection", 42, 20, &s.buffer);
+    s.send(b"\x1b");
+    s.settle(Duration::from_millis(300));
     resize(&mut s, 42, 12);
     s.send(b"\x0b");
     s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));

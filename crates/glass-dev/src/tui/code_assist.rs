@@ -785,20 +785,18 @@ pub(super) fn render(
     area: ratatui::layout::Rect,
 ) {
     use ratatui::{
-        style::{Color, Style},
+        style::Style,
         text::Line,
-        widgets::{Block, Borders, Clear, Paragraph, Wrap},
+        widgets::{Clear, Paragraph, Wrap},
     };
     let view = &state.code_assist;
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(if !view.text.is_empty() {
-            " LANGUAGE · PgUp/PgDn · Esc "
-        } else if area.width < 72 {
-            " LANGUAGE · Enter apply · Esc "
-        } else {
-            " LANGUAGE · ↑/↓ select · Enter apply · → details · PgUp/PgDn docs · Esc back "
-        });
+    let block = glass_tui::theme::workspace::floating(if !view.text.is_empty() {
+        " LANGUAGE · PgUp/PgDn · Esc "
+    } else if area.width < 72 {
+        " LANGUAGE · Enter apply · Esc "
+    } else {
+        " LANGUAGE · ↑/↓ select · Enter apply · → details · PgUp/PgDn docs · Esc back "
+    });
     let inner = block.inner(area);
     let mut lines = Vec::new();
     if view.pending.is_some() || view.requested.is_some() {
@@ -831,7 +829,7 @@ pub(super) fn render(
                     row.label
                 ))
                 .style(if n == view.selection {
-                    Style::default().fg(Color::Cyan)
+                    Style::default().fg(glass_tui::theme::workspace::colors().accent_bright)
                 } else {
                     Style::default()
                 }),

@@ -203,17 +203,7 @@ fn navigation_surfaces(state: &DevTuiState) -> Vec<DevSurface> {
 }
 
 fn navigation_block() -> Block<'static> {
-    Block::default()
-        .title(" SURFACES ")
-        .title_style(
-            Style::default()
-                .fg(colors().accent_bright)
-                .add_modifier(Modifier::BOLD),
-        )
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(colors().border))
-        .padding(Padding::horizontal(1))
+    glass_tui::theme::workspace::pane(" SURFACES ")
 }
 
 pub(crate) fn navigation_surface_at(
@@ -1924,7 +1914,8 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         rows[0],
     );
 
-    let editor_block = surface_block(" SOURCE ", colors().accent_bright);
+    let editor_block = surface_block(" SOURCE ", colors().accent_bright)
+        .title_style(Style::default().fg(colors().accent_bright));
     let editor_inner = editor_block.inner(rows[1]);
     let marks = editor_mark_glyphs(state);
     let notes = state.editor_source_notes();
@@ -3539,17 +3530,16 @@ fn render_navigation(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
 }
 
 fn surface_block(title: impl Into<String>, title_color: Color) -> Block<'static> {
-    Block::default()
-        .title(title.into())
-        .title_style(
-            Style::default()
-                .fg(title_color)
-                .add_modifier(Modifier::BOLD),
-        )
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(colors().border))
-        .padding(Padding::horizontal(1))
+    let title_color = if title_color == colors().error || title_color == colors().warning {
+        title_color
+    } else {
+        colors().muted
+    };
+    glass_tui::theme::workspace::pane(title).title_style(
+        Style::default()
+            .fg(title_color)
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 pub(super) fn panel_content_area(area: Rect) -> Rect {

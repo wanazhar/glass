@@ -494,7 +494,7 @@ fn draw_at(
         layout::Rect,
         style::Style,
         text::Line,
-        widgets::{Block, Borders, Clear, Paragraph, Wrap},
+        widgets::{Clear, Paragraph, Wrap},
     };
     fn clean(s: String) -> Line<'static> {
         let mut chars = s.chars().filter(|c| !c.is_control());
@@ -504,15 +504,7 @@ fn draw_at(
         }
         Line::from(text)
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(title.to_owned())
-        .style(
-            Style::default()
-                .fg(glass_tui::theme::workspace::colors().text)
-                .bg(glass_tui::theme::workspace::colors().background),
-        )
-        .border_style(Style::default().fg(glass_tui::theme::workspace::colors().border));
+    let block = glass_tui::theme::workspace::pane(title.to_owned());
     let inner = block.inner(area);
     let footer: Vec<_> = footer
         .into_iter()

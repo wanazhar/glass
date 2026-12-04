@@ -1,5 +1,9 @@
 //! One palette for workspace chrome, source, diffs, forms and conversations.
 use ratatui::style::Color;
+use ratatui::{
+    style::{Modifier, Style},
+    widgets::{Block, Borders, Padding},
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -175,6 +179,23 @@ pub fn current() -> usize {
 }
 pub fn colors() -> Palette {
     Palette::for_theme(current(), super::no_color())
+}
+
+/// Quiet, shared pane chrome. Geometry callers must use this block's inner area.
+pub fn pane(title: impl Into<String>) -> Block<'static> {
+    let p = colors();
+    Block::default()
+        .title(title.into())
+        .title_style(Style::default().fg(p.muted).add_modifier(Modifier::BOLD))
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(p.border))
+        .style(Style::default().fg(p.text).bg(p.background))
+        .padding(Padding::horizontal(1))
+}
+
+/// Floating surfaces keep a full outline so their bounds remain legible.
+pub fn floating(title: impl Into<String>) -> Block<'static> {
+    pane(title).borders(Borders::ALL)
 }
 pub fn select(name: &str) -> Result<&'static str, String> {
     let index = NAMES

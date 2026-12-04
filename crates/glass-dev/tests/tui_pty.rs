@@ -11497,3 +11497,132 @@ fn unsaved_editor_journal_survives_process_death_and_preserves_changed_disk_in_r
     );
     capture_pty_frame("recovered-editor-buffer", 110, 34, &s.buffer);
 }
+
+#[test]
+fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let directory = root.join("fake-bin");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("gh"),
+        include_str!("fixtures/fake_gh_lifecycle.py"),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("base-gh.py"),
+        include_str!("fixtures/fake_gh_review.py"),
+    )
+    .unwrap();
+    std::fs::set_permissions(directory.join("gh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&directory.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("#7 Native review fixture", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(s.wait_for_screen("[Summary]", Duration::from_secs(15)));
+    s.send(b"Mj\r");
+    assert!(
+        s.wait_for_screen("Mark this PR ready", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"M\r");
+    assert!(s.wait_for_screen("Description (paste", Duration::from_secs(5)));
+    s.send(b"\x15");
+    s.send_slowly(b"Updated title", Duration::from_millis(15));
+    s.send(b"\t\x15");
+    s.send(b"\x1b[200~New description\x1b[201~\r");
+    assert!(
+        s.wait_for_screen("Update title: Updated title", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("pr-metadata-preview", 110, 34, &s.buffer);
+    let value: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["title"], "Native review fixture");
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"Mjjj\r");
+    assert!(s.wait_for_screen("Reviewer logins", Duration::from_secs(5)));
+    s.send_slowly(b"alice\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Request reviews", Duration::from_secs(10)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    std::fs::write(root.join(".fake-gh-blocked"), "").unwrap();
+    s.send(b"Mjjjjjjj\r");
+    assert!(
+        s.wait_for_screen("Merge blocked", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    std::fs::remove_file(root.join(".fake-gh-blocked")).unwrap();
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("squash merge this exact head", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("pr-merge-preview", 110, 34, &s.buffer);
+    std::fs::write(root.join(".fake-gh-head"), "b".repeat(40)).unwrap();
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("revisions changed", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let actions = std::fs::read_to_string(root.join(".fake-gh-actions")).unwrap();
+    assert!(!actions.contains("\"method\": \"PUT\""));
+    s.send(b"\x1b");
+    s.send(b"R");
+    assert!(s.wait_for_screen(&"b".repeat(12), Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"Mjjjjjjj\r");
+    assert!(s.wait_for_screen("squash merge this exact head", Duration::from_secs(10)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    let value: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["merged"], true);
+    assert_eq!(value["reviewers"]["reviewers"][0], "alice");
+}

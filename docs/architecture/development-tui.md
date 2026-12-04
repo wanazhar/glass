@@ -374,7 +374,7 @@ feedback, repository, PR and head. **y** queues line comments locally or publish
 replies and complete reviews. Esc parks the draft. A failed write keeps the
 draft; writes are never retried automatically. Publishing
 rechecks origin, open state and the exact loaded head commit. Refreshed PRs
-must be reviewed again if their head changes. The workbench does not merge PRs.
+must be reviewed again if their head changes. The workbench also provides the PR lifecycle actions below.
 
 PR composer drafts and pending inline comments are saved locally beside the
 project timeline in `pr-review-drafts.json`, scoped to repository, PR number,
@@ -392,6 +392,18 @@ A transport failure or restart during submission leaves an uncertain result;
 inspect the PR before explicitly confirming another attempt. No submission is
 retried automatically. Successful refreshes retain selected files and thread
 IDs when those entries still exist; head/base changes invalidate publishing.
+
+From the PR list, **n** opens a creation form with title, description, published
+head branch, base branch (empty uses the repository default), and draft status.
+On a selected PR, **M** opens lifecycle actions: edit title/body/base, mark ready,
+convert to draft, request reviewer logins or team slugs, close/reopen, and merge,
+squash or rebase. Tab switches form fields, Ctrl-U clears a field, paste accepts
+multiline descriptions, and Enter prepares a preview. **y** applies that action.
+Creation does not push a branch. Merge previews require a ready PR, GitHub's clean
+merge status and an enabled repository merge method. Checks and review blockers
+remain visible in the workbench; no administrator bypass is used. Every apply
+rechecks origin, head/base revisions and the reviewed metadata; merges also send
+the exact head SHA. Transport failures are marked uncertain and never retried.
 
 **Submodules and Git LFS** in the Git palette has three sections (Tab cycles):
 

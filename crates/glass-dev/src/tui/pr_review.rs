@@ -44,6 +44,7 @@ impl Pane {
 }
 use super::pr_drafts::{Delivery, Draft, Kind as Compose, Record};
 mod drafts;
+mod lifecycle;
 pub(super) enum Request {
     List(std::path::PathBuf),
     Load {
@@ -55,6 +56,13 @@ pub(super) enum Request {
     },
     More(Arc<Detail>, Thread),
     Publish(Arc<Detail>, Write),
+    LifecyclePrepare {
+        repository: String,
+        number: Option<u64>,
+        expected: Option<(String, String)>,
+        action: crate::github::pr_lifecycle::Action,
+    },
+    LifecycleApply(crate::github::pr_lifecycle::Plan),
 }
 pub(super) enum Response {
     Listed(
@@ -65,6 +73,8 @@ pub(super) enum Response {
     ),
     Loaded(Arc<Detail>, Option<String>),
     More(Thread),
+    LifecyclePrepared(crate::github::pr_lifecycle::Plan),
+    LifecycleChanged(String),
     Published {
         clear_comments: bool,
         clear_draft: bool,
@@ -99,6 +109,7 @@ pub(super) struct View {
     compose_visible: bool,
     deletion: Option<drafts::Deletion>,
     saved_text: Option<String>,
+    lifecycle: lifecycle::View,
 }
 pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String> {
     let run = || -> crate::development::DevelopmentResult<Response> {
@@ -129,6 +140,25 @@ pub(super) fn execute(root: &Path, request: Request) -> Result<Response, String>
             Request::More(detail, thread) => {
                 Response::More(service::more_comments(root, &detail, &thread)?)
             }
+            Request::LifecyclePrepare {
+                repository,
+                number,
+                expected,
+                action,
+            } => Response::LifecyclePrepared(
+                crate::github::pr_lifecycle::prepare(
+                    root,
+                    &repository,
+                    number,
+                    expected.as_ref().map(|(h, b)| (h.as_str(), b.as_str())),
+                    action,
+                )
+                .map_err(crate::development::DevelopmentError::InvalidInput)?,
+            ),
+            Request::LifecycleApply(plan) => Response::LifecycleChanged(
+                crate::github::pr_lifecycle::apply(root, &plan)
+                    .map_err(crate::development::DevelopmentError::Process)?,
+            ),
             Request::Publish(detail, action) => {
                 service::write(root, &detail, &action)?;
                 Response::Published {
@@ -184,6 +214,7 @@ impl super::state::DevTuiState {
         self.pr_review.confirmation = None;
         self.pr_review.draft = None;
         self.pr_review.notice = None;
+        self.pr_review.lifecycle = Default::default();
     }
     fn queue_pr_review(&mut self, worker: &super::snapshot::SnapshotWorker, request: Request) {
         if matches!(&request, Request::Load { .. } | Request::List(_)) && !self.persist_pr_review()
@@ -257,6 +288,19 @@ impl super::state::DevTuiState {
                 }
             }
 
+            Ok(Response::LifecyclePrepared(plan)) => {
+                view.lifecycle.plan = Some(plan);
+                view.notice = None;
+            }
+            Ok(Response::LifecycleChanged(message)) => {
+                view.lifecycle = Default::default();
+                view.notice = Some(message);
+                if view.detail.is_some() {
+                    view.refresh = true;
+                } else {
+                    view.requested = true;
+                }
+            }
             Ok(Response::More(thread)) => {
                 if let Some(detail) = view.detail.as_mut()
                     && let Some(old) = Arc::make_mut(detail)
@@ -306,6 +350,7 @@ impl super::state::DevTuiState {
                 }
             }
             Err(e) => {
+                view.lifecycle.plan = None;
                 view.next_history = None;
                 if view.record.delivery == Delivery::Submitting {
                     view.record.delivery = if e.contains("Review was not sent")
@@ -350,6 +395,9 @@ fn handle_key_inner(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if lifecycle::key(state, worker, code, modifiers) {
+        return;
+    }
     let view = &mut state.pr_review;
     if view.pending.is_some() {
         return;
@@ -646,6 +694,9 @@ fn handle_key_inner(
     }
 }
 pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
+    if lifecycle::paste(state, text) {
+        return;
+    }
     let v = &mut state.pr_review;
     if v.pending.is_some() || v.confirmation.is_some() {
         return;
@@ -683,8 +734,12 @@ pub(super) fn render(
     area: ratatui::layout::Rect,
 ) {
     let v = &state.pr_review;
+    if v.lifecycle.open {
+        lifecycle::render(frame, state, area);
+        return;
+    }
     let mut body = Vec::new();
-    let mut footer = vec!["j/k select · Enter open · r refresh · Esc close".into()];
+    let mut footer = vec!["j/k select · Enter open · n create PR · r refresh · Esc close".into()];
     let mut scroll = 0;
     if let Some(d) = &v.detail {
         body.push(format!(
@@ -702,7 +757,7 @@ pub(super) fn render(
             "Summary · Files · Threads · Checks    [{}]",
             v.pane.label()
         ));
-        footer=vec!["Tab section · f files · t threads · R refresh · C comment / A approve / X request changes · Esc back".into()];
+        footer=vec!["Tab section · f files · t threads · R refresh · M PR actions · C comment / A approve / X request changes · Esc back".into()];
         if let Some(action) = &v.confirmation {
             body.push(action_label(action));
             if matches!(action, Write::BatchReview { .. }) {

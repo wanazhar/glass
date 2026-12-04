@@ -1806,42 +1806,50 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     } else {
         ("○ saved", SUCCESS)
     };
+    let brand = if area.width < 72 {
+        if state.editor_layout.split {
+            if state.editor_layout.active == 0 {
+                " EDIT 1 "
+            } else {
+                " EDIT 2 "
+            }
+        } else {
+            " EDITOR "
+        }
+    } else if state.editor_layout.split {
+        if state.editor_layout.active == 0 {
+            " GLASS DEV · EDITOR 1/2 "
+        } else {
+            " GLASS DEV · EDITOR 2/2 "
+        }
+    } else {
+        " GLASS DEV · EDITOR "
+    };
+    let mode = state.editor_engine.mode.label();
+    let reserved = Span::raw(brand).width() + Span::raw(dirty.0).width() + mode.len() + 4;
+    let path = path_suffix(
+        &state.focused_editor_path,
+        usize::from(area.width).saturating_sub(reserved),
+    );
+    let external = state
+        .focused_editor_buffer
+        .as_ref()
+        .and_then(|b| b.external_change.as_ref())
+        .is_some();
     let header = vec![
         Line::from(vec![
             Span::styled(
-                if state.editor_layout.split {
-                    if state.editor_layout.active == 0 {
-                        " GLASS DEV · EDITOR 1/2 "
-                    } else {
-                        " GLASS DEV · EDITOR 2/2 "
-                    }
-                } else {
-                    " GLASS DEV · EDITOR "
-                },
+                brand,
                 Style::default()
                     .fg(Color::Black)
                     .bg(ACCENT_BRIGHT)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" {} ", compact_path(&state.focused_editor_path, area.width)),
+                format!(" {path} "),
                 Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
             ),
             Span::styled(dirty.0, Style::default().fg(dirty.1)),
-            if state
-                .focused_editor_buffer
-                .as_ref()
-                .and_then(|buffer| buffer.external_change.as_ref())
-                .is_some()
-            {
-                Span::styled(
-                    "  EXTERNAL CHANGE · :editor compare | reload | keep-local",
-                    Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
-                )
-            } else {
-                Span::raw("")
-            },
-            Span::raw("  "),
             Span::styled(
                 format!(" {} ", state.editor_engine.mode.label()),
                 Style::default()
@@ -1859,7 +1867,8 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         Line::from(Span::styled(
             compact_line(
                 &format!(
-                    "Ln {} · Col {} · {}/{} · {} · hunks {} · {}",
+                    "{}Ln {} · Col {} · {}/{} · {} · hunks {} · {}",
+                    if external { "EXTERNAL CHANGE · " } else { "" },
                     state.focused_editor_line,
                     state.focused_editor_column,
                     state.focused_editor_line,
@@ -3346,6 +3355,29 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
 
 fn editor_mark_glyphs(state: &DevTuiState) -> Vec<(u32, String)> {
     file_view::coalesce_editor_marks(state.editor_gutter_marks())
+}
+
+// Keep distinguishing file suffixes while reserving cells for editor state.
+fn path_suffix(path: &str, width: usize) -> String {
+    let line = Line::raw(path);
+    if line.width() <= width {
+        return path.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let graphemes: Vec<_> = line.styled_graphemes(Style::default()).collect();
+    let mut used = 1;
+    let mut tail = Vec::new();
+    for g in graphemes.iter().rev() {
+        let cells = Span::raw(g.symbol).width();
+        if used + cells > width {
+            break;
+        }
+        tail.push(g.symbol);
+        used += cells;
+    }
+    format!("…{}", tail.into_iter().rev().collect::<String>())
 }
 
 fn compact_path(path: &str, width: u16) -> String {
@@ -9912,6 +9944,24 @@ mod tests {
         let compact = rendered(&state, 64, 24);
         assert!(compact.contains("CORE · GC TASKS"));
         assert!(compact.contains("generation-11"));
+    }
+
+    #[test]
+    fn phone_editor_reserves_filename_dirty_state_and_mode() {
+        let mut state = state(TuiLayout::Auto);
+        state.surface = DevSurface::Code;
+        state.code_edit_mode = true;
+        state.focused_editor_path = "src/日本語/customer_invoice_reconciliation_batch_06.py".into();
+        state.focused_editor_content = "value = 1\n".into();
+        state.focused_editor_dirty = true;
+        state.editor_engine.mode = super::super::editor::EditorMode::Insert;
+        for (width, height) in [(42, 12), (42, 20), (58, 24), (80, 24), (110, 34)] {
+            let output = rendered(&state, width, height);
+            let header = output.lines().next().unwrap();
+            assert!(header.contains("batch_06.py"), "{width}x{height}\n{output}");
+            assert!(header.contains("UNSAVED"), "{width}x{height}\n{output}");
+            assert!(header.contains("INSERT"), "{width}x{height}\n{output}");
+        }
     }
 
     #[test]

@@ -698,7 +698,9 @@ mod viewport_tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(text.contains('›'), "{width}x{height}\n{text}");
-            assert!(text.contains("batch_07.py"), "{width}x{height}\n{text}");
+            // The basename may wrap too; its distinguishing suffix must stay
+            // visible together with the selected row marker.
+            assert!(text.contains("_07.py"), "{width}x{height}\n{text}");
             assert!(text.contains("Enter open"));
         }
     }

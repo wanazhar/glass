@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn git_file_hits_reject_summary_diff_and_unused_rows() {
         let (mut state, root) = overlay_state();
-        set_viewport(&mut state, TuiLayout::Desktop, 160, 32);
+        set_viewport(&mut state, TuiLayout::Desktop, 200, 32);
         state.surface = DevSurface::Git;
         state.snapshot_ready = true;
         state.git_entries = (0..30)
@@ -550,6 +550,22 @@ mod tests {
             HitRegion::Other,
             "diff panel must not select a file"
         );
+        for (layout, width, height) in [(TuiLayout::Compact, 80, 24), (TuiLayout::Mobile, 42, 20)] {
+            set_viewport(&mut state, layout, width, height);
+            let geometry = super::super::render::screen_geometry(&state, screen(&state));
+            let files = super::super::render::git_file_list_area(&state, geometry.surface);
+            assert_eq!(files.width, 0, "expanded diff hides the file list");
+            assert_eq!(
+                hit_test(
+                    &state,
+                    geometry.surface.x + geometry.surface.width / 2,
+                    geometry.surface.y + geometry.surface.height / 2,
+                ),
+                HitRegion::Other,
+                "expanded diff must not select a hidden file"
+            );
+        }
+        set_viewport(&mut state, TuiLayout::Desktop, 200, 32);
         state.git_entries.truncate(1);
         state.selected_git_file = 0;
         if content.height > 1 {

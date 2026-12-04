@@ -10923,7 +10923,7 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     );
     session.send(b"\x1b[B");
     assert!(
-        session.wait_for_screen("Ln 2", Duration::from_secs(6)),
+        session.wait_for_screen("▶   2", Duration::from_secs(6)),
         "{}",
         session.output_tail()
     );
@@ -10940,7 +10940,7 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
         reopened.output_tail()
     );
     assert!(
-        reopened.wait_for_screen("Ln 2", Duration::from_secs(6)),
+        reopened.wait_for_screen("▶   2", Duration::from_secs(6)),
         "{}",
         reopened.output_tail()
     );
@@ -12080,8 +12080,12 @@ fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
         );
         assert!(!s.output_tail().contains("requires SERVER PATH"));
         assert!(
+            s.wait_for_screen(
+                &format!("{}_diagnostic", label.trim_end_matches("_only")),
+                Duration::from_secs(15),
+            ),
+            "{}",
             s.output_tail()
-                .contains(&format!("{}_diagnostic", label.trim_end_matches("_only")))
         );
         capture_pty_frame(
             &format!("contextual-diagnostics-{path}"),

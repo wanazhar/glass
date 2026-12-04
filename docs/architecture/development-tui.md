@@ -440,6 +440,25 @@ submodule positions. Save Code buffers before checkout/attribute changes.
 Git LFS is optional; unavailable/failed LFS commands have a visible reason.
 Network operations run off the input loop with bounded execution/output.
 
+The Git palette's **Configure repository signing** edits repository-local SSH or
+OpenPGP settings: signing key, SSH allowed-signers file, and commit/tag defaults.
+Tab changes fields, Enter reviews the configuration, and **y** publishes it.
+Configuration uses Git's config lock and an atomic replacement; previous config
+bytes stay in a private `glass-signing-history` folder in the Git directory.
+Existing keys and agents are used; signing failures remain visible. Normal commits
+and rebase reword operations honor the configured commit-signing setting.
+
+**Create release tag** reviews a new annotated unsigned or signed tag, its message
+and exact target commit. Existing tag names are refused; publication uses the
+ordinary explicit push workflow. **Verify commit or tag** accepts a commit or
+annotated tag and shows verified, unsigned, invalid or unverified results with
+Git's details. SSH verification needs the configured allowed-signers file; OpenPGP
+uses its configured keyring. A failed verification never becomes a verified badge.
+In Git History, **Shift-V** verifies the selected commit; returning to history
+keeps its result beside that commit. Results record the last verification and are
+cached by immutable object ID. Recheck after changing keys or trust files;
+changing signing settings clears badges.
+
 **Repository management** in the Git command palette has Branches, Tags,
 Remotes and Bisect sections; Tab cycles between them. Use j/k to select and
 Enter to inspect a commit/patch or masked remote URLs. **n** opens a creation

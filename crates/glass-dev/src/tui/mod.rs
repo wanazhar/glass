@@ -31,6 +31,7 @@ mod git_history;
 mod git_lines;
 mod git_recovery;
 mod git_resolve;
+mod git_signing;
 mod git_sync;
 mod git_tools;
 mod git_worktrees;
@@ -898,6 +899,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     {
                         state.problems.open = true;
+                    } else if active_overlay == Some(overlay::ActiveOverlay::GitSigning) {
+                        git_signing::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::SelectiveStash) {
                         selective_stash::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitResolve) {
@@ -1974,6 +1977,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_repository_assets(&worker);
         render_requested |= state.poll_pr_review(&worker);
         render_requested |= state.tick_editor_layout();
+        render_requested |= state.poll_git_signing(&worker);
         render_requested |= state.poll_selective_stash(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
@@ -2740,6 +2744,10 @@ fn handle_git_history_key(
         }
         return;
     }
+    if code == KeyCode::Char('V') && modifiers.contains(KeyModifiers::SHIFT) {
+        state.open_git_signing(git_signing::Mode::Verify);
+        return;
+    }
     if state.git_history.worktrees.is_some() {
         handle_git_worktree_key(state, worker, code, modifiers);
         return;
@@ -3101,6 +3109,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::GitSigning) => git_signing::paste(state, text),
         Some(overlay::ActiveOverlay::SelectiveStash) => selective_stash::paste(state, text),
         Some(overlay::ActiveOverlay::GitResolve) => git_resolve::paste(state, text),
         Some(overlay::ActiveOverlay::DebugWorkflows) => {}

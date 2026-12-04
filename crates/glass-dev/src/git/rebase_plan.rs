@@ -81,7 +81,7 @@ impl RebasePlan {
                     .join(" ");
                 let _ = writeln!(
                     todo,
-                    "exec git {args} -c commit.gpgSign=false commit --amend -m {}",
+                    "exec git {args} commit --amend -m {}",
                     quoted(&entry.message)
                 );
             }

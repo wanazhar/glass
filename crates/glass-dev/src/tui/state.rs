@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) git_signing: super::git_signing::View,
     pub(super) selective_stash: super::selective_stash::View,
     pub(super) git_resolve: super::git_resolve::View,
     pub(super) debug_workflows: super::debug_workflows::View,
@@ -2687,6 +2688,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            git_signing: super::git_signing::View::default(),
             selective_stash: super::selective_stash::View::default(),
             git_resolve: super::git_resolve::View::default(),
             debug_workflows: super::debug_workflows::View::default(),
@@ -4762,6 +4764,21 @@ impl DevTuiState {
             "debug-console" => {
                 self.close_palette();
                 self.open_debug_console();
+                None
+            }
+            "git-signing settings" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Settings);
+                None
+            }
+            "git-signing tag" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Tag);
+                None
+            }
+            "git-signing verify" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Verify);
                 None
             }
             "git-selective-stash" => {

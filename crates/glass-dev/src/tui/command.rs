@@ -870,6 +870,24 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "inspect nested repositories, review checkouts, manage LFS patterns and objects",
     },
     SurfaceAction {
+        label: "Configure repository signing",
+        command: "git-signing settings",
+        key: ":",
+        description: "choose SSH/OpenPGP signing settings for this repository",
+    },
+    SurfaceAction {
+        label: "Create release tag",
+        command: "git-signing tag",
+        key: ":",
+        description: "review an annotated or signed tag at an exact commit",
+    },
+    SurfaceAction {
+        label: "Verify commit or tag",
+        command: "git-signing verify",
+        key: ":",
+        description: "verify the selected object with configured signing tools",
+    },
+    SurfaceAction {
         label: "Selective stash",
         command: "git-selective-stash",
         key: ":",

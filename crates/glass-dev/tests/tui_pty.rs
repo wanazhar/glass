@@ -12405,3 +12405,102 @@ fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
     assert!(git(&["stash", "list"]).is_empty());
     assert!(!git(&["for-each-ref", "refs/glass/dropped-stashes/"]).is_empty());
 }
+
+#[test]
+fn repository_signing_and_signed_tag_verification_work_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    if Command::new("ssh-keygen").arg("-V").output().is_err() {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let key = root.join(".test-signing-key");
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let allowed = root.join(".test-allowed");
+    std::fs::write(
+        &allowed,
+        format!(
+            "glass@example.test {}",
+            std::fs::read_to_string(key.with_extension("pub")).unwrap()
+        ),
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Sign commits: true / false: false", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(
+        format!(
+            "ssh\t{}\t{}\t\x15true\t\x15true\r",
+            key.display(),
+            allowed.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen(
+            "Update repository signing settings",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("repository-signing-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Signing settings saved", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Create release tag\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Sign tag: true / false: true", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        b"v-native\t\tSigned native release\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Create signed tag v-native", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Created signed tag v-native", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Verify commit or tag\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Commit or annotated tag", Duration::from_secs(10)));
+    s.send(b"\x15");
+    s.send_slowly(b"refs/tags/v-native\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Verified signature", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("signed-tag-verification", 110, 34, &s.buffer);
+}

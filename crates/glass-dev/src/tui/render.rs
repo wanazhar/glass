@@ -703,6 +703,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::GitSigning) => super::git_signing::render(frame, state, area),
         Some(ActiveOverlay::SelectiveStash) => super::selective_stash::render(frame, state, area),
         Some(ActiveOverlay::GitResolve) => super::git_resolve::render(frame, state, area),
         Some(ActiveOverlay::DebugWorkflows) => super::debug_workflows::render(frame, state, area),
@@ -6249,7 +6250,16 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 }
                 push_row(
                     &mut rows,
-                    format!("{graph} {:12}  {}", &commit.id[..12], commit.subject),
+                    format!(
+                        "{graph} {:12}  {}{}",
+                        &commit.id[..12],
+                        commit.subject,
+                        state
+                            .git_signing
+                            .verified
+                            .get(&commit.id)
+                            .map_or(String::new(), |label| format!(" · {label}"))
+                    ),
                     history.selection == row,
                 );
             }

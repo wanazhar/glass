@@ -50,6 +50,7 @@ pub(super) enum ActiveOverlay {
     DebugWorkflows = 41,
     GitResolve = 42,
     SelectiveStash = 43,
+    GitSigning = 44,
 }
 
 impl ActiveOverlay {
@@ -100,6 +101,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::MutationConfirmation)
     } else if state.thread_git_review.is_some() {
         Some(ActiveOverlay::ThreadGitReview)
+    } else if state.git_signing.open {
+        Some(ActiveOverlay::GitSigning)
     } else if state.selective_stash.open {
         Some(ActiveOverlay::SelectiveStash)
     } else if state.git_resolve.open {

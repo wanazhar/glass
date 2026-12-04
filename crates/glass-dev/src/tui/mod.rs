@@ -52,6 +52,7 @@ mod repository_assets;
 mod repository_manager;
 mod run_menu;
 mod save_actions;
+mod selective_stash;
 mod snapshot;
 mod snippets;
 /// Public reducer state and surface-selection types for the development TUI.
@@ -897,6 +898,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     {
                         state.problems.open = true;
+                    } else if active_overlay == Some(overlay::ActiveOverlay::SelectiveStash) {
+                        selective_stash::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitResolve) {
                         git_resolve::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
@@ -1971,6 +1974,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_repository_assets(&worker);
         render_requested |= state.poll_pr_review(&worker);
         render_requested |= state.tick_editor_layout();
+        render_requested |= state.poll_selective_stash(&worker);
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
         render_requested |= state.poll_git_resolve(&worker);
@@ -3097,6 +3101,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::SelectiveStash) => selective_stash::paste(state, text),
         Some(overlay::ActiveOverlay::GitResolve) => git_resolve::paste(state, text),
         Some(overlay::ActiveOverlay::DebugWorkflows) => {}
         Some(overlay::ActiveOverlay::Coverage) => coverage::paste(state, text),

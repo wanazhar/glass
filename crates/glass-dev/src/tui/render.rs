@@ -703,6 +703,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::SelectiveStash) => super::selective_stash::render(frame, state, area),
         Some(ActiveOverlay::GitResolve) => super::git_resolve::render(frame, state, area),
         Some(ActiveOverlay::DebugWorkflows) => super::debug_workflows::render(frame, state, area),
         Some(ActiveOverlay::Coverage) => super::coverage::render(frame, state, area),

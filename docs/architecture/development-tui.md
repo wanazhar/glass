@@ -515,6 +515,22 @@ The list shows the branch, path, change count, conflicts, and lock state.
 Press **Enter** to open the selected checkout in another Glass session in
 the same terminal. Quit that session to return to the original workspace.
 
+**Selective stash** in the Git palette lists changed files. Space selects files,
+**h** opens the focused file's hunks, and Space selects individual hunks there.
+Enter reviews the selected paths/hunks and message before **y** creates the stash.
+**m** edits the message; **K** toggles keep-index for whole-file stashes. Explicitly
+selected untracked files are included; other untracked files stay in place.
+Hunk stashes always keep staged changes and require a tracked text file with no
+staged edits of its own. Other files' staged and unstaged edits are preserved.
+
+Tab opens the stash list: **a** reviews apply, **p** reviews pop, and **d** reviews
+drop. Apply restores the stash's index state through Git. Pop removes its list
+entry only after a successful apply; conflicts retain it and open recovery.
+Removed stash objects are retained under `refs/glass/dropped-stashes/OBJECT_ID`.
+Previews pin the stash catalog, HEAD, index and working changes. File selections
+admit 128 paths and hunk selections 256 hunks; changed selections require review
+again. Operations run on the workspace actor.
+
 Press **n** to create a worktree under `.glass/worktrees`. Enter the folder
 and branch names, using **Tab** to switch fields. The default creates a new
 branch from the listed HEAD commit. **Ctrl-B** selects an existing branch

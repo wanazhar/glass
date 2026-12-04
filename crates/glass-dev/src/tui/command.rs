@@ -870,6 +870,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "inspect nested repositories, review checkouts, manage LFS patterns and objects",
     },
     SurfaceAction {
+        label: "Selective stash",
+        command: "git-selective-stash",
+        key: ":",
+        description: "stash selected files or hunks and review apply pop drop",
+    },
+    SurfaceAction {
         label: "Resolve whole conflict",
         command: "git-whole-conflict",
         key: ":",

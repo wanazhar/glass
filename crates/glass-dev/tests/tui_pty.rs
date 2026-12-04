@@ -12314,3 +12314,94 @@ fn whole_file_binary_conflicts_can_be_reviewed_and_renamed_in_real_pty() {
     assert!(!root.join("a.bin").exists());
     assert!(git(&["diff", "--name-only", "--diff-filter=U"]).is_empty());
 }
+
+#[test]
+fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8_lossy(&r.stdout).trim().to_owned()
+    };
+    let original = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(root.join("a.txt"), &original).unwrap();
+    std::fs::write(root.join("b.txt"), "old").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(
+        root.join("a.txt"),
+        original
+            .replace("line 1\n", "first changed\n")
+            .replace("line 55\n", "last changed\n"),
+    )
+    .unwrap();
+    std::fs::write(root.join("b.txt"), "staged").unwrap();
+    git(&["add", "b.txt"]);
+    let staged = git(&["diff", "--cached"]);
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Selective stash\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("a.txt", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"h");
+    assert!(
+        s.wait_for_screen("[Hunks]", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b" \r");
+    assert!(
+        s.wait_for_screen("Stash selected hunks", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("selective-stash-hunk-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Selected changes stashed as", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(git(&["diff", "--cached"]), staged);
+    let remaining = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    assert!(remaining.contains("last changed"));
+    assert!(!remaining.contains("first changed"));
+    s.settle(Duration::from_millis(500));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("[Stashes]", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"d");
+    assert!(
+        s.wait_for_screen("Drop stash", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen(
+            "Stash dropped; recovery ref retained",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    assert!(git(&["stash", "list"]).is_empty());
+    assert!(!git(&["for-each-ref", "refs/glass/dropped-stashes/"]).is_empty());
+}

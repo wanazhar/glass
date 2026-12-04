@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) selective_stash: super::selective_stash::View,
     pub(super) git_resolve: super::git_resolve::View,
     pub(super) debug_workflows: super::debug_workflows::View,
     pub(super) debug_console: super::debug_console::View,
@@ -2686,6 +2687,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            selective_stash: super::selective_stash::View::default(),
             git_resolve: super::git_resolve::View::default(),
             debug_workflows: super::debug_workflows::View::default(),
             debug_console: super::debug_console::View::default(),
@@ -4760,6 +4762,11 @@ impl DevTuiState {
             "debug-console" => {
                 self.close_palette();
                 self.open_debug_console();
+                None
+            }
+            "git-selective-stash" => {
+                self.close_palette();
+                self.open_selective_stash();
                 None
             }
             "git-whole-conflict" => {

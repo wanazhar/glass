@@ -47,6 +47,10 @@ enum ActorRequest {
         request: super::debug_console::Request,
         reply: Sender<Result<super::debug_console::Response, String>>,
     },
+    SelectiveStash {
+        request: super::selective_stash::Request,
+        reply: Sender<Result<super::selective_stash::Response, String>>,
+    },
     GitResolve {
         request: super::git_resolve::Request,
         reply: Sender<Result<super::git_resolve::Response, String>>,
@@ -732,6 +736,16 @@ impl SnapshotWorker {
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
+    pub(super) fn selective_stash(
+        &self,
+        request: super::selective_stash::Request,
+    ) -> Result<Receiver<Result<super::selective_stash::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::SelectiveStash { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn git_resolve(
         &self,
         request: super::git_resolve::Request,
@@ -1335,6 +1349,13 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::SelectiveStash { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::selective_stash::execute(&mut ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::GitResolve { request, reply } => {

@@ -110,6 +110,18 @@ impl GitService {
                         return Err(error("Selected stash file changed or is unavailable"));
                     }
                 }
+                if *keep_index
+                    && available
+                        .iter()
+                        .any(|e| paths.contains(&e.path) && e.untracked)
+                    && available
+                        .iter()
+                        .any(|e| paths.contains(&e.path) && !e.untracked && e.index_status != ' ')
+                {
+                    return Err(error(
+                        "Stash new files separately when keeping selected staged changes, or turn off Keep staged changes",
+                    ));
+                }
                 let patch = if let Some(indices) = hunks {
                     if paths.len() != 1
                         || !*keep_index
@@ -257,6 +269,14 @@ impl GitService {
                 keep_index,
             } => {
                 let before = self.stash_entries()?.first().map(|e| e.id.clone());
+                // Git's keep-index checkout includes new paths, which can fail after
+                // publishing the stash and clearing the index. No restoration is
+                // needed unless the selected paths actually include staged edits.
+                let keep_selected_index = *keep_index
+                    && self
+                        .stash_files()?
+                        .iter()
+                        .any(|e| paths.contains(&e.path) && !e.untracked && e.index_status != ' ');
                 let mut command = git_command(self.root());
                 command.args(git_safety_overrides("stash"));
                 command.args([
@@ -277,7 +297,7 @@ impl GitService {
                 let mut args = vec![
                     "stash".to_owned(),
                     "push".into(),
-                    if *keep_index {
+                    if keep_selected_index || hunks.is_some() {
                         "--keep-index"
                     } else {
                         "--no-keep-index"
@@ -429,6 +449,24 @@ mod tests {
         service.apply_selective_stash(&plan).unwrap();
         assert!(!root.join("new.txt").exists());
         assert!(root.join("untouched.txt").exists());
+        assert_eq!(
+            git(&["diff", "--cached"]),
+            staged,
+            "Stashing a new file must preserve unrelated staged changes"
+        );
+        std::fs::write(root.join("another.txt"), "new\n").unwrap();
+        assert!(
+            service
+                .prepare_selective_stash(Action::Create {
+                    paths: vec!["b.txt".into(), "another.txt".into()],
+                    hunks: None,
+                    message: "mixed".into(),
+                    keep_index: true,
+                })
+                .is_err()
+        );
+        assert!(root.join("another.txt").exists());
+        assert_eq!(git(&["diff", "--cached"]), staged);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

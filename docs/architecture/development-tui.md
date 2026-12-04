@@ -539,6 +539,8 @@ the same terminal. Quit that session to return to the original workspace.
 Enter reviews the selected paths/hunks and message before **y** creates the stash.
 **m** edits the message; **K** toggles keep-index for whole-file stashes. Explicitly
 selected untracked files are included; other untracked files stay in place.
+When keeping staged changes, stash new files separately from selected files with
+staged edits. Glass rejects that mixed selection before changing the repository.
 Hunk stashes always keep staged changes and require a tracked text file with no
 staged edits of its own. Other files' staged and unstaged edits are preserved.
 

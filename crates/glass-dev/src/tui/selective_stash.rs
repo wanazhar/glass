@@ -50,7 +50,7 @@ pub(super) fn execute(
                 Some(diff),
             ) = (&action, expected)
                 && git
-                    .diff(false, paths.first().map(String::as_str))
+                    .stash_hunk_diff(paths.first().ok_or("Select a stash file")?)
                     .map_err(|e| e.to_string())?
                     != diff
             {
@@ -233,16 +233,14 @@ pub(super) fn key(
             KeyCode::Char(' ') => {
                 match v.pane {
                     Pane::Files => {
-                        if let Some(file) = v.files.get(v.selection) {
-                            if !v.chosen.remove(&file.path) {
-                                v.chosen.insert(file.path.clone());
-                            }
+                        if let Some(file) = v.files.get(v.selection)
+                            && !v.chosen.remove(&file.path)
+                        {
+                            v.chosen.insert(file.path.clone());
                         }
                     }
-                    Pane::Hunks => {
-                        if !v.hunks.remove(&v.selection) {
-                            v.hunks.insert(v.selection);
-                        }
+                    Pane::Hunks if !v.hunks.remove(&v.selection) => {
+                        v.hunks.insert(v.selection);
                     }
                     _ => {}
                 }

@@ -462,6 +462,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "return to the previous language result list",
     },
     SurfaceAction {
+        label: "Open files",
+        command: "editor files",
+        key: "",
+        description: "switch between open documents without losing unsaved edits",
+    },
+    SurfaceAction {
         label: "Split editor",
         command: "editor split",
         key: ":",
@@ -2727,6 +2733,10 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         state.surface = DevSurface::Code;
         return Ok("Opened shared editor".into());
     };
+    if action == "files" {
+        state.open_document_picker();
+        return Ok("Open files · choose a document".into());
+    }
     if action == "ignored-files" {
         if parts.len() != 1 {
             return Err("editor ignored-files takes no arguments".into());

@@ -67,6 +67,25 @@ impl PointerState {
                 return true;
             }
         }
+        if overlay::active_overlay(state) == Some(ActiveOverlay::FullscreenEditor)
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            let screen = Rect::new(0, 0, state.terminal_width, state.terminal_height);
+            if let Some(target) =
+                super::render::editor_document_at(state, screen, mouse.column, mouse.row)
+            {
+                if let Some(index) = target {
+                    match state.switch_editor_document(index) {
+                        Ok(message) => state.status = message,
+                        Err(error) => state.status = error,
+                    }
+                } else {
+                    state.open_document_picker();
+                }
+                self.reset();
+                return true;
+            }
+        }
         match overlay::active_overlay(state) {
             Some(ActiveOverlay::Help) => {
                 match mouse.kind {

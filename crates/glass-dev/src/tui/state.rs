@@ -1895,6 +1895,7 @@ pub struct DevTuiState {
     pub file_picker_query: String,
     pub file_picker_cursor: usize,
     pub file_picker_selection: usize,
+    pub(super) file_picker_buffers: bool,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
     followed_debug_frame: Option<(u32, u64)>,
@@ -2514,6 +2515,7 @@ impl DevTuiState {
             file_picker_query: String::new(),
             file_picker_cursor: 0,
             file_picker_selection: 0,
+            file_picker_buffers: false,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
             followed_debug_frame: None,
@@ -10348,6 +10350,7 @@ impl DevTuiState {
     }
 
     pub fn open_file_picker(&mut self) {
+        self.file_picker_buffers = false;
         self.command_mode = false;
         self.file_picker_open = true;
         self.file_picker_query.clear();
@@ -10379,7 +10382,10 @@ impl DevTuiState {
             .iter()
             .enumerate()
             .filter_map(|(index, path)| {
-                fuzzy_contains(path, self.file_picker_query.trim()).then_some(index)
+                (fuzzy_contains(path, self.file_picker_query.trim())
+                    && (!self.file_picker_buffers
+                        || self.editor_layout.documents.iter().any(|d| d.path == *path)))
+                .then_some(index)
             })
             .collect()
     }
@@ -10425,6 +10431,23 @@ impl DevTuiState {
             self.status = "No matching file".into();
             return;
         };
+        if self.file_picker_buffers {
+            let document = self
+                .editor_layout
+                .documents
+                .iter()
+                .position(|d| d.path == self.files[index]);
+            if let Some(document) = document {
+                match self.switch_editor_document(document) {
+                    Ok(message) => {
+                        self.close_file_picker();
+                        self.status = message;
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            return;
+        }
         self.selected_file = index;
         self.close_file_picker();
         self.open_selected_file_for_edit();
@@ -12756,6 +12779,7 @@ impl DevTuiState {
     }
 
     pub fn open_selected_file(&mut self) {
+        self.remember_editor_document();
         let Some(requested_path) = self.files.get(self.selected_file).cloned() else {
             self.status = "No project file selected".into();
             return;

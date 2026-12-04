@@ -30,10 +30,20 @@ struct Slot {
     selection: Option<TextSelection>,
     hash: String,
 }
+#[derive(Clone)]
+pub(super) struct Document {
+    pub path: String,
+    pub dirty: bool,
+    line: u32,
+    column: u32,
+    selection: Option<TextSelection>,
+}
 #[derive(Default)]
 pub(super) struct View {
     pub split: bool,
     pub active: usize,
+    pub documents: Vec<Document>,
+    positions: std::collections::BTreeMap<String, Position>,
     slots: [Slot; 2],
     pub inactive: Option<EditorBuffer>,
     writer: Option<super::state_file::Writer>,
@@ -85,11 +95,66 @@ impl View {
         }
     }
     pub(super) fn refresh(&mut self, buffers: &[EditorBuffer]) {
+        self.documents = buffers
+            .iter()
+            .take(32)
+            .map(|b| Document {
+                path: b.path.clone(),
+                dirty: b.dirty,
+                line: b.cursor_line,
+                column: b.cursor_column,
+                selection: b.selection.clone(),
+            })
+            .collect();
         let path = &self.slots[1 - self.active].position.path;
         self.inactive = buffers.iter().find(|b| &b.path == path).cloned();
     }
 }
 impl DevTuiState {
+    pub(super) fn remember_editor_document(&mut self) {
+        if !self.focused_editor_path.is_empty() {
+            let position = View::current(self);
+            self.editor_layout
+                .positions
+                .insert(position.path.clone(), position);
+        }
+    }
+    pub(super) fn switch_editor_document(&mut self, index: usize) -> Result<String, String> {
+        let document = self
+            .editor_layout
+            .documents
+            .get(index)
+            .cloned()
+            .ok_or("Document is no longer open")?;
+        self.remember_editor_document();
+        let position = self
+            .editor_layout
+            .positions
+            .get(&document.path)
+            .cloned()
+            .unwrap_or(Position {
+                path: document.path.clone(),
+                line: document.line,
+                column: document.column,
+                ..Position::default()
+            });
+        self.activate_editor_position(&position, document.selection)?;
+        self.editor_engine.enter_normal();
+        self.code_assist.snippet = None;
+        self.surface = super::state::DevSurface::Code;
+        self.code_edit_mode = true;
+        Ok(format!("Opened {}", document.path))
+    }
+    pub(super) fn open_document_picker(&mut self) {
+        self.open_file_picker();
+        self.file_picker_buffers = true;
+        for document in &self.editor_layout.documents {
+            if !self.files.contains(&document.path) {
+                self.files.push(document.path.clone());
+            }
+        }
+        self.status = "Open files · select a document · Enter open · Esc back".into();
+    }
     fn layout_file(&self) -> Result<PathBuf, String> {
         Ok(self
             .ws()?
@@ -272,6 +337,11 @@ impl DevTuiState {
         };
         let mut bytes = 0;
         let mut admitted = std::collections::BTreeSet::new();
+        self.editor_layout.positions = saved
+            .tabs
+            .iter()
+            .map(|p| (p.path.clone(), p.clone()))
+            .collect();
         let mut positions = saved.tabs.clone();
         positions.extend(saved.panes.iter().cloned());
         for position in &positions {
@@ -352,6 +422,9 @@ impl DevTuiState {
             return false;
         }
         let position = View::current(self);
+        self.editor_layout
+            .positions
+            .insert(position.path.clone(), position.clone());
         let active = self.editor_layout.active;
         self.editor_layout.slots[active].position = position;
         let tabs = match self.workspace.try_lock() {
@@ -359,11 +432,17 @@ impl DevTuiState {
                 .project()
                 .buffers()
                 .take(32)
-                .map(|b| Position {
-                    path: b.path.clone(),
-                    line: b.cursor_line,
-                    column: b.cursor_column,
-                    ..Position::default()
+                .map(|b| {
+                    let mut position = self
+                        .editor_layout
+                        .positions
+                        .get(&b.path)
+                        .cloned()
+                        .unwrap_or_default();
+                    position.path = b.path.clone();
+                    position.line = b.cursor_line;
+                    position.column = b.cursor_column;
+                    position
                 })
                 .collect(),
             Err(_) => return false,

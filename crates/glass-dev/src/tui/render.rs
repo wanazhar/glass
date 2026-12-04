@@ -1856,6 +1856,96 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     }
     render_fullscreen_editor_single(frame, state, super::editor_layout::active_area(state, area));
 }
+fn editor_document_tabs(
+    state: &DevTuiState,
+    width: u16,
+) -> (Line<'static>, Vec<(u16, u16, Option<usize>)>) {
+    let documents = &state.editor_layout.documents;
+    let active = documents
+        .iter()
+        .position(|d| d.path == state.focused_editor_path)
+        .unwrap_or(0);
+    if width < 72 {
+        let text = compact_line(
+            &format!(
+                "Files {}/{} · +{} other files",
+                active + 1,
+                documents.len(),
+                documents.len().saturating_sub(1)
+            ),
+            width,
+        );
+        let len = Line::raw(text.as_str()).width() as u16;
+        return (
+            Line::styled(text, Style::default().fg(colors().muted)),
+            vec![(0, len, None)],
+        );
+    }
+    let mut spans = vec![Span::styled(" FILES ", Style::default().fg(colors().muted))];
+    let mut used = 7u16;
+    let mut targets = Vec::new();
+    let first = active.saturating_sub(1);
+    let mut shown = first;
+    for (index, document) in documents.iter().enumerate().skip(first) {
+        let name = document.path.rsplit('/').next().unwrap_or(&document.path);
+        let dirty = if document.path == state.focused_editor_path {
+            state.focused_editor_dirty
+        } else {
+            document.dirty
+        };
+        let label = format!(
+            " {}{} ",
+            path_suffix(name, 21),
+            if dirty { " ●" } else { "" }
+        );
+        let len = Line::raw(label.as_str()).width() as u16;
+        if used + len + 7 > width {
+            break;
+        }
+        let style = if index == active {
+            Style::default()
+                .fg(colors().text)
+                .bg(colors().selection)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(colors().muted)
+        };
+        spans.push(Span::styled(label, style));
+        targets.push((used, used + len, Some(index)));
+        used += len;
+        shown = index + 1;
+    }
+    let hidden = first + documents.len().saturating_sub(shown);
+    if hidden > 0 {
+        let label = format!(" +{hidden} files");
+        let len = Line::raw(label.as_str()).width() as u16;
+        spans.push(Span::styled(
+            label,
+            Style::default().fg(colors().accent_bright),
+        ));
+        targets.push((used, used + len, None));
+    }
+    (Line::from(spans), targets)
+}
+
+pub(super) fn editor_document_at(
+    state: &DevTuiState,
+    screen: Rect,
+    x: u16,
+    y: u16,
+) -> Option<Option<usize>> {
+    let active = super::editor_layout::active_area(state, screen);
+    let area = super::code_structure::areas(state, active).0;
+    if area.height < 16 || state.editor_layout.documents.len() < 2 || y != area.y + 1 {
+        return None;
+    }
+    editor_document_tabs(state, area.width)
+        .1
+        .into_iter()
+        .find(|(start, end, _)| x >= area.x + start && x < area.x + end)
+        .map(|(_, _, index)| index)
+}
+
 fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let (area, outline) = super::code_structure::areas(state, area);
     if !outline.is_empty() {
@@ -1889,7 +1979,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         .as_ref()
         .and_then(|b| b.external_change.as_ref())
         .is_some();
-    let header = vec![
+    let mut header = vec![
         Line::from(vec![
             Span::styled(
                 brand,
@@ -1931,6 +2021,10 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             Style::default().fg(colors().muted),
         )),
     ];
+    if state.editor_layout.documents.len() > 1 && area.height >= 16 {
+        let (tabs, _) = editor_document_tabs(state, area.width);
+        header.insert(1, tabs);
+    }
     frame.render_widget(
         Paragraph::new(header).style(Style::default().bg(colors().background)),
         rows[0],
@@ -2158,7 +2252,13 @@ fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(if area.height < 16 { 1 } else { 2 }),
+            Constraint::Length(if area.height < 16 {
+                1
+            } else if area.width >= 72 && state.editor_layout.documents.len() > 1 {
+                3
+            } else {
+                2
+            }),
             Constraint::Min(4),
             Constraint::Length(
                 if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
@@ -2284,7 +2384,9 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         height,
     };
     let block = Block::default()
-        .title(if area.width < 72 {
+        .title(if state.file_picker_buffers {
+            " OPEN FILES · Enter · Esc "
+        } else if area.width < 72 {
             " OPEN FILE · Enter · Esc "
         } else {
             " OPEN FILE · type to filter · Enter open · Esc close "

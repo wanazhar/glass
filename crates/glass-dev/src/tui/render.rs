@@ -623,6 +623,10 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
             render_code_debug(frame, state, area);
             return;
         }
+        Some(ActiveOverlay::RunMenu) => {
+            render_run_menu(frame, state, area);
+            return;
+        }
         _ => {}
     }
     let editor_background = state.code_edit_mode
@@ -5650,10 +5654,11 @@ fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     );
-    let block = surface_block(
-        " RUN AND DEBUG · Enter select · Esc close ",
-        colors().accent_bright,
-    );
+    let block = glass_tui::theme::workspace::floating(if area.width < 70 {
+        " RUN AND DEBUG · Enter · Esc "
+    } else {
+        " RUN AND DEBUG · Enter select · Esc close "
+    });
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     if state.focused_editor_dirty {
@@ -10142,6 +10147,35 @@ mod tests {
         assert!(output.contains("Loading workspace snapshot"));
         assert!(!output.contains("branch unavailable"));
         assert!(!output.contains("0 changed"));
+    }
+
+    #[test]
+    fn run_picker_clears_source_chrome_and_keeps_floating_bounds_on_small_screens() {
+        let (mut state, root) = overlay_state();
+        state.surface = DevSurface::Code;
+        state.run_menu.open = true;
+        state.run_menu.rows = vec![super::super::run_menu::RunTarget::Debug("python".into())];
+
+        for (width, height) in [(42, 12), (42, 20), (80, 24), (124, 36)] {
+            let buffer = rendered_buffer(&state, width, height);
+            let output = buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(output.contains("RUN AND DEBUG"), "{output}");
+            assert!(output.contains("Debug python"), "{output}");
+            assert!(output.contains('┌') && output.contains('└'), "{output}");
+            assert!(!output.contains("GLASS DEV"), "{output}");
+            for row in 0..height {
+                for column in [0, 1, width - 2, width - 1] {
+                    assert!(buffer[(column, row)].symbol().trim().is_empty(), "{output}");
+                }
+            }
+        }
+
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

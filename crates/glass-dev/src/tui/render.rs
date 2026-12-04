@@ -8549,6 +8549,49 @@ mod tests {
 
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn file_labels_keep_distinguishing_names_and_unicode_within_cell_budget() {
+        let path = "src/日本語/reporting/customer_invoice_batch_07.py";
+        for width in 1..=90 {
+            let spans = file_path_spans(path, width, true);
+            let line = Line::from(spans.clone());
+            assert!(line.width() <= usize::from(width));
+            if width >= 12 {
+                assert!(line.to_string().contains("batch_07.py"));
+            }
+            assert_eq!(spans[0].style.fg, Some(colors().text));
+            if spans.len() > 1 {
+                assert_eq!(spans[1].style.fg, Some(colors().muted));
+            }
+        }
+    }
+
+    #[test]
+    fn short_editor_chrome_preserves_source_space_and_visible_state() {
+        let mut state = state(TuiLayout::Auto);
+        state.surface = DevSurface::Code;
+        state.code_edit_mode = true;
+        state.focused_editor_path = "src/customer_invoice_batch_07.py".into();
+        state.focused_editor_content = "def subtotal(items):\n    return sum(items)\n".into();
+        state.focused_editor_dirty = true;
+        state.editor_engine.mode = EditorMode::Insert;
+        for (width, height) in [(42, 12), (42, 20), (80, 24), (110, 34)] {
+            let rows = fullscreen_editor_rows_single(&state, Rect::new(0, 0, width, height));
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("batch_07.py"), "{output}");
+            assert!(output.contains("UNSAVED"), "{output}");
+            assert!(output.contains("INSERT"), "{output}");
+            assert!(output.contains("subtotal"), "{output}");
+            if height == 12 {
+                assert!(rows[1].height >= 8);
+            }
+            assert!(
+                !output.contains('┌') && !output.contains('└'),
+                "panes should use dividers: {output}"
+            );
+        }
+    }
+
     fn state(layout: TuiLayout) -> DevTuiState {
         let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let root =

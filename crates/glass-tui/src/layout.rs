@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_tool_preview_shows_diff_counts_colored_changes_and_omitted_rows() {
+    fn glass_tool_summary_retains_diff_counts_and_expands_complete_colored_changes() {
         use crate::theme::{Tone, color};
         let card = crate::ToolCard {
             expanded: false,
@@ -861,22 +861,23 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(preview.contains("CORE · Edit · completed · 1.2s · src/parser.rs (+2 −1)"));
-        assert!(preview.contains("… +2 lines · Ctrl-O expand"));
+        assert_eq!(preview_lines.len(), 1);
         assert!(!preview.contains("+ final token"));
-        assert!(preview_lines.iter().any(|line| {
+        let mut expanded = card;
+        expanded.expanded = true;
+        layout.set_cards(HashMap::from([(0, expanded)]));
+        let expanded_lines = layout.entry_lines(0);
+        assert!(expanded_lines.iter().any(|line| {
             line.spans.iter().any(|span| {
                 span.content.contains("+ new token") && span.style.fg == Some(color(Tone::Success))
             })
         }));
-        assert!(preview_lines.iter().any(|line| {
+        assert!(expanded_lines.iter().any(|line| {
             line.spans.iter().any(|span| {
                 span.content.contains("- old token") && span.style.fg == Some(color(Tone::Error))
             })
         }));
 
-        let mut expanded = card;
-        expanded.expanded = true;
-        layout.set_cards(HashMap::from([(0, expanded)]));
         let all = layout
             .entry_lines(0)
             .iter()

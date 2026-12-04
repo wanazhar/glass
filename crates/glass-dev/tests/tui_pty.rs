@@ -12721,3 +12721,74 @@ fn phone_workflows_keep_drafts_selections_editor_state_and_fields_visible() {
     assert!(s.output_tail().contains("false▌"));
     capture_pty_frame("phone-keyboard-fixed-signing", 42, 12, &s.buffer);
 }
+
+#[test]
+fn workspace_themes_change_existing_editor_and_support_no_color_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(
+        root.join("invoice_service.py"),
+        "def subtotal(items):\n    return sum(items)\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let launcher = root.join("theme-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let launch = |no_color: bool| {
+        std::fs::write(&launcher,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv.pop('GLASS_TUI_THEME',None)\nenv.pop('NO_COLOR',None)\n{}\nenv['TERM']='xterm-256color'\nenv['COLORTERM']='truecolor'\nos.execve({real},[{real}]+sys.argv[1:],env)\n",if no_color {"env['NO_COLOR']='1'"}else{""})).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut s =
+            Session::start_with_core_binary(launcher.to_str().unwrap(), &root, 80, 24, Some(&fake));
+        s.wait_for_agent_surface();
+        send_alt_digit(&mut s, b'2');
+        s.send_slowly(b":open invoice_service.py\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s
+    };
+    let mut s = launch(false);
+    for name in ["Light", "Ocean", "Monochrome", "Terminal", "Aurora"] {
+        s.send(b"\x0b");
+        s.send_slowly(
+            format!("workspace theme {name}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            s.wait_for_screen(&format!("Workspace theme {name}"), Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(s.output_tail().contains("subtotal"));
+        let expected = match name {
+            "Light" => vt100::Color::Rgb(247, 248, 250),
+            "Terminal" => vt100::Color::Default,
+            _ => vt100::Color::Rgb(17, 22, 30),
+        };
+        assert_eq!(s.terminal.screen().cell(0, 0).unwrap().bgcolor(), expected);
+        capture_pty_frame(&format!("theme-{}", name.to_lowercase()), 80, 24, &s.buffer);
+    }
+    drop(s);
+    let mut s = launch(true);
+    s.send(b"\x0b");
+    s.send_slowly(b"workspace theme Light\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Workspace theme Light", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    for row in 0..24 {
+        for col in 0..80 {
+            let cell = s.terminal.screen().cell(row, col).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Default);
+            assert_eq!(cell.bgcolor(), vt100::Color::Default);
+        }
+    }
+    capture_pty_frame("theme-no-color", 80, 24, &s.buffer);
+}

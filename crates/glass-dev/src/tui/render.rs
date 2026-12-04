@@ -97,8 +97,12 @@ fn status_glyph(state: &DevTuiState) -> (&'static str, Color) {
     }
 }
 
-fn header_height() -> u16 {
-    2
+fn header_height(area: Rect) -> u16 {
+    if area.height < 16 || area.width >= 104 {
+        1
+    } else {
+        2
+    }
 }
 
 pub(super) fn footer_height(state: &DevTuiState, area: Rect) -> u16 {
@@ -106,6 +110,8 @@ pub(super) fn footer_height(state: &DevTuiState, area: Rect) -> u16 {
         let (rows, _) = composer_visual_rows(state, area.width.saturating_sub(2));
         let capacity = area.height.saturating_sub(9).clamp(1, 6);
         (rows.len().min(usize::from(capacity)) as u16).saturating_add(2)
+    } else if area.height < 16 {
+        2
     } else {
         3
     }
@@ -116,7 +122,7 @@ fn shell_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
         ResponsiveClass::Desktop | ResponsiveClass::Compact => Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(header_height()),
+                Constraint::Length(header_height(area)),
                 Constraint::Min(8),
                 Constraint::Length(footer_height(state, area)),
             ])
@@ -124,7 +130,7 @@ fn shell_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
         ResponsiveClass::Phone => Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(header_height()),
+                Constraint::Length(header_height(area)),
                 Constraint::Min(5),
                 Constraint::Length(footer_height(state, area)),
             ])
@@ -2007,7 +2013,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
         render_status(frame, state, rows[2]);
     } else {
-        let footer = vec![
+        let mut footer = vec![
             Line::from(Span::styled(
                 compact_line(&state.status, area.width.saturating_sub(2)),
                 status_style(state),
@@ -2023,6 +2029,17 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                     .add_modifier(Modifier::BOLD),
             )),
         ];
+        if rows[2].height < 4 {
+            footer.remove(0);
+            if state.status.to_lowercase().contains("failed")
+                || state.status.to_lowercase().contains("error")
+            {
+                footer[0] = Line::from(Span::styled(
+                    compact_line(&state.status, area.width.saturating_sub(2)),
+                    status_style(state),
+                ));
+            }
+        }
         frame.render_widget(
             Paragraph::new(footer)
                 .style(Style::default().bg(colors().background))
@@ -2103,11 +2120,13 @@ fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(if area.height < 16 { 1 } else { 2 }),
             Constraint::Min(4),
             Constraint::Length(
                 if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
-                    footer_height(state, area).max(4)
+                    footer_height(state, area)
+                } else if area.height < 16 {
+                    3
                 } else {
                     4
                 },
@@ -3209,7 +3228,7 @@ fn render_factory_home(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(header_height()),
+            Constraint::Length(header_height(area)),
             Constraint::Min(8),
             Constraint::Length(footer_height(state, area)),
         ])
@@ -3326,6 +3345,8 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             )),
             status_line(state, geometry.footer.width.saturating_sub(2)),
         ]
+    } else if geometry.footer.height <= 2 {
+        vec![status_line(state, geometry.footer.width.saturating_sub(2))]
     } else {
         vec![
             Line::from(Span::styled(
@@ -3379,7 +3400,7 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
         ));
     }
     let metadata = Line::from(metadata);
-    let lines = if area.width >= 104 {
+    let lines = if area.height == 1 {
         let gap = usize::from(area.width)
             .saturating_sub(Line::from(top.clone()).width() + metadata.width() + 1);
         top.push(Span::raw(" ".repeat(gap)));
@@ -8460,6 +8481,8 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         );
         spans.push(Span::styled(hint, Style::default().fg(colors().muted)));
         vec![Line::from(spans)]
+    } else if area.height <= 2 {
+        vec![status_line(state, area.width.saturating_sub(2))]
     } else {
         let mut line = vec![
             Span::styled(

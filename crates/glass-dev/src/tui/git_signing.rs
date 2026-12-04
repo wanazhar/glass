@@ -56,18 +56,13 @@ impl View {
     fn labels(&self) -> Vec<&'static str> {
         match self.mode {
             Mode::Settings => vec![
-                "Format: ssh / openpgp",
+                "Signing format (ssh / openpgp)",
                 "Signing key path or key ID",
                 "SSH allowed signers file",
-                "Sign commits: true / false",
-                "Sign tags: true / false",
+                "Sign commits",
+                "Sign tags",
             ],
-            Mode::Tag => vec![
-                "Tag name",
-                "Target commit",
-                "Release message",
-                "Sign tag: true / false",
-            ],
+            Mode::Tag => vec!["Tag name", "Target commit", "Release message", "Sign tag"],
             Mode::Verify => vec!["Commit or annotated tag"],
         }
     }
@@ -303,7 +298,15 @@ pub(super) fn render(
     draw(
         frame,
         area,
-        " SIGNING AND RELEASE TAGS ",
+        if area.height < 16 {
+            match v.mode {
+                Mode::Settings => " SIGNING ",
+                Mode::Tag => " RELEASE TAG ",
+                Mode::Verify => " VERIFY SIGNATURE ",
+            }
+        } else {
+            " SIGNING AND RELEASE TAGS "
+        },
         body,
         vec![
             v.notice.clone(),

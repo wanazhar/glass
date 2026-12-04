@@ -5,7 +5,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
 };
 use serde_json::{Value, json};
 use std::{
@@ -623,7 +623,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: 
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().bg(glass_tui::theme::workspace::colors().inset))
-            .block(Block::default().borders(Borders::ALL).title(" OUTLINE ")),
+            .block(glass_tui::theme::workspace::pane(" OUTLINE ")),
         area,
     );
 }

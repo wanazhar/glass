@@ -525,7 +525,23 @@ fn draw_at(
         height,
         ..inner
     };
-    let body: Vec<_> = body.into_iter().take(4096).map(clean).collect();
+    let mut body: Vec<_> = body.into_iter().take(4096).map(clean).collect();
+    if let Some(first) = body.first_mut() {
+        first.style = Style::default().fg(glass_tui::theme::workspace::colors().muted);
+    }
+    if let Position::Focus(focus) = &position {
+        if let Some(selected) = body.get_mut(*focus) {
+            selected.style = Style::default()
+                .fg(glass_tui::theme::workspace::colors().text)
+                .bg(glass_tui::theme::workspace::colors().selection);
+        }
+        for row in &mut body {
+            if row.to_string().starts_with("Field ") {
+                row.style =
+                    Style::default().fg(glass_tui::theme::workspace::colors().accent_bright);
+            }
+        }
+    }
     let scroll = match position {
         Position::Scroll(scroll) => scroll,
         Position::Focus(focus) => {

@@ -432,7 +432,7 @@ pub(super) fn render_inactive(
                 slot.position.scroll_column.min(u16::MAX as usize) as u16,
             ))
             .block(Block::default().borders(Borders::ALL).title(title))
-            .style(Style::default().fg(Color::Gray)),
+            .style(Style::default().fg(glass_tui::theme::workspace::colors().muted)),
         area,
     );
 }

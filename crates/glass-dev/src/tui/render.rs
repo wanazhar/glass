@@ -2689,7 +2689,7 @@ fn render_conversation_picker(
 
 fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let width = area.width.saturating_sub(4).min(88);
-    let row_limit = usize::from(area.height.saturating_sub(7).clamp(1, 8));
+    let row_limit = usize::from((area.height.saturating_sub(7) / 2).clamp(1, 8));
     let navigation = navigation_value(state);
     let indices = if navigation.is_some() {
         Vec::new()
@@ -2711,9 +2711,13 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         "Enter navigate · Esc close"
     } else {
         state
-            .selected_palette_action()
-            .map(|action| action.description)
-            .or(state.palette_error.as_deref())
+            .palette_error
+            .as_deref()
+            .or_else(|| {
+                state
+                    .selected_palette_action()
+                    .map(|action| action.description)
+            })
             .unwrap_or(if indices.is_empty() {
                 "No matches · keep typing to search every Glass action"
             } else {
@@ -2736,8 +2740,30 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         ),
         Span::styled("▏", Style::default().fg(colors().accent_bright)),
     ])];
+    let mut previous_group = "";
     for (offset, action_index) in visible.iter().enumerate() {
         let action = &state.surface_actions()[*action_index];
+        let group = command::action_group(&action);
+        if group != previous_group {
+            let context = if previous_group.is_empty() && !state.focused_editor_path.is_empty() {
+                format!(
+                    " · {}",
+                    state
+                        .focused_editor_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                )
+            } else {
+                String::new()
+            };
+            lines.push(palette_fixed_line(
+                format!("{group}{context}"),
+                width.saturating_sub(6),
+                Style::default().fg(colors().muted),
+            ));
+            previous_group = group;
+        }
         let selected_row = first + offset == state.palette_selection;
         let background = if selected_row {
             colors().selection
@@ -2745,41 +2771,35 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
             colors().background
         };
         let marker = if selected_row { "› " } else { "  " };
-        let key = if action.key.is_empty() || action.key == "/" {
+        let key = if matches!(action.key, "" | "/" | ":") {
             ""
         } else {
             action.key
         };
-        let row = compact_line(
-            &format!(
-                "{}{}{}",
-                action.label,
-                if key.is_empty() { "" } else { "  ·  " },
-                key
-            ),
-            width.saturating_sub(8),
+        let label_width = width.saturating_sub(8 + key.len() as u16);
+        let row = compact_line(action.label, label_width);
+        let padding = usize::from(label_width).saturating_sub(Line::raw(row.as_str()).width());
+        lines.push(
+            Line::from(vec![
+                Span::styled(marker, Style::default().fg(colors().accent_bright)),
+                Span::styled(
+                    format!("{row}{}", " ".repeat(padding)),
+                    Style::default()
+                        .fg(if selected_row {
+                            colors().text
+                        } else {
+                            colors().muted
+                        })
+                        .add_modifier(if selected_row {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(key.to_owned(), Style::default().fg(colors().muted)),
+            ])
+            .style(Style::default().bg(background)),
         );
-        lines.push(Line::from(vec![
-            Span::styled(
-                marker,
-                Style::default().fg(colors().accent_bright).bg(background),
-            ),
-            Span::styled(
-                row,
-                Style::default()
-                    .fg(if selected_row {
-                        colors().text
-                    } else {
-                        colors().muted
-                    })
-                    .bg(background)
-                    .add_modifier(if selected_row {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            ),
-        ]));
     }
     if navigation.is_none() && visible.is_empty() {
         lines.push(Line::from(Span::styled(

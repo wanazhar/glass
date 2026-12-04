@@ -4623,7 +4623,8 @@ impl DevTuiState {
 
     pub fn palette_action_indices(&self) -> Vec<usize> {
         let query = self.command_input.trim();
-        self.surface_actions()
+        let mut indices = self
+            .surface_actions()
             .iter()
             .enumerate()
             .filter_map(|(index, action)| {
@@ -4631,7 +4632,16 @@ impl DevTuiState {
                     format!("{} {} {}", action.label, action.command, action.description);
                 fuzzy_contains(&haystack, query).then_some(index)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        indices.sort_by_key(|index| {
+            command::palette_rank(
+                &self.surface_actions()[*index],
+                self.surface,
+                !self.focused_editor_path.is_empty(),
+                query,
+            )
+        });
+        indices
     }
 
     pub fn selected_palette_action(&self) -> Option<command::SurfaceAction> {
@@ -11355,6 +11365,11 @@ impl DevTuiState {
             }
             self.running_tool_job = None;
         }
+        if result.tool == "glass.lsp.diagnostics" {
+            if let Err(error) = &result.result {
+                self.problems.fix_notice = Some(format!("Diagnostics failed: {error}"));
+            }
+        }
         match result.result {
             Ok(value) => {
                 if result.tool == "glass.debug.launch"
@@ -11584,6 +11599,10 @@ impl DevTuiState {
                     if result.tool == "glass.lsp.diagnostics" {
                         self.editor_diagnostics =
                             parse_editor_diagnostics(value.get("result").unwrap_or(&value));
+                        self.problems.fix_notice = Some(format!(
+                            "Diagnostics refreshed · {} reported",
+                            self.editor_diagnostics.len()
+                        ));
                     }
                     self.editor = if result.tool == "glass.lsp.diagnostics" {
                         super::projection::lsp(Some(&value))

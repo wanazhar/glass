@@ -24,6 +24,54 @@ pub struct SurfaceAction {
     pub description: &'static str,
 }
 
+pub(super) fn action_group(action: &SurfaceAction) -> &'static str {
+    let root = action.command.split_whitespace().next().unwrap_or_default();
+    if root.starts_with("git") || matches!(root, "github" | "repository-assets") {
+        "Git"
+    } else if root.starts_with("code-debug")
+        || root.starts_with("debug")
+        || matches!(root, "process" | "test" | "test-explorer" | "test-coverage")
+    {
+        "Run & Debug"
+    } else if root.starts_with("code-assist") || root.starts_with("code-structure") || root == "lsp"
+    {
+        "Language"
+    } else if matches!(root, "editor" | "open" | "i" | "Ctrl-S")
+        && action.command != "editor ignored-files"
+    {
+        "Files"
+    } else {
+        "Workspace"
+    }
+}
+
+pub(super) fn palette_rank(
+    action: &SurfaceAction,
+    surface: DevSurface,
+    has_file: bool,
+    query: &str,
+) -> (u8, u8, u8) {
+    let exact = u8::from(!action.label.eq_ignore_ascii_case(query.trim()));
+    let group = action_group(action);
+    let group_rank = match (surface, group) {
+        (DevSurface::Git, "Git") | (DevSurface::Terminal, "Run & Debug") => 0,
+        (DevSurface::Code, "Files") => 0,
+        (DevSurface::Code, "Language") => 1,
+        (DevSurface::Code, "Run & Debug") => 2,
+        (_, "Workspace") => 3,
+        (_, "Files") => 4,
+        (_, "Language") => 5,
+        (_, "Run & Debug") => 6,
+        _ => 7,
+    };
+    let preferred = if has_file {
+        action.command == "editor files" || action.command == "Ctrl-S"
+    } else {
+        action.command == "i" || action.command == "open"
+    };
+    (exact, group_rank, u8::from(!preferred))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteResolution {
     TypedCommand(String),
@@ -2979,6 +3027,16 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
 
 fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, String> {
     let action = parts.first().copied().unwrap_or("list");
+    if action == "diagnostics" && parts.len() == 1 {
+        if state.focused_editor_path.is_empty() {
+            state.open_file_picker();
+            return Ok("Choose a source file before requesting diagnostics".into());
+        }
+        state.language_route.diagnostics = Some(state.focused_editor_path.clone());
+        state.problems.open = true;
+        state.problems.fix_notice = Some("Refreshing diagnostics…".into());
+        return Ok("Refreshing diagnostics for the active file…".into());
+    }
     let server = parts.get(1).copied();
     let (tool, arguments, mutating) = match action {
         "start" => {
@@ -3824,6 +3882,25 @@ mod tests {
         fs::create_dir_all(&root).expect("create test root");
         let state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).expect("open state");
         (state, root)
+    }
+
+    #[test]
+    fn diagnostics_action_captures_the_active_file_and_guides_an_empty_editor() {
+        let (mut state, root) = test_state("contextual-diagnostics");
+        execute(&mut state, "lsp diagnostics").unwrap();
+        assert!(state.file_picker_open);
+        state.close_file_picker();
+        fs::write(root.join("invoice.py"), "def total(): pass\n").unwrap();
+        state.open_path("invoice.py").unwrap();
+        execute(&mut state, "lsp diagnostics").unwrap();
+        assert_eq!(
+            state.language_route.diagnostics.as_deref(),
+            Some("invoice.py")
+        );
+        assert!(state.problems.open);
+        assert!(state.pending_confirmation.is_none());
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

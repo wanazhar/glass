@@ -2458,8 +2458,11 @@ fn render_quit_confirmation(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
 }
 
 fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let matches = state.file_picker_matches();
     let width = area.width.saturating_sub(4).min(104);
-    let height = area.height.saturating_sub(6).max(5).min(area.height);
+    let height = (matches.len() + 4)
+        .max(5)
+        .min(usize::from(area.height.saturating_sub(4).max(1))) as u16;
     let modal = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + 1,
@@ -2485,7 +2488,7 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
-    let matches = state.file_picker_matches();
+
     let mut query = input_spans(
         "Find ",
         Style::default().fg(colors().muted),
@@ -2583,7 +2586,7 @@ fn render_conversation_picker(
         ),
     };
     let width = area.width.saturating_sub(4).min(max_width);
-    let height = height.min(area.height);
+    let height = height.min((total + 5).max(6) as u16).min(area.height);
     let modal = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,

@@ -141,6 +141,9 @@ impl DevTuiState {
         self.activate_editor_position(&position, document.selection)?;
         self.editor_engine.enter_normal();
         self.code_assist.snippet = None;
+        if let Some(file) = self.files.iter().position(|path| path == &document.path) {
+            self.selected_file = file;
+        }
         self.surface = super::state::DevSurface::Code;
         self.code_edit_mode = true;
         Ok(format!("Opened {}", document.path))

@@ -184,28 +184,38 @@ pub(super) fn render(
     area: ratatui::layout::Rect,
 ) {
     let v = &state.git_resolve;
+    let mut focus = None;
     let body = if let Some(plan) = &v.plan {
         plan.description.lines().map(str::to_owned).collect()
     } else {
-        vec![
-            format!("Conflict: {}", v.path),
-            format!(
-                "Choice: {}",
-                match v.choice {
-                    2 => "ours (stage 2)",
-                    3 => "theirs (stage 3)",
-                    _ => "delete",
-                }
-            ),
-            format!(
-                "Destination: {}{}",
-                v.destination,
-                if v.editing { " [editing]" } else { "" }
-            ),
-            "A missing file on the chosen side resolves as deletion.".into(),
-        ]
+        let choice = match v.choice {
+            2 => "ours (stage 2)",
+            3 => "theirs (stage 3)",
+            _ => "delete",
+        };
+        let fields = vec![
+            ("Conflict".into(), v.path.clone()),
+            ("Choice".into(), choice.into()),
+            ("Destination".into(), v.destination.clone()),
+        ];
+        let (mut rows, field) = super::repository_manager::form_body(
+            "Resolve whole conflict",
+            &fields,
+            if v.editing { 2 } else { 1 },
+            area,
+        );
+        focus = Some(field);
+        if area.height >= 16 {
+            rows.push("A missing file on the chosen side resolves as deletion.".into());
+        }
+        rows
     };
-    super::repository_manager::draw(
+    let draw = if focus.is_some() {
+        super::repository_manager::draw_focused
+    } else {
+        super::repository_manager::draw
+    };
+    draw(
         frame,
         area,
         " WHOLE-FILE CONFLICT ",
@@ -221,6 +231,6 @@ pub(super) fn render(
                     .into()
             },
         ],
-        0,
+        focus.unwrap_or(0),
     );
 }

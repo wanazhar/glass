@@ -397,6 +397,62 @@ pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
         }
     }
 }
+/// Short terminals show the active field rather than hiding it below other
+/// values. The stored value stays intact; only its input preview is shortened.
+pub(super) fn form_body(
+    title: &str,
+    fields: &[(&str, String)],
+    selected: usize,
+    area: ratatui::layout::Rect,
+) -> (Vec<String>, usize) {
+    let selected = selected.min(fields.len().saturating_sub(1));
+    let short = area.height < 16;
+    let mut body = vec![title.to_owned()];
+    let mut focus = 0;
+    for (i, (label, value)) in fields.iter().enumerate() {
+        if short && i != selected {
+            continue;
+        }
+        if i == selected {
+            if short {
+                body.push(format!("Field {}/{} · {label}", i + 1, fields.len()));
+            }
+            let budget = usize::from(area.width.saturating_sub(2))
+                .saturating_mul(2)
+                .saturating_sub(4);
+            let line = ratatui::text::Line::raw(value.as_str());
+            let mut used = 1;
+            let mut tail = Vec::new();
+            let graphemes: Vec<_> = line
+                .styled_graphemes(ratatui::style::Style::default())
+                .collect();
+            for g in graphemes.iter().rev() {
+                let width = ratatui::text::Span::raw(g.symbol).width();
+                if used + width > budget {
+                    break;
+                }
+                tail.push(g.symbol);
+                used += width;
+            }
+            let hidden = tail.len() < graphemes.len();
+            let preview = format!(
+                "{}{}",
+                if hidden { "…" } else { "" },
+                tail.into_iter().rev().collect::<String>()
+            );
+            focus = body.len();
+            body.push(if short {
+                format!("› {preview}▌")
+            } else {
+                format!("› {label}: {preview}▌")
+            });
+        } else {
+            body.push(format!("  {label}: {value}"));
+        }
+    }
+    (body, focus)
+}
+
 /// Shared bounded terminal workbench layout. The action footer stays visible.
 pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
@@ -452,7 +508,16 @@ fn draw_at(
         .borders(Borders::ALL)
         .title(title.to_owned());
     let inner = block.inner(area);
-    let height = 5.min(inner.height);
+    let footer: Vec<_> = footer
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(clean)
+        .collect();
+    let height = Paragraph::new(footer.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width)
+        .clamp(1, 5)
+        .min(usize::from(inner.height.saturating_sub(3).max(1))) as u16;
     let content = Rect {
         height: inner.height.saturating_sub(height),
         ..inner
@@ -490,7 +555,7 @@ fn draw_at(
         content,
     );
     frame.render_widget(
-        Paragraph::new(footer.into_iter().map(clean).collect::<Vec<_>>())
+        Paragraph::new(footer)
             .style(Style::default().fg(Color::Yellow))
             .wrap(Wrap { trim: false }),
         foot,
@@ -508,6 +573,7 @@ pub(super) fn render(
     )];
     let mut footer=vec!["Tab section · j/k select · Enter inspect · n new · e edit · d delete · r refresh · Esc close".into()];
     let mut scroll = 0;
+    let mut focus = None;
     if let Some(plan) = &view.plan {
         body.extend(plan.description.lines().map(str::to_owned));
         footer = vec!["Apply this repository action? y confirm · n/Esc cancel".into()];
@@ -516,13 +582,14 @@ pub(super) fn render(
         scroll = view.scroll;
         footer = vec!["j/k or PgUp/PgDn scroll · Esc return".into()];
     } else if let Some(form) = &view.form {
-        body.push(format!("New/edit {}", form.kind));
-        for (i, (label, value)) in form.values.iter().enumerate() {
-            body.push(format!(
-                "{} {label}: {value}",
-                if i == form.field { "›" } else { " " }
-            ));
-        }
+        let (rows, field) = form_body(
+            &format!("New/edit {}", form.kind),
+            &form.values,
+            form.field,
+            area,
+        );
+        body = rows;
+        focus = Some(field);
         footer = vec!["Tab/Shift-Tab field · Ctrl-U clear · Enter review · Esc cancel".into()];
     } else {
         let rows = view.rows();
@@ -547,12 +614,62 @@ pub(super) fn render(
     if let Some(notice) = &view.notice {
         footer.extend(notice.lines().take(2).map(str::to_owned));
     }
-    draw(frame, area, " REPOSITORY MANAGEMENT ", body, footer, scroll);
+    if let Some(field) = focus {
+        draw_focused(frame, area, " REPOSITORY MANAGEMENT ", body, footer, field);
+    } else {
+        draw(frame, area, " REPOSITORY MANAGEMENT ", body, footer, scroll);
+    }
 }
 
 #[cfg(test)]
 mod viewport_tests {
     use super::*;
+    #[test]
+    fn forms_keep_the_active_value_and_label_visible_above_a_phone_keyboard() {
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+        let fields = vec![
+            ("Format".into(), "ssh".into()),
+            (
+                "Signing key".into(),
+                "/home/example/.ssh/glass_workstation_signing_key_ed25519".into(),
+            ),
+            (
+                "Allowed signers".into(),
+                "/home/example/.config/glass/git/organization_allowed_signers".into(),
+            ),
+            ("Sign commits".into(), "false".into()),
+            ("Sign tags".into(), "false".into()),
+        ];
+        for (width, height) in [(42, 12), (42, 20), (58, 24), (80, 24), (110, 34)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let area = Rect::new(0, 0, width, height);
+            let (body, focus) = form_body("Repository signer settings", &fields, 4, area);
+            terminal
+                .draw(|frame| {
+                    draw_focused(
+                        frame,
+                        area,
+                        "Signing",
+                        body.clone(),
+                        vec!["Tab field · Enter review · Esc".into()],
+                        focus,
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let text = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Sign tags"), "{width}x{height}\n{text}");
+            assert!(text.contains("false▌"), "{width}x{height}\n{text}");
+            assert!(text.contains("Enter review"), "{width}x{height}\n{text}");
+        }
+    }
     #[test]
     fn wrapped_lists_keep_the_selected_item_visible_on_short_terminals() {
         use ratatui::{Terminal, backend::TestBackend, layout::Rect};

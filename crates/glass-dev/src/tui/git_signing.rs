@@ -189,6 +189,12 @@ pub(super) fn key(
             _ => {}
         }
     } else {
+        if matches!(
+            code,
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Backspace | KeyCode::Char(_)
+        ) {
+            v.scroll = 0;
+        }
         match code {
             KeyCode::Esc => v.open = false,
             KeyCode::Tab => v.field = (v.field + 1) % v.fields.len().max(1),
@@ -207,7 +213,10 @@ pub(super) fn key(
             }
             KeyCode::PageDown => v.scroll = v.scroll.saturating_add(10),
             KeyCode::PageUp => v.scroll = v.scroll.saturating_sub(10),
-            KeyCode::Char(c) if !c.is_control() => {
+            KeyCode::Char(c)
+                if !c.is_control()
+                    && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 if let Some(text) = v.fields.get_mut(v.field)
                     && text.len() + c.len_utf8() <= 65536
                 {
@@ -266,27 +275,32 @@ pub(super) fn render(
 ) {
     let v = &state.git_signing;
     let mut body = Vec::new();
+    let mut focus = None;
     if let Some(plan) = &v.plan {
         body.extend(plan.description.lines().map(str::to_owned));
     } else {
-        body.push(
-            match v.mode {
-                Mode::Settings => "Repository signer settings",
-                Mode::Tag => "Create annotated / signed release tag",
-                Mode::Verify => "Verify a commit or annotated tag",
-            }
-            .into(),
-        );
-        for (i, label) in v.labels().iter().enumerate() {
-            body.push(format!(
-                "{} {label}: {}",
-                if i == v.field { "›" } else { " " },
-                v.fields.get(i).map_or("", String::as_str)
-            ));
-        }
+        let title = match v.mode {
+            Mode::Settings => "Repository signer settings",
+            Mode::Tag => "Create annotated / signed release tag",
+            Mode::Verify => "Verify a commit or annotated tag",
+        };
+        let fields: Vec<_> = v
+            .labels()
+            .iter()
+            .zip(&v.fields)
+            .map(|(label, value)| (*label, value.clone()))
+            .collect();
+        let (rows, field) = super::repository_manager::form_body(title, &fields, v.field, area);
+        body = rows;
+        focus = Some(field);
         body.extend(v.detail.lines().map(str::to_owned));
     }
-    super::repository_manager::draw(
+    let draw = if focus.is_some() && v.scroll == 0 {
+        super::repository_manager::draw_focused
+    } else {
+        super::repository_manager::draw
+    };
+    draw(
         frame,
         area,
         " SIGNING AND RELEASE TAGS ",
@@ -297,10 +311,16 @@ pub(super) fn render(
                 "Working…".into()
             } else if v.plan.is_some() {
                 "y apply · PgUp/PgDn review · Esc cancel".into()
+            } else if area.height < 16 {
+                "Tab field · Enter review/verify · Esc".into()
             } else {
                 "Tab fields · Ctrl-U clear · Enter review/verify · PgUp/PgDn details · Esc".into()
             },
         ],
-        v.scroll,
+        if v.scroll == 0 {
+            focus.unwrap_or(0)
+        } else {
+            v.scroll
+        },
     );
 }

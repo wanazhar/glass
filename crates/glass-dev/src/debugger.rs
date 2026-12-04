@@ -198,13 +198,30 @@ impl DapClient {
                 "debug adapter command must not be empty".into(),
             ));
         }
-        let mut child = Command::new(&config.command)
-            .args(&config.arguments)
+        let mut command = Command::new(&config.command);
+        command.args(&config.arguments)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Pipes alone do not detach a controlling terminal. Launchers such
+            // as debugpy otherwise give that terminal to their debuggee, leaving
+            // Glass in the background and unable to read keys or resize events.
+            // SAFETY: setsid is async-signal-safe and the closure allocates no
+            // state between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut child = command.spawn()?;
         let child_stdin = child
             .stdin
             .take()
@@ -1388,6 +1405,28 @@ fn write_dap_message(writer: &mut impl Write, message: &Value) -> DebugResult<()
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(unix)]
+    #[test]
+    fn debugger_adapter_has_its_own_session_without_the_host_terminal() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let config = DebugAdapterConfig::new(
+            "python3",
+            vec!["-c".into(), "import time; time.sleep(30)".into()],
+        );
+        let mut client = DapClient::spawn(&root, &config).unwrap();
+        let pid = client.child.id() as libc::pid_t;
+        // SAFETY: getsid only reads process session identities.
+        unsafe {
+            assert_eq!(libc::getsid(pid), pid);
+            assert_ne!(libc::getsid(pid), libc::getsid(0));
+        }
+        client.child.kill().unwrap();
+        client.child.wait().unwrap();
+    }
 
     const REVERSE_ADAPTER: &str = r#"
 import json, sys

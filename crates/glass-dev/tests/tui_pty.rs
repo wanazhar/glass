@@ -12640,11 +12640,22 @@ fn phone_workflows_keep_drafts_selections_editor_state_and_fields_visible() {
         s.output_tail()
     );
     s.send(b"D");
-    assert!(
-        s.wait_for_screen("FILES", Duration::from_secs(8)),
-        "{}",
-        s.output_tail()
-    );
+    // Discard offers an explicit retry while a snapshot holds the workspace.
+    // Exercise that action instead of depending on a free lock at one instant.
+    let discard_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !s.wait_for_screen("FILES", Duration::from_millis(400)) {
+        assert!(
+            std::time::Instant::now() < discard_deadline,
+            "{}",
+            s.output_tail()
+        );
+        assert!(
+            s.output_tail().contains("Discard failed"),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"D");
+    }
     send_alt_digit(&mut s, b'5');
     assert!(
         s.wait_for_screen("CHANGES", Duration::from_secs(10)),

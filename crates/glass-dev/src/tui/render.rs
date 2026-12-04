@@ -1992,10 +1992,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     } else if insert {
         ("Type to edit · Ctrl-S save · Alt-A ask", "Esc normal")
     } else if area.width < 70 {
-        (
-            "Arrows/hjkl move · i edit · Ctrl-S save",
-            "Esc back · Ctrl-C quit",
-        )
+        ("hjkl move · i edit · Ctrl-S save", "Esc back · Ctrl-C quit")
     } else {
         (
             "Arrows/hjkl move · i edit · Ctrl-S save · Alt-A ask",
@@ -5649,7 +5646,14 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         area.width.saturating_sub(4),
         area.height.saturating_sub(4),
     );
-    let block = surface_block(" GIT RECOVERY · Esc close · F5 refresh ", ACCENT_BRIGHT);
+    let block = surface_block(
+        if area.width < 72 {
+            " GIT RECOVERY · r refresh · Esc "
+        } else {
+            " GIT RECOVERY · Esc close · F5 refresh "
+        },
+        ACCENT_BRIGHT,
+    );
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     if let Some(error) = &recovery.error {
@@ -5687,15 +5691,35 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 .iter()
                 .position(|entry| entry == path)
                 .unwrap_or(0);
-            lines.push(palette_fixed_line(
-                format!(
-                    "{}/{} {path} · ↑/↓ file · Enter edit · f whole file · w save · s stage saved",
-                    index + 1,
-                    data.conflicts.len()
-                ),
-                inner.width,
-                Style::default().fg(TEXT),
-            ));
+            let prefix = format!("{}/{} ", index + 1, data.conflicts.len());
+            if inner.width < 80 {
+                lines.push(palette_fixed_line(
+                    format!(
+                        "{prefix}{}",
+                        path_suffix(path, usize::from(inner.width).saturating_sub(prefix.len()))
+                    ),
+                    inner.width,
+                    Style::default().fg(TEXT),
+                ));
+                lines.push(palette_fixed_line(
+                    "f whole file · Enter edit · ↑↓ file",
+                    inner.width,
+                    Style::default().fg(ACCENT_BRIGHT),
+                ));
+                if data.result.is_some() {
+                    lines.push(palette_fixed_line(
+                        "w save · s stage saved · Tab version",
+                        inner.width,
+                        Style::default().fg(MUTED),
+                    ));
+                }
+            } else {
+                lines.push(palette_fixed_line(
+                    format!("{prefix}{path} · f whole file · Enter edit · w save · s stage saved"),
+                    inner.width,
+                    Style::default().fg(TEXT),
+                ));
+            }
             let regions = data
                 .result
                 .as_deref()
@@ -5708,6 +5732,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 ),
                 Some(Ok(_)) => "No conflict regions · review and save the merged result".into(),
                 Some(Err(error)) => error.clone(),
+                None if inner.width < 80 => "Text unavailable · f whole file".into(),
                 None => "Text resolution unavailable for this file".into(),
             };
             lines.push(palette_fixed_line(
@@ -5722,11 +5747,13 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             } else {
                 "saved"
             };
-            lines.push(palette_fixed_line(
-                format!("Merged result {saved} · Tab version · PgUp/PgDn scroll"),
-                inner.width,
-                Style::default().fg(if data.result_dirty { WARNING } else { MUTED }),
-            ));
+            if inner.width >= 80 || data.result.is_some() {
+                lines.push(palette_fixed_line(
+                    format!("Merged result {saved} · PgUp/PgDn scroll"),
+                    inner.width,
+                    Style::default().fg(if data.result_dirty { WARNING } else { MUTED }),
+                ));
+            }
             let top = lines.len().min(usize::from(inner.height)) as u16;
             content_area = Some(Rect::new(
                 inner.x,
@@ -9944,6 +9971,31 @@ mod tests {
         let compact = rendered(&state, 64, 24);
         assert!(compact.contains("CORE · GC TASKS"));
         assert!(compact.contains("generation-11"));
+    }
+
+    #[test]
+    fn phone_binary_recovery_exposes_whole_file_resolution() {
+        let mut state = state(TuiLayout::Mobile);
+        state.surface = DevSurface::Git;
+        state.git_recovery.open = true;
+        let path = "assets/customer_invoice_reconciliation_snapshot.bin".to_owned();
+        state.git_recovery.data = Some(crate::git::GitRecovery {
+            operation: Some(crate::git::GitOperation::Merge),
+            conflicts: vec![path.clone()],
+            path: Some(path),
+            stages: [None, None, None],
+            index_fingerprint: None,
+            editable: false,
+            result: None,
+            disk_fingerprint: None,
+            result_dirty: false,
+            project_revision: 0,
+        });
+        for height in [12, 20] {
+            let output = rendered(&state, 42, height);
+            assert!(output.contains("f whole file"), "{output}");
+            assert!(output.contains("r refresh"), "{output}");
+        }
     }
 
     #[test]

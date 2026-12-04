@@ -792,7 +792,13 @@ pub(super) fn render(
     let view = &state.code_assist;
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" LANGUAGE · ↑/↓ select · Enter apply · → details · PgUp/PgDn docs · Esc back ");
+        .title(if !view.text.is_empty() {
+            " LANGUAGE · PgUp/PgDn · Esc "
+        } else if area.width < 72 {
+            " LANGUAGE · Enter apply · Esc "
+        } else {
+            " LANGUAGE · ↑/↓ select · Enter apply · → details · PgUp/PgDn docs · Esc back "
+        });
     let inner = block.inner(area);
     let mut lines = Vec::new();
     if view.pending.is_some() || view.requested.is_some() {
@@ -810,6 +816,9 @@ pub(super) fn render(
         );
     } else {
         lines.push(Line::from(format!("Filter: {}", view.filter)));
+        if area.width < 72 {
+            lines.push(Line::from("↑↓ select · → details"));
+        }
         let indices = view.indices();
         let visible = usize::from(inner.height / 2).max(1);
         let start = view.selection.saturating_sub(visible - 1);

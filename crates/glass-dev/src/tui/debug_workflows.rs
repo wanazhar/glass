@@ -501,6 +501,8 @@ pub(super) fn render(
             v.notice.clone(),
             if v.pending.is_some() {
                 "Debugger request in progress…".into()
+            } else if v.plan.is_some() {
+                "y apply · Esc cancel".into()
             } else {
                 "/ name or exact PID · Enter review attach · Tab profile · r refresh · Esc".into()
             },

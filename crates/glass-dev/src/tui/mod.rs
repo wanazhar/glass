@@ -2672,7 +2672,7 @@ fn handle_git_recovery_key(
         KeyCode::PageDown => {
             state.git_recovery.scroll = state.git_recovery.scroll.saturating_add(10)
         }
-        KeyCode::F(5) => {
+        KeyCode::F(5) | KeyCode::Char('r') => {
             let path = state
                 .git_recovery
                 .data

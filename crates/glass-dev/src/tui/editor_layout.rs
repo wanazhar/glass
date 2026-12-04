@@ -97,7 +97,6 @@ impl View {
     pub(super) fn refresh(&mut self, buffers: &[EditorBuffer]) {
         self.documents = buffers
             .iter()
-            .take(32)
             .map(|b| Document {
                 path: b.path.clone(),
                 dirty: b.dirty,
@@ -325,9 +324,7 @@ impl DevTuiState {
             super::state_file::read(&path, 128 * 1024)
         };
         let saved = match result() {
-            Ok(Some(saved)) if saved.version == 1 && saved.active < 2 && saved.tabs.len() <= 32 => {
-                saved
-            }
+            Ok(Some(saved)) if saved.version == 1 && saved.active < 2 => saved,
             Ok(None) => return,
             Ok(_) => {
                 self.status = "Editor layout has an unsupported format".into();
@@ -348,8 +345,7 @@ impl DevTuiState {
         let mut positions = saved.tabs.clone();
         positions.extend(saved.panes.iter().cloned());
         for position in &positions {
-            if position.path.is_empty() || admitted.contains(&position.path) || admitted.len() >= 32
-            {
+            if position.path.is_empty() || admitted.contains(&position.path) {
                 continue;
             }
             let size = self
@@ -434,7 +430,6 @@ impl DevTuiState {
             Ok(ws) => ws
                 .project()
                 .buffers()
-                .take(32)
                 .map(|b| {
                     let mut position = self
                         .editor_layout
@@ -565,6 +560,55 @@ mod tests {
         drop(guard);
         state.open_document_picker();
         assert_eq!(state.file_picker_matches().len(), 2);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn documents_beyond_the_first_32_remain_reachable_and_restorable() {
+        let root = std::env::temp_dir().join(crate::thread_store::random_id("many-docs").unwrap());
+        std::fs::create_dir(&root).unwrap();
+        for index in 0..40 {
+            std::fs::write(root.join(format!("f{index:02}.rs")), "x\n").unwrap();
+        }
+        {
+            let mut state =
+                DevTuiState::open_for_tui(&root, glass_browser::cli::args::TuiLayout::Desktop)
+                    .unwrap();
+            for index in 0..40 {
+                state.open_path(&format!("f{index:02}.rs")).unwrap();
+            }
+            assert_eq!(state.editor_layout.documents.len(), 40);
+            state.open_path("f00.rs").unwrap();
+            let index = state
+                .editor_layout
+                .documents
+                .iter()
+                .position(|document| document.path == "f39.rs")
+                .expect("file 40 remains in document model");
+            state.switch_editor_document(index).unwrap();
+            assert_eq!(state.focused_editor_path, "f39.rs");
+            state.editor_layout.last_tick = None;
+            state.tick_editor_layout();
+        }
+        let mut state =
+            DevTuiState::open_for_tui(&root, glass_browser::cli::args::TuiLayout::Desktop).unwrap();
+        let index = state
+            .editor_layout
+            .documents
+            .iter()
+            .position(|document| document.path == "f39.rs")
+            .expect("file 40 survives layout restore");
+        state.open_document_picker();
+        let matches = state.file_picker_matches();
+        assert!(
+            matches
+                .iter()
+                .any(|file_index| state.files[*file_index] == "f39.rs"),
+            "file 40 remains reachable through Open Files: {matches:?}"
+        );
+        state.switch_editor_document(index).unwrap();
+        assert_eq!(state.focused_editor_path, "f39.rs");
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

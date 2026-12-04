@@ -140,7 +140,7 @@ pub(crate) fn save(
                 let document = client
                     .sync_document_with_content(&requested.path, &text)
                     .map_err(|e| e.to_string())?;
-                let last = text.split('\n').last().unwrap_or_default();
+                let last = text.split('\n').next_back().unwrap_or_default();
                 let result=client.raw_request("textDocument/codeAction",json!({"textDocument":{"uri":document.uri},"range":{"start":{"line":0,"character":0},"end":{"line":text.split('\n').count()-1,"character":last.encode_utf16().count()}},"context":{"diagnostics":[],"only":["source.organizeImports"],"triggerKind":1}}),Duration::from_secs(15)).map_err(|e|e.to_string())?.result;
                 if let Some(action) = result.as_array().into_iter().flatten().take(32).find(|a| {
                     a["kind"].as_str().is_some_and(|k| {

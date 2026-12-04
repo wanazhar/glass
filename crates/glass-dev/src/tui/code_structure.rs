@@ -631,12 +631,9 @@ pub(super) fn overlay(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area:
     let active = super::editor_layout::active_area(state, area);
     let (_, dock) = areas(state, active);
     let modal = if dock.is_empty() {
-        Rect {
-            x: area.x + 2,
-            y: area.y + 2,
-            width: area.width.saturating_sub(4),
-            height: area.height.saturating_sub(4),
-        }
+        // A narrow outline owns the screen; source glyphs should not peek
+        // around a workbench that has no floating-dialog outline.
+        area
     } else {
         dock
     };

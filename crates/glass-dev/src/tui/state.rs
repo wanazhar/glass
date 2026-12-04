@@ -19485,18 +19485,17 @@ fn action_command_prefix(command: &str) -> String {
         .join(" ")
 }
 
+fn lowercase_characters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
+}
+
 fn fuzzy_contains(candidate: &str, query: &str) -> bool {
-    if query.is_empty() {
+    let mut query = lowercase_characters(query);
+    let mut expected = query.next();
+    if expected.is_none() {
         return true;
     }
-    let mut query = query
-        .chars()
-        .map(|character| character.to_ascii_lowercase());
-    let mut expected = query.next();
-    for character in candidate
-        .chars()
-        .map(|character| character.to_ascii_lowercase())
-    {
+    for character in lowercase_characters(candidate) {
         if Some(character) == expected {
             expected = query.next();
             if expected.is_none() {
@@ -20154,6 +20153,26 @@ mod tests {
         assert!(state.status.starts_with("Open failed · "));
         assert!(!state.files.iter().any(|path| path == missing));
         assert_eq!(state.focused_editor_path, "b.rs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_filter_folds_unicode_case_without_changing_navigation_paths() {
+        assert!(fuzzy_contains("src/État.py", "état"));
+        assert!(fuzzy_contains("src/état.py", "ÉTAT"));
+        assert!(fuzzy_contains("東京/課金.py", "課金"));
+        assert!(!fuzzy_contains("src/service.py", "état"));
+
+        let (mut state, root) = routed_state("unicode-file-filter");
+        std::fs::write(root.join("État.py"), "print('ok')\n").unwrap();
+        state.files = vec!["État.py".into(), "service.py".into()];
+        state.open_file_picker();
+        for character in "état".chars() {
+            state.insert_file_picker_char(character);
+        }
+        assert_eq!(state.file_picker_matches(), vec![0]);
+        state.submit_file_picker();
+        assert_eq!(state.focused_editor_path, "État.py");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -11500,6 +11500,32 @@ mod tests {
     }
 
     #[test]
+    fn unicode_file_search_highlights_original_casing() {
+        let paths = vec!["src/État.py".to_string(), "src/service.py".to_string()];
+        let spans = file_search_spans(&paths[0], 42, true, &paths, "état");
+        let line = Line::from(spans);
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(
+            text.contains("État.py"),
+            "original casing is preserved: {text}"
+        );
+        assert!(
+            !text.contains("état.py"),
+            "label casing must not be rewritten: {text}"
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED)),
+            "case-insensitive query remains highlighted"
+        );
+    }
+
+    #[test]
     fn compact_labels_use_terminal_cells_without_splitting_graphemes() {
         let compact = compact_path("src/invoice/abc👩‍💻.py", 7);
         assert!(glass_tui::text::width(&compact) <= 8, "{compact:?}");

@@ -242,9 +242,48 @@ pub(crate) fn render_editor(
 }
 
 pub(crate) struct EditorDecorations<'a> {
+    pub semantic: &'a [super::code_structure::Semantic],
     pub marks: &'a [(u32, String)],
     pub inlays: &'a [(u32, String)],
     pub extra_selections: &'a [crate::development::TextSelection],
+}
+
+fn semantic_spans(
+    spans: Vec<Span<'static>>,
+    line: u32,
+    tokens: &[super::code_structure::Semantic],
+) -> Vec<Span<'static>> {
+    let start = tokens.partition_point(|t| t.line < line);
+    let end = tokens.partition_point(|t| t.line <= line);
+    let mut colors = tokens[start..end].iter().peekable();
+    if colors.peek().is_none() {
+        return spans;
+    }
+    let mut result = Vec::new();
+    let mut index = 0;
+    let mut chunk = String::new();
+    let mut style = None;
+    for span in spans {
+        for c in span.content.chars() {
+            while colors.peek().is_some_and(|t| t.end <= index) {
+                colors.next();
+            }
+            let current = colors
+                .peek()
+                .filter(|t| t.start <= index && index < t.end)
+                .map_or(span.style, |t| span.style.patch(t.style));
+            if style.is_some_and(|s| s != current) && !chunk.is_empty() {
+                result.push(Span::styled(std::mem::take(&mut chunk), style.unwrap()));
+            }
+            style = Some(current);
+            chunk.push(c);
+            index += 1;
+        }
+    }
+    if !chunk.is_empty() {
+        result.push(Span::styled(chunk, style.unwrap_or_default()));
+    }
+    result
 }
 
 pub(crate) fn editor_gutter_prefix_width(line_count: usize, marks: &[(u32, String)]) -> usize {
@@ -310,6 +349,7 @@ pub(crate) fn render_editable_source(
                 &mut highlighter,
             )
         };
+        let source_spans = semantic_spans(source_spans, line_number, decorations.semantic);
         let mut source_spans = apply_selection_background(
             source_spans,
             selection_columns(selection, line_number, source),
@@ -1978,6 +2018,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2007,6 +2048,7 @@ mod tests {
             &EditorDecorations {
                 marks: &marks,
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2030,6 +2072,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &inlays,
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2055,6 +2098,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2077,6 +2121,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2095,6 +2140,7 @@ mod tests {
         let decorations = EditorDecorations {
             marks: &[],
             inlays: &[],
+            semantic: &[],
             extra_selections: &[],
         };
         let mut plain = render_editable_source("src/main.rs", "abcdef", 1, 4, None, &decorations);
@@ -2138,6 +2184,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );

@@ -11731,7 +11731,7 @@ fn test_explorer_collects_runs_reruns_failures_and_jumps_to_source_in_real_pty()
     );
     s.send(b"jjr");
     assert!(
-        s.wait_for_screen("failed", Duration::from_secs(15)),
+        s.wait_for_screen("× failed", Duration::from_secs(15)),
         "{}",
         s.output_tail()
     );
@@ -11745,7 +11745,7 @@ fn test_explorer_collects_runs_reruns_failures_and_jumps_to_source_in_real_pty()
     std::fs::write(root.join(".fake-pass"), "").unwrap();
     s.send(b"f");
     assert!(
-        s.wait_for_screen("passed", Duration::from_secs(15)),
+        s.wait_for_screen("✓ passed", Duration::from_secs(15)),
         "{}",
         s.output_tail()
     );
@@ -11767,6 +11767,85 @@ fn test_explorer_collects_runs_reruns_failures_and_jumps_to_source_in_real_pty()
     );
     assert!(
         s.wait_for_screen("def test_first", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+}
+
+#[test]
+fn code_structure_renders_outline_folds_and_semantic_colors_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let content = "fn first() {\n    // hidden first body\n    let a = 1;\n}\n\nfn second() {\n    // hidden second body\n    let b = 2;\n}\n";
+    std::fs::write(root.join("00-structure.rs"), content).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_structure.py");
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(15)));
+    s.send_slowly(b":open 00-structure.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Symbol outline\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("second :6", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"Fold all blocks\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("… 3 lines", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen_without("hidden first body", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("code-folds-outline-semantic", 110, 34, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-structure.rs")).unwrap(),
+        content
+    );
+    // Focus the persistent outline and navigate to the second symbol.
+    s.send(b"\x0b");
+    s.send_slowly(b"Symbol outline\r", Duration::from_millis(15));
+    s.send(b"j\r");
+    assert!(
+        s.wait_for_screen("Ln 6", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let receipts = std::fs::read_to_string(root.join("structure-lsp.jsonl")).unwrap();
+    assert!(receipts.contains("textDocument/semanticTokens/full"));
+    // The declaration token uses the server legend and reaches the ANSI stream.
+    assert!(
+        s.buffer
+            .windows(b"210;168;255".len())
+            .any(|w| w == b"210;168;255")
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Unfold all blocks\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("hidden second body", Duration::from_secs(5)),
         "{}",
         s.output_tail()
     );

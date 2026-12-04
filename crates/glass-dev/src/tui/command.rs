@@ -480,6 +480,42 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "restore open files and pane positions",
     },
     SurfaceAction {
+        label: "Symbol outline",
+        command: "code-structure outline",
+        key: ":",
+        description: "browse a persistent document symbol outline",
+    },
+    SurfaceAction {
+        label: "Hide symbol outline",
+        command: "code-structure hide",
+        key: ":",
+        description: "return the outline space to code",
+    },
+    SurfaceAction {
+        label: "Toggle code fold",
+        command: "code-structure fold",
+        key: ":",
+        description: "collapse or expand the block at the current line",
+    },
+    SurfaceAction {
+        label: "Fold all blocks",
+        command: "code-structure fold-all",
+        key: ":",
+        description: "collapse blocks while keeping the caret visible",
+    },
+    SurfaceAction {
+        label: "Unfold all blocks",
+        command: "code-structure unfold",
+        key: ":",
+        description: "show all source lines",
+    },
+    SurfaceAction {
+        label: "Refresh semantic colors",
+        command: "code-structure refresh",
+        key: ":",
+        description: "refresh document symbols, folds and semantic tokens",
+    },
+    SurfaceAction {
         label: "Call hierarchy",
         command: "code-hierarchy calls",
         key: ":",

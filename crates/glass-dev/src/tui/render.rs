@@ -662,7 +662,10 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         && matches!(
             active,
             Some(
-                ActiveOverlay::FilePicker | ActiveOverlay::SessionPicker | ActiveOverlay::Composer
+                ActiveOverlay::FilePicker
+                    | ActiveOverlay::SessionPicker
+                    | ActiveOverlay::Composer
+                    | ActiveOverlay::CodeStructure
             )
         );
     if editor_background {
@@ -700,6 +703,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::CodeStructure) => super::code_structure::overlay(frame, state, area),
         Some(ActiveOverlay::TestExplorer) => super::test_explorer::render(frame, state, area),
         Some(ActiveOverlay::RepositoryAssets) => {
             super::repository_assets::render(frame, state, area)
@@ -1806,6 +1810,10 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     render_fullscreen_editor_single(frame, state, super::editor_layout::active_area(state, area));
 }
 fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let (area, outline) = super::code_structure::areas(state, area);
+    if !outline.is_empty() {
+        super::code_structure::render(frame, state, outline);
+    }
     let rows = fullscreen_editor_rows_single(state, area);
     let content = state.focused_editor_content.as_str();
     let line_count = content.split('\n').count().max(1);
@@ -1903,6 +1911,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     let decorations = file_view::EditorDecorations {
         marks: &marks,
         inlays: &notes,
+        semantic: state.semantic_colors(),
         extra_selections: &state.editor_engine.extra_selections,
     };
     let wrapped_cursor = if state.editor_soft_wrap {
@@ -1922,6 +1931,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
             );
         }
+        super::code_structure::fold_wrapped(&mut wrapped, &state.collapsed_folds());
         let cursor = wrapped.cursor;
         frame.render_widget(
             Paragraph::new(wrapped.text)
@@ -1957,6 +1967,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
             );
         }
+        super::code_structure::project(&mut text, &state.collapsed_folds());
         frame.render_widget(
             Paragraph::new(text)
                 .style(Style::default().fg(TEXT).bg(PANEL_INSET))
@@ -2053,7 +2064,8 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         } else {
             let gutter_width = line_count.to_string().len().max(3);
             let line = state.focused_editor_line.saturating_sub(1) as usize;
-            let row = line.saturating_sub(state.editor_scroll_line);
+            let row = super::code_structure::visual_line(line, &state.collapsed_folds())
+                .saturating_sub(state.editor_scroll_line);
             let column = state.focused_editor_column.saturating_sub(1) as usize;
             (
                 editor_inner.x.saturating_add(
@@ -2091,7 +2103,10 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
 }
 
 pub(super) fn fullscreen_editor_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
-    fullscreen_editor_rows_single(state, super::editor_layout::active_area(state, area))
+    fullscreen_editor_rows_single(
+        state,
+        super::code_structure::areas(state, super::editor_layout::active_area(state, area)).0,
+    )
 }
 fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
     let rows = Layout::default()
@@ -3172,6 +3187,7 @@ fn render_factory_home(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let decorations = file_view::EditorDecorations {
         marks: &marks,
         inlays: &notes,
+        semantic: &[],
         extra_selections: &state.editor_engine.extra_selections,
     };
     let source = file_view::render_editable_source(
@@ -4146,36 +4162,42 @@ fn render_code_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     render_code_editor_single(frame, state, super::editor_layout::active_area(state, area));
 }
 fn render_code_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let (area, outline) = super::code_structure::areas(state, area);
+    if !outline.is_empty() {
+        super::code_structure::render(frame, state, outline);
+    }
     let title = code_editor_title(state, area.width);
     let content = if state.focused_editor_path.is_empty() {
         "No file open\n↑/↓ select a file\nEnter full-screen\ni edits"
     } else {
         state.focused_editor_content.as_str()
     };
-    let source = if file_view::classify(&state.focused_editor_path) == file_view::FileKind::Mermaid
-    {
-        file_view::render_editor(
-            &state.focused_editor_path,
-            content,
-            state.focused_editor_selection.as_ref(),
-        )
-    } else {
-        let marks = editor_mark_glyphs(state);
-        let notes = state.editor_source_notes();
-        let decorations = file_view::EditorDecorations {
-            marks: &marks,
-            inlays: &notes,
-            extra_selections: &state.editor_engine.extra_selections,
+    let mut source =
+        if file_view::classify(&state.focused_editor_path) == file_view::FileKind::Mermaid {
+            file_view::render_editor(
+                &state.focused_editor_path,
+                content,
+                state.focused_editor_selection.as_ref(),
+            )
+        } else {
+            let marks = editor_mark_glyphs(state);
+            let notes = state.editor_source_notes();
+            let decorations = file_view::EditorDecorations {
+                marks: &marks,
+                inlays: &notes,
+                semantic: state.semantic_colors(),
+                extra_selections: &state.editor_engine.extra_selections,
+            };
+            file_view::render_editable_source(
+                &state.focused_editor_path,
+                content,
+                state.focused_editor_line,
+                state.focused_editor_column,
+                state.focused_editor_selection.as_ref(),
+                &decorations,
+            )
         };
-        file_view::render_editable_source(
-            &state.focused_editor_path,
-            content,
-            state.focused_editor_line,
-            state.focused_editor_column,
-            state.focused_editor_selection.as_ref(),
-            &decorations,
-        )
-    };
+    super::code_structure::project(&mut source, &state.collapsed_folds());
     frame.render_widget(
         Paragraph::new(source)
             .style(Style::default().bg(PANEL_INSET))

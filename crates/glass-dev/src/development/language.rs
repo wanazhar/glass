@@ -316,6 +316,10 @@ impl LspClient {
         }
     }
 
+    pub(crate) fn editor_capabilities(&self) -> Value {
+        self.server_capabilities.clone()
+    }
+
     pub(crate) fn require_hierarchy(&self, calls: bool) -> DevelopmentResult<()> {
         let key = if calls {
             "callHierarchyProvider"
@@ -940,6 +944,8 @@ impl LspClient {
                     "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
                     "completion": {"completionItem": {"snippetSupport": true}},
                     "signatureHelp": {},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 4096},
                     "callHierarchy": {},"typeHierarchy": {},
                     "codeAction": {
                         "dataSupport": true,
@@ -948,7 +954,7 @@ impl LspClient {
                         "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}
                     },
                     "rename": {"prepareSupport": true},
-                    "semanticTokens": {"requests": {"full": true}, "tokenTypes": [], "tokenModifiers": [], "formats": ["relative"]}
+                    "semanticTokens": {"requests": {"full": true}, "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "function", "method", "parameter", "variable", "property", "enumMember", "keyword", "modifier", "operator", "string", "regexp", "number", "comment"], "tokenModifiers": ["declaration", "definition", "readonly", "deprecated"], "formats": ["relative"]}
                 }
             },
             "workspaceFolders": [{"uri": root_uri, "name": self.root.file_name().and_then(|name| name.to_str()).unwrap_or("project")}]

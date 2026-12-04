@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    CodeStructure {
+        buffer: crate::development::EditorBuffer,
+        reply: Sender<Result<super::code_structure::Document, String>>,
+    },
     TestExplorer {
         request: super::test_explorer::Request,
         reply: Sender<Result<super::test_explorer::Response, String>>,
@@ -698,6 +702,16 @@ impl SnapshotWorker {
             .map_err(|_| "Hierarchy worker stopped".to_owned())?;
         Ok(result)
     }
+    pub(super) fn code_structure(
+        &self,
+        buffer: crate::development::EditorBuffer,
+    ) -> Result<Receiver<Result<super::code_structure::Document, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::CodeStructure { buffer, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn test_explorer(
         &self,
         request: super::test_explorer::Request,
@@ -1244,6 +1258,13 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::code_hierarchy::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::CodeStructure { buffer, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_structure::load(&mut ws, buffer));
                 let _ = reply.send(result);
             }
             ActorRequest::TestExplorer { request, reply } => {

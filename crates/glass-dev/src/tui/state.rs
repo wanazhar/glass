@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) code_structure: super::code_structure::View,
     pub(super) test_explorer: super::test_explorer::View,
     pub syntax: IncrementalSyntax,
     pub last_verify: Option<String>,
@@ -2680,6 +2681,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            code_structure: super::code_structure::View::default(),
             test_explorer: Default::default(),
             editor_scroll_line: 0,
             editor_scroll_column: 0,
@@ -4725,6 +4727,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            input if input.starts_with("code-structure ") => {
+                self.close_palette();
+                self.structure_action(input.trim_start_matches("code-structure "));
+                None
+            }
             "test-explorer" => {
                 self.close_palette();
                 self.open_test_explorer();
@@ -14262,9 +14269,10 @@ impl DevTuiState {
             let decorations = super::file_view::EditorDecorations {
                 marks: &marks,
                 inlays: &notes,
+                semantic: &[],
                 extra_selections: &self.editor_engine.extra_selections,
             };
-            let wrapped = super::file_view::render_editable_source_wrapped(
+            let mut wrapped = super::file_view::render_editable_source_wrapped(
                 &self.focused_editor_path,
                 &self.focused_editor_content,
                 self.focused_editor_line,
@@ -14273,6 +14281,7 @@ impl DevTuiState {
                 rows[1].width.saturating_sub(2).max(1),
                 &decorations,
             );
+            super::code_structure::fold_wrapped(&mut wrapped, &self.collapsed_folds());
             let Some(cursor) = wrapped.cursor else {
                 return;
             };
@@ -14286,10 +14295,11 @@ impl DevTuiState {
         }
         let lines = self.focused_editor_content.split('\n').collect::<Vec<_>>();
         let cursor_line = self.focused_editor_line.saturating_sub(1) as usize;
-        if cursor_line < self.editor_scroll_line {
-            self.editor_scroll_line = cursor_line;
-        } else if cursor_line >= self.editor_scroll_line + viewport_height {
-            self.editor_scroll_line = cursor_line + 1 - viewport_height;
+        let visual_line = super::code_structure::visual_line(cursor_line, &self.collapsed_folds());
+        if visual_line < self.editor_scroll_line {
+            self.editor_scroll_line = visual_line;
+        } else if visual_line >= self.editor_scroll_line + viewport_height {
+            self.editor_scroll_line = visual_line + 1 - viewport_height;
         }
         let marks = super::file_view::coalesce_editor_marks(self.editor_gutter_marks());
         let gutter_width = super::file_view::editor_gutter_prefix_width(lines.len(), &marks);

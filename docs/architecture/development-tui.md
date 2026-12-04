@@ -602,6 +602,24 @@ source requires recollection before case execution or source navigation. Save di
 Code buffers before running tests. File/failure queues admit 64 cases; run the whole
 suite for larger batches. Collection displays at most 4096 cases.
 
+**Symbol outline** opens the current document's symbols and keeps an outline beside
+the active editor when its pane is at least 90 columns wide. Narrow panes use a
+focusable overlay. Enter jumps to the selected symbol; Esc returns to editing while
+the wide outline remains visible. **Hide symbol outline** restores the code space.
+**Refresh semantic colors** refreshes symbols, folding ranges and semantic tokens
+advertised by the language server. Choose the server in the editor language settings
+above, or run exactly one server. Servers without a feature retain syntax colors
+and the ordinary editor view.
+
+**Toggle code fold** collapses the block starting at the caret; **Fold all blocks**
+and **Unfold all blocks** act on the document. Collapsed headers show the hidden
+line count, and source line numbers stay unchanged. Moving the caret into a hidden
+block reveals that block. These features use the current unsaved buffer, refresh
+after editing settles, and discard stale results. They never rewrite source text.
+Semantic token positions use the server's UTF-16 ranges and legend; invalid,
+overlapping or oversized token responses fall back to syntax colors. Structure
+collection admits 2 MiB of source, 512 symbols, 4096 folds and 65,536 tokens.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

@@ -553,9 +553,15 @@ fn glass_tool_lines(
         Tone::Core
     };
     let output = card.output.trim();
-    let file_path = output
-        .lines()
-        .find_map(|line| line.strip_prefix("[file ")?.strip_suffix(']'));
+    let file_path = if identity.eq_ignore_ascii_case("read")
+        || command.starts_with("glass.file.read ")
+    {
+        None
+    } else {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix("[file ")?.strip_suffix(']'))
+    };
     let (added, removed) = output.lines().fold((0usize, 0usize), |(add, del), line| {
         if line.starts_with("+ ") && !line.starts_with("+++ ") {
             (add + 1, del)
@@ -993,6 +999,17 @@ mod tests {
             completed_activity_summary(&card, "read").as_deref(),
             Some("Read · invoice.py")
         );
+        card.output = "[file src/billing/invoice.py · revision abc · lines 11/11]\n1|def subtotal(items):\n".into();
+        for width in [42, 80] {
+            let lines = glass_tool_lines(&card, Role::Tool, "✓ read · done", width);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].to_string().contains("Read · invoice.py"));
+            assert!(!lines[0].to_string().contains("(+0"));
+        }
+        card.expanded = true;
+        assert!(glass_tool_lines(&card, Role::Tool, "✓ read · done", 80)
+            .iter()
+            .any(|line| line.to_string().contains("def subtotal")));
     }
 
     #[test]

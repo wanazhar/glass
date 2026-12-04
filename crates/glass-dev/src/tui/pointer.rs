@@ -1486,13 +1486,12 @@ mod tests {
                     "route border/padding column {column} should not select in {layout:?}"
                 );
             }
-            for border_row in [route.panel.y] {
-                assert_eq!(
-                    hit_test(&state, route.content.x, border_row),
-                    HitRegion::Other,
-                    "route border row {border_row} should not select in {layout:?}"
-                );
-            }
+            let border_row = route.panel.y;
+            assert_eq!(
+                hit_test(&state, route.content.x, border_row),
+                HitRegion::Other,
+                "route border row {border_row} should not select in {layout:?}"
+            );
 
             drop(state);
             std::fs::remove_dir_all(root).unwrap();

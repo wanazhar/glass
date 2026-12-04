@@ -584,7 +584,7 @@ pub(crate) fn render_editable_source_wrapped(
                 chunk.push(StyledUnit {
                     character: ' ',
                     style: Style::default()
-                        .fg(Color::Black)
+                        .fg(colors().on_accent)
                         .bg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                     source_index: Some(cursor_index),
@@ -752,11 +752,11 @@ fn apply_cursor_style(
     }
     let cursor_index = cursor_column.saturating_sub(1) as usize;
     let primary_style = Style::default()
-        .fg(Color::Black)
+        .fg(colors().on_accent)
         .bg(colors().accent_bright)
         .add_modifier(Modifier::BOLD);
     let extra_style = Style::default()
-        .fg(Color::Black)
+        .fg(colors().on_accent)
         .bg(colors().core)
         .add_modifier(Modifier::BOLD);
     let mut rendered = Vec::with_capacity(spans.len() + 1);
@@ -1155,7 +1155,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                colors().keyword,
+                colors().number,
                 background,
                 Modifier::empty(),
             ));
@@ -1169,7 +1169,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             let token = chars[index..end].iter().collect::<String>();
             let color = if is_keyword(kind, &token) {
-                colors().number
+                colors().keyword
             } else {
                 colors().text
             };

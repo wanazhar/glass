@@ -3421,6 +3421,31 @@ fn path_suffix(path: &str, width: usize) -> String {
     format!("…{}", tail.into_iter().rev().collect::<String>())
 }
 
+/// Keep filenames readable; parent paths remain secondary and cell bounded.
+fn file_path_spans(path: &str, width: u16, selected: bool) -> Vec<Span<'static>> {
+    let (parent, basename) = path.rsplit_once('/').unwrap_or(("", path));
+    let width = usize::from(width);
+    let filename = path_suffix(basename, width);
+    let used = Line::raw(filename.as_str()).width();
+    let mut spans = vec![Span::styled(
+        filename,
+        Style::default()
+            .fg(colors().text)
+            .add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+    )];
+    if !parent.is_empty() && width >= used + 7 {
+        spans.push(Span::styled(
+            format!("  {}", path_suffix(parent, width - used - 2)),
+            Style::default().fg(colors().muted),
+        ));
+    }
+    spans
+}
+
 fn compact_path(path: &str, width: u16) -> String {
     let width = usize::from(width.max(8));
     let chars = path.chars().collect::<Vec<_>>();
@@ -4180,14 +4205,14 @@ fn render_agent_workspace_context(frame: &mut Frame<'_>, state: &DevTuiState, ar
     render_browser_visual(frame, state, rows[2], browser);
 }
 fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let items = if state.files.is_empty() && !state.snapshot_ready {
+    let inner = panel_content_area(area);
+    let items = if state.files.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
-            "Loading workspace snapshot…",
-            Style::default().fg(colors().muted),
-        )))]
-    } else if state.files.is_empty() {
-        vec![ListItem::new(Line::from(Span::styled(
-            "No project files found · create or open a file",
+            if state.snapshot_ready {
+                "No project files found · create or open a file"
+            } else {
+                "Loading workspace snapshot…"
+            },
             Style::default().fg(colors().muted),
         )))]
     } else {
@@ -4205,67 +4230,64 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 } else {
                     " "
                 };
-                let git = state
-                    .git_entries
-                    .iter()
-                    .find(|entry| entry.path == *path || path.ends_with(&entry.path));
-                let icon = if path.ends_with('/') {
-                    "▾ ".into()
-                } else if let Some(entry) = git {
+                let git = state.git_entries.iter().find(|entry| entry.path == *path);
+                let icon = if let Some(entry) = git {
                     if entry.untracked {
                         "?? ".into()
                     } else {
                         format!("{}{} ", entry.index_status, entry.worktree_status)
                     }
                 } else if focused {
-                    "▸ ".into()
+                    " ▸ ".into()
                 } else {
-                    "  ".into()
+                    "   ".into()
                 };
+                let mut spans = vec![
+                    Span::styled(
+                        format!("{marker} "),
+                        Style::default().fg(if selected {
+                            colors().accent_bright
+                        } else {
+                            colors().warning
+                        }),
+                    ),
+                    Span::styled(
+                        icon,
+                        Style::default().fg(git.map_or(colors().muted, git_entry_status_color)),
+                    ),
+                ];
+                spans.extend(file_path_spans(
+                    path,
+                    inner.width.saturating_sub(5),
+                    selected,
+                ));
                 let style = if selected {
-                    Style::default()
-                        .fg(colors().accent_bright)
-                        .bg(colors().selection)
-                        .add_modifier(Modifier::BOLD)
-                } else if focused && state.focused_editor_dirty {
-                    Style::default().fg(colors().warning)
+                    Style::default().bg(colors().selection)
                 } else {
-                    Style::default().fg(colors().text)
+                    Style::default()
                 };
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{marker} "), Style::default().fg(colors().accent)),
-                    Span::styled(icon, Style::default().fg(colors().muted)),
-                    Span::styled(compact_path(path, area.width.saturating_sub(9)), style),
-                ]))
-                .style(style)
+                ListItem::new(Line::from(spans)).style(style)
             })
             .collect::<Vec<_>>()
     };
-    let selected = state
-        .files
-        .get(state.selected_file)
-        .map(|path| compact_path(path, area.width.saturating_sub(18)))
-        .unwrap_or_else(|| "none".into());
-    let list_geometry = indexed_list_geometry(area, state.files.len(), state.selected_file);
-    let mut list_state = ListState::default();
-    list_geometry.apply_to_list_state(&mut list_state);
+    let geometry = indexed_list_geometry(area, state.files.len(), state.selected_file);
+    let mut selection = ListState::default();
+    geometry.apply_to_list_state(&mut selection);
+    let title = format!(
+        " FILES{} · {} ",
+        if state.file_browser.show_ignored {
+            " + ignored"
+        } else {
+            ""
+        },
+        state.files.len()
+    );
     frame.render_stateful_widget(
         List::new(items)
             .style(Style::default().bg(colors().background))
-            .block(surface_block(
-                format!(
-                    " FILES{} · {} ",
-                    if state.file_browser.show_ignored {
-                        " + ignored"
-                    } else {
-                        ""
-                    },
-                    selected
-                ),
-                colors().accent_bright,
-            )),
+            .block(surface_block(title, colors().accent_bright)),
         area,
-        &mut list_state,
+        &mut selection,
     );
 }
 
@@ -5272,47 +5294,34 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                 let selected = index == state.selected_git_file;
                 let status = git_entry_status(entry);
                 let marker = if selected { "›" } else { " " };
-                let path = entry
-                    .original_path
-                    .as_deref()
-                    .map(|original| format!("{} ← {}", entry.path, original))
-                    .unwrap_or_else(|| entry.path.clone());
-                let line = Line::from(vec![
+                let mut spans = vec![
                     Span::styled(
                         format!("{marker} "),
-                        Style::default()
-                            .fg(if selected {
-                                colors().accent_bright
-                            } else {
-                                colors().muted
-                            })
-                            .add_modifier(if selected {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
+                        Style::default().fg(colors().accent_bright),
                     ),
                     Span::styled(
                         format!("{status:<2} "),
-                        Style::default()
-                            .fg(git_entry_status_color(entry))
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(if entry.untracked {
+                            colors().muted
+                        } else {
+                            colors().warning
+                        }),
                     ),
-                    Span::styled(
-                        compact_path(&path, area.width.saturating_sub(9)),
-                        Style::default()
-                            .fg(if selected {
-                                colors().text
-                            } else {
-                                colors().muted
-                            })
-                            .add_modifier(if selected {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
-                    ),
-                ]);
+                ];
+                let used = Line::from(spans.clone()).width() as u16;
+                let available = panel_content_area(area).width.saturating_sub(used);
+                spans.extend(file_path_spans(&entry.path, available, selected));
+                if let Some(original) = &entry.original_path {
+                    let used = Line::from(spans.clone()).width() as u16;
+                    let room = panel_content_area(area).width.saturating_sub(used);
+                    if room > 4 {
+                        spans.push(Span::styled(
+                            format!(" ← {}", path_suffix(original, usize::from(room - 3))),
+                            Style::default().fg(colors().muted),
+                        ));
+                    }
+                }
+                let line = Line::from(spans);
                 ListItem::new(line).style(if selected {
                     Style::default().bg(colors().selection)
                 } else {
@@ -5336,11 +5345,7 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                 if !state.snapshot_ready {
                     " CHANGES · … ".to_string()
                 } else {
-                    let mut title = if area.width < 40 {
-                        format!(" CHANGES · {} ", state.git_entries.len())
-                    } else {
-                        format!(" CHANGES · {} · INDEX/WORKTREE ", state.git_entries.len())
-                    };
+                    let mut title = format!(" CHANGES · {} ", state.git_entries.len());
                     let conflicts = state.git_conflicts.len();
                     let unstaged = state
                         .git_entries

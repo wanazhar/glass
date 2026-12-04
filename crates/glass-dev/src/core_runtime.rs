@@ -1803,6 +1803,7 @@ fn translate_event(params: &Value) -> Vec<Value> {
         "tool_end" => {
             events.push(json!({
                 "type": "tool_execution_end",
+                "text": data.get("text").and_then(Value::as_str).unwrap_or_default(),
                 "toolName": data.get("name").cloned().unwrap_or(Value::Null),
                 "callId": data.get("callId").cloned().unwrap_or(Value::Null),
                 "isError": data.get("isError").cloned().unwrap_or(Value::Bool(false)),
@@ -3591,6 +3592,17 @@ mod tests {
         assert_eq!(events[0]["data"]["seq"], 4);
         assert_eq!(events[0]["data"]["text"], "bounded output");
         assert!(events[0].get("assistantMessageEvent").is_none());
+    }
+
+    #[test]
+    fn tool_completion_retains_results_for_summary_and_expansion() {
+        let output = "Ran 3 tests in 0.01s\n\nOK";
+        let events = translate_event(&json!({"type":"tool_end", "data":{
+            "callId":"result-1", "text":output, "isError":false
+        }}));
+        assert_eq!(events[0]["text"], output);
+        assert_eq!(events[0]["callId"], "result-1");
+        assert_eq!(events[0]["isError"], false);
     }
 
     #[test]

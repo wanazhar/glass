@@ -282,14 +282,14 @@ pub(super) fn highlight(state: &DevTuiState, text: &mut ratatui::text::Text<'sta
         {
             line = n;
         }
-        if file.lines.get(&line) == Some(&0) {
-            if let Some(gutter) = row.spans.first_mut() {
-                // Coverage is a gutter annotation. Keep syntax, selections,
-                // and the active source line readable underneath it.
-                gutter.style = gutter
-                    .style
-                    .fg(glass_tui::theme::workspace::colors().warning);
-            }
+        if file.lines.get(&line) == Some(&0)
+            && let Some(gutter) = row.spans.first_mut()
+        {
+            // Coverage is a gutter annotation. Keep syntax, selections,
+            // and the active source line readable underneath it.
+            gutter.style = gutter
+                .style
+                .fg(glass_tui::theme::workspace::colors().warning);
         }
     }
 }

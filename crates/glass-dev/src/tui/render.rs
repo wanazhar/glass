@@ -2034,15 +2034,11 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             )),
         ];
         if rows[2].height < 4 {
-            footer.remove(0);
-            if state.status.to_lowercase().contains("failed")
-                || state.status.to_lowercase().contains("error")
-            {
-                footer[0] = Line::from(Span::styled(
-                    compact_line(&state.status, area.width.saturating_sub(2)),
-                    status_style(state),
-                ));
-            }
+            let redundant = state.status.starts_with("NORMAL ·")
+                || state.status.starts_with("INSERT ·")
+                || state.status.starts_with("Language service ·")
+                || state.status.starts_with("Command palette closed");
+            footer.remove(if redundant { 0 } else { 1 });
         }
         frame.render_widget(
             Paragraph::new(footer)
@@ -2129,10 +2125,8 @@ fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
             Constraint::Length(
                 if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
                     footer_height(state, area)
-                } else if area.height < 16 {
-                    3
                 } else {
-                    4
+                    3
                 },
             ),
         ])
@@ -3472,9 +3466,16 @@ fn file_path_spans(path: &str, width: u16, selected: bool) -> Vec<Span<'static>>
                 Modifier::empty()
             }),
     )];
-    if !parent.is_empty() && width >= used + 7 {
+    if !parent.is_empty() && width >= used + 4 {
+        let room = width - used - 2;
+        let leaf = parent.rsplit('/').next().unwrap_or(parent);
+        let detail = if Line::raw(parent).width() <= room {
+            parent.to_owned()
+        } else {
+            compact_line(leaf, room as u16)
+        };
         spans.push(Span::styled(
-            format!("  {}", path_suffix(parent, width - used - 2)),
+            format!("  {detail}"),
             Style::default().fg(colors().muted),
         ));
     }

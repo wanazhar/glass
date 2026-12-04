@@ -12079,6 +12079,10 @@ fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
             s.output_tail()
         );
         assert!(!s.output_tail().contains("requires SERVER PATH"));
+        assert!(
+            s.output_tail()
+                .contains(&format!("{}_diagnostic", label.trim_end_matches("_only")))
+        );
         capture_pty_frame(
             &format!("contextual-diagnostics-{path}"),
             110,

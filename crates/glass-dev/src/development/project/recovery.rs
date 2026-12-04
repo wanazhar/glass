@@ -99,6 +99,9 @@ impl Writer {
                 let _ = fs::remove_file(&lease.path);
             }
             let _ = fs::remove_file(lease.path.with_extension("lock"));
+            // Retain the entire lease, including its file handle, on this thread.
+            // Capturing only `lease.path` would release the lock at construction.
+            drop(lease);
         });
         Ok(Self {
             tx: Some(tx),
@@ -352,6 +355,7 @@ mod tests {
             project
                 .edit_buffer("a.rs", "my edits".into(), Actor::local())
                 .unwrap();
+            project.recovery.writer.as_ref().unwrap().flush().unwrap();
             assert!(
                 ProjectWorkspace::open(&root)
                     .unwrap()

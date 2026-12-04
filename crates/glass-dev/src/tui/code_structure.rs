@@ -281,13 +281,13 @@ pub(super) fn load(
                 for item in value.as_array().into_iter().flatten().take(4096) {
                     if let (Some(start), Some(end)) =
                         (item["startLine"].as_u64(), item["endLine"].as_u64())
+                        && start < end
+                        && end < count
                     {
-                        if start < end && end < count {
-                            doc.folds.push(Fold {
-                                start: start as u32 + 1,
-                                end: end as u32 + 1,
-                            });
-                        }
+                        doc.folds.push(Fold {
+                            start: start as u32 + 1,
+                            end: end as u32 + 1,
+                        });
                     }
                 }
                 doc.folds.sort();
@@ -384,18 +384,22 @@ impl DevTuiState {
         }
     }
     pub(super) fn collapsed_folds(&self) -> Vec<Fold> {
-        if self.structure_valid() {
-            self.code_structure
-                .collapsed
-                .iter()
-                .filter(|f| {
-                    !(self.focused_editor_line > f.start && self.focused_editor_line <= f.end)
-                })
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
+        if !self.structure_valid() {
+            return Vec::new();
         }
+        let mut merged: Vec<Fold> = Vec::new();
+        for fold in
+            self.code_structure.collapsed.iter().filter(|f| {
+                !(self.focused_editor_line > f.start && self.focused_editor_line <= f.end)
+            })
+        {
+            if let Some(last) = merged.last_mut().filter(|last| fold.start <= last.end) {
+                last.end = last.end.max(fold.end);
+            } else {
+                merged.push(fold.clone());
+            }
+        }
+        merged
     }
     pub(super) fn poll_code_structure(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
         let v = &mut self.code_structure;
@@ -415,10 +419,10 @@ impl DevTuiState {
                             v.failed = true;
                         }
                     }
-                    if self.structure_valid() {
-                        if let Some(action) = self.code_structure.after.take() {
-                            self.apply_fold(&action);
-                        }
+                    if self.structure_valid()
+                        && let Some(action) = self.code_structure.after.take()
+                    {
+                        self.apply_fold(&action);
                     }
                     return true;
                 }
@@ -593,6 +597,9 @@ pub(super) fn overlay(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area:
 /// Filter already styled rows. Continuation rows inherit their source line.
 /// Return old visual row indices so cursor positions can use the same projection.
 pub(super) fn project(text: &mut Text<'static>, folds: &[Fold]) -> Vec<usize> {
+    if folds.is_empty() {
+        return (0..text.lines.len()).collect();
+    }
     let mut source = 0u32;
     let mut indices = Vec::new();
     let mut projected = Vec::new();
@@ -603,19 +610,25 @@ pub(super) fn project(text: &mut Text<'static>, folds: &[Fold]) -> Vec<usize> {
             .map(|s| s.content.as_ref())
             .take(32)
             .collect::<String>();
-        if let Some((prefix, _)) = gutter.split_once('│') {
-            if let Some(number) = prefix.split_whitespace().last().and_then(|s| {
+        let mut header = false;
+        if let Some((prefix, _)) = gutter.split_once('│')
+            && let Some(number) = prefix.split_whitespace().next_back().and_then(|s| {
                 s.trim_start_matches(|c: char| !c.is_ascii_digit())
                     .parse::<u32>()
                     .ok()
-            }) {
-                source = number;
-            }
+            })
+        {
+            source = number;
+            header = true;
         }
-        if folds.iter().any(|f| source > f.start && source <= f.end) {
+        let active = folds
+            .partition_point(|f| f.start <= source)
+            .checked_sub(1)
+            .map(|index| &folds[index]);
+        if active.is_some_and(|f| source > f.start && source <= f.end) {
             continue;
         }
-        if let Some(f) = folds.iter().find(|f| source == f.start) {
+        if header && let Some(f) = active.filter(|f| f.start == source) {
             row.spans.push(Span::styled(
                 format!("  … {} lines", f.end - f.start),
                 Style::default().fg(Color::Rgb(139, 148, 158)),
@@ -628,15 +641,16 @@ pub(super) fn project(text: &mut Text<'static>, folds: &[Fold]) -> Vec<usize> {
     indices
 }
 pub(super) fn visual_line(line: usize, folds: &[Fold]) -> usize {
-    (0..line)
-        .filter(|n| {
-            !folds
-                .iter()
-                .any(|f| *n + 1 > f.start as usize && *n < f.end as usize)
-        })
-        .count()
+    let hidden: usize = folds
+        .iter()
+        .map(|f| line.min(f.end as usize).saturating_sub(f.start as usize))
+        .sum();
+    line.saturating_sub(hidden)
 }
 pub(super) fn fold_wrapped(wrapped: &mut file_view::WrappedEditorSource, folds: &[Fold]) {
+    if folds.is_empty() {
+        return;
+    }
     let indices = project(&mut wrapped.text, folds);
     if let Some(cursor) = &mut wrapped.cursor {
         cursor.row = indices.partition_point(|old| *old < cursor.row);
@@ -645,6 +659,39 @@ pub(super) fn fold_wrapped(wrapped: &mut file_view::WrappedEditorSource, folds: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wrapped_folds_preserve_cursor_rows_after_hidden_source_lines() {
+        let decorations = file_view::EditorDecorations {
+            semantic: &[],
+            marks: &[],
+            inlays: &[],
+            extra_selections: &[],
+        };
+        let source = "header words wrap across rows\nhidden body\nend\nnext";
+        let mut wrapped = file_view::render_editable_source_wrapped(
+            "sample.rs",
+            source,
+            4,
+            1,
+            None,
+            20,
+            &decorations,
+        );
+        fold_wrapped(&mut wrapped, &[Fold { start: 1, end: 3 }]);
+        assert!(!wrapped.text.to_string().contains("hidden"));
+        let cursor = wrapped.cursor.unwrap();
+        assert!(wrapped.text.lines[cursor.row].to_string().contains("next"));
+        assert_eq!(
+            wrapped
+                .text
+                .lines
+                .iter()
+                .filter(|l| l.to_string().contains("… 2 lines"))
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn semantic_decoding_uses_utf16_legend_and_rejects_invalid_ranges() {
         let legend = json!({"tokenTypes":["function"],"tokenModifiers":["declaration"]});

@@ -176,7 +176,7 @@ item count. Focused forms align labels and values and reduce their height when
 all fields fit. Empty Browser and Terminal surfaces present one next action
 instead of subordinate empty panels.
 
-The palette groups Files, Language, Run & Debug, Git and Workspace actions.
+The palette groups Conversation, Files, Language, Run & Debug, Git and Workspace actions.
 Code actions use the active file where possible. **Diagnostics** resolves the
 configured language route on the workspace worker, starts its server when
 needed, and opens Problems. With no active file it opens the file picker. With

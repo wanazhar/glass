@@ -3,7 +3,7 @@ use super::{file_view, state::DevTuiState};
 use crate::development::EditorBuffer;
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Block, Borders, Clear, Paragraph},
 };

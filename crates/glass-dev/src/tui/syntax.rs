@@ -7,7 +7,7 @@ use syntect::highlighting::{FontStyle, Style as SyntectStyle, Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static THEME: OnceLock<Theme> = OnceLock::new();
+static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
 /// Path-only syntax selection for terminal source and diff rendering.
 ///
 /// Known aliases use the closest bundled grammar when syntect lacks a native
@@ -76,13 +76,65 @@ fn syntax_set() -> &'static SyntaxSet {
 }
 
 fn theme() -> &'static Theme {
-    THEME.get_or_init(|| {
+    let themes = THEMES.get_or_init(|| {
         let mut themes = ThemeSet::load_defaults().themes;
-        themes
+        let base = themes
             .remove("base16-ocean.dark")
             .or_else(|| themes.into_values().next())
-            .expect("syntect default theme set is not empty")
-    })
+            .expect("syntect default theme set is not empty");
+        (0..7)
+            .map(|index| {
+                let p = glass_tui::theme::workspace::Palette::for_theme(index, false);
+                // ANSI/default-terminal mode still uses a readable dark grammar;
+                // span conversion below translates these colors to ANSI roles.
+                let rgb = |color| match color {
+                    Color::Rgb(r, g, b) => syntect::highlighting::Color { r, g, b, a: 255 },
+                    _ => syntect::highlighting::Color {
+                        r: 220,
+                        g: 227,
+                        b: 237,
+                        a: 255,
+                    },
+                };
+                let mut theme = base.clone();
+                theme.settings.foreground = Some(rgb(p.text));
+                for item in &mut theme.scopes {
+                    let scope = item
+                        .scope
+                        .selectors
+                        .iter()
+                        .map(|s| s.path.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let color = if scope.contains("comment") {
+                        p.muted
+                    } else if scope.contains("string") {
+                        p.string
+                    } else if scope.contains("constant.numeric")
+                        || scope.contains("constant.language")
+                    {
+                        p.number
+                    } else if scope.contains("entity.name.function")
+                        || scope.contains("support.function")
+                    {
+                        p.function
+                    } else if scope.contains("keyword") || scope.contains("storage") {
+                        p.keyword
+                    } else if scope.contains("entity.name.type") || scope.contains("support.type") {
+                        p.accent_bright
+                    } else {
+                        p.text
+                    };
+                    if item.style.foreground.is_some() {
+                        item.style.foreground = Some(rgb(color));
+                    }
+                    item.style.background = None;
+                }
+                theme
+            })
+            .collect()
+    });
+    &themes[glass_tui::theme::workspace::current().min(themes.len() - 1)]
 }
 #[cfg(test)]
 fn logical_syntax_name(path: &str) -> Option<String> {
@@ -162,6 +214,11 @@ fn syntax_span(style: SyntectStyle, text: &str, background: Option<Color>) -> Sp
         style.foreground.g,
         style.foreground.b,
     ));
+    if glass_tui::theme::no_color() || glass_tui::theme::workspace::current() == 2 {
+        terminal_style.fg = Some(glass_tui::theme::workspace::colors().text);
+    } else if glass_tui::theme::workspace::current() == 6 {
+        terminal_style.fg = Some(Color::Reset);
+    }
     if let Some(background) = background {
         terminal_style = terminal_style.bg(background);
     }

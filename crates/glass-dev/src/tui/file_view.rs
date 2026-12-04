@@ -1137,7 +1137,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                SUCCESS,
+                colors().success,
                 background,
                 Modifier::empty(),
             ));
@@ -1155,7 +1155,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                PURPLE,
+                colors().keyword,
                 background,
                 Modifier::empty(),
             ));
@@ -1169,9 +1169,9 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             let token = chars[index..end].iter().collect::<String>();
             let color = if is_keyword(kind, &token) {
-                ACCENT_BRIGHT
+                colors().number
             } else {
-                TEXT
+                colors().text
             };
             let modifier = if is_keyword(kind, &token) {
                 Modifier::BOLD
@@ -1185,7 +1185,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         if is_punctuation(character) {
             spans.push(span(
                 character.to_string(),
-                ACCENT,
+                colors().function,
                 background,
                 Modifier::empty(),
             ));

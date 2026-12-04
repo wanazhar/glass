@@ -7605,14 +7605,18 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             "{count} {}",
             if count == 1 { "file" } else { "files" }
         )];
-        for (count, label) in [
-            (staged, "staged"),
-            (unstaged, "unstaged"),
-            (untracked, "untracked"),
-            (state.git_conflicts.len(), "conflicts"),
+        for (count, label, compact) in [
+            (staged, "staged", "S"),
+            (unstaged, "unstaged", "U"),
+            (untracked, "untracked", "?"),
+            (state.git_conflicts.len(), "conflicts", "!"),
         ] {
             if count > 0 {
-                parts.push(format!("{count} {label}"));
+                parts.push(if geometry.summary.width < 64 {
+                    format!("{compact}:{count}")
+                } else {
+                    format!("{count} {label}")
+                });
             }
         }
         parts.join(" · ")
@@ -10688,6 +10692,7 @@ mod tests {
         assert!(rendered(&state, 140, 40).contains("DEBUG · 0"));
 
         state.surface = DevSurface::Terminal;
+        state.composer_mode = false;
         let terminal = rendered(&state, 140, 40);
         assert!(terminal.contains("0 running processes"));
         assert!(terminal.contains("No managed processes yet"));
@@ -11276,7 +11281,11 @@ mod tests {
         state.move_palette_selection(2);
         assert_eq!(
             state.selected_palette_action().map(|action| action.label),
-            state.surface_actions().get(2).map(|action| action.label)
+            state
+                .palette_action_indices()
+                .get(2)
+                .and_then(|index| state.surface_actions().get(*index))
+                .map(|action| action.label)
         );
         state.insert_palette_text("browser");
         state.move_palette_cursor(false);

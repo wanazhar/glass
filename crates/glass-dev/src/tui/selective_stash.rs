@@ -404,6 +404,10 @@ pub(super) fn render(
                 "Space select · h hunks · Enter review stash · K keep index · m message · Tab stashes · Esc".into()
             },
         ],
-        if v.plan.is_some() { v.scroll } else { 0 },
+        if v.plan.is_some() {
+            v.scroll
+        } else {
+            focus.unwrap_or(0)
+        },
     );
 }

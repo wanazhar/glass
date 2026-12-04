@@ -2284,7 +2284,11 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         height,
     };
     let block = Block::default()
-        .title(" OPEN FILE · Ctrl-P · type to filter · Enter open · Esc close ")
+        .title(if area.width < 72 {
+            " OPEN FILE · Enter · Esc "
+        } else {
+            " OPEN FILE · type to filter · Enter open · Esc close "
+        })
         .title_style(
             Style::default()
                 .fg(colors().accent_bright)
@@ -2320,7 +2324,7 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Style::default().fg(colors().muted),
         ));
     } else {
-        let visible = inner.height.saturating_sub(1) as usize;
+        let visible = inner.height.saturating_sub(2) as usize;
         let start = state
             .file_picker_selection
             .saturating_sub(visible.saturating_sub(1));
@@ -2336,11 +2340,27 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             } else {
                 Style::default().fg(colors().text).bg(colors().background)
             };
-            lines.push(Line::from(Span::styled(
-                palette_row_text(&format!("{marker}{path}"), inner.width),
-                style,
-            )));
+            let mut spans = vec![Span::styled(marker, style)];
+            spans.extend(file_search_spans(
+                path,
+                inner.width.saturating_sub(2),
+                selected,
+                &state.files,
+                &state.file_picker_query,
+            ));
+            lines.push(Line::from(spans).style(style));
         }
+    }
+    if let Some(path) = state
+        .file_picker_matches()
+        .get(state.file_picker_selection)
+        .and_then(|index| state.files.get(*index))
+    {
+        lines.push(palette_fixed_line(
+            path_suffix(path, usize::from(inner.width)),
+            inner.width,
+            Style::default().fg(colors().muted),
+        ));
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(
@@ -3466,6 +3486,93 @@ fn editor_mark_glyphs(state: &DevTuiState) -> Vec<(u32, String)> {
 }
 
 // Keep distinguishing file suffixes while reserving cells for editor state.
+fn file_search_spans(
+    path: &str,
+    width: u16,
+    selected: bool,
+    paths: &[String],
+    query: &str,
+) -> Vec<Span<'static>> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let duplicates = paths
+        .iter()
+        .filter(|other| other.rsplit('/').next() == Some(name))
+        .count()
+        > 1;
+    let mut spans = if duplicates && !parent.is_empty() && width >= 12 {
+        let components = parent.split('/').collect::<Vec<_>>();
+        let mut detail = parent.to_string();
+        for count in 1..=components.len() {
+            let candidate = components[components.len() - count..].join("/");
+            let same = paths
+                .iter()
+                .filter(|other| {
+                    let (p, n) = other.rsplit_once('/').unwrap_or(("", other));
+                    n == name && (p == candidate || p.ends_with(&format!("/{candidate}")))
+                })
+                .count();
+            if same == 1 {
+                detail = candidate;
+                break;
+            }
+        }
+        let detail_width = Line::raw(detail.as_str())
+            .width()
+            .min(usize::from(width) / 2);
+        vec![
+            Span::styled(
+                path_suffix(name, usize::from(width).saturating_sub(detail_width + 2)),
+                Style::default()
+                    .fg(colors().text)
+                    .add_modifier(if selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(
+                format!("  {}", path_suffix(&detail, detail_width)),
+                Style::default().fg(colors().muted),
+            ),
+        ]
+    } else {
+        file_path_spans(path, width, selected)
+    };
+    let query = query.trim().rsplit('/').next().unwrap_or("").to_lowercase();
+    if !query.is_empty() {
+        use unicode_segmentation::UnicodeSegmentation;
+        spans = spans
+            .into_iter()
+            .flat_map(|span| {
+                let folded = span.content.to_lowercase();
+                let matched = folded.find(&query).map(|start| start..start + query.len());
+                let mut offset = 0;
+                span.content
+                    .graphemes(true)
+                    .map(|g| {
+                        let end = offset + g.to_lowercase().len();
+                        let hit = matched
+                            .as_ref()
+                            .is_some_and(|r| offset < r.end && end > r.start);
+                        offset = end;
+                        Span::styled(
+                            g.to_owned(),
+                            if hit {
+                                span.style
+                                    .fg(colors().accent_bright)
+                                    .add_modifier(Modifier::UNDERLINED)
+                            } else {
+                                span.style
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    spans
+}
+
 fn path_suffix(path: &str, width: usize) -> String {
     let line = Line::raw(path);
     if line.width() <= width {
@@ -8679,6 +8786,46 @@ mod tests {
         assert!(dock.bottom() < screen.bottom());
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_search_distinguishes_duplicates_and_highlights_unicode_matches() {
+        let paths = vec![
+            "src/payments/service.py".into(),
+            "src/refunds/service.py".into(),
+            "東京/課金.py".into(),
+        ];
+        for path in &paths {
+            let spans = file_search_spans(
+                path,
+                32,
+                true,
+                &paths,
+                if path.ends_with(".py") && path.contains("service") {
+                    "service.py"
+                } else {
+                    "課金"
+                },
+            );
+            let line = Line::from(spans);
+            assert!(line.width() <= 32);
+            assert!(
+                line.spans
+                    .iter()
+                    .any(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
+            );
+            let text = line
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>();
+            if path.contains("payments") {
+                assert!(text.contains("payments"));
+            }
+            if path.contains("refunds") {
+                assert!(text.contains("refunds"));
+            }
+        }
     }
 
     #[test]

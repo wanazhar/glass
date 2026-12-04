@@ -317,6 +317,7 @@ pub(super) fn render(
 ) {
     let v = &state.selective_stash;
     let mut body = Vec::new();
+    let mut focus = None;
     if let Some(plan) = &v.plan {
         body.extend(plan.description.lines().map(str::to_owned));
     } else {
@@ -372,13 +373,21 @@ pub(super) fn render(
             .skip(v.selection.saturating_sub(visible - 1))
             .take(visible)
         {
+            if i == v.selection {
+                focus = Some(body.len());
+            }
             body.push(format!(
                 "{} {row}",
                 if i == v.selection { "›" } else { " " }
             ));
         }
     }
-    super::repository_manager::draw(
+    let draw = if focus.is_some() {
+        super::repository_manager::draw_focused
+    } else {
+        super::repository_manager::draw
+    };
+    draw(
         frame,
         area,
         " SELECTIVE STASH ",

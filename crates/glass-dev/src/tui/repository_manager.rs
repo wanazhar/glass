@@ -406,6 +406,34 @@ pub(super) fn draw(
     footer: Vec<String>,
     scroll: usize,
 ) {
+    draw_at(frame, area, title, body, footer, Position::Scroll(scroll));
+}
+
+/// Keep an entire wrapped item visible, including its selection marker.
+pub(super) fn draw_focused(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    title: &str,
+    body: Vec<String>,
+    footer: Vec<String>,
+    focus: usize,
+) {
+    draw_at(frame, area, title, body, footer, Position::Focus(focus));
+}
+
+enum Position {
+    Scroll(usize),
+    Focus(usize),
+}
+
+fn draw_at(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    title: &str,
+    body: Vec<String>,
+    footer: Vec<String>,
+    position: Position,
+) {
     use ratatui::{
         layout::Rect,
         style::{Color, Style},
@@ -434,10 +462,29 @@ pub(super) fn draw(
         height,
         ..inner
     };
+    let body: Vec<_> = body.into_iter().take(4096).map(clean).collect();
+    let scroll = match position {
+        Position::Scroll(scroll) => scroll,
+        Position::Focus(focus) => {
+            let focus = focus.min(body.len().saturating_sub(1));
+            let before = Paragraph::new(body[..focus].to_vec())
+                .wrap(Wrap { trim: false })
+                .line_count(content.width);
+            let selected = body.get(focus).map_or(1, |line| {
+                Paragraph::new(line.clone())
+                    .wrap(Wrap { trim: false })
+                    .line_count(content.width)
+            });
+            before
+                .saturating_add(selected)
+                .saturating_sub(usize::from(content.height))
+                .min(before)
+        }
+    };
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     frame.render_widget(
-        Paragraph::new(body.into_iter().take(4096).map(clean).collect::<Vec<_>>())
+        Paragraph::new(body)
             .wrap(Wrap { trim: false })
             .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
         content,
@@ -501,4 +548,41 @@ pub(super) fn render(
         footer.extend(notice.lines().take(2).map(str::to_owned));
     }
     draw(frame, area, " REPOSITORY MANAGEMENT ", body, footer, scroll);
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+    #[test]
+    fn wrapped_lists_keep_the_selected_item_visible_on_short_terminals() {
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+        for (width, height) in [(42, 12), (42, 20), (58, 24), (80, 24)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let rows: Vec<_> = (0..14).map(|i| format!("{} src/billing/日本語/customer_invoice_reconciliation_batch_{i:02}.py · 0/2 lines", if i == 7 { "›" } else { " " })).collect();
+            terminal
+                .draw(|frame| {
+                    draw_focused(
+                        frame,
+                        Rect::new(0, 0, width, height),
+                        "Coverage",
+                        rows.clone(),
+                        vec!["Enter open · Esc close".into()],
+                        7,
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let text = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains('›'), "{width}x{height}\n{text}");
+            assert!(text.contains("batch_07.py"), "{width}x{height}\n{text}");
+            assert!(text.contains("Enter open"));
+        }
+    }
 }

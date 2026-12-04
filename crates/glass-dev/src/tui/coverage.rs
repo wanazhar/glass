@@ -201,6 +201,7 @@ pub(super) fn render(
 ) {
     let v = &state.coverage;
     let mut body = Vec::new();
+    let mut focus = None;
     if let Some(input) = &v.input {
         body.push("Import LCOV or Cobertura XML from a project path".into());
         body.push(format!("Path: {input}"));
@@ -218,6 +219,9 @@ pub(super) fn render(
             .skip(v.selection.saturating_sub(visible - 1))
             .take(visible)
         {
+            if i == v.selection {
+                focus = Some(body.len());
+            }
             body.push(format!(
                 "{} {path} · {}",
                 if i == v.selection { "›" } else { " " },
@@ -225,7 +229,12 @@ pub(super) fn render(
             ));
         }
     }
-    super::repository_manager::draw(
+    let draw = if focus.is_some() {
+        super::repository_manager::draw_focused
+    } else {
+        super::repository_manager::draw
+    };
+    draw(
         frame,
         area,
         " TEST COVERAGE ",
@@ -240,7 +249,7 @@ pub(super) fn render(
                 "Enter first uncovered line · i import · r reload · v annotations · Esc".into()
             },
         ],
-        0,
+        focus.unwrap_or(0),
     );
 }
 pub(super) fn highlight(state: &DevTuiState, text: &mut ratatui::text::Text<'static>) {

@@ -12135,3 +12135,105 @@ fn imported_coverage_opens_uncovered_source_and_hides_stale_annotations_in_real_
         s.output_tail()
     );
 }
+
+#[test]
+fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    struct Target(std::process::Child);
+    impl Drop for Target {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let target = Target(
+        Command::new("python3")
+            .args(["-c", "import time; time.sleep(120)"])
+            .spawn()
+            .unwrap(),
+    );
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_workflows.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.attach]\nname='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Attach debugger to process\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("DAP profile: fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        format!("/{}\r", target.0.id()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Review this debugger action", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Attached fixture", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_secs(1));
+    s.send(b"j");
+    assert!(
+        s.wait_for_screen("Ln 2", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Run to cursor\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Run to 00-main.rs:2", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("debug-run-to-cursor-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("temporary breakpoint restores", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_secs(1));
+    s.send(b"\x0b");
+    s.send_slowly(b"Restart debug session\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Restart debug session fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Restarted debug session fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let log = std::fs::read_to_string(root.join("workflow-dap.jsonl")).unwrap();
+    assert!(log.lines().any(
+        |l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|r| {
+            r["command"] == "setBreakpoints"
+                && r["arguments"]["breakpoints"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+        })
+    ));
+}

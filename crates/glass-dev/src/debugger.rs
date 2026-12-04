@@ -6,6 +6,7 @@
 
 pub(crate) mod advanced;
 pub(crate) mod console;
+pub(crate) mod workflows;
 
 use crate::development::{ProcessManager, ProcessSnapshot};
 use serde::{Deserialize, Serialize};
@@ -664,6 +665,7 @@ pub(crate) struct DebuggerSession {
     pending_start: Option<(u64, &'static str)>,
     configuration_result: Option<Value>,
     profile: Option<ProfileState>,
+    temporary: Option<workflows::Temporary>,
     breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
     breakpoint_resolutions: BTreeMap<PathBuf, BTreeMap<u32, BreakpointResolution>>,
     watches: Vec<String>,
@@ -703,6 +705,7 @@ impl DebuggerSession {
             pending_start: None,
             configuration_result: None,
             profile: None,
+            temporary: None,
             breakpoints: BTreeMap::new(),
             breakpoint_resolutions: BTreeMap::new(),
             watches: Vec::new(),
@@ -720,7 +723,16 @@ impl DebuggerSession {
         breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
         follow_source: bool,
     ) -> DebugResult<Value> {
-        self.launch(arguments)?;
+        self.start_profile("launch", arguments, breakpoints, follow_source)
+    }
+    fn start_profile(
+        &mut self,
+        command: &'static str,
+        arguments: Value,
+        breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
+        follow_source: bool,
+    ) -> DebugResult<Value> {
+        self.begin_start(command, arguments)?;
         let (sequence, command) = self
             .pending_start
             .ok_or_else(|| DebugError::Protocol("DAP launch was not queued".into()))?;
@@ -812,7 +824,11 @@ impl DebuggerSession {
                     })
                 });
         }
-        Ok(follow.frame.clone())
+        let frame = follow.frame.clone();
+        if event == "stopped" {
+            self.restore_temporary()?;
+        }
+        Ok(frame)
     }
 
     pub(crate) fn profile_stop(&self) -> Option<ProfileStop> {

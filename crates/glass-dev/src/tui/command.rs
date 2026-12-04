@@ -594,6 +594,24 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "toggle a saved breakpoint at the cursor",
     },
     SurfaceAction {
+        label: "Attach debugger to process",
+        command: "debug-workflow attach",
+        key: ":",
+        description: "pick a local process and a configured DAP adapter",
+    },
+    SurfaceAction {
+        label: "Restart debug session",
+        command: "debug-workflow restart",
+        key: ":",
+        description: "review a restart of the selected debugger",
+    },
+    SurfaceAction {
+        label: "Run to cursor",
+        command: "debug-workflow cursor",
+        key: ":",
+        description: "continue to a temporary source breakpoint",
+    },
+    SurfaceAction {
         label: "Debug console",
         command: "debug-console",
         key: ":",

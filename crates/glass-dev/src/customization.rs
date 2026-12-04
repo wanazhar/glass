@@ -93,6 +93,7 @@ pub struct DapServerConfig {
     pub tcp_address: Option<String>,
     pub connect_timeout_ms: u64,
     pub launch: Option<Value>,
+    pub attach: Option<Value>,
     pub follow_source: bool,
 }
 
@@ -104,6 +105,7 @@ impl Default for DapServerConfig {
             tcp_address: None,
             connect_timeout_ms: 5_000,
             launch: None,
+            attach: None,
             follow_source: false,
         }
     }

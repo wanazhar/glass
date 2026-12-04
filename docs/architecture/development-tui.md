@@ -660,6 +660,22 @@ Semantic token positions use the server's UTF-16 ranges and legend; invalid,
 overlapping or oversized token responses fall back to syntax colors. Structure
 collection admits 2 MiB of source, 512 symbols, 4096 folds and 65,536 tokens.
 
+The Code palette provides **Attach debugger to process**, **Restart debug session**
+and **Run to cursor**. Attach lists processes owned by the current user on Linux;
+**/** filters by PID/name and Tab chooses a configured DAP profile. Enter reviews
+the exact process before **y** attaches. Process start identity is checked again so
+an exited process or reused PID cannot redirect an old selection. An optional
+`[dap.NAME.attach]` table supplies adapter-specific attach arguments; Glass sets
+the selected `processId` and uses the usual breakpoint/configuration handshake.
+Attach sessions support the same source following and inspection as launch profiles.
+
+Restart reviews the selected adapter and requires its advertised restart support.
+Run to cursor requires a saved Code line and a stopped profile. It installs a
+verified temporary breakpoint, continues that stopped thread, and restores the
+original source breakpoint set at the next stop, including an earlier breakpoint.
+Neither action changes saved breakpoint settings. Adapter/stop/source changes
+invalidate a pending action. Existing adapter errors remain visible.
+
 **Debug console** opens an interactive console for a stopped debug profile. It
 uses the inspector's selected frame, or the stopped thread's top frame. Enter
 evaluates the expression in DAP's `repl` context; Up/Down recall session history,

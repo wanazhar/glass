@@ -21,6 +21,7 @@ mod core_conversation;
 mod coverage;
 mod debug_advanced;
 mod debug_console;
+mod debug_workflows;
 mod editor;
 mod editor_layout;
 mod file_view;
@@ -897,6 +898,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::DebugWorkflows) {
+                        debug_workflows::key(&mut state, &worker, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::Coverage) {
                         coverage::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugConsole) {
@@ -1997,6 +2000,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_code_hierarchy(&worker);
         render_requested |= state.poll_debug_settings(&worker);
         render_requested |= state.poll_debug_advanced(&worker);
+        render_requested |= state.poll_debug_workflows(&worker);
         render_requested |= state.poll_debug_console(&worker);
         render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
@@ -3088,6 +3092,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::DebugWorkflows) => {}
         Some(overlay::ActiveOverlay::Coverage) => coverage::paste(state, text),
         Some(overlay::ActiveOverlay::DebugConsole) => debug_console::paste(state, text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}

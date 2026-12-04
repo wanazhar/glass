@@ -1891,7 +1891,14 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                 Style::default().fg(colors().muted),
             ));
         } else {
-            for (index, entry) in entries.iter().enumerate() {
+            let visible_entries = usize::from(inner.height.saturating_sub(2)).max(1);
+            let (start, end) = follow_up_queue_window(
+                entries.len(),
+                state.follow_up_queue_selection,
+                visible_entries,
+            );
+            for index in start..end {
+                let entry = &entries[index];
                 let mode = match entry.mode {
                     crate::thread_store::FollowUpQueueMode::Steer => "STEER",
                     crate::thread_store::FollowUpQueueMode::FollowUp => "FOLLOW-UP",
@@ -1928,6 +1935,19 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
+}
+
+fn follow_up_queue_window(len: usize, selection: usize, visible: usize) -> (usize, usize) {
+    if len == 0 {
+        return (0, 0);
+    }
+    let visible = visible.max(1);
+    let selected = selection.min(len - 1);
+    let latest_start = len.saturating_sub(visible);
+    let start = selected
+        .saturating_sub(visible.saturating_sub(1))
+        .min(latest_start);
+    (start, (start + visible).min(len))
 }
 
 fn short_run_id(run_id: &str) -> &str {
@@ -11481,6 +11501,16 @@ mod tests {
         let output = rendered(&state, 42, 12);
         assert!(output.contains("> ▌long draft"), "{output}");
         assert!(output.contains("Enter sends"));
+    }
+
+    #[test]
+    fn follow_up_queue_window_keeps_final_selection_visible() {
+        let (start, end) = follow_up_queue_window(30, 29, 4);
+        assert_eq!((start, end), (26, 30));
+        assert!(start <= 29 && 29 < end);
+        assert_eq!(follow_up_queue_window(30, 0, 4), (0, 4));
+        assert_eq!(follow_up_queue_window(3, 2, 4), (0, 3));
+        assert_eq!(follow_up_queue_window(0, 0, 4), (0, 0));
     }
 
     #[test]

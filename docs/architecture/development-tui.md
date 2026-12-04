@@ -153,13 +153,35 @@ independent scroll.
 
 ### Responsive footer guidance
 
-The normal footer has three rows, including its top border. The composer uses
+The normal footer has three rows, including its top divider; below 16 terminal
+rows it keeps only the status row and divider. Short screens also collapse the
+workspace header and full-screen editor metadata so source remains visible. The composer uses
 one to six visual input rows plus a separate status row and border. Its height
 and scroll window follow terminal-cell wrapping and cursor position, including
 multiline pastes and wide Unicode text. Short screens reduce the input window
 to preserve the surface above it. A leading ellipsis marks draft rows above the
 visible window. The send/working status remains visible while the draft scrolls.
 The command palette retains an editable command/filter line and status guidance.
+
+Workspace panes use quiet heading dividers rather than nested boxes. Floating
+menus keep an outline. Source, Git, forms and conversation activity share one
+semantic palette: neutral content and metadata, a teal focus accent by default,
+violet agent activity, and reserved success, warning and error colors.
+
+`workspace theme NAME` changes the current TUI session. Available names are
+`Aurora` (the default graphite/teal palette), `Amber`, `Monochrome`, `Orchid`,
+`Ocean`, `Light`, and `Terminal`. `workspace theme` reports the current choice;
+**Workspace theme** in More opens the same command. Set `GLASS_TUI_THEME` before
+launch to choose a startup theme. `Terminal` follows terminal background colors
+and uses ANSI foreground colors; `NO_COLOR` removes colors while retaining
+textual state markers and reversed editor selections. Theme changes redraw
+existing conversations and refresh semantic source styling.
+
+File lists put basenames first, with parent paths dimmed when there is room.
+Git markers occupy stable columns and selected rows use the same highlight
+across Code and Git. Full-screen editor headers prioritize file identity, save
+state and mode. Coverage colors the gutter without tinting source text or
+overwriting selections.
 
 Compact layouts give source and diffs the full workspace width. Empty Code review
 panels are hidden; short Code panes favor source space. An open Git diff below
@@ -204,6 +226,13 @@ default; only Glass opts into the compact host presentation. In the Agent
 transcript, PageUp/PageDown, Home/End, and the mouse wheel move the transcript
 viewport. New output follows when the viewport is at the tail; a manually
 scrolled position is preserved and indicates when newer output is below.
+
+Glass labels chat speakers as **You** and **Glass** on a neutral conversation
+surface. Consecutive tool cards form an Activity group. Successful collapsed
+cards show compact status, edited-file/diff counts or test summaries; running
+and failed calls retain their output previews. Per-call selection, search,
+Ctrl-O expansion, and the full-output inspector keep the original call IDs and
+complete output.
 
 Glass labels chat speakers as **You** and **Glass**. Message selection uses reverse
 highlighting only while transcript navigation has focus; ordinary composer input

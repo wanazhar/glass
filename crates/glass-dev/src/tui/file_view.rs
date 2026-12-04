@@ -596,7 +596,10 @@ pub(crate) fn render_editable_source_wrapped(
             if chunk_index == 0 {
                 append_units(&mut spans, &prefix_units);
             } else {
-                append_blank_cells(&mut spans, prefix_width, prefix.style);
+                spans.push(Span::styled(
+                    continuation_prefix(prefix_width),
+                    Style::default().fg(colors().muted),
+                ));
             }
             let mut column = prefix_width;
             for unit in chunk {
@@ -627,6 +630,84 @@ pub(crate) fn render_editable_source_wrapped(
     }
 }
 
+fn continuation_prefix(width: usize) -> String {
+    if width < 3 {
+        return " ".repeat(width);
+    }
+    format!("{:>padding$}│ ", "↪", padding = width - 2)
+}
+
+/// Wrap a diff in visual rows without letting continuations escape its gutter.
+pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text<'static> {
+    let mut text = render_diff(path, content);
+    let width = usize::from(width.max(1));
+    let compact = width < 64;
+    let digits = text
+        .lines
+        .iter()
+        .filter_map(|line| line.spans.first())
+        .flat_map(|span| span.content.split_whitespace())
+        .filter(|value| value.parse::<u32>().is_ok())
+        .map(str::len)
+        .max()
+        .unwrap_or(2)
+        .max(2);
+    let mut rows = Vec::new();
+    for line in text.lines {
+        let body_line =
+            line.spans.len() >= 2 && matches!(line.spans[1].content.as_ref(), "+" | "-" | " ");
+        let mut spans = line.spans;
+        let prefix_count = if body_line { 2 } else { 0 };
+        if body_line && compact {
+            let number = spans[0]
+                .content
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .to_string();
+            spans[0].content = format!("{number:>digits$} ").into();
+        } else if !body_line && spans.len() == 1 && spans[0].content.trim_start().starts_with("@@")
+        {
+            spans[0].content = spans[0].content.trim_start().to_string().into();
+        }
+        let prefix = spans.iter().take(prefix_count).cloned().collect::<Vec<_>>();
+        let prefix_width = prefix.iter().map(Span::width).sum::<usize>();
+        let units = spans
+            .iter()
+            .skip(prefix_count)
+            .flat_map(styled_units)
+            .collect();
+        let chunks = wrap_units(units, width.saturating_sub(prefix_width).max(1));
+        let background = prefix.first().and_then(|s| s.style.bg);
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut rendered = if index == 0 {
+                prefix.clone()
+            } else if body_line {
+                let mut p = vec![Span::styled(
+                    format!(
+                        "{:>padding$} ",
+                        "↪",
+                        padding = prefix_width.saturating_sub(2)
+                    ),
+                    prefix[0].style,
+                )];
+                p.push(prefix[1].clone());
+                p
+            } else {
+                Vec::new()
+            };
+            append_units(&mut rendered, &chunk);
+            let mut row = Line::from(rendered).style(line.style);
+            if let Some(bg) = background {
+                row = row.style(Style::default().bg(bg));
+            }
+            rows.push(row);
+        }
+    }
+    text.lines = rows;
+    text
+}
+
 fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {
     span.content
         .chars()
@@ -641,7 +722,7 @@ fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {
 }
 
 fn display_width(character: char) -> usize {
-    Span::raw(character.to_string()).width().max(1)
+    Span::raw(character.to_string()).width()
 }
 
 fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
@@ -666,6 +747,9 @@ fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
                 last_break = Some(index);
             }
             if used >= width {
+                while index < units.len() && units[index].width == 0 {
+                    index += 1;
+                }
                 break;
             }
         }
@@ -686,21 +770,6 @@ fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
 fn append_units(spans: &mut Vec<Span<'static>>, units: &[StyledUnit]) {
     for unit in units {
         append_unit(spans, unit);
-    }
-}
-
-fn append_blank_cells(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
-    for _ in 0..width {
-        append_unit(
-            spans,
-            &StyledUnit {
-                character: ' ',
-                style,
-                source_index: None,
-                width: 1,
-                whitespace: true,
-            },
-        );
     }
 }
 
@@ -2124,6 +2193,25 @@ mod tests {
                     && span.style.add_modifier.contains(Modifier::ITALIC)),
             "inlay hint should render as a muted italic suffix"
         );
+    }
+
+    #[test]
+    fn narrow_diff_continuations_keep_their_gutter_and_change_style() {
+        let diff = "@@ -1 +1 @@\n-    old_value = '東京東京東京東京東京'\n+    new_value = '東京東京東京東京東京'\n";
+        let text = render_diff_wrapped("a.py", diff, 24);
+        assert!(text.lines.iter().all(|line| line.width() <= 24));
+        let continued = text
+            .lines
+            .iter()
+            .filter(|line| line.spans.first().is_some_and(|s| s.content.contains('↪')))
+            .collect::<Vec<_>>();
+        assert!(continued.len() >= 2);
+        assert!(
+            continued
+                .iter()
+                .all(|line| line.spans[1].content == "+" || line.spans[1].content == "-")
+        );
+        assert!(continued.iter().all(|line| line.style.bg.is_some()));
     }
 
     #[test]

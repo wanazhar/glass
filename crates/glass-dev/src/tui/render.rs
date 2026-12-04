@@ -4387,39 +4387,30 @@ fn render_code_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: R
     } else {
         state.focused_editor_content.as_str()
     };
-    let mut source =
-        if file_view::classify(&state.focused_editor_path) == file_view::FileKind::Mermaid {
-            file_view::render_editor(
-                &state.focused_editor_path,
-                content,
-                state.focused_editor_selection.as_ref(),
-            )
-        } else {
-            let marks = editor_mark_glyphs(state);
-            let notes = state.editor_source_notes();
-            let decorations = file_view::EditorDecorations {
-                marks: &marks,
-                inlays: &notes,
-                semantic: state.semantic_colors(),
-                extra_selections: &state.editor_engine.extra_selections,
-            };
-            file_view::render_editable_source(
-                &state.focused_editor_path,
-                content,
-                state.focused_editor_line,
-                state.focused_editor_column,
-                state.focused_editor_selection.as_ref(),
-                &decorations,
-            )
-        };
-    super::coverage::highlight(state, &mut source);
-    super::code_structure::project(&mut source, &state.collapsed_folds());
+    let marks = editor_mark_glyphs(state);
+    let notes = state.editor_source_notes();
+    let decorations = file_view::EditorDecorations {
+        marks: &marks,
+        inlays: &notes,
+        semantic: state.semantic_colors(),
+        extra_selections: &state.editor_engine.extra_selections,
+    };
+    let mut source = file_view::render_editable_source_wrapped(
+        &state.focused_editor_path,
+        content,
+        state.focused_editor_line,
+        state.focused_editor_column,
+        state.focused_editor_selection.as_ref(),
+        panel_content_area(area).width.max(1),
+        &decorations,
+    );
+    super::coverage::highlight(state, &mut source.text);
+    super::code_structure::fold_wrapped(&mut source, &state.collapsed_folds());
     frame.render_widget(
-        Paragraph::new(source)
+        Paragraph::new(source.text)
             .style(Style::default().bg(colors().inset))
             .scroll((state.current_scroll(), 0))
-            .block(surface_block(title, colors().accent_bright))
-            .wrap(Wrap { trim: false }),
+            .block(surface_block(title, colors().accent_bright)),
         area,
     );
 }
@@ -7047,11 +7038,14 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             diff
         };
         frame.render_widget(
-            Paragraph::new(file_view::render_diff(path, diff))
-                .style(Style::default().bg(colors().inset))
-                .scroll((state.current_scroll(), 0))
-                .block(surface_block(heading, colors().accent_bright))
-                .wrap(Wrap { trim: false }),
+            Paragraph::new(file_view::render_diff_wrapped(
+                path,
+                diff,
+                panel_content_area(area).width,
+            ))
+            .style(Style::default().bg(colors().inset))
+            .scroll((state.current_scroll(), 0))
+            .block(surface_block(heading, colors().accent_bright)),
             area,
         );
         return;

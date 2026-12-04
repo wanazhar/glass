@@ -2525,8 +2525,13 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         inner.width.saturating_sub(6),
     );
     if inner.width >= 54 {
+        let total = if state.file_picker_buffers {
+            state.editor_layout.documents.len()
+        } else {
+            state.files.len()
+        };
         query.push(Span::styled(
-            format!("  {}/{}", matches.len(), state.files.len()),
+            format!("  {}/{}", matches.len(), total),
             Style::default().fg(colors().muted),
         ));
     }
@@ -11476,6 +11481,38 @@ mod tests {
         let output = rendered(&state, 42, 12);
         assert!(output.contains("> ▌long draft"), "{output}");
         assert!(output.contains("Enter sends"));
+    }
+
+    #[test]
+    fn open_files_count_uses_open_documents_not_project_files() {
+        let (mut state, root) = overlay_state();
+        std::fs::write(
+            root.join("a.rs"),
+            "a
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("b.rs"),
+            "b
+",
+        )
+        .unwrap();
+        state.open_path("a.rs").unwrap();
+        state.open_path("b.rs").unwrap();
+        state.files = vec!["a.rs".into(), "b.rs".into()];
+        state
+            .files
+            .extend((0..24).map(|index| format!("generated/{index}.rs")));
+        state.open_document_picker();
+        let screen = rendered(&state, 80, 20);
+        assert!(screen.contains("2/2"), "{screen}");
+        for character in "a.rs".chars() {
+            state.insert_file_picker_char(character);
+        }
+        let screen = rendered(&state, 80, 20);
+        assert!(screen.contains("1/2"), "{screen}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

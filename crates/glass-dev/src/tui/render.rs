@@ -5083,7 +5083,7 @@ fn render_browser_inspector(
 
 struct BrowserInspectorContent {
     prefix: String,
-    entity_lines: Vec<String>,
+    entity_lines: Vec<(usize, String)>,
     rendered: String,
 }
 
@@ -5096,18 +5096,22 @@ fn browser_inspector_content(
         .entities
         .iter()
         .enumerate()
+        .skip(browser.semantic_scroll)
         .take(18)
         .map(|(index, entity)| {
-            format!(
-                "{} [{}] {} · {}",
-                if Some(index) == browser.selected_entity {
-                    "›"
-                } else {
-                    " "
-                },
-                index + 1,
-                entity.name,
-                entity.role
+            (
+                index,
+                format!(
+                    "{} [{}] {} · {}",
+                    if Some(index) == browser.selected_entity {
+                        "›"
+                    } else {
+                        " "
+                    },
+                    index + 1,
+                    entity.name,
+                    entity.role
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -5125,7 +5129,11 @@ fn browser_inspector_content(
     let entities = if entity_lines.is_empty() {
         "No semantic entities".into()
     } else {
-        entity_lines.join("\n")
+        entity_lines
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     BrowserInspectorContent {
         rendered: format!("{prefix}{entities}\n\n{}", state.browser_detail),
@@ -5201,13 +5209,13 @@ pub(super) fn browser_entity_at(
     let mut item_row = inner
         .y
         .saturating_add(prefix_lines.len().min(u16::MAX as usize) as u16);
-    for (index, entity) in content.entity_lines.iter().enumerate() {
+    for (entity_index, entity) in &content.entity_lines {
         let lines = panel_text(entity).lines;
         if lines.len() != 1 || lines[0].width() > usize::from(inner.width) {
             return None;
         }
         if row == item_row && row < inner.bottom() {
-            return Some(index);
+            return Some(*entity_index);
         }
         item_row = item_row.saturating_add(1);
     }
@@ -10707,6 +10715,50 @@ mod tests {
         let header = state.browser_chat_header();
         assert_eq!(header.matches("no page").count(), 1);
         assert!(!header.contains("No page · no page"));
+    }
+
+    #[test]
+    fn browser_inspector_scrolls_selection_into_view_and_hit_tests_entities() {
+        let mut state = state(TuiLayout::Desktop);
+        state.surface = DevSurface::App;
+        state.browser_workspace.state_mut().url = "https://example.test".into();
+        state.browser_workspace.replace_entities(
+            7,
+            (0..40)
+                .map(
+                    |index| glass_browser::browser_workspace::BrowserWorkspaceEntity {
+                        reference: format!("r7:e{index}"),
+                        role: "button".into(),
+                        name: format!("Entity {index}"),
+                        actionable: true,
+                        revision: 7,
+                    },
+                )
+                .collect(),
+        );
+        for _ in 0..24 {
+            let _ = state.browser_workspace.reduce(
+                glass_browser::browser_workspace::BrowserWorkspaceIntent::MoveSelection {
+                    delta: 1,
+                },
+            );
+        }
+        assert_eq!(state.browser_workspace.state().selected_entity, Some(24));
+        let screen = rendered(&state, 140, 40);
+        assert!(screen.contains("[25] Entity 24"), "{screen}");
+        assert!(!screen.contains("[1] Entity 0"), "{screen}");
+
+        let area = Rect::new(0, 0, 140, 40);
+        let hit = (0..40)
+            .flat_map(|row| (0..140).map(move |column| (column, row)))
+            .find_map(|(column, row)| {
+                browser_entity_at(&state, area, column, row)
+                    .and_then(|index| (index == 24).then_some((index, column, row)))
+            });
+        assert!(
+            matches!(hit, Some((24, _, _))),
+            "visible selected row hit-tests to entity 24: {hit:?}"
+        );
     }
 
     #[test]

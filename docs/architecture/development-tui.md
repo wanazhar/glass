@@ -112,40 +112,21 @@ The shared workspace remains the authority for project buffers, actors,
 processes, tasks, Git, browser, agents, and revisions. Switching a surface
 only changes the projection; it does not create a second owner.
 
-```text
-Desktop (body: navigation | surface | context)
-┌──────────────────────────────────────────────────────────────┐
-│ header: GLASS DEV · surface · root                      2 rows│
-├───────────────┬───────────────────────────┬──────────────────┤
-│ SURFACES 24   │ active surface (55%)      │ context ≥30      │
-├───────────────┴───────────────────────────┴──────────────────┤
-│ status/footer: 3 rows; composer grows with wrapped input          │
-└──────────────────────────────────────────────────────────────┘
-
-Compact (body: full-width surface)
-┌──────────────────────────────────────────────────────────────┐
-│ header 2 rows                                                │
-├──────────────────────────────────────────────────────────────┤
-│ active surface; navigation rail and context column hidden    │
-├──────────────────────────────────────────────────────────────┤
-│ footer 3 rows; composer grows with wrapped input              │
-└──────────────────────────────────────────────────────────────┘
-
-Phone (single responsive pane)
-┌────────────────────────────────────────┐
-│ header 2 rows                          │
-├────────────────────────────────────────┤
-│ active surface, minimum 5 rows         │
-├────────────────────────────────────────┤
-│ footer 3 rows; wrapped input + status │
-└────────────────────────────────────────┘
-```
+| Layout | Main work area | Shell chrome |
+|---|---|---|
+| Code and Git | Full workspace width in every class | No navigation or context rail takes width from source or diffs. |
+| Agent | Full workspace width | Conversation and composer share one viewport. |
+| Other desktop surfaces | Navigation, work area, context | The rail is 24 columns; context has at least 30 columns. |
+| Compact | Full-width work area | Navigation and context rails are hidden. |
+| Phone | Stacked workbench content | Header and footer adapt to terminal height. |
 
 Auto layout selects Phone below 72 columns **or** 22 rows, Compact below 118
 columns **or** 32 rows, and Desktop otherwise. `--tui-layout desktop`,
 `compact`, or `mobile` forces a class. Phone is geometry-responsive, not a
 separate touch authority. Desktop and Compact expose the same state with
-fewer columns; Compact removes both the navigation rail and context column.
+fewer columns; Compact removes both the navigation rail and context column. Code, Git and
+Agent keep the full body width in Desktop too. Code keeps a stable file-list
+width; review content appears below source only when there is content.
 Phone always stacks inner workbench panes. Compact stacks them only when the surface pane is narrower
 than 70 columns. Desktop keeps workbenches side-by-side. Content is bounded
 and truncated rather than allowed to grow the terminal. Each `DevSurface` has
@@ -153,8 +134,9 @@ independent scroll.
 
 ### Responsive footer guidance
 
-The normal footer has three rows, including its top divider; below 16 terminal
-rows it keeps only the status row and divider. Short screens also collapse the
+The normal footer has two rows: one status row and its top divider. Routine
+refresh timings stay outside that row. Errors and operation outcomes retain
+their status text. Short screens also collapse the
 workspace header and full-screen editor metadata so source remains visible. The composer uses
 one to six visual input rows plus a separate status row and border. Its height
 and scroll window follow terminal-cell wrapping and cursor position, including
@@ -179,9 +161,27 @@ existing conversations and refresh semantic source styling.
 
 File lists put basenames first, with parent paths dimmed when there is room.
 Git markers occupy stable columns and selected rows use the same highlight
-across Code and Git. Full-screen editor headers prioritize file identity, save
+across Code and Git. File search uses the same basename-first identity, with
+matched text underlined and distinguishing parent directories for duplicates.
+The selected path remains visible inside the picker. Full-screen editor headers prioritize file identity, save
 state and mode. Coverage colors the gutter without tinting source text or
-overwriting selections.
+overwriting selections. Wrapped source and diff continuations keep a gutter
+and a continuation guide. Narrow diffs use compact line numbers. The existing
+soft-wrap action switches the full-screen editor between wrapped and
+horizontally scrollable source.
+
+Floating workbenches clear their background. Git History and search retain an
+outline; narrow headings keep the return action visible. Run pickers fit their
+item count. Focused forms align labels and values and reduce their height when
+all fields fit. Empty Browser and Terminal surfaces present one next action
+instead of subordinate empty panels.
+
+The palette groups Files, Language, Run & Debug, Git and Workspace actions.
+Code actions use the active file where possible. **Diagnostics** resolves the
+configured language route on the workspace worker, starts its server when
+needed, and opens Problems. With no active file it opens the file picker. With
+no configured route it opens an editable server-command prefill and explains
+what is missing. Explicit `lsp diagnostics SERVER PATH` remains available.
 
 Compact layouts give source and diffs the full workspace width. Empty Code review
 panels are hidden; short Code panes favor source space. An open Git diff below
@@ -198,6 +198,11 @@ the value's ending visible without changing the stored value. Review shows the
 complete proposed values before applying. Workbench footers reserve only the
 rows needed for the current action hints and notice, up to five rows.
 
+Completed activity headings retain the Core tool title. Read calls name the
+file; observed test output and Git diff statistics produce compact result
+summaries. Unknown output keeps the command label. Expansion retains the exact
+original output, and running or failed calls keep their previews.
+
 The Code source browser follows repository ignore rules while retaining tracked
 files. **Toggle ignored files** in the Code palette (`editor ignored-files`)
 reveals ignored/generated entries from the bounded project tree for the current
@@ -213,7 +218,7 @@ bytecode/cache and `.venv` entries are hidden by default.
 | Browser | embedded `BrowserWorkspaceController`: connection, target, semantic entities, workflow, visual path | detached/no page/loading/failed/recovery/semantic-only states stay visible |
 | Terminal | managed process rows with health, PID, command and detected URL | `s` starts the detected suite; `a` opens actions; no process is an empty state |
 | Tasks | workspace task records and evidence, with Core task state where reported | `/` Glass task actions show task creation and controls; the full task command group is available from `Ctrl-K` |
-| Git | branch/change rows, selected file and inline diff, branch comparison | opening Git loads the selected diff; loading is visible and off-thread |
+| Git | grouped staged/unstaged/untracked rows, selected file and inline diff, branch comparison | opening Git loads the selected diff; loading is visible and off-thread |
 | Debug | configured debugger sessions and test evidence | no sessions is one start panel; use the Debug actions from `/` or `Ctrl-K` |
 | More | Core readiness, kernels, experiments/replay, harnesses and routes | `j/k` or click selects a route; Enter/double-click runs it; results stay on More |
 
@@ -406,6 +411,14 @@ Each pane retains its file, cursor, selection, scroll and modal editor state;
 both views of the same file share the document. Wide terminals place panes
 side by side; narrower terminals stack them or show the active pane at very
 small sizes. All open buffers retain the existing unsaved-exit checks.
+
+The full-screen editor shows open documents with their per-file unsaved dots.
+Click a document to switch. **Open files** in the Code palette (`editor files`)
+opens a picker restricted to open buffers. On a phone, the strip shows the
+active document position and a count of other files; tapping the strip opens
+that picker. Below 16 terminal rows the header prioritizes the active filename,
+save state and editor mode. Switching retains buffer text, selection, cursor
+and remembered scroll position. The active file path supplies the breadcrumb.
 
 Open files and pane positions are saved asynchronously to `editor-layout.json`
 beside the project timeline. Restoration admits at most 32 files and 16 MiB

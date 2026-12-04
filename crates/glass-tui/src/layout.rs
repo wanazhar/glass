@@ -1126,13 +1126,15 @@ mod tests {
         let mut host = Layout::new(vec![(String::new(), Role::Tool, 0)]);
         host.set_cards(HashMap::from([(0, browser)]));
         host.set_glass_presentation(true);
+        host.set_width(120);
         let row = host
             .entry_lines(0)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(row.contains("GLASS · Browser · completed · 1.4s"));
+        assert!(row.contains("GLASS · Browser · glass.browser.act navigate"));
+        assert!(row.contains("1.4s"));
     }
     #[test]
     fn tool_cards_use_bounded_colored_renderer_until_explicit_expansion() {
@@ -1152,11 +1154,7 @@ mod tests {
         layout.set_width(40);
         let lines = layout.lines(0, "✓ bash · done", Role::Bash, 40);
         assert!(lines.len() < 15);
-        assert!(
-            lines[0]
-                .to_string()
-                .contains("✓ CORE · Terminal · completed")
-        );
+        assert!(lines[0].to_string().contains("✓ CORE · Run · cat"));
         assert!(!lines.iter().any(|l| l.to_string().contains("output 29")));
         let mut truncated = card.clone();
         truncated.status = "exit 0 · truncated".into();
@@ -1165,7 +1163,7 @@ mod tests {
         assert!(
             layout.lines(0, "✓ bash · done", Role::Bash, 40)[0]
                 .to_string()
-                .contains("✓ CORE · Terminal · completed")
+                .contains("✓ CORE · Run · cat")
         );
         let mut expanded = card;
         expanded.expanded = true;

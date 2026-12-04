@@ -11892,11 +11892,17 @@ fn code_structure_renders_outline_folds_and_semantic_colors_in_real_pty() {
     );
     let receipts = std::fs::read_to_string(root.join("structure-lsp.jsonl")).unwrap();
     assert!(receipts.contains("textDocument/semanticTokens/full"));
-    // The declaration token uses the server legend and reaches the ANSI stream.
+    // The declaration token uses the server legend and active theme role.
+    let ratatui::style::Color::Rgb(red, green, blue) =
+        glass_tui::theme::workspace::Palette::for_theme(0, false).function
+    else {
+        panic!("the fixture theme must provide an RGB function color");
+    };
+    let semantic_color = format!("{red};{green};{blue}");
     assert!(
         s.buffer
-            .windows(b"210;168;255".len())
-            .any(|w| w == b"210;168;255")
+            .windows(semantic_color.len())
+            .any(|w| w == semantic_color.as_bytes())
     );
     s.send(b"\x0b");
     s.send_slowly(b"Unfold all blocks\r", Duration::from_millis(15));
@@ -12346,7 +12352,7 @@ fn whole_file_binary_conflicts_can_be_reviewed_and_renamed_in_real_pty() {
     assert!(!root.join("resolved.bin").exists());
     s.send(b"y");
     assert!(
-        s.wait_for_screen("Whole-file resolution staged", Duration::from_secs(10)),
+        s.wait_for_screen("0 unresolved", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
@@ -12906,9 +12912,16 @@ fn open_documents_keep_dirty_text_and_phone_overflow_in_real_pty() {
     unsafe {
         libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
     }
-    s.settle(Duration::from_millis(300));
-    assert!(s.output_tail().contains("UNSAVED"));
-    assert!(s.output_tail().contains("NORMAL"));
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("NORMAL", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
     capture_pty_frame("open-documents-phone-keyboard", 42, 12, &s.buffer);
     assert_eq!(
         std::fs::read_to_string(root.join("src/billing/invoice_A.rs")).unwrap(),

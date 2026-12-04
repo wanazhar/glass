@@ -5175,6 +5175,10 @@ fn render_app_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         )
         && browser.transient_errors.is_empty()
         && browser.recovery_reason.is_none()
+        && !browser.loading
+        && browser.presentation_reason.as_deref().is_none_or(|reason| {
+            !reason.starts_with("Live view paused") && !reason.starts_with("Live view resuming")
+        })
         && !state.browser_visual_live
         && state.workflow_recording.is_none()
     {

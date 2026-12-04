@@ -482,7 +482,7 @@ fn glass_tool_lines(
     // Completed activity is grouped into compact summaries. Each entry keeps
     // its original index and card, so selection, search and expansion still
     // refer to the exact same tool call and complete output.
-    if !card.expanded && !failed && status != "running" {
+    if !card.expanded && !failed && status != "running" && !card.call_id.starts_with("subagent:") {
         if let Some(path) = file_path {
             if crate::text::width(&header) > width {
                 rows[0] = Line::from(Span::styled(

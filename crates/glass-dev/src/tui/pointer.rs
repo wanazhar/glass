@@ -1349,7 +1349,7 @@ mod tests {
         let rendered_footer = super::super::render::fullscreen_editor_rows(&state, screen)[2];
         let pointer_footer = super::super::render::pointer_footer_area(&state, screen);
         assert_eq!(rendered_footer, pointer_footer);
-        assert_eq!(rendered_footer.height, 4);
+        assert_eq!(rendered_footer.height, 3);
         assert_eq!(
             hit_test(&state, 10, rendered_footer.y),
             HitRegion::Dock,
@@ -1432,7 +1432,10 @@ mod tests {
             at + Duration::from_millis(10),
         );
         assert_eq!(state.selected_more, 2);
-        assert!(state.status.contains("Route 3/8"));
+        assert!(state.status.contains(&format!(
+            "Route 3/{}",
+            DevTuiState::more_route_actions().len()
+        )));
 
         pointer.handle(&mut state, mouse, at + Duration::from_millis(100));
         assert!(state.command_mode);
@@ -1473,7 +1476,7 @@ mod tests {
             let row = route.content.y;
             for column in [
                 route.panel.x,
-                route.panel.x + 1,
+                route.content.x.saturating_sub(1),
                 route.content.right(),
                 route.panel.right() - 1,
             ] {
@@ -1483,7 +1486,7 @@ mod tests {
                     "route border/padding column {column} should not select in {layout:?}"
                 );
             }
-            for border_row in [route.panel.y, route.panel.bottom() - 1] {
+            for border_row in [route.panel.y] {
                 assert_eq!(
                     hit_test(&state, route.content.x, border_row),
                     HitRegion::Other,

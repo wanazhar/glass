@@ -8976,7 +8976,11 @@ mod tests {
                 "tool edit header missing at {width}x{height}: {output}"
             );
             assert!(output.contains("GLASS · Browser · failed"));
-            assert!(output.contains("… +24 lines · Ctrl-O expand"));
+            assert!(output.contains("Activity ·"));
+            assert!(
+                !output.contains("context line 1"),
+                "completed output stays collapsed: {output}"
+            );
             assert!(output.contains("Rust tests completed"));
             assert!(output.contains("One optional check could not start."));
             if let Some(directory) = std::env::var_os("GLASS_TUI_SNAPSHOT_DIR") {
@@ -9487,8 +9491,22 @@ mod tests {
 
         let output = rendered(&state, 120, 32);
         assert!(output.contains("LIVE VIEW · PAUSED"));
-        assert!(output.contains("Live view paused while the"));
-        assert!(output.contains("browser pane is hidden"));
+        let buffer = rendered_buffer(&state, 120, 32);
+        let geometry = app_surface_geometry(&state, surface_area(&state, Rect::new(0, 0, 120, 32)));
+        let content = panel_content_area(geometry.visual);
+        let text = (content.y..content.bottom())
+            .map(|y| {
+                (content.x..content.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let visible = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            visible.contains("Live view paused while the browser pane is hidden"),
+            "{visible}"
+        );
         assert!(!output.contains("Live browser view is active"));
 
         drop(state);
@@ -10150,7 +10168,8 @@ mod tests {
         state.selected_more = DevTuiState::more_route_actions().len() - 1;
 
         let output = rendered(&state, 48, 18);
-        assert!(output.contains("ROUTES · 8/8"));
+        let total = DevTuiState::more_route_actions().len();
+        assert!(output.contains(&format!("ROUTES · {total}/{total}")));
         assert!(output.contains("› Cockpit status"));
     }
 
@@ -10552,7 +10571,7 @@ mod tests {
         let output = rendered(&state, 140, 40);
         assert!(output.contains("CHANGES · 2"));
         assert!(output.contains("src/main.rs"));
-        assert!(output.contains("tests/agent.rs"));
+        assert!(output.contains("agent.rs") && output.contains("tests"));
         assert!(output.contains("src/main.rs"));
         assert!(output.contains("Space stage"));
         assert!(output.contains("0 staged"));

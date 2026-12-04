@@ -4307,7 +4307,12 @@ mod tests {
     fn more_routes_and_palette_use_the_same_action_catalog() {
         let actions = surface_actions(DevSurface::More);
         let roots = palette_order(DevSurface::More);
-        assert_eq!(actions.len(), 8);
+        assert_eq!(actions.len(), 9);
+        assert!(
+            actions
+                .iter()
+                .any(|action| action.command == "workspace theme NAME")
+        );
         for action in actions {
             let root = action.command.split_whitespace().next().unwrap();
             assert!(

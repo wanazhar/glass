@@ -119,16 +119,16 @@ Desktop (body: navigation | surface | context)
 ├───────────────┬───────────────────────────┬──────────────────┤
 │ SURFACES 24   │ active surface (55%)      │ context ≥30      │
 ├───────────────┴───────────────────────────┴──────────────────┤
-│ status/footer: status (2 rows; composer makes it 3)          │
+│ status/footer: 3 rows; composer grows with wrapped input          │
 └──────────────────────────────────────────────────────────────┘
 
-Compact (body: navigation | surface)
+Compact (body: full-width surface)
 ┌──────────────────────────────────────────────────────────────┐
-│ header 2 rows (3 with composer)                              │
-├──────────────────────┬───────────────────────────────────────┤
-│ SURFACES 22          │ active surface, minimum 36             │
-├──────────────────────┴───────────────────────────────────────┤
-│ status/footer 2 rows (3 with composer)                       │
+│ header 2 rows                                                │
+├──────────────────────────────────────────────────────────────┤
+│ active surface; navigation rail and context column hidden    │
+├──────────────────────────────────────────────────────────────┤
+│ footer 3 rows; composer grows with wrapped input              │
 └──────────────────────────────────────────────────────────────┘
 
 Phone (single responsive pane)
@@ -137,7 +137,7 @@ Phone (single responsive pane)
 ├────────────────────────────────────────┤
 │ active surface, minimum 5 rows         │
 ├────────────────────────────────────────┤
-│ status 2 rows, or input + status 3     │
+│ footer 3 rows; wrapped input + status │
 └────────────────────────────────────────┘
 ```
 
@@ -145,23 +145,44 @@ Auto layout selects Phone below 72 columns **or** 22 rows, Compact below 118
 columns **or** 32 rows, and Desktop otherwise. `--tui-layout desktop`,
 `compact`, or `mobile` forces a class. Phone is geometry-responsive, not a
 separate touch authority. Desktop and Compact expose the same state with
-fewer columns; Compact removes the context column. Phone always stacks inner
-workbench panes. Compact stacks them only when the surface pane is narrower
+fewer columns; Compact removes both the navigation rail and context column.
+Phone always stacks inner workbench panes. Compact stacks them only when the surface pane is narrower
 than 70 columns. Desktop keeps workbenches side-by-side. Content is bounded
 and truncated rather than allowed to grow the terminal. Each `DevSurface` has
 independent scroll.
 
 ### Responsive footer guidance
 
-The normal Desktop/Compact footer is allocated two rows but renders one status
-line inside its bordered area. Opening the Agent composer makes it three rows and
-renders an input line followed by a status line. Opening the command palette
-also uses the three-row allocation; its editable command/filter line carries
-the selection or navigation hint. Phone uses the same two/three-row allocation:
-normal status, or composer/palette input plus status. Full-screen editor help is
-shortened below 70 columns and reduced to `Arrows · Alt-W · Ctrl-S` below 40
-columns; the exit-protection line remains visible. Footer copy is guidance, not
-a second keybinding or state owner.
+The normal footer has three rows, including its top border. The composer uses
+one to six visual input rows plus a separate status row and border. Its height
+and scroll window follow terminal-cell wrapping and cursor position, including
+multiline pastes and wide Unicode text. Short screens reduce the input window
+to preserve the surface above it. A leading ellipsis marks draft rows above the
+visible window. The send/working status remains visible while the draft scrolls.
+The command palette retains an editable command/filter line and status guidance.
+
+Compact layouts give source and diffs the full workspace width. Empty Code review
+panels are hidden; short Code panes favor source space. An open Git diff below
+96 columns fills the surface, starts at its first hunk, and keeps every hunk
+available for scrolling. Esc returns to the file list. Full-screen editor headers
+reserve space for saved/unsaved state and mode, then show the distinguishing end
+of a long file name. Footer copy is guidance, not a second keybinding owner.
+
+Coverage and selective-stash lists scroll using the rendered height of their
+selected row. Signing, release-tag, repository, and whole-file conflict forms
+keep the focused field visible. Below 16 rows they show one active field with
+its position and an input cursor; Tab changes fields. Long input previews keep
+the value's ending visible without changing the stored value. Review shows the
+complete proposed values before applying. Workbench footers reserve only the
+rows needed for the current action hints and notice, up to five rows.
+
+The Code source browser follows repository ignore rules while retaining tracked
+files. **Toggle ignored files** in the Code palette (`editor ignored-files`)
+reveals ignored/generated entries from the bounded project tree for the current
+Glass session. Toggling preserves the selected path when it remains visible.
+Reserved metadata and dependency/build trees (`.git`, `.glass`, `target`, and
+`node_modules`) remain outside that tree. In projects without Git, common Python
+bytecode/cache and `.venv` entries are hidden by default.
 
 | Surface | Authoritative projection | Guided empty/loading behavior |
 |---|---|---|
@@ -717,13 +738,17 @@ an exited process or reused PID cannot redirect an old selection. An optional
 `[dap.NAME.attach]` table supplies adapter-specific attach arguments; Glass sets
 the selected `processId` and uses the usual breakpoint/configuration handshake.
 Attach sessions support the same source following and inspection as launch profiles.
+On Unix, adapters run in a separate session from the Glass controlling terminal.
+Their launchers and debuggees cannot take keyboard ownership from the TUI; adapter
+communication still uses pipes or its configured loopback TCP transport.
 
 Restart reviews the selected adapter and requires its advertised restart support.
 Run to cursor requires a saved Code line and a stopped profile. It installs a
 verified temporary breakpoint, continues that stopped thread, and restores the
 original source breakpoint set at the next stop, including an earlier breakpoint.
 Neither action changes saved breakpoint settings. Adapter/stop/source changes
-invalidate a pending action. Existing adapter errors remain visible.
+invalidate a pending action. Existing adapter errors remain visible. Action previews show their own confirm/cancel
+hints rather than process-picker controls.
 
 **Debug console** opens an interactive console for a stopped debug profile. It
 uses the inspector's selected frame, or the stopped thread's top frame. Enter

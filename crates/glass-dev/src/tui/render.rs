@@ -703,6 +703,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::Coverage) => super::coverage::render(frame, state, area),
         Some(ActiveOverlay::DebugConsole) => super::debug_console::render(frame, state, area),
         Some(ActiveOverlay::CodeStructure) => super::code_structure::overlay(frame, state, area),
         Some(ActiveOverlay::TestExplorer) => super::test_explorer::render(frame, state, area),
@@ -1932,6 +1933,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
             );
         }
+        super::coverage::highlight(state, &mut wrapped.text);
         super::code_structure::fold_wrapped(&mut wrapped, &state.collapsed_folds());
         let cursor = wrapped.cursor;
         frame.render_widget(
@@ -1968,6 +1970,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
             );
         }
+        super::coverage::highlight(state, &mut text);
         super::code_structure::project(&mut text, &state.collapsed_folds());
         frame.render_widget(
             Paragraph::new(text)
@@ -4198,6 +4201,7 @@ fn render_code_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: R
                 &decorations,
             )
         };
+    super::coverage::highlight(state, &mut source);
     super::code_structure::project(&mut source, &state.collapsed_folds());
     frame.render_widget(
         Paragraph::new(source)

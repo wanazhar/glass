@@ -600,6 +600,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "evaluate expressions and edit stopped local variables",
     },
     SurfaceAction {
+        label: "Test coverage",
+        command: "test-coverage",
+        key: ":",
+        description: "import coverage and inspect uncovered source lines",
+    },
+    SurfaceAction {
         label: "Test explorer",
         command: "test-explorer",
         key: ":",

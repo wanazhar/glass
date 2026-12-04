@@ -127,6 +127,7 @@ pub mod browser;
 pub mod cli;
 /// Managed Glass Core runtime readiness and resident sessions.
 pub mod core_runtime;
+mod coverage;
 /// User and project customization loading.
 pub mod customization;
 /// Resident development daemon integration.

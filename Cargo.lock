@@ -1486,6 +1486,7 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "regex",
+ "quick-xml",
  "reqwest",
  "rmpv",
  "rusqlite",

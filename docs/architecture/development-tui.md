@@ -628,6 +628,20 @@ source requires recollection before case execution or source navigation. Save di
 Code buffers before running tests. File/failure queues admit 64 cases; run the whole
 suite for larger batches. Collection displays at most 4096 cases.
 
+**Test coverage** in the Code palette imports LCOV or Cobertura XML from a project
+path. The test explorer's **c** opens the same view and its file rows show imported
+coverage totals. Enter on a coverage file opens its first uncovered line. **i**
+chooses another report, **r** reloads it, and **v** toggles source annotations.
+Uncovered lines have a gutter highlight and an inline note. Changing the buffer
+hides that file's annotations until its text matches the imported source snapshot.
+Coverage reflects the report supplied by the test runner; rerun tests and reimport
+after editing. Reports are not generated or executed during import.
+
+Reports are bounded to 8 MiB, 1024 project source files, 100,000 lines per file and
+16 MiB of source text. Source paths and Cobertura source roots stay inside the
+project; XML DTDs are rejected. Coverage summaries remain available for inspection
+while annotations are hidden.
+
 **Symbol outline** opens the current document's symbols and keeps an outline beside
 the active editor when its pane is at least 90 columns wide. Narrow panes use a
 focusable overlay. Enter jumps to the selected symbol; Esc returns to editing while

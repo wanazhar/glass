@@ -2103,6 +2103,7 @@ pub struct DevTuiState {
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
     pub(super) debug_console: super::debug_console::View,
+    pub(super) coverage: super::coverage::View,
     pub(super) language_route: super::language_routes::View,
     pub(super) code_structure: super::code_structure::View,
     pub(super) test_explorer: super::test_explorer::View,
@@ -2684,6 +2685,7 @@ impl DevTuiState {
             editor_layout: Default::default(),
             save_actions: Default::default(),
             debug_console: super::debug_console::View::default(),
+            coverage: super::coverage::View::default(),
             language_route: super::language_routes::View::default(),
             code_structure: super::code_structure::View::default(),
             test_explorer: Default::default(),
@@ -4739,6 +4741,11 @@ impl DevTuiState {
             "debug-console" => {
                 self.close_palette();
                 self.open_debug_console();
+                None
+            }
+            "test-coverage" => {
+                self.close_palette();
+                self.open_coverage();
                 None
             }
             "test-explorer" => {
@@ -15380,6 +15387,9 @@ impl DevTuiState {
 
     pub fn editor_source_notes(&self) -> Vec<(u32, String)> {
         let mut by_line = std::collections::BTreeMap::<u32, Vec<String>>::new();
+        for (line, note) in self.coverage_notes() {
+            by_line.entry(line).or_default().push(note);
+        }
         for (line, hint) in &self.editor_inlays {
             by_line.entry(*line).or_default().push(hint.clone());
         }

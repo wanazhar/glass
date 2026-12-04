@@ -12082,3 +12082,56 @@ fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
         );
     }
 }
+
+#[test]
+fn imported_coverage_opens_uncovered_source_and_hides_stale_annotations_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("a.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+    std::fs::write(
+        root.join("lcov.info"),
+        "SF:a.rs\nDA:1,1\nDA:2,0\nend_of_record\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test coverage\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Import LCOV", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(b"lcov.info\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("50.0%", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("coverage-file-totals", 110, 34, &s.buffer);
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Ln 2", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("uncovered", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("coverage-source-lines", 110, 34, &s.buffer);
+    s.send(b"i");
+    s.send(b"\x1b[200~// edit\x1b[201~");
+    assert!(
+        s.wait_for_screen_without("uncovered", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+}

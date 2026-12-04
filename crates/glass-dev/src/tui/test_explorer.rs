@@ -397,6 +397,10 @@ pub(super) fn key(
     _modifiers: KeyModifiers,
 ) {
     let v = &mut state.test_explorer;
+    if code == KeyCode::Char('c') && !v.filtering && v.output.is_none() {
+        state.coverage.request = true;
+        return;
+    }
     if v.filtering {
         match code {
             KeyCode::Esc | KeyCode::Enter => v.filtering = false,
@@ -621,7 +625,15 @@ pub(super) fn render(
                             c.cases.len()
                         ))
                 ),
-                Row::File(_, path) => format!("  {path}"),
+                Row::File(_, path) => format!(
+                    "  {path}{}",
+                    state
+                        .coverage
+                        .report
+                        .as_ref()
+                        .and_then(|r| r.files.get(path))
+                        .map_or(String::new(), |f| format!(" · coverage {}", f.summary()))
+                ),
                 Row::Case(id, i) => v
                     .catalogs
                     .get(id)
@@ -642,7 +654,7 @@ pub(super) fn render(
     let mut footer = if v.output.is_some() {
         vec!["j/k or PgUp/PgDn scroll · Esc returns to test tree".into()]
     } else {
-        vec!["/ filter · Enter expand/source · d collect · r run selection · f rerun failures · o output · x cancel · Tab failed · Esc".into()]
+        vec!["c coverage · / filter · Enter expand/source · d collect · r run selection · f rerun failures · o output · x cancel · Tab failed · Esc".into()]
     };
     if let Some(message) = &v.notice {
         footer.insert(0, message.clone());

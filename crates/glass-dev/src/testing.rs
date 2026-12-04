@@ -504,7 +504,7 @@ fn discover_suites(root: &Path) -> TestResult<Vec<TestSuite>> {
     Ok(suites)
 }
 
-fn read_bounded_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_bounded_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > limit {
         return Err(std::io::Error::new(

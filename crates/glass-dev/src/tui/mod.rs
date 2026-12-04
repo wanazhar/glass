@@ -18,6 +18,7 @@ mod code_structure;
 mod code_watches;
 mod command;
 mod core_conversation;
+mod coverage;
 mod debug_advanced;
 mod debug_console;
 mod editor;
@@ -896,6 +897,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::Coverage) {
+                        coverage::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugConsole) {
                         debug_console::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeStructure) {
@@ -1942,6 +1945,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
             handle_herdr_event(&mut state, &mut visual, event);
         }
         render_requested |= state.poll_test_explorer(&worker);
+        render_requested |= state.poll_coverage(&worker);
         render_requested |= state.poll_language_route(&worker);
         render_requested |= state.poll_code_structure(&worker);
         render_requested |= state.poll_save_actions(&worker);
@@ -3084,6 +3088,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::Coverage) => coverage::paste(state, text),
         Some(overlay::ActiveOverlay::DebugConsole) => debug_console::paste(state, text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}
         Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),

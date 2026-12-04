@@ -47,6 +47,10 @@ enum ActorRequest {
         request: super::debug_console::Request,
         reply: Sender<Result<super::debug_console::Response, String>>,
     },
+    Coverage {
+        request: super::coverage::Request,
+        reply: Sender<Result<super::coverage::Response, String>>,
+    },
     LanguageRoute {
         path: String,
         reply: Sender<Result<String, String>>,
@@ -720,6 +724,16 @@ impl SnapshotWorker {
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
+    pub(super) fn coverage(
+        &self,
+        request: super::coverage::Request,
+    ) -> Result<Receiver<Result<super::coverage::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::Coverage { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn language_route(
         &self,
         path: String,
@@ -1293,6 +1307,13 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::Coverage { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::coverage::execute(&mut ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::LanguageRoute { path, reply } => {

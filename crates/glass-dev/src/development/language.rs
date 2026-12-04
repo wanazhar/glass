@@ -2,7 +2,7 @@ use super::{DevelopmentError, DevelopmentResult, read_bounded_utf8};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -54,7 +54,16 @@ pub(crate) struct LspClient {
     output: Receiver<Value>,
     next_id: u64,
     documents: BTreeMap<String, OpenDocument>,
+    diagnostics: VecDeque<PublishedDiagnostics>,
     shutdown: bool,
+}
+
+struct PublishedDiagnostics {
+    uri: String,
+    version: i64,
+    items: Vec<Value>,
+    received: Instant,
+    bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +143,7 @@ impl LspClient {
             server_capabilities: Value::Null,
             next_id: 1,
             documents: BTreeMap::new(),
+            diagnostics: VecDeque::new(),
             shutdown: false,
         };
         client.initialize(initialization_options)?;
@@ -175,6 +185,23 @@ impl LspClient {
     ) -> DevelopmentResult<Vec<Value>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut empty_published_at = None;
+        // Outline, completion and other requests can receive diagnostics while
+        // waiting for their own replies. Preserve those publications, and drain
+        // newer queued notifications before using the current-version snapshot.
+        for _ in 0..256 {
+            let Ok(value) = self.output.try_recv() else {
+                break;
+            };
+            self.handle_server_message(&value)?;
+        }
+        if let Some(published) = self.diagnostics.iter().find(|published| {
+            published.uri == document.uri && published.version == document.version
+        }) {
+            if !published.items.is_empty() {
+                return Ok(published.items.clone());
+            }
+            empty_published_at = Some(published.received);
+        }
         while Instant::now() < deadline {
             if empty_published_at
                 .is_some_and(|published: Instant| published.elapsed() >= DIAGNOSTICS_EMPTY_GRACE)
@@ -201,6 +228,7 @@ impl LspClient {
                     )));
                 }
             };
+            self.handle_server_message(&value)?;
             if value.get("method").and_then(Value::as_str)
                 != Some("textDocument/publishDiagnostics")
                 || value.pointer("/params/uri").and_then(Value::as_str)
@@ -256,6 +284,8 @@ impl LspClient {
             if document.text != text {
                 document.version = document.version.saturating_add(1);
                 document.text.clone_from(&text);
+                self.diagnostics
+                    .retain(|published| published.uri != document.uri);
                 let notification = serde_json::json!({
                     "jsonrpc": "2.0", "method": "textDocument/didChange",
                     "params": {"textDocument": {"uri": document.uri, "version": document.version},
@@ -300,6 +330,8 @@ impl LspClient {
             .documents
             .remove(&normalized)
             .ok_or_else(|| DevelopmentError::NotFound(format!("open language document {path}")))?;
+        self.diagnostics
+            .retain(|published| published.uri != document.uri);
         self.notify(serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":document.uri}}}))
     }
 
@@ -996,23 +1028,82 @@ impl LspClient {
                         "language server response timed out: {error}"
                     ))
                 })?;
-            if let (Some(request_id), Some(server_method)) =
-                (value.get("id"), value.get("method").and_then(Value::as_str))
-            {
-                let response = server_request_response(
-                    server_method,
-                    request_id.clone(),
-                    value.get("params").unwrap_or(&Value::Null),
-                    &self.server_settings,
-                    &self.root,
-                )?;
-                self.notify(response)?;
+            self.handle_server_message(&value)?;
+            if value.get("method").is_some() {
                 continue;
             }
             if value.get("id").and_then(Value::as_u64) == Some(id) {
                 return Ok(value);
             }
         }
+    }
+
+    fn handle_server_message(&mut self, value: &Value) -> DevelopmentResult<()> {
+        if let (Some(id), Some(method)) =
+            (value.get("id"), value.get("method").and_then(Value::as_str))
+        {
+            let response = server_request_response(
+                method,
+                id.clone(),
+                value.get("params").unwrap_or(&Value::Null),
+                &self.server_settings,
+                &self.root,
+            )?;
+            self.notify(response)?;
+        }
+        if value.get("method").and_then(Value::as_str) != Some("textDocument/publishDiagnostics") {
+            return Ok(());
+        }
+        let Some(uri) = value.pointer("/params/uri").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some(document) = self.documents.values().find(|document| document.uri == uri) else {
+            return Ok(());
+        };
+        if value
+            .pointer("/params/version")
+            .and_then(Value::as_i64)
+            .is_some_and(|version| version != document.version)
+        {
+            return Ok(());
+        }
+        let Some(items) = value
+            .pointer("/params/diagnostics")
+            .and_then(Value::as_array)
+        else {
+            return Ok(());
+        };
+        let items = items.iter().take(512).cloned().collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&items)?.len();
+        let received = self
+            .diagnostics
+            .iter()
+            .find(|published| {
+                published.uri == uri
+                    && published.version == document.version
+                    && published.items.is_empty()
+                    && items.is_empty()
+            })
+            .map_or_else(Instant::now, |published| published.received);
+        self.diagnostics.retain(|published| published.uri != uri);
+        self.diagnostics.push_back(PublishedDiagnostics {
+            uri: uri.into(),
+            version: document.version,
+            items,
+            received,
+            bytes,
+        });
+        while self.diagnostics.len() > 32
+            || self
+                .diagnostics
+                .iter()
+                .map(|published| published.bytes)
+                .sum::<usize>()
+                > MAX_LSP_MESSAGE_BYTES
+        {
+            self.diagnostics.pop_front();
+        }
+        Ok(())
     }
 
     fn notify(&mut self, value: Value) -> DevelopmentResult<()> {
@@ -1274,6 +1365,58 @@ fn rust_analyzer_initialization_options() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_survive_other_requests_and_reject_old_document_versions() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "glass-retained-diagnostics-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.py"), "old_name()\n").unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake_lsp_diagnostic_notifications.py");
+        let mut client =
+            LspClient::spawn(&root, "python3", &[fixture.display().to_string()]).unwrap();
+        let document = client.sync_document("a.py").unwrap();
+        client
+            .request_result(
+                "textDocument/hover",
+                serde_json::json!({"textDocument":{"uri":document.uri}}),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let diagnostics = client
+                .diagnostics_with_content("a.py", "old_name()\n")
+                .unwrap();
+            assert_eq!(diagnostics[0].0.message, "version 1");
+        }
+        let document = client
+            .sync_document_with_content("a.py", "new_name()\n")
+            .unwrap();
+        assert!(
+            client.diagnostics.is_empty(),
+            "edits invalidate retained diagnostics"
+        );
+        client
+            .request_result(
+                "textDocument/hover",
+                serde_json::json!({"textDocument":{"uri":document.uri}}),
+            )
+            .unwrap();
+        let diagnostics = client
+            .diagnostics_with_content("a.py", "new_name()\n")
+            .unwrap();
+        assert_eq!(diagnostics[0].0.message, "version 2");
+        client.close_document("a.py").unwrap();
+        assert!(client.diagnostics.is_empty());
+        drop(client);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn repeated_empty_diagnostics_do_not_extend_the_grace_deadline() {

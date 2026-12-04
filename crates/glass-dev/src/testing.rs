@@ -217,8 +217,7 @@ impl TestService {
             actor_id,
             workspace_revision,
             timeout,
-            test_filter,
-            None,
+            (test_filter, None),
         )
     }
     pub(crate) fn start_explorer(
@@ -240,8 +239,7 @@ impl TestService {
             "local",
             revision,
             None,
-            Some(&case.filter),
-            Some(args),
+            (Some(&case.filter), Some(args)),
         )
     }
     fn start_filtered_inner(
@@ -251,9 +249,9 @@ impl TestService {
         actor_id: &str,
         workspace_revision: u64,
         timeout: Option<Duration>,
-        test_filter: Option<&str>,
-        explorer_args: Option<Vec<String>>,
+        selection: (Option<&str>, Option<Vec<String>>),
     ) -> TestResult<TestRun> {
+        let (test_filter, explorer_args) = selection;
         validate_name(run_id, "test run")?;
         validate_name(actor_id, "test actor")?;
         if self.running.contains_key(run_id)

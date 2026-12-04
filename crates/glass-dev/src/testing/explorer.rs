@@ -41,7 +41,7 @@ fn source(root: &Path, path: &str, name: &str) -> Result<(String, u32), String> 
         regex::escape(name)
     ))
     .map_err(|e| e.to_string())?;
-    let line = pattern.find(text).map_or(1, |m| {
+    let line = pattern.find(text).map_or(0, |m| {
         text[..m.start()].bytes().filter(|b| *b == b'\n').count() as u32 + 1
     });
     Ok((crate::git::diff_fingerprint(text), line))
@@ -250,15 +250,44 @@ pub(crate) fn collect(
                 .as_array()
                 .ok_or("Test collector must return a JSON array")?;
             let runner = selection::node_runner(suite).unwrap_or("");
+            let mut files: BTreeMap<String, (String, Vec<(String, u32)>)> = BTreeMap::new();
+            let mut indexed_bytes = 0usize;
             for row in rows.iter().take(4097) {
+                if cases.len() > 4096 {
+                    break;
+                }
+                let raw = if runner == "vitest" {
+                    row["file"].as_str()
+                } else {
+                    row.as_str()
+                }
+                .ok_or("Collected test file missing")?;
+                let path = confined(&root, raw)?;
+                if !files.contains_key(&path) {
+                    if files.len() >= 512 {
+                        return Err("Test source index exceeds 512 files; narrow the suite".into());
+                    }
+                    let bytes = read_bounded_file(&root.join(&path), 2 * 1024 * 1024)
+                        .map_err(|e| e.to_string())?;
+                    indexed_bytes += bytes.len();
+                    if indexed_bytes > 16 * 1024 * 1024 {
+                        return Err("Test source index exceeds 16 MiB; narrow the suite".into());
+                    }
+                    let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                    files.insert(
+                        path.clone(),
+                        (
+                            crate::git::diff_fingerprint(&source),
+                            super::test_cursor::cases(&path, &source),
+                        ),
+                    );
+                }
+                let (hash, index) = &files[&path];
                 if runner == "vitest" {
-                    let raw = row["file"].as_str().ok_or("Vitest test file missing")?;
                     let name = row["name"].as_str().ok_or("Vitest test name missing")?;
                     if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
                         continue;
                     }
-                    let path = confined(&root, raw)?;
-                    let (hash, line) = source(&root, &path, name)?;
                     let expression = format!(
                         "^{}$",
                         name.split(" > ")
@@ -266,44 +295,30 @@ pub(crate) fn collect(
                             .collect::<Vec<_>>()
                             .join("(?: > | )")
                     );
+                    let filter = format!("{path}::{expression}");
+                    let line = index
+                        .iter()
+                        .find(|(f, _)| *f == filter)
+                        .map_or(0, |(_, line)| *line);
                     cases.push(Case {
                         label: name.into(),
-                        filter: format!("{path}::{expression}"),
+                        filter,
                         path: Some(path),
-                        hash: Some(hash),
+                        hash: Some(hash.clone()),
                         line,
                     });
                 } else {
-                    let path = confined(
-                        &root,
-                        row.as_str()
-                            .ok_or("Jest collector must return file paths")?,
-                    )?;
-                    let bytes = read_bounded_file(&root.join(&path), 2 * 1024 * 1024)
-                        .map_err(|e| e.to_string())?;
-                    let source = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-                    let pattern = regex::Regex::new(
-                        r"\b(?:it|test)(?:\.(?:only|skip|concurrent|todo))?\s*\(",
-                    )
-                    .unwrap();
-                    for m in pattern.find_iter(&source) {
-                        let position =
-                            crate::development::editor::text_position_at_offset(&source, m.start())
-                                .unwrap();
-                        if let Some(filter) = super::script_test_at(&path, &source, position) {
-                            if !cases.iter().any(|c| c.filter == filter) {
-                                cases.push(Case {
-                                    label: filter
-                                        .split_once("::")
-                                        .map_or(filter.as_str(), |(_, n)| n)
-                                        .into(),
-                                    filter,
-                                    path: Some(path.clone()),
-                                    hash: Some(crate::git::diff_fingerprint(&source)),
-                                    line: position.line,
-                                });
-                            }
-                        }
+                    for (filter, line) in index {
+                        cases.push(Case {
+                            label: filter
+                                .split_once("::")
+                                .map_or(filter.as_str(), |(_, n)| n)
+                                .into(),
+                            filter: filter.clone(),
+                            path: Some(path.clone()),
+                            hash: Some(hash.clone()),
+                            line: *line,
+                        });
                         if cases.len() > 4096 {
                             break;
                         }

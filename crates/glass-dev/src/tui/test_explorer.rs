@@ -96,10 +96,19 @@ pub(super) fn execute(
                 .results()
                 .chain(ws.tests().running())
                 .find(|r| r.id == id)
-                .map(|r| r.output.clone())
+                .map(|r| {
+                    if r.state == TestRunState::Running {
+                        "Run in progress; output is available when it completes".into()
+                    } else {
+                        r.output.clone()
+                    }
+                })
                 .ok_or("Run output unavailable")?,
         )),
         Request::Jump(case) => {
+            if case.line == 0 {
+                return Err("This case has no unambiguous source location".into());
+            }
             let path = case
                 .path
                 .as_deref()
@@ -323,13 +332,12 @@ impl super::state::DevTuiState {
                     v.suites = suites;
                     v.paths = paths;
                     v.runs = runs;
-                    if let Some(id) = &v.running {
-                        if v.runs
+                    if let Some(id) = &v.running
+                        && v.runs
                             .iter()
                             .any(|r| &r.id == id && r.state != TestRunState::Running)
-                        {
-                            v.running = None;
-                        }
+                    {
+                        v.running = None;
                     }
                 }
                 Ok(Response::Started(run)) => {
@@ -362,11 +370,12 @@ impl super::state::DevTuiState {
             changed = true;
         }
         let v = &mut self.test_explorer;
-        if v.pending.is_none() && v.running.is_none() {
-            if let Some((suite, case)) = v.queue.pop_front() {
-                self.test_request(worker, Request::Run(suite, Some(case)));
-                return true;
-            }
+        if v.pending.is_none()
+            && v.running.is_none()
+            && let Some((suite, case)) = v.queue.pop_front()
+        {
+            self.test_request(worker, Request::Run(suite, Some(case)));
+            return true;
         }
         if v.pending.is_none()
             && (v.requested
@@ -535,15 +544,14 @@ pub(super) fn key(
         }
         KeyCode::Char('o') => {
             if let Some(Row::Case(suite, i)) = v.selected() {
-                if let Some(case) = v.catalogs.get(&suite).and_then(|c| c.cases.get(i)) {
-                    if let Some(run) = v
+                if let Some(case) = v.catalogs.get(&suite).and_then(|c| c.cases.get(i))
+                    && let Some(run) = v
                         .runs
                         .iter()
                         .rev()
                         .find(|r| r.suite == suite && r.filter.as_deref() == Some(&case.filter))
-                    {
-                        request = Some(Request::Output(run.id.clone()));
-                    }
+                {
+                    request = Some(Request::Output(run.id.clone()));
                 }
             } else if let Some(run) = v.runs.last() {
                 request = Some(Request::Output(run.id.clone()));

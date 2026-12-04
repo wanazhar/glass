@@ -2,7 +2,7 @@
 use crate::development::{TextPosition, editor::text_position_offset};
 use tree_sitter::{Node, Parser};
 
-pub(crate) fn script_test_at(path: &str, source: &str, position: TextPosition) -> Option<String> {
+fn parse(path: &str, source: &str) -> Option<tree_sitter::Tree> {
     if source.len() > 2 * 1024 * 1024 {
         return None;
     }
@@ -23,7 +23,20 @@ pub(crate) fn script_test_at(path: &str, source: &str, position: TextPosition) -
     };
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
-    let tree = parser.parse(source, None)?;
+    parser.parse(source, None)
+}
+
+pub(crate) fn script_test_at(path: &str, source: &str, position: TextPosition) -> Option<String> {
+    let tree = parse(path, source)?;
+    at(path, source, position, &tree)
+}
+fn at(
+    path: &str,
+    source: &str,
+    position: TextPosition,
+    tree: &tree_sitter::Tree,
+) -> Option<String> {
+    let python = path.ends_with(".py");
     let offset = text_position_offset(source, position)?;
     let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
     let line = source[line_start..].split('\n').next()?;
@@ -94,6 +107,39 @@ pub(crate) fn script_test_at(path: &str, source: &str, position: TextPosition) -
     (filter.len() <= 256 && !filter.chars().any(char::is_control)).then_some(filter)
 }
 
+/// Parse a script once and index literal test declarations in source order.
+pub(super) fn cases(path: &str, source: &str) -> Vec<(String, u32)> {
+    let Some(tree) = parse(path, source) else {
+        return Vec::new();
+    };
+    let mut stack = vec![tree.root_node()];
+    let mut result = Vec::new();
+    let mut visited = 0;
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if visited > 200_000 || result.len() >= 4097 {
+            break;
+        }
+        if node.kind() == "call_expression"
+            && node
+                .child_by_field_name("function")
+                .and_then(|n| callee(n, source))
+                .is_some_and(|(kind, _)| matches!(kind, "it" | "test"))
+            && let Some(position) =
+                crate::development::editor::text_position_at_offset(source, node.start_byte())
+            && let Some(filter) = at(path, source, position, &tree)
+        {
+            result.push((filter, position.line));
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    result.sort_by_key(|r| r.1);
+    result.dedup_by(|a, b| a.0 == b.0);
+    result
+}
+
 fn callee<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str, bool)> {
     match node.kind() {
         "identifier" => {
@@ -159,6 +205,18 @@ fn test_name(node: Node<'_>, source: &str, each: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn case_index_collects_nested_literal_names_once_and_skips_dynamic_names() {
+        let source = "describe('suite', () => {\n test('first',()=>{});\n it('second',()=>{});\n test(name,()=>{});\n});";
+        let rows = cases("sample.test.ts", source);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], ("sample.test.ts::^suite(?: > | )first$".into(), 2));
+        assert_eq!(
+            rows[1],
+            ("sample.test.ts::^suite(?: > | )second$".into(), 3)
+        );
+    }
+
     #[test]
     fn cursor_targets_python_classes_and_parameterized_javascript_without_guessing_dynamic_names() {
         let source = "class TestMath:\n    @pytest.mark.parametrize('x', [1, 2])\n    def test_add(self, x):\n        assert x > 0\n\ndef helper():\n    pass\n";

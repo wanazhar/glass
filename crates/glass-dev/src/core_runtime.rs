@@ -4109,7 +4109,7 @@ mod tests {
             ("missing-session", "session not found"),
             ("resume-mismatch", "different session"),
             ("describe-mismatch", "different session ID"),
-            ("wrong-tool-mode", "does not use mixed"),
+            ("wrong-tool-mode", "different tool mode"),
             ("wrong-cwd", "different project directory"),
             ("endless-empty-entries", "exceeded the recovery page limit"),
         ] {

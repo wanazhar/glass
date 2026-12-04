@@ -75,7 +75,8 @@ fn attribute(
     }
     Ok(None)
 }
-fn parse_xml(text: &str) -> Result<(BTreeMap<String, BTreeMap<u32, u64>>, Vec<String>), String> {
+type SourceLines = BTreeMap<String, BTreeMap<u32, u64>>;
+fn parse_xml(text: &str) -> Result<(SourceLines, Vec<String>), String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(text);
     reader.config_mut().trim_text(true);

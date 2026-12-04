@@ -79,6 +79,7 @@ impl DevTuiState {
                 }
                 Ok(Response::Jumped(index)) => {
                     v.open = false;
+                    self.test_explorer.open = false;
                     self.editor_buffer_index = index;
                     self.refresh_editor_projection();
                     self.enter_code_edit_normal();
@@ -186,10 +187,11 @@ pub(super) fn key(
     }
 }
 pub(super) fn paste(state: &mut DevTuiState, text: &str) {
-    if let Some(input) = &mut state.coverage.input {
-        if input.len() + text.len() <= 4096 && !text.chars().any(char::is_control) {
-            input.push_str(text);
-        }
+    if let Some(input) = &mut state.coverage.input
+        && input.len() + text.len() <= 4096
+        && !text.chars().any(char::is_control)
+    {
+        input.push_str(text);
     }
 }
 pub(super) fn render(

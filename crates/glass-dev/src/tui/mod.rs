@@ -4321,7 +4321,7 @@ mod tests {
         state.layout = TuiLayout::Desktop;
         state.terminal_width = 140;
         state.terminal_height = 40;
-        state.surface = DevSurface::Git;
+        state.surface = DevSurface::Terminal;
         let navigation = render::screen_geometry(
             &state,
             Rect::new(0, 0, state.terminal_width, state.terminal_height),

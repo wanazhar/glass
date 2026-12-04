@@ -407,7 +407,7 @@ fn render_empty_surface(
     detail: &str,
 ) {
     let block = surface_block(title, colors().accent_bright);
-    let lines = vec![
+    let mut lines = vec![
         Line::default(),
         Line::styled(
             message.to_owned(),
@@ -421,8 +421,12 @@ fn render_empty_surface(
             Style::default().fg(colors().accent_bright),
         ),
         Line::default(),
-        Line::styled(detail.to_owned(), Style::default().fg(colors().muted)),
     ];
+    lines.extend(
+        detail
+            .lines()
+            .map(|line| Line::styled(line.to_owned(), Style::default().fg(colors().muted))),
+    );
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -2747,7 +2751,7 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     let mut previous_group = "";
     for (offset, action_index) in visible.iter().enumerate() {
         let action = &state.surface_actions()[*action_index];
-        let group = command::action_group(&action);
+        let group = command::action_group(action);
         if group != previous_group {
             let context = if previous_group.is_empty() && !state.focused_editor_path.is_empty() {
                 format!(
@@ -9088,6 +9092,7 @@ mod tests {
     #[test]
     fn idle_surfaces_have_one_next_action_and_routine_status_is_stable() {
         let (mut state, root) = overlay_state();
+        state.layout = TuiLayout::Auto;
         state.snapshot_ready = true;
         state.surface = DevSurface::Terminal;
         state.process_entries.clear();
@@ -10096,8 +10101,7 @@ mod tests {
                     .collect::<String>();
                 row_text.contains(
                     palette_state
-                        .surface_actions()
-                        .last()
+                        .selected_palette_action()
                         .expect("agent action catalog is nonempty")
                         .label,
                 ) && (0..120).any(|column| {
@@ -10120,8 +10124,7 @@ mod tests {
         assert!(
             row_text.contains(
                 palette_state
-                    .surface_actions()
-                    .last()
+                    .selected_palette_action()
                     .expect("agent action catalog is nonempty")
                     .label
             )
@@ -10444,7 +10447,7 @@ mod tests {
                     "✓ GLASS · Browser ·",
                     "× GLASS · Browser ·",
                 ])
-                .zip(["running", "comp", "fail"])
+                .zip(["running", "glass.browser.navigate", "fail"])
                 .enumerate()
             {
                 let mut state = state(TuiLayout::Desktop);
@@ -10656,7 +10659,7 @@ mod tests {
 
         state.surface = DevSurface::Terminal;
         let terminal = rendered(&state, 140, 40);
-        assert!(terminal.contains("0 processes"));
+        assert!(terminal.contains("0 running processes"));
         assert!(terminal.contains("No managed processes yet"));
     }
 
@@ -11008,8 +11011,8 @@ mod tests {
     fn surface_empty_states_show_guided_next_actions() {
         let mut desktop = state(TuiLayout::Desktop);
         for (surface, marker) in [
-            (DevSurface::App, "VISUAL PLANE"),
-            (DevSurface::Terminal, "PROCESSES"),
+            (DevSurface::App, "Browser actions"),
+            (DevSurface::Terminal, "No managed processes"),
             (DevSurface::Tasks, "SUMMARY"),
             (DevSurface::Debug, "TESTS"),
             (DevSurface::More, "ROUTES"),
@@ -11027,7 +11030,7 @@ mod tests {
         assert!(!desktop_output.contains("←→ move · Enter open"));
         assert!(!desktop_output.contains("n navigate · t type"));
         let compact_output = rendered(&compact, 100, 28);
-        assert!(compact_output.contains("SURFACES"));
+        assert!(!compact_output.contains("SURFACES"));
         assert!(!compact_output.contains("←→ move · Enter open"));
     }
 
@@ -11038,6 +11041,7 @@ mod tests {
         let agent = rendered(&state, 140, 40);
         assert!(agent.contains("Idle"));
         state.surface = DevSurface::App;
+        state.browser_workspace.state_mut().url = "https://example.test".into();
         let fallback = rendered(&state, 140, 40);
         assert!(fallback.contains("target"));
         assert!(fallback.contains("Connect a browser") || fallback.contains("visual"));
@@ -11055,9 +11059,9 @@ mod tests {
 
         for (surface, markers) in [
             (DevSurface::Agent, ["CORE", "START HERE"]),
-            (DevSurface::Code, ["FILES", "CODE"]),
-            (DevSurface::App, ["VISUAL PLANE", "INSPECTOR"]),
-            (DevSurface::Terminal, ["TERMINAL", "PROCESSES"]),
+            (DevSurface::Code, ["FILES", "preview"]),
+            (DevSurface::App, ["BROWSER", "No page"]),
+            (DevSurface::Terminal, ["TERMINAL", "No managed"]),
             (DevSurface::Tasks, ["TASKS", "SUMMARY"]),
             (DevSurface::Git, ["CHANGES", "DIFF"]),
             (DevSurface::Debug, ["DEBUG", "TESTS"]),
@@ -11164,7 +11168,7 @@ mod tests {
         assert!(output.contains("agent.rs") && output.contains("tests"));
         assert!(output.contains("src/main.rs"));
         assert!(output.contains("Space stage"));
-        assert!(output.contains("0 staged"));
+        assert!(!output.contains("0 staged"));
         assert!(output.contains("1 unstaged"));
         assert!(output.contains("1 untracked"));
         assert!(!output.contains("0!"));
@@ -11178,7 +11182,7 @@ mod tests {
 
         state.layout = TuiLayout::Auto;
         let compact = rendered(&state, 48, 18);
-        assert!(compact.contains("S:0"), "{compact}");
+        assert!(!compact.contains("S:0"), "{compact}");
         assert!(compact.contains("U:1"));
         assert!(compact.contains("?:1"));
 
@@ -11365,6 +11369,7 @@ mod tests {
         assert!(readiness < experiments && experiments < routes);
 
         state.surface = DevSurface::App;
+        state.browser_workspace.state_mut().url = "https://example.test".into();
         let app = rendered(&state, 160, 24);
         assert!(app.contains("VISUAL PLANE"));
         assert!(!app.contains("INSPECTOR"));

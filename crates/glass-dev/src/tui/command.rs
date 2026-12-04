@@ -26,7 +26,11 @@ pub struct SurfaceAction {
 
 pub(super) fn action_group(action: &SurfaceAction) -> &'static str {
     let root = action.command.split_whitespace().next().unwrap_or_default();
-    if root.starts_with("git") || matches!(root, "github" | "repository-assets") {
+    if matches!(root, "agent" | "subagents")
+        || (action.command == "i" && action.label == "Compose message")
+    {
+        "Conversation"
+    } else if root.starts_with("git") || matches!(root, "github" | "repository-assets") {
         "Git"
     } else if root.starts_with("code-debug")
         || root.starts_with("debug")
@@ -54,6 +58,7 @@ pub(super) fn palette_rank(
     let exact = u8::from(!action.label.eq_ignore_ascii_case(query.trim()));
     let group = action_group(action);
     let group_rank = match (surface, group) {
+        (DevSurface::Agent, "Conversation") => 0,
         (DevSurface::Git, "Git") | (DevSurface::Terminal, "Run & Debug") => 0,
         (DevSurface::Code, "Files") => 0,
         (DevSurface::Code, "Language") => 1,

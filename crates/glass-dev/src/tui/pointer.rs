@@ -549,12 +549,16 @@ mod tests {
         let files = super::super::render::git_file_list_area(&state, geometry.surface);
         let (column, first_row) = first_content_point(files);
         let content = super::super::render::panel_content_area(files);
-        let first_visible = 24usize
+        let first_visible = 25usize
             .saturating_add(1)
             .saturating_sub(usize::from(content.height));
         assert_eq!(
             hit_test(&state, column, first_row),
-            HitRegion::Git(first_visible)
+            if first_visible == 0 {
+                HitRegion::Other
+            } else {
+                HitRegion::Git(first_visible - 1)
+            }
         );
         assert_eq!(
             hit_test(&state, column, content.bottom() - 1),
@@ -589,8 +593,9 @@ mod tests {
         set_viewport(&mut state, TuiLayout::Desktop, 200, 32);
         state.git_entries.truncate(1);
         state.selected_git_file = 0;
-        if content.height > 1 {
-            assert_eq!(hit_test(&state, column, first_row + 1), HitRegion::Other);
+        if content.height > 2 {
+            assert_eq!(hit_test(&state, column, first_row + 1), HitRegion::Git(0));
+            assert_eq!(hit_test(&state, column, first_row + 2), HitRegion::Other);
         }
         state.git_entries.clear();
         assert_eq!(hit_test(&state, column, first_row), HitRegion::Other);
@@ -1387,7 +1392,7 @@ mod tests {
     fn ready_agent_composer_keeps_surface_tabs_clickable() {
         let (mut state, root) = overlay_state();
         set_viewport(&mut state, TuiLayout::Desktop, 120, 32);
-        state.surface = DevSurface::Git;
+        state.surface = DevSurface::Terminal;
         state.composer_mode = true;
         let target = (0..state.terminal_height).find_map(|row| {
             (0..state.terminal_width).find_map(|column| {

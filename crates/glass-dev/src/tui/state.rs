@@ -11365,10 +11365,10 @@ impl DevTuiState {
             }
             self.running_tool_job = None;
         }
-        if result.tool == "glass.lsp.diagnostics" {
-            if let Err(error) = &result.result {
-                self.problems.fix_notice = Some(format!("Diagnostics failed: {error}"));
-            }
+        if result.tool == "glass.lsp.diagnostics"
+            && let Err(error) = &result.result
+        {
+            self.problems.fix_notice = Some(format!("Diagnostics failed: {error}"));
         }
         match result.result {
             Ok(value) => {
@@ -14376,7 +14376,7 @@ impl DevTuiState {
         }
         let area = ratatui::layout::Rect::new(0, 0, self.terminal_width, self.terminal_height);
         let rows = super::render::fullscreen_editor_rows(self, area);
-        let viewport_height = usize::from(rows[1].height.saturating_sub(2).max(1));
+        let viewport_height = usize::from(super::render::panel_content_area(rows[1]).height.max(1));
         let viewport_width = usize::from(rows[1].width.saturating_sub(2).max(1));
         if self.editor_soft_wrap {
             let marks = super::file_view::coalesce_editor_marks(self.editor_gutter_marks());
@@ -24009,7 +24009,7 @@ mod tests {
             .ws_mut()
             .expect("workspace lock")
             .project_mut()
-            .set_buffer_cursor("src/main.rs", 1, 180)
+            .set_buffer_cursor("src/main.rs", 1, 360)
             .expect("set editor cursor");
         state.refresh_editor_projection();
         state.set_terminal_size(32, 16);
@@ -24055,16 +24055,22 @@ mod tests {
             .ws_mut()
             .expect("workspace lock")
             .project_mut()
-            .set_buffer_cursor("src/main.rs", 23, 1)
+            .set_buffer_cursor("src/main.rs", 30, 1)
             .expect("set editor cursor");
         state.refresh_editor_projection();
         state.editor_scroll_line = 0;
         state.set_terminal_size(100, 30);
 
-        assert_eq!(state.focused_editor_line, 23);
+        let rows = super::super::render::fullscreen_editor_rows(
+            &state,
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+        );
+        let source_height = usize::from(super::super::render::panel_content_area(rows[1]).height);
+        assert_eq!(state.focused_editor_line, 30);
         assert_eq!(
-            state.editor_scroll_line, 1,
-            "line 23 must scroll into the 22-row source viewport"
+            state.editor_scroll_line,
+            30 - source_height,
+            "the cursor must occupy the final visible source row"
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }

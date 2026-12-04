@@ -515,7 +515,7 @@ fn draw_at(
         Line::from(text)
     }
     let area = if matches!(&position, Position::Focus(_)) && area.height >= 16 {
-        let width = area.width.saturating_sub(4).min(84).max(1);
+        let width = area.width.saturating_sub(4).clamp(1, 84);
         let measure = |rows: &[String]| {
             Paragraph::new(
                 rows.iter()

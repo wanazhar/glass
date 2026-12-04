@@ -708,8 +708,9 @@ collection admits 2 MiB of source, 512 symbols, 4096 folds and 65,536 tokens.
 
 The Code palette provides **Attach debugger to process**, **Restart debug session**
 and **Run to cursor**. Attach lists processes owned by the current user on Linux;
-**/** filters by PID/name and Tab chooses a configured DAP profile. Enter reviews
-the exact process before **y** attaches. Process start identity is checked again so
+**/** filters by PID/name and Tab chooses a configured DAP profile. A numeric filter
+also looks up that exact PID, including processes outside the bounded list. Enter
+reviews the exact process before **y** attaches. Process start identity is checked again so
 an exited process or reused PID cannot redirect an old selection. An optional
 `[dap.NAME.attach]` table supplies adapter-specific attach arguments; Glass sets
 the selected `processId` and uses the usual breakpoint/configuration handshake.

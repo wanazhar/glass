@@ -7,7 +7,7 @@ launch=None;points=[];line=1
 while header:=sys.stdin.buffer.readline():
     size=int(header.split(b':')[1]);assert sys.stdin.buffer.readline()==b'\r\n';r=json.loads(sys.stdin.buffer.read(size));cmd=r['command'];args=r.get('arguments',{})
     with pathlib.Path('workflow-dap.jsonl').open('a') as log:log.write(json.dumps(r)+'\n')
-    if cmd=='initialize':reply(r,dict(supportsConfigurationDoneRequest=True,supportsRestartRequest=True))
+    if cmd=='initialize':reply(r,dict(supportsConfigurationDoneRequest=True,supportsRestartRequest=True,supportsConditionalBreakpoints=True))
     elif cmd in ('launch','attach'):
         if cmd=='attach':assert args['processId']>0
         launch=r;send(dict(type='event',event='initialized'))

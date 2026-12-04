@@ -53,7 +53,9 @@ impl DebuggerSession {
         }
         let original = self.breakpoints.get(&source).cloned().unwrap_or_default();
         let mut points = original.clone();
-        if !points.iter().any(|b| b.line == u64::from(line)) {
+        if let Some(point) = points.iter_mut().find(|b| b.line == u64::from(line)) {
+            *point = SourceBreakpoint::line(u64::from(line));
+        } else {
             points.push(SourceBreakpoint::line(u64::from(line)));
         }
         self.temporary = Some(Temporary {
@@ -91,13 +93,13 @@ impl DebuggerSession {
         result
     }
     pub(super) fn restore_temporary(&mut self) -> DebugResult<()> {
-        if let Some(temp) = self.temporary.take() {
-            if let Err(e) = self.set_source_breakpoints(&temp.path, &temp.original) {
-                self.temporary = Some(temp);
-                return Err(DebugError::Adapter(format!(
-                    "Could not restore run-to-cursor breakpoints: {e}"
-                )));
-            }
+        if let Some(temp) = self.temporary.take()
+            && let Err(e) = self.set_source_breakpoints(&temp.path, &temp.original)
+        {
+            self.temporary = Some(temp);
+            return Err(DebugError::Adapter(format!(
+                "Could not restore run-to-cursor breakpoints: {e}"
+            )));
         }
         Ok(())
     }
@@ -130,6 +132,11 @@ mod tests {
             true,
         )
         .unwrap();
+        let source = root.join("00-main.rs");
+        let mut original = SourceBreakpoint::line(2);
+        original.condition = Some("false".into());
+        d.set_source_breakpoints(&source, std::slice::from_ref(&original))
+            .unwrap();
         for _ in 0..50 {
             d.profile_frame().unwrap();
             if d.profile_stop().is_some() {
@@ -147,17 +154,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(d.temporary.is_none());
-        assert!(
-            d.breakpoints
-                .get(&root.join("00-main.rs"))
-                .is_some_and(Vec::is_empty)
-        );
+        assert_eq!(d.breakpoints.get(&source), Some(&vec![original]));
         assert_ne!(d.profile_stop(), Some(stop));
         d.restart_profile().unwrap();
         assert_ne!(d.profile_stop(), Some(stop));
         let log = std::fs::read_to_string(root.join("workflow-dap.jsonl")).unwrap();
         assert!(log.contains("\"command\": \"attach\""));
         assert!(log.contains("\"command\": \"restart\""));
+        let breakpoints: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let request = serde_json::from_str::<Value>(line).ok()?;
+                (request["command"] == "setBreakpoints")
+                    .then(|| request["arguments"]["breakpoints"].clone())
+            })
+            .collect();
+        assert!(breakpoints.windows(3).any(|points| {
+            points[0][0]["condition"] == "false"
+                && points[1][0]["line"] == 2
+                && points[1][0].get("condition").is_none()
+                && points[2][0]["condition"] == "false"
+        }));
         drop(d);
         std::fs::remove_dir_all(root).unwrap();
     }

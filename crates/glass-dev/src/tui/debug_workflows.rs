@@ -89,6 +89,7 @@ pub(super) enum Plan {
 pub(super) enum Request {
     Load,
     Attach(String, Process),
+    AttachPid(String, u32),
     Restart(String, u32),
     Run(Stop, String, u32),
     Apply(Plan),
@@ -120,6 +121,7 @@ pub(super) fn execute(
             ws.customization().config().dap.keys().cloned().collect(),
             processes(),
         )),
+        Request::AttachPid(profile, pid) => execute(ws, Request::Attach(profile, process(pid)?)),
         Request::Attach(profile, target) => {
             if process(target.pid)?.stamp != target.stamp {
                 return Err("Selected process exited or its PID was reused".into());
@@ -226,10 +228,14 @@ pub(super) fn execute(
                 args["processId"] = serde_json::json!(target.pid);
                 ws.start_debugger(&profile, &adapter, Duration::from_secs(15))
                     .map_err(|e| e.to_string())?;
-                let result = ws
-                    .debugger_mut(&profile)
-                    .map_err(|e| e.to_string())?
-                    .attach_profile(args, points, config.follow_source);
+                let result = (|| {
+                    let d = ws.debugger_mut(&profile)?;
+                    d.prepare_advanced(crate::debugger::advanced::Settings {
+                        functions: options.functions,
+                        exceptions: options.exceptions,
+                    })?;
+                    d.attach_profile(args, points, config.follow_source)
+                })();
                 if let Err(e) = result {
                     let _ = ws.stop_debugger(&profile);
                     return Err(format!("Attach failed: {e}"));
@@ -423,11 +429,15 @@ pub(super) fn key(
                 None
             }
             KeyCode::Char('r') => Some(Request::Load),
-            KeyCode::Enter => v
-                .profiles
-                .get(v.profile)
-                .zip(v.rows().get(v.selection))
-                .map(|(profile, p)| Request::Attach(profile.clone(), (*p).clone())),
+            KeyCode::Enter => v.profiles.get(v.profile).and_then(|profile| {
+                if let Ok(pid) = v.filter.parse::<u32>() {
+                    Some(Request::AttachPid(profile.clone(), pid))
+                } else {
+                    v.rows()
+                        .get(v.selection)
+                        .map(|p| Request::Attach(profile.clone(), (*p).clone()))
+                }
+            }),
             _ => None,
         }
     };
@@ -492,7 +502,7 @@ pub(super) fn render(
             if v.pending.is_some() {
                 "Debugger request in progress…".into()
             } else {
-                "/ filter · Enter review attach · Tab profile · r refresh · Esc".into()
+                "/ name or exact PID · Enter review attach · Tab profile · r refresh · Esc".into()
             },
         ],
         0,

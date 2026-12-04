@@ -43,22 +43,15 @@ pub(super) fn execute(
         .map_err(|e| e.to_string())?;
     let start = protocol_position(&original, request.start)?;
     let end = protocol_position(&original, request.end)?;
-    let mut documents: Vec<_> = project
-        .buffers()
-        .map(|b| (b.path.clone(), b.content.clone()))
-        .collect();
-    if !documents.iter().any(|(p, _)| p == &path) {
-        documents.push((path.clone(), original.clone()));
-    }
     let server = if request.server.is_empty() {
-        let names: Vec<_> = workspace.language().names().map(str::to_owned).collect();
-        if names.len() != 1 {
-            return Err("Choose a running language server with lsp actions SERVER".into());
-        }
-        names[0].clone()
+        crate::language_routes::resolve(workspace, &path)?
     } else {
         request.server
     };
+    let mut documents = crate::language_routes::documents(workspace, &server);
+    if !documents.iter().any(|(p, _)| p == &path) {
+        documents.push((path.clone(), original.clone()));
+    }
     let response = workspace
         .language()
         .refactor_actions(&server, &path, start, end, &documents)

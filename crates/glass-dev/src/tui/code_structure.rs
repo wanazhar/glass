@@ -263,18 +263,7 @@ pub(super) fn load(
     {
         return Err("Code changed before structure collection".into());
     }
-    let configured =
-        crate::editor_save::settings(&ws.project().config().editor, &buffer.path).server;
-    let names: Vec<_> = ws.language().names().map(str::to_owned).collect();
-    let name = if let Some(name) = configured {
-        name
-    } else if names.len() == 1 {
-        names[0].clone()
-    } else {
-        return Err(
-            "Choose an editor language server in glass.toml, or run exactly one server".into(),
-        );
-    };
+    let name = crate::language_routes::resolve(ws, &buffer.path)?;
     let client = ws.language().client_mut(&name).map_err(|e| e.to_string())?;
     let caps = client.editor_capabilities();
     let uri = client

@@ -2103,6 +2103,7 @@ pub struct DevTuiState {
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
     pub(super) debug_console: super::debug_console::View,
+    pub(super) language_route: super::language_routes::View,
     pub(super) code_structure: super::code_structure::View,
     pub(super) test_explorer: super::test_explorer::View,
     pub syntax: IncrementalSyntax,
@@ -2683,6 +2684,7 @@ impl DevTuiState {
             editor_layout: Default::default(),
             save_actions: Default::default(),
             debug_console: super::debug_console::View::default(),
+            language_route: super::language_routes::View::default(),
             code_structure: super::code_structure::View::default(),
             test_explorer: Default::default(),
             editor_scroll_line: 0,
@@ -14007,7 +14009,7 @@ impl DevTuiState {
             return;
         }
         let response = self.workspace.try_lock().ok().and_then(|mut workspace| {
-            let name = workspace.language().names().next()?.to_string();
+            let name = crate::language_routes::select(&mut workspace, &path).ok()?;
             workspace.language().inlay_hints(&name, "local", &path).ok()
         });
         self.editor_inlays = response
@@ -15517,14 +15519,8 @@ impl DevTuiState {
     fn open_symbol_picker(&mut self) {
         let path = self.focused_editor_path.clone();
         match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
+            let server = crate::language_routes::select(workspace, &path)
+                .map_err(crate::development::DevelopmentError::InvalidInput)?;
             workspace
                 .language()
                 .document_symbols(&server, "local", &path)
@@ -16144,14 +16140,8 @@ impl DevTuiState {
 
     fn lsp_ghost_insert(&mut self, path: &str, line: u32, character: u32) -> Option<String> {
         let response = self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
+            let server = crate::language_routes::select(workspace, path)
+                .map_err(crate::development::DevelopmentError::InvalidInput)?;
             workspace
                 .language()
                 .completion(&server, "local", path, line, character)

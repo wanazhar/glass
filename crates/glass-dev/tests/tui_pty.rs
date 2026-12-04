@@ -12030,3 +12030,55 @@ fn debugger_console_evaluates_edits_locals_and_rejects_old_stop_previews_in_real
     }));
     capture_pty_frame("debug-console-locals", 110, 34, &s.buffer);
 }
+
+#[test]
+fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_routes.py");
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("b.py"), "def b(): pass\n").unwrap();
+    std::fs::write(root.join("glass.toml"),format!("[lsp.rust]\ncommand='python3'\nargs=['{}','rust']\n[lsp.python]\ncommand='python3'\nargs=['{}','python']\n",fixture.display(),fixture.display())).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    for (path, label) in [("b.py", "python_only"), ("a.rs", "rust_only")] {
+        s.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"\x0b");
+        s.send_slowly(b"Complete code\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen(label, Duration::from_secs(15)),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"\x1b");
+    }
+    capture_pty_frame("language-routing-mixed", 110, 34, &s.buffer);
+    for (language, other) in [("rust", "b.py"), ("python", "a.rs")] {
+        let log = std::fs::read_to_string(root.join(format!("route-{language}.jsonl"))).unwrap();
+        assert!(
+            !log.lines()
+                .filter(|line| line.contains("textDocument/didOpen"))
+                .any(|line| line.contains(other))
+        );
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains("\"method\": \"initialize\""))
+                .count(),
+            1
+        );
+    }
+}

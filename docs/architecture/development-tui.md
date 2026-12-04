@@ -559,6 +559,32 @@ against its preview. A changed target prevents the entire buffer update.
 Refresh diagnostics before requesting a new fix for changed source. **r**
 still reruns the check attached to a build or test failure.
 
+Editor language requests share one per-file route. An explicit
+`[editor.languages.LANGUAGE].server` (or extension entry) takes priority, with
+`editor.save_actions.server` as the project default. Otherwise Glass matches the
+language/server name (`rust`, `python`, `typescript`, `gopls`, `clangd`, and common
+server aliases). A single manually started server with a custom name remains
+usable. Ambiguous routes and known language mismatches ask for configuration.
+
+Opening a Code document starts its configured `[lsp.NAME]` command on the background
+workspace actor when needed. Completion, hover, references, hierarchy, structure,
+refactors and save actions use the same route. Each server receives only buffers
+routed to it. Failed startup stays visible; Glass does not install servers or
+continually restart a failed command. Configure mixed-language projects explicitly:
+
+```toml
+[lsp.rust]
+command = "rust-analyzer"
+[lsp.python]
+command = "pyright-langserver"
+args = ["--stdio"]
+
+[editor.languages.rust]
+server = "rust"
+[editor.languages.python]
+server = "python"
+```
+
 Save actions are opt-in in `glass.toml`:
 
 ```toml
@@ -578,7 +604,7 @@ Language entries inherit unspecified project defaults; extension keys are also
 accepted. With actions enabled, Ctrl-S and the editor exit-save choice run on the
 workspace actor: organize imports first, format the result, then atomically save.
 Queued typing resumes after completion. The governed editor-save tool uses the same
-pipeline. Configure a running server name, or start exactly one server. Formatter
+pipeline. Configure an editor language route, or use a single custom server. Formatter
 and import failures leave the original buffer/disk unchanged and show the error.
 Save actions accept single-file text edits; command-backed actions, other-file edits,
 resource operations and stale document versions require the manual refactor preview.
@@ -608,7 +634,7 @@ focusable overlay. Enter jumps to the selected symbol; Esc returns to editing wh
 the wide outline remains visible. **Hide symbol outline** restores the code space.
 **Refresh semantic colors** refreshes symbols, folding ranges and semantic tokens
 advertised by the language server. Choose the server in the editor language settings
-above, or run exactly one server. Servers without a feature retain syntax colors
+above, or use the shared automatic route. Servers without a feature retain syntax colors
 and the ordinary editor view.
 
 **Toggle code fold** collapses the block starting at the caret; **Fold all blocks**

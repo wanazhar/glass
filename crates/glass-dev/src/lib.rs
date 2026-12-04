@@ -154,6 +154,7 @@ pub mod harness;
 pub mod intelligence;
 /// Kernel process and runtime integration.
 pub mod kernels;
+mod language_routes;
 /// LSP-facing language service integration.
 pub mod lsp;
 /// MCP server and tool integration.

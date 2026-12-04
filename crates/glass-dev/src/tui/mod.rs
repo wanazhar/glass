@@ -31,6 +31,7 @@ mod git_recovery;
 mod git_sync;
 mod git_tools;
 mod git_worktrees;
+mod language_routes;
 mod overlay;
 mod parse;
 mod playbooks;
@@ -1941,6 +1942,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
             handle_herdr_event(&mut state, &mut visual, event);
         }
         render_requested |= state.poll_test_explorer(&worker);
+        render_requested |= state.poll_language_route(&worker);
         render_requested |= state.poll_code_structure(&worker);
         render_requested |= state.poll_save_actions(&worker);
         render_requested |= state.flush_pending_editor_input();

@@ -269,17 +269,18 @@ pub(super) fn execute(
             if kind == Kind::Snippets {
                 return Ok(Response::Items(Arc::new(capture), snippets));
             }
-            let names: Vec<_> = workspace.language().names().map(str::to_owned).collect();
-            let Some(name) = names.first() else {
-                if kind == Kind::Complete && !snippets.is_empty() {
+            let name = match crate::language_routes::resolve(workspace, &capture.path) {
+                Ok(name) => name,
+                Err(_) if kind == Kind::Complete && !snippets.is_empty() => {
                     return Ok(Response::Items(Arc::new(capture), snippets));
                 }
-                return Err("Start a language server first, or add .glass/snippets.json".into());
+                Err(e) => return Err(e),
             };
+            let documents = crate::language_routes::documents(workspace, &name);
             capture.server = name.clone();
             let client = workspace
                 .language()
-                .client_mut(name)
+                .client_mut(&name)
                 .map_err(|e| e.to_string())?;
             for (path, text) in &documents {
                 client

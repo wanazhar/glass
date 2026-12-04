@@ -140,22 +140,13 @@ pub(super) fn execute(
     match request {
         Request::Prepare(mut capture, family) => {
             validate(ws, &capture)?;
-            let documents: Vec<_> = ws
-                .project()
-                .buffers()
-                .map(|b| (b.path.clone(), b.content.clone()))
-                .collect();
+            let name = crate::language_routes::resolve(ws, &capture.path)?;
+            let documents = crate::language_routes::documents(ws, &name);
             if documents.len() > 128
                 || documents.iter().map(|b| b.1.len()).sum::<usize>() > 16 * 1024 * 1024
             {
                 return Err("Language context exceeds workspace limits".into());
             }
-            let name = ws
-                .language()
-                .names()
-                .next()
-                .map(str::to_owned)
-                .ok_or("Start a language server first")?;
             capture.server = name.clone();
             let client = ws.language().client_mut(&name).map_err(|e| e.to_string())?;
             client

@@ -47,6 +47,10 @@ enum ActorRequest {
         request: super::debug_console::Request,
         reply: Sender<Result<super::debug_console::Response, String>>,
     },
+    LanguageRoute {
+        path: String,
+        reply: Sender<Result<String, String>>,
+    },
     CodeStructure {
         request: super::code_structure::Request,
         reply: Sender<Result<super::code_structure::Response, String>>,
@@ -716,6 +720,16 @@ impl SnapshotWorker {
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
+    pub(super) fn language_route(
+        &self,
+        path: String,
+    ) -> Result<Receiver<Result<String, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::LanguageRoute { path, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn code_structure(
         &self,
         request: super::code_structure::Request,
@@ -1279,6 +1293,21 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::LanguageRoute { path, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| {
+                        if ws.customization().config().lsp.is_empty()
+                            && ws.language().names().next().is_none()
+                        {
+                            Ok(String::new())
+                        } else {
+                            crate::language_routes::resolve(&mut ws, &path)
+                        }
+                    });
                 let _ = reply.send(result);
             }
             ActorRequest::CodeStructure { request, reply } => {

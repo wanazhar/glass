@@ -118,17 +118,7 @@ pub(crate) fn save(
     if !(1..=16).contains(&options.tab_size) {
         return Err("Save action tab_size must be 1..16".into());
     }
-    let name = if let Some(name) = options.server.clone() {
-        name
-    } else {
-        let names: Vec<_> = workspace.language().names().map(str::to_owned).collect();
-        if names.len() != 1 {
-            return Err(
-                "Configure editor.save_actions.server or start exactly one language server".into(),
-            );
-        }
-        names[0].clone()
-    };
+    let name = crate::language_routes::resolve(workspace, &requested.path)?;
     let mut text = requested.content.clone();
     {
         let client = workspace

@@ -6149,7 +6149,15 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     );
-    let title = if view.refactors {
+    let title = if area.width < 72 {
+        if view.refactors {
+            " REFACTOR ACTIONS · Esc back "
+        } else if view.fixes.is_some() {
+            " QUICK FIXES · Esc back "
+        } else {
+            " PROBLEMS · Esc back "
+        }
+    } else if view.refactors {
         " REFACTOR ACTIONS · Enter preview · Esc close "
     } else if view.fixes.is_some() {
         " QUICK FIXES · Enter preview · Esc back "

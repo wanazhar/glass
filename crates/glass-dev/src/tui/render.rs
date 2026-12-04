@@ -153,7 +153,10 @@ pub(crate) fn screen_geometry(state: &DevTuiState, area: Rect) -> ScreenGeometry
     let [header, body, footer] = shell_rows(state, area);
     match state.responsive_class(area.width, area.height) {
         ResponsiveClass::Desktop => {
-            if state.surface == DevSurface::Agent {
+            if matches!(
+                state.surface,
+                DevSurface::Agent | DevSurface::Code | DevSurface::Git
+            ) {
                 return ScreenGeometry {
                     header,
                     body,
@@ -199,7 +202,7 @@ pub(crate) fn screen_geometry(state: &DevTuiState, area: Rect) -> ScreenGeometry
     }
 }
 
-fn surface_area(state: &DevTuiState, area: Rect) -> Rect {
+pub(super) fn surface_area(state: &DevTuiState, area: Rect) -> Rect {
     screen_geometry(state, area).surface
 }
 
@@ -4540,41 +4543,30 @@ fn code_surface_geometry(state: &DevTuiState, area: Rect) -> CodeSurfaceGeometry
             lsp: None,
         };
     }
-    let has_lsp = !state.lsp.trim().is_empty() && !state.lsp.starts_with("No language server");
-    if area.width < 96 || (!has_review && !has_lsp) {
-        let columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(28)])
-            .split(area);
-        return CodeSurfaceGeometry {
-            files: columns[0],
-            editor: columns[1],
-            collaboration: None,
-            lsp: None,
-        };
-    }
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(28),
-            Constraint::Min(36),
-            Constraint::Length(28),
-        ])
-        .split(area);
-    let side = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
-        .split(columns[2]);
+    // Keep the explorer width stable. Additional terminal columns belong to
+    // source; incidental LSP readiness must not introduce another sidebar.
+    let columns = Layout::horizontal([Constraint::Length(24), Constraint::Min(28)]).split(area);
+    let review_height = if has_review && area.height >= 18 {
+        6
+    } else {
+        0
+    };
+    let editor_rows =
+        Layout::vertical([Constraint::Min(8), Constraint::Length(review_height)]).split(columns[1]);
     CodeSurfaceGeometry {
         files: columns[0],
-        editor: columns[1],
-        collaboration: Some(side[0]),
-        lsp: Some(side[1]),
+        editor: editor_rows[0],
+        collaboration: (review_height > 0).then_some(editor_rows[1]),
+        lsp: None,
     }
 }
 
 pub(super) fn code_file_list_area(state: &DevTuiState, area: Rect) -> Rect {
     code_surface_geometry(state, area).files
+}
+
+pub(super) fn code_editor_area(state: &DevTuiState, area: Rect) -> Rect {
+    code_surface_geometry(state, area).editor
 }
 
 pub(super) fn file_hit_at(state: &DevTuiState, area: Rect, column: u16, row: u16) -> Option<usize> {
@@ -8627,6 +8619,31 @@ mod tests {
         state.agent_readiness = "✓ Ready · test runtime".into();
         state.status = "Ready · describe a coding task".into();
         state
+    }
+
+    #[test]
+    fn growing_code_workspace_preserves_source_width_and_hides_empty_review() {
+        let (mut state, root) = overlay_state();
+        state.layout = TuiLayout::Auto;
+        state.surface = DevSurface::Code;
+        state.lsp = "python · ready".into();
+        let mut previous = 0;
+        for width in 72..=180 {
+            let screen = Rect::new(0, 0, width, 36);
+            let body = screen_geometry(&state, screen);
+            let code = code_surface_geometry(&state, body.surface);
+            assert!(code.editor.width >= previous, "source shrank at {width}");
+            assert!(code.collaboration.is_none());
+            previous = code.editor.width;
+        }
+        state.code_structure.outline = true;
+        let screen = Rect::new(0, 0, 124, 36);
+        let editor = code_editor_area(&state, surface_area(&state, screen));
+        let (_, dock) = super::super::code_structure::areas(&state, editor);
+        assert!(dock.y > screen.y);
+        assert!(dock.bottom() < screen.bottom());
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

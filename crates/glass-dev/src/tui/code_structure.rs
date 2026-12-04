@@ -628,12 +628,21 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: 
     );
 }
 pub(super) fn overlay(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: Rect) {
-    let active = super::editor_layout::active_area(state, area);
+    let host = if state.code_edit_mode {
+        area
+    } else {
+        super::render::code_editor_area(state, super::render::surface_area(state, area))
+    };
+    let active = super::editor_layout::active_area(state, host);
     let (_, dock) = areas(state, active);
     let modal = if dock.is_empty() {
         // A narrow outline owns the screen; source glyphs should not peek
         // around a workbench that has no floating-dialog outline.
-        area
+        if state.code_edit_mode {
+            area
+        } else {
+            super::render::screen_geometry(state, area).body
+        }
     } else {
         dock
     };

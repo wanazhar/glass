@@ -90,6 +90,8 @@ fn status_glyph(state: &DevTuiState) -> (&'static str, Color) {
         || status.contains("loading")
         || status.contains("running")
         || status.contains("sending")
+        || status.contains("opening")
+        || status.contains("pending")
     {
         ("◐", colors().accent_bright)
     } else {
@@ -8758,6 +8760,14 @@ fn status_style(state: &DevTuiState) -> Style {
         || status.contains("required")
     {
         Style::default().fg(colors().warning)
+    } else if status.contains("working")
+        || status.contains("loading")
+        || status.contains("running")
+        || status.contains("sending")
+        || status.contains("opening")
+        || status.contains("pending")
+    {
+        Style::default().fg(colors().accent_bright)
     } else if matches!(
         overlay::active_overlay(state),
         Some(ActiveOverlay::Composer | ActiveOverlay::CommandPalette)
@@ -11466,6 +11476,27 @@ mod tests {
         let output = rendered(&state, 42, 12);
         assert!(output.contains("> ▌long draft"), "{output}");
         assert!(output.contains("Enter sends"));
+    }
+
+    #[test]
+    fn narrow_open_failure_status_keeps_outcome_and_filename_visible() {
+        let (mut state, root) = overlay_state();
+        std::fs::write(root.join("a.rs"), "clean\n").unwrap();
+        state.open_path("a.rs").expect("initial file opens");
+        let missing = "src/billing/nonexistent_customer_invoice_service.py";
+        let error = state.open_path(missing).expect_err("missing file fails");
+        assert!(error.contains("file does not exist"));
+
+        let screen = rendered(&state, 42, 20);
+        assert!(screen.contains("Open failed"), "{screen}");
+        assert!(
+            screen.contains("nonexis"),
+            "useful basename fragment: {screen}"
+        );
+        let line = status_line(&state, 39);
+        assert_eq!(line.spans[0].content.as_ref(), " × ");
+        assert!(line.width() <= 39);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

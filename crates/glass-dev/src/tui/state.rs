@@ -167,6 +167,95 @@ pub struct PendingConfirmation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenFileOutcome {
+    Opened {
+        path: String,
+        already_open: bool,
+    },
+    Pending {
+        path: String,
+    },
+    Failed {
+        requested_path: String,
+        error: String,
+    },
+    NoSelection,
+}
+
+fn grapheme_suffix_cells(text: &str, limit: usize) -> String {
+    let clusters = glass_tui::text::graphemes(text).collect::<Vec<_>>();
+    let mut used = 0usize;
+    let mut suffix = Vec::new();
+    for cluster in clusters.into_iter().rev() {
+        if cluster.chars().all(char::is_control) {
+            continue;
+        }
+        let cells = glass_tui::text::grapheme_width(cluster);
+        if used.saturating_add(cells) > limit {
+            break;
+        }
+        used += cells;
+        suffix.push(cluster);
+    }
+    suffix.reverse();
+    suffix.concat()
+}
+
+fn compact_middle_cells(text: &str, width: usize) -> String {
+    if glass_tui::text::width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    if width == 1 {
+        return "…".into();
+    }
+    if width <= 4 {
+        return format!("…{}", grapheme_suffix_cells(text, width - 1));
+    }
+    let prefix_width = (width - 1) / 2;
+    let suffix_width = width - 1 - prefix_width;
+    format!(
+        "{}…{}",
+        glass_tui::text::clip(text, prefix_width),
+        grapheme_suffix_cells(text, suffix_width)
+    )
+}
+
+fn open_file_label(path: &str) -> String {
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    compact_middle_cells(if basename.is_empty() { path } else { basename }, 16)
+}
+
+fn open_failure_reason(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("no such file") || lower.contains("not found") {
+        "file does not exist".into()
+    } else if lower.contains("escapes the project workspace") {
+        "path is outside the project".into()
+    } else if lower.contains("permission denied") {
+        "permission denied".into()
+    } else if lower.contains("not valid utf-8") {
+        "file is not valid UTF-8".into()
+    } else if lower.contains("exceeds") && lower.contains("limit") {
+        "file exceeds the editor limit".into()
+    } else {
+        compact_middle_cells(error, 48)
+    }
+}
+
+fn open_failure_message(requested_path: &str, error: &str) -> String {
+    format!(
+        "Open failed · {} · {} · {} · {}",
+        open_file_label(requested_path),
+        open_failure_reason(error),
+        requested_path,
+        error
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeGcUiPanel {
     pub owner: crate::AgentId,
     pub command: String,
@@ -4598,7 +4687,6 @@ impl DevTuiState {
         self.command_input.clear();
         self.command_cursor = 0;
         self.command_history_index = None;
-        self.palette_error = None;
         self.palette_scroll = 0;
         self.palette_selection = 0;
         self.status = format!(
@@ -10489,16 +10577,60 @@ impl DevTuiState {
         if path.trim().is_empty() {
             return Err("open requires PATH".into());
         }
-        if let Some(index) = self.files.iter().position(|item| {
+        let previous_selection = self.selected_file;
+        let existing_index = self.files.iter().position(|item| {
             item == path || item.ends_with(path) || item.rsplit('/').next() == Some(path)
-        }) {
+        });
+        let inserted = existing_index.is_none();
+        if let Some(index) = existing_index {
             self.selected_file = index;
         } else {
             self.files.insert(0, path.to_string());
             self.selected_file = 0;
         }
-        self.open_selected_file_for_edit();
-        Ok(format!("Opened {path}"))
+
+        match self.open_selected_file_outcome() {
+            OpenFileOutcome::Opened { path: opened, .. } => {
+                if inserted && let Some(first) = self.files.first_mut() {
+                    *first = opened.clone();
+                }
+                self.pending_open_file_edit = false;
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+                let message = format!("Opened {} · {}", open_file_label(&opened), opened);
+                self.status = message.clone();
+                Ok(message)
+            }
+            OpenFileOutcome::Pending { path: pending } => {
+                self.pending_open_file_edit = true;
+                let message = format!(
+                    "Opening {} in background · workspace busy",
+                    open_file_label(&pending)
+                );
+                self.status = message.clone();
+                Ok(message)
+            }
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => {
+                if inserted && !self.files.is_empty() {
+                    self.files.remove(0);
+                }
+                self.selected_file = if self.files.is_empty() {
+                    0
+                } else {
+                    previous_selection.min(self.files.len() - 1)
+                };
+                let message = open_failure_message(&requested_path, &error);
+                self.status = message.clone();
+                Err(message)
+            }
+            OpenFileOutcome::NoSelection => {
+                self.selected_file = previous_selection;
+                Err("Open failed · no project file selected".into())
+            }
+        }
     }
 
     pub fn insert_composer_text(&mut self, text: &str) {
@@ -11929,17 +12061,40 @@ impl DevTuiState {
         if self.files.is_empty() {
             return;
         }
+        let previous_selection = self.selected_file;
         let queued = self.pending_open_file.take().unwrap_or_default();
         if !queued.is_empty()
             && let Some(index) = self.files.iter().position(|path| path == &queued)
         {
             self.selected_file = index;
         }
-        self.open_selected_file();
-        if self.pending_open_file_edit && self.pending_open_file.is_none() {
-            self.pending_open_file_edit = false;
-            self.surface = DevSurface::Code;
-            self.enter_code_edit_normal();
+        let outcome = self.open_selected_file();
+        match outcome {
+            OpenFileOutcome::Opened { .. } if self.pending_open_file_edit => {
+                self.pending_open_file_edit = false;
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+            }
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => {
+                if open_failure_reason(&error) == "file does not exist"
+                    && let Some(index) = self.files.iter().position(|path| path == &requested_path)
+                {
+                    self.files.remove(index);
+                    self.selected_file = if self.files.is_empty() {
+                        0
+                    } else {
+                        previous_selection.min(self.files.len() - 1)
+                    };
+                }
+                self.pending_open_file_edit = false;
+            }
+            OpenFileOutcome::NoSelection => {
+                self.pending_open_file_edit = false;
+            }
+            _ => {}
         }
     }
 
@@ -12089,6 +12244,7 @@ impl DevTuiState {
             return;
         };
         match self.open_path(&path) {
+            Ok(message) if self.pending_open_file_edit => self.status = message,
             Ok(_) => self.status = format!("Opened {path} in Code"),
             Err(error) => self.status = format!("Could not open {path}: {error}"),
         }
@@ -12629,7 +12785,11 @@ impl DevTuiState {
             }
         };
         match self.open_path(&source_path) {
-            Ok(_) => {
+            Ok(message) => {
+                if self.pending_open_file_edit {
+                    self.status = message;
+                    return;
+                }
                 if let Some(line) = frame.line {
                     let _ = self.set_editor_cursor(
                         &self.focused_editor_path.clone(),
@@ -12819,11 +12979,10 @@ impl DevTuiState {
         Ok(count)
     }
 
-    pub fn open_selected_file(&mut self) {
+    fn open_selected_file_outcome(&mut self) -> OpenFileOutcome {
         self.remember_editor_document();
         let Some(requested_path) = self.files.get(self.selected_file).cloned() else {
-            self.status = "No project file selected".into();
-            return;
+            return OpenFileOutcome::NoSelection;
         };
         let result = self.workspace.try_lock().and_then(|mut workspace| {
             let project = workspace.project_mut();
@@ -12847,27 +13006,57 @@ impl DevTuiState {
                 self.pending_open_file = None;
                 self.editor_buffer_index = index;
                 self.refresh_editor_projection();
-                self.status = if already_open {
-                    format!("Selected {path} · Enter opens the full-screen editor")
-                } else {
-                    format!("Opened {path} · Enter opens the full-screen editor")
-                };
+                OpenFileOutcome::Opened { path, already_open }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
                 self.pending_open_file = Some(requested_path.clone());
-                self.status = format!("Opening {requested_path} when the workspace is free");
+                OpenFileOutcome::Pending {
+                    path: requested_path,
+                }
             }
-            Err(error) => self.status = format!("Open failed: {error}"),
+            Err(error) => OpenFileOutcome::Failed {
+                requested_path,
+                error: error.to_string(),
+            },
         }
     }
 
+    fn open_file_outcome_status(outcome: &OpenFileOutcome) -> String {
+        match outcome {
+            OpenFileOutcome::Opened { path, already_open } => {
+                if *already_open {
+                    format!("Selected {path} · Enter opens the full-screen editor")
+                } else {
+                    format!("Opened {path} · Enter opens the full-screen editor")
+                }
+            }
+            OpenFileOutcome::Pending { path } => format!(
+                "Opening {} in background · workspace busy",
+                open_file_label(path)
+            ),
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => open_failure_message(requested_path, error),
+            OpenFileOutcome::NoSelection => "No project file selected".into(),
+        }
+    }
+
+    pub(crate) fn open_selected_file(&mut self) -> OpenFileOutcome {
+        let outcome = self.open_selected_file_outcome();
+        self.status = Self::open_file_outcome_status(&outcome);
+        outcome
+    }
+
     pub fn open_selected_file_for_edit(&mut self) {
-        let selected_path = self.files.get(self.selected_file).cloned();
-        self.open_selected_file();
-        self.pending_open_file_edit = self.pending_open_file.is_some();
-        if !self.pending_open_file_edit
-            && selected_path.as_deref() == Some(self.focused_editor_path.as_str())
-        {
+        let outcome = self.open_selected_file_outcome();
+        self.pending_open_file_edit = matches!(outcome, OpenFileOutcome::Pending { .. });
+        let opened_path = match &outcome {
+            OpenFileOutcome::Opened { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        self.status = Self::open_file_outcome_status(&outcome);
+        if opened_path.as_deref() == Some(self.focused_editor_path.as_str()) {
             self.surface = DevSurface::Code;
             self.enter_code_edit_normal();
         }
@@ -15877,7 +16066,11 @@ impl DevTuiState {
 
     fn open_source_at(&mut self, path: &str, line: u32) {
         match self.open_path(path) {
-            Ok(_) => {
+            Ok(message) => {
+                if self.pending_open_file_edit {
+                    self.status = message;
+                    return;
+                }
                 let focused = self.focused_editor_path.clone();
                 let _ = self.set_editor_cursor(
                     &focused,
@@ -19948,6 +20141,74 @@ mod tests {
         assert!(state.code_edit_mode);
         assert_eq!(state.focused_editor_path, "b.rs");
         assert_eq!(state.focused_editor_content, "second");
+
+        let missing = "missing-after-queue.rs";
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_path(missing).unwrap();
+        assert_eq!(state.pending_open_file.as_deref(), Some(missing));
+        drop(guard);
+        state.flush_pending_open_file();
+        assert!(state.pending_open_file.is_none());
+        assert!(!state.pending_open_file_edit);
+        assert!(state.status.starts_with("Open failed · "));
+        assert!(!state.files.iter().any(|path| path == missing));
+        assert_eq!(state.focused_editor_path, "b.rs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_file_open_reports_failure_and_preserves_active_document() {
+        let (mut state, root) = routed_state("open-missing-file");
+        std::fs::write(root.join("a.rs"), "clean\n").unwrap();
+        std::fs::write(root.join("b.rs"), "second\n").unwrap();
+        state.open_path("a.rs").unwrap();
+        state
+            .ws_mut()
+            .expect("workspace")
+            .project_mut()
+            .edit_buffer(
+                "a.rs",
+                "dirty active document\n".into(),
+                crate::development::Actor::local(),
+            )
+            .expect("dirty active document");
+        state.refresh_editor_projection();
+        let previous_selection = state.selected_file;
+        let missing = "src/billing/nonexistent_customer_invoice_service.py";
+
+        let error = state
+            .open_path(missing)
+            .expect_err("missing file must not succeed");
+        assert!(error.starts_with("Open failed · "), "{error}");
+        assert!(error.contains("nonexistent"), "{error}");
+        assert!(error.contains("file does not exist"), "{error}");
+        assert!(
+            error.contains(missing),
+            "full path remains inspectable: {error}"
+        );
+        assert_eq!(state.focused_editor_path, "a.rs");
+        assert_eq!(state.focused_editor_content, "dirty active document\n");
+        assert_eq!(state.selected_file, previous_selection);
+        assert!(!state.files.iter().any(|path| path == missing));
+
+        let opened = state.open_path("b.rs").expect("real file opens");
+        assert!(opened.starts_with("Opened · ") || opened.starts_with("Opened b.rs"));
+        assert_eq!(state.focused_editor_path, "b.rs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn palette_error_details_survive_reopening_until_the_query_changes() {
+        let (mut state, root) = routed_state("palette-error-details");
+        state.palette_error = Some("Open failed · full detail".into());
+        state.open_palette();
+        assert_eq!(
+            state.palette_error.as_deref(),
+            Some("Open failed · full detail")
+        );
+        state.insert_palette_char('x');
+        assert!(state.palette_error.is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 

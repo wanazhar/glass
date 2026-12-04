@@ -12064,7 +12064,11 @@ fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
             "{}",
             s.output_tail()
         );
+        capture_pty_frame(&format!("language-routing-{path}"), 110, 34, &s.buffer);
         s.send(b"\x1b");
+        assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+        s.send(b"\x1b");
+        assert!(s.wait_for_screen("FILES", Duration::from_secs(10)));
     }
     capture_pty_frame("language-routing-mixed", 110, 34, &s.buffer);
     for (language, other) in [("rust", "b.py"), ("python", "a.rs")] {
@@ -12137,6 +12141,7 @@ fn imported_coverage_opens_uncovered_source_and_hides_stale_annotations_in_real_
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;
@@ -12188,11 +12193,10 @@ fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
     );
     s.send(b"y");
     assert!(
-        s.wait_for_screen("Attached fixture", Duration::from_secs(15)),
+        s.wait_for_screen("Paused · Space d Debug actions", Duration::from_secs(15)),
         "{}",
         s.output_tail()
     );
-    s.settle(Duration::from_secs(1));
     s.send(b"j");
     assert!(
         s.wait_for_screen("Ln 2", Duration::from_secs(5)),
@@ -12209,11 +12213,10 @@ fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
     capture_pty_frame("debug-run-to-cursor-review", 110, 34, &s.buffer);
     s.send(b"y");
     assert!(
-        s.wait_for_screen("temporary breakpoint restores", Duration::from_secs(10)),
+        s.wait_for_screen("Debug · 00-main.rs:2", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
-    s.settle(Duration::from_secs(1));
     s.send(b"\x0b");
     s.send_slowly(b"Restart debug session\r", Duration::from_millis(15));
     assert!(
@@ -12223,19 +12226,31 @@ fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
     );
     s.send(b"y");
     assert!(
-        s.wait_for_screen("Restarted debug session fixture", Duration::from_secs(10)),
+        s.wait_for_screen("Debug · 00-main.rs:1", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
     let log = std::fs::read_to_string(root.join("workflow-dap.jsonl")).unwrap();
-    assert!(log.lines().any(
-        |l| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|r| {
-            r["command"] == "setBreakpoints"
-                && r["arguments"]["breakpoints"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
-        })
-    ));
+    let requests: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["command"] == "attach" && r["arguments"]["processId"] == target.0.id())
+    );
+    assert!(requests.iter().any(|r| r["command"] == "restart"));
+    let points: Vec<_> = requests
+        .iter()
+        .filter(|r| r["command"] == "setBreakpoints")
+        .map(|r| &r["arguments"]["breakpoints"])
+        .collect();
+    assert!(
+        points
+            .windows(2)
+            .any(|pair| pair[0][0]["line"] == 2 && pair[1].as_array().is_some_and(Vec::is_empty))
+    );
 }
 
 #[test]
@@ -12282,7 +12297,7 @@ fn whole_file_binary_conflicts_can_be_reviewed_and_renamed_in_real_pty() {
     send_alt_digit(&mut s, b'5');
     s.send(b"u");
     assert!(
-        s.wait_for_screen("a.bin", Duration::from_secs(10)),
+        s.wait_for_screen("1/1 a.bin", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );

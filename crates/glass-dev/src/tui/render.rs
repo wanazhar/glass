@@ -9043,7 +9043,7 @@ mod tests {
 
     #[test]
     fn file_search_distinguishes_duplicates_and_highlights_unicode_matches() {
-        let paths = vec![
+        let paths: Vec<String> = vec![
             "src/payments/service.py".into(),
             "src/refunds/service.py".into(),
             "東京/課金.py".into(),

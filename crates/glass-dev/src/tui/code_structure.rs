@@ -41,13 +41,52 @@ pub(super) struct Document {
     tokens: Vec<Semantic>,
     notice: String,
 }
+pub(super) enum Request {
+    Load(Box<EditorBuffer>),
+    Jump {
+        path: String,
+        content: String,
+        line: u32,
+        column: u32,
+    },
+}
+pub(super) enum Response {
+    Loaded(Document),
+    Jumped(usize),
+}
+pub(super) fn execute(
+    ws: &mut crate::workspace::DevelopmentWorkspace,
+    request: Request,
+) -> Result<Response, String> {
+    match request {
+        Request::Load(buffer) => load(ws, *buffer).map(Response::Loaded),
+        Request::Jump {
+            path,
+            content,
+            line,
+            column,
+        } => {
+            let p = ws.project_mut();
+            if p.buffer_or_file_content(&path).map_err(|e| e.to_string())? != content {
+                return Err("Source changed before symbol navigation; refresh the outline".into());
+            }
+            p.set_buffer_cursor(&path, line, column)
+                .map_err(|e| e.to_string())?;
+            let index = p
+                .buffers()
+                .position(|b| b.path == path)
+                .ok_or("Symbol buffer was closed")?;
+            Ok(Response::Jumped(index))
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct View {
     pub focus: bool,
     pub outline: bool,
     enabled: bool,
     requested: bool,
-    pending: Option<Receiver<Result<Document, String>>>,
+    pending: Option<Receiver<Result<Response, String>>>,
     data: Option<Document>,
     collapsed: BTreeSet<Fold>,
     selection: usize,
@@ -408,7 +447,14 @@ impl DevTuiState {
                 Ok(result) => {
                     v.pending = None;
                     match result {
-                        Ok(doc) => {
+                        Ok(Response::Jumped(index)) => {
+                            v.focus = false;
+                            self.editor_buffer_index = index;
+                            self.refresh_editor_projection();
+                            self.enter_code_edit_normal();
+                            return true;
+                        }
+                        Ok(Response::Loaded(doc)) => {
                             v.notice = doc.notice.clone();
                             v.data = Some(doc);
                             v.collapsed.clear();
@@ -456,7 +502,7 @@ impl DevTuiState {
             v.requested = false;
             v.changed = None;
             if let Some(buffer) = self.focused_editor_buffer.clone() {
-                match worker.code_structure(buffer) {
+                match worker.code_structure(Request::Load(Box::new(buffer))) {
                     Ok(rx) => v.pending = Some(rx),
                     Err(e) => {
                         v.notice = e;
@@ -469,9 +515,16 @@ impl DevTuiState {
         false
     }
 }
-pub(super) fn key(state: &mut DevTuiState, code: crossterm::event::KeyCode) {
+pub(super) fn key(
+    state: &mut DevTuiState,
+    worker: &super::snapshot::SnapshotWorker,
+    code: crossterm::event::KeyCode,
+) {
     use crossterm::event::KeyCode;
     let v = &mut state.code_structure;
+    if v.pending.is_some() && code != KeyCode::Esc {
+        return;
+    }
     match code {
         KeyCode::Esc => v.focus = false,
         KeyCode::Char('r') => v.requested = true,
@@ -494,19 +547,14 @@ pub(super) fn key(state: &mut DevTuiState, code: crossterm::event::KeyCode) {
             let Some(symbol) = doc.symbols.get(state.code_structure.selection).cloned() else {
                 return;
             };
-            let path = state.focused_editor_path.clone();
-            let result = (|| {
-                let mut ws = state.ws_mut()?;
-                ws.project_mut()
-                    .set_buffer_cursor(&path, symbol.line, symbol.column)
-                    .map_err(|e| e.to_string())
-            })();
-            match result {
-                Ok(()) => {
-                    state.code_structure.focus = false;
-                    state.refresh_editor_projection();
-                    state.enter_code_edit_normal();
-                }
+            let request = Request::Jump {
+                path: doc.path.clone(),
+                content: doc.content.clone(),
+                line: symbol.line,
+                column: symbol.column,
+            };
+            match worker.code_structure(request) {
+                Ok(rx) => state.code_structure.pending = Some(rx),
                 Err(e) => state.code_structure.notice = e,
             }
         }

@@ -11830,7 +11830,13 @@ fn code_structure_renders_outline_folds_and_semantic_colors_in_real_pty() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/fake_lsp_structure.py");
     let fake = fake_core_binary(&root);
-    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    // Give this color assertion its own terminal environment, even in NO_COLOR CI.
+    let launcher = root.join("colored-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    std::fs::write(&launcher,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv.pop('NO_COLOR',None)\nenv['TERM']='xterm-256color'\nenv['COLORTERM']='truecolor'\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut s =
+        Session::start_with_core_binary(launcher.to_str().unwrap(), &root, 110, 34, Some(&fake));
     s.wait_for_agent_surface();
     send_alt_digit(&mut s, b'2');
     s.send_slowly(

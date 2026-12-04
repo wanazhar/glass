@@ -898,7 +898,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugConsole) {
                         debug_console::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeStructure) {
-                        code_structure::key(&mut state, key.code);
+                        code_structure::key(&mut state, &worker, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::TestExplorer) {
                         test_explorer::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::RepositoryAssets) {

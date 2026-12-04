@@ -48,8 +48,8 @@ enum ActorRequest {
         reply: Sender<Result<super::debug_console::Response, String>>,
     },
     CodeStructure {
-        buffer: crate::development::EditorBuffer,
-        reply: Sender<Result<super::code_structure::Document, String>>,
+        request: super::code_structure::Request,
+        reply: Sender<Result<super::code_structure::Response, String>>,
     },
     TestExplorer {
         request: super::test_explorer::Request,
@@ -718,11 +718,11 @@ impl SnapshotWorker {
     }
     pub(super) fn code_structure(
         &self,
-        buffer: crate::development::EditorBuffer,
-    ) -> Result<Receiver<Result<super::code_structure::Document, String>>, String> {
+        request: super::code_structure::Request,
+    ) -> Result<Receiver<Result<super::code_structure::Response, String>>, String> {
         let (reply, rx) = channel();
         self.requests
-            .send(ActorRequest::CodeStructure { buffer, reply })
+            .send(ActorRequest::CodeStructure { request, reply })
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
@@ -1281,11 +1281,11 @@ fn worker_loop(
                     .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
                 let _ = reply.send(result);
             }
-            ActorRequest::CodeStructure { buffer, reply } => {
+            ActorRequest::CodeStructure { request, reply } => {
                 let result = workspace
                     .lock()
                     .map_err(|e| e.to_string())
-                    .and_then(|mut ws| super::code_structure::load(&mut ws, buffer));
+                    .and_then(|mut ws| super::code_structure::execute(&mut ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::TestExplorer { request, reply } => {

@@ -372,6 +372,12 @@ const CORE_AGENT_ACTIONS: &[SurfaceAction] = &[
 
 const CODE_ACTIONS: &[SurfaceAction] = &[
     SurfaceAction {
+        label: "Toggle ignored files",
+        command: "editor ignored-files",
+        key: ":",
+        description: "show or hide generated and ignored project files",
+    },
+    SurfaceAction {
         label: "Open selected file full-screen",
         command: "Enter",
         key: "Enter",
@@ -2699,6 +2705,12 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         state.surface = DevSurface::Code;
         return Ok("Opened shared editor".into());
     };
+    if action == "ignored-files" {
+        if parts.len() != 1 {
+            return Err("editor ignored-files takes no arguments".into());
+        }
+        return Ok(state.toggle_ignored_files());
+    }
     if matches!(action, "split" | "other" | "unsplit" | "restore-layout") {
         return state.editor_layout_action(action);
     }

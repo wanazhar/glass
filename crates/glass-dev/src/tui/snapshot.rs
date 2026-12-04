@@ -340,6 +340,7 @@ pub struct DisplaySnapshot {
     pub workspace_status: String,
     pub experiments: String,
     pub files: Vec<String>,
+    pub ignored_files: Option<Vec<String>>,
     pub browser: String,
     pub root: String,
     pub project_revision: u64,
@@ -1976,18 +1977,9 @@ fn compute_snapshot(
         return snapshot;
     };
     *seeded = true;
-    snapshot.files = locked
-        .project()
-        .list_files()
-        .map(|entries| {
-            entries
-                .into_iter()
-                .filter(|entry| matches!(entry.kind, crate::development::FileKind::File))
-                .map(|entry| entry.path)
-                .take(512)
-                .collect()
-        })
-        .unwrap_or_default();
+    let (files, ignored) = super::file_browser::read(&locked);
+    snapshot.files = files;
+    snapshot.ignored_files = Some(ignored);
     snapshot.harnesses = crate::harness::summary();
     let agent_snapshots = locked.agents().list();
     snapshot.pending_secret_inputs = locked.agents().pending_secret_inputs().unwrap_or_default();

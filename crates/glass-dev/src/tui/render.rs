@@ -4104,7 +4104,6 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .files
             .iter()
             .enumerate()
-            .take(128)
             .map(|(index, path)| {
                 let selected = index == state.selected_file;
                 let focused = path == &state.focused_editor_path;
@@ -4156,15 +4155,22 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .get(state.selected_file)
         .map(|path| compact_path(path, area.width.saturating_sub(18)))
         .unwrap_or_else(|| "none".into());
-    let list_geometry =
-        indexed_list_geometry(area, state.files.len().min(128), state.selected_file);
+    let list_geometry = indexed_list_geometry(area, state.files.len(), state.selected_file);
     let mut list_state = ListState::default();
     list_geometry.apply_to_list_state(&mut list_state);
     frame.render_stateful_widget(
         List::new(items)
             .style(Style::default().bg(PANEL_BACKGROUND))
             .block(surface_block(
-                format!(" FILES · {} ", selected),
+                format!(
+                    " FILES{} · {} ",
+                    if state.file_browser.show_ignored {
+                        " + ignored"
+                    } else {
+                        ""
+                    },
+                    selected
+                ),
                 ACCENT_BRIGHT,
             )),
         area,
@@ -4415,7 +4421,7 @@ pub(super) fn code_file_list_area(state: &DevTuiState, area: Rect) -> Rect {
 pub(super) fn file_hit_at(state: &DevTuiState, area: Rect, column: u16, row: u16) -> Option<usize> {
     indexed_list_hit(
         code_file_list_area(state, area),
-        state.files.len().min(128),
+        state.files.len(),
         state.selected_file,
         column,
         row,
@@ -9971,6 +9977,27 @@ mod tests {
         let compact = rendered(&state, 64, 24);
         assert!(compact.contains("CORE · GC TASKS"));
         assert!(compact.contains("generation-11"));
+    }
+
+    #[test]
+    fn revealing_ignored_files_keeps_source_selection_and_returns_to_source_only() {
+        let mut state = state(TuiLayout::Auto);
+        state.replace_browser_files(
+            vec!["a.py".into(), "z.py".into()],
+            vec!["__pycache__/a.pyc".into()],
+        );
+        state.selected_file = 1;
+        state.toggle_ignored_files();
+        assert_eq!(state.files[state.selected_file], "z.py");
+        assert!(state.files.iter().any(|p| p.ends_with(".pyc")));
+        state.toggle_ignored_files();
+        assert_eq!(state.files[state.selected_file], "z.py");
+        assert!(!state.files.iter().any(|p| p.ends_with(".pyc")));
+        state.replace_browser_files(Vec::new(), vec!["cache.pyc".into()]);
+        assert!(
+            state.files.is_empty(),
+            "an empty source listing must clear stale files"
+        );
     }
 
     #[test]

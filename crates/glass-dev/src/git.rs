@@ -3,6 +3,7 @@ pub(crate) mod actions;
 pub(crate) mod assets;
 pub(crate) mod blame;
 pub(crate) mod conflict;
+mod editor_files;
 pub(crate) mod lines;
 pub(crate) mod rebase_plan;
 pub(crate) mod recovery_history;
@@ -242,6 +243,16 @@ struct PushDestination {
 pub struct GitService {
     root: PathBuf,
     timeout: Duration,
+}
+
+pub(crate) fn generated_editor_path(path: &str) -> bool {
+    path.split('/').any(|s| {
+        matches!(
+            s,
+            "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" | ".venv"
+        )
+    }) || path.ends_with(".pyc")
+        || path.ends_with(".pyo")
 }
 
 impl GitService {

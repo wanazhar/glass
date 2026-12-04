@@ -24,6 +24,7 @@ mod debug_console;
 mod debug_workflows;
 mod editor;
 mod editor_layout;
+mod file_browser;
 mod file_view;
 mod git_actions;
 mod git_blame;

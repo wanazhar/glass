@@ -2094,6 +2094,7 @@ pub struct DevTuiState {
     pub tasks: String,
     pub editor: String,
     pub files: Vec<String>,
+    pub(super) file_browser: super::file_browser::View,
     pub selected_file: usize,
     pub code_edit_mode: bool,
     pub editor_soft_wrap: bool,
@@ -2683,6 +2684,7 @@ impl DevTuiState {
             tasks: String::new(),
             editor: String::new(),
             files: Vec::new(),
+            file_browser: super::file_browser::View::default(),
             selected_file: 0,
             code_edit_mode: false,
             editor_soft_wrap: false,
@@ -16787,7 +16789,9 @@ impl DevTuiState {
         self.snapshot_skills_count = snapshot.skills_count;
         self.snapshot_tools_count = snapshot.tools_count;
         self.experiments = snapshot.experiments.clone();
-        if !snapshot.files.is_empty() {
+        if let Some(ignored) = &snapshot.ignored_files {
+            self.replace_browser_files(snapshot.files.clone(), ignored.clone());
+        } else if !snapshot.files.is_empty() {
             self.files = snapshot.files.clone();
             if !self.files.is_empty() {
                 self.selected_file = self.selected_file.min(self.files.len() - 1);
@@ -16864,18 +16868,8 @@ impl DevTuiState {
             self.status = "Workspace lock failed".into();
             return;
         };
-        self.files = workspace
-            .project()
-            .list_files()
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .filter(|entry| matches!(entry.kind, crate::development::FileKind::File))
-                    .map(|entry| entry.path)
-                    .take(512)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (files, ignored) = super::file_browser::read(&workspace);
+        self.replace_browser_files(files, ignored);
         if let Some(wake) = workspace.latest_crew_wake() {
             self.last_crew_wake = Some(wake.render());
         }

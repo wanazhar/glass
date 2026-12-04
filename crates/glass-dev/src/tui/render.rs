@@ -1970,15 +1970,23 @@ fn editor_document_tabs(
     let mut spans = vec![Span::styled(" FILES ", Style::default().fg(colors().muted))];
     let mut used = 7u16;
     let mut targets = Vec::new();
-    let total_width = documents.iter().map(|document| {
-        let name = document.path.rsplit('/').next().unwrap_or(&document.path);
-        let dirty = if document.path == state.focused_editor_path {
-            state.focused_editor_dirty
-        } else {
-            document.dirty
-        };
-        Line::raw(format!(" {}{} ", path_suffix(name, 21), if dirty { " ●" } else { "" })).width()
-    }).sum::<usize>();
+    let total_width = documents
+        .iter()
+        .map(|document| {
+            let name = document.path.rsplit('/').next().unwrap_or(&document.path);
+            let dirty = if document.path == state.focused_editor_path {
+                state.focused_editor_dirty
+            } else {
+                document.dirty
+            };
+            Line::raw(format!(
+                " {}{} ",
+                path_suffix(name, 21),
+                if dirty { " ●" } else { "" }
+            ))
+            .width()
+        })
+        .sum::<usize>();
     let first = if total_width + usize::from(used) <= usize::from(width) {
         0
     } else {

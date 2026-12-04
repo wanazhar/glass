@@ -10389,7 +10389,8 @@ impl DevTuiState {
 
     pub fn file_picker_matches(&self) -> Vec<usize> {
         let query = self.file_picker_query.trim();
-        let mut matches = self.files
+        let mut matches = self
+            .files
             .iter()
             .enumerate()
             .filter_map(|(index, path)| {
@@ -10402,7 +10403,11 @@ impl DevTuiState {
         if !query.is_empty() {
             let query = query.to_lowercase();
             matches.sort_by_key(|index| {
-                let name = self.files[*index].rsplit('/').next().unwrap_or_default().to_lowercase();
+                let name = self.files[*index]
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
                 if name == query {
                     0
                 } else if name.contains(&query) {
@@ -23043,7 +23048,11 @@ mod tests {
         state.open_file_picker();
         state.file_picker_query = "service.py".into();
         let matches = state.file_picker_matches();
-        assert_eq!(matches, vec![2, 3, 1, 0], "exact basenames must precede fuzzy path matches");
+        assert_eq!(
+            matches,
+            vec![2, 3, 1, 0],
+            "exact basenames must precede fuzzy path matches"
+        );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 

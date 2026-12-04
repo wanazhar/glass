@@ -642,24 +642,55 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
                     | ActiveOverlay::CodeStructure
             )
         );
-    if editor_background {
-        render_fullscreen_editor(frame, state, area);
-    } else if state.factory_split
-        && active == Some(ActiveOverlay::Composer)
-        && !state.focused_editor_path.is_empty()
-        && matches!(state.surface, DevSurface::Agent | DevSurface::Code)
-        && !matches!(
-            state.responsive_class(area.width, area.height),
-            ResponsiveClass::Phone
+    let isolated = matches!(
+        active,
+        Some(
+            ActiveOverlay::FilePicker
+                | ActiveOverlay::SessionPicker
+                | ActiveOverlay::ThreadPicker
+                | ActiveOverlay::FollowUpQueue
+                | ActiveOverlay::AttentionInbox
+                | ActiveOverlay::TranscriptSearch
+                | ActiveOverlay::CodeSearch
+                | ActiveOverlay::CodeAssist
+                | ActiveOverlay::GitHistory
+                | ActiveOverlay::GitSigning
+                | ActiveOverlay::SelectiveStash
+                | ActiveOverlay::GitResolve
+                | ActiveOverlay::DebugWorkflows
+                | ActiveOverlay::Coverage
+                | ActiveOverlay::DebugConsole
+                | ActiveOverlay::TestExplorer
+                | ActiveOverlay::RepositoryAssets
+                | ActiveOverlay::DebugAdvanced
+                | ActiveOverlay::CodeHierarchy
+                | ActiveOverlay::PrReview
+                | ActiveOverlay::RepoManager
+                | ActiveOverlay::GitTools
+                | ActiveOverlay::GitRecovery
+                | ActiveOverlay::Problems
         )
-    {
-        render_factory_home(frame, state, area);
-        return;
-    } else {
-        match state.responsive_class(area.width, area.height) {
-            ResponsiveClass::Desktop => render_desktop(frame, state, area),
-            ResponsiveClass::Compact => render_compact(frame, state, area),
-            ResponsiveClass::Phone => render_phone(frame, state, area),
+    );
+    if !isolated {
+        if editor_background {
+            render_fullscreen_editor(frame, state, area);
+        } else if state.factory_split
+            && active == Some(ActiveOverlay::Composer)
+            && !state.focused_editor_path.is_empty()
+            && matches!(state.surface, DevSurface::Agent | DevSurface::Code)
+            && !matches!(
+                state.responsive_class(area.width, area.height),
+                ResponsiveClass::Phone
+            )
+        {
+            render_factory_home(frame, state, area);
+            return;
+        } else {
+            match state.responsive_class(area.width, area.height) {
+                ResponsiveClass::Desktop => render_desktop(frame, state, area),
+                ResponsiveClass::Compact => render_compact(frame, state, area),
+                ResponsiveClass::Phone => render_phone(frame, state, area),
+            }
         }
     }
     match active {
@@ -1393,7 +1424,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         } else {
             " REPLACE PREVIEW "
         };
-        let block = surface_block(title, colors().accent_bright);
+        let block = floating_block(title, colors().accent_bright);
         let inner = block.inner(modal);
         let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
         if let Some(plan) = &preview.resource {
@@ -1484,7 +1515,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         );
         return;
     }
-    let block = surface_block(
+    let block = floating_block(
         " FIND SOURCE · Tab scope · Ctrl-R regex · Ctrl-T replace ",
         colors().accent_bright,
     );
@@ -3567,6 +3598,10 @@ fn surface_block(title: impl Into<String>, title_color: Color) -> Block<'static>
             .fg(title_color)
             .add_modifier(Modifier::BOLD),
     )
+}
+
+fn floating_block(title: impl Into<String>, color: Color) -> Block<'static> {
+    surface_block(title, color).borders(Borders::ALL)
 }
 
 pub(super) fn panel_content_area(area: Rect) -> Rect {
@@ -5717,7 +5752,7 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     } else {
         " PROBLEMS · Enter source · a quick fixes · r rerun suite · Esc close "
     };
-    let block = surface_block(title, colors().accent_bright);
+    let block = floating_block(title, colors().accent_bright);
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     if let Some(notice) = &view.fix_notice {
@@ -5827,7 +5862,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         area.width.saturating_sub(4),
         area.height.saturating_sub(4),
     );
-    let block = surface_block(
+    let block = floating_block(
         if area.width < 72 {
             " GIT RECOVERY · r refresh · Esc "
         } else {
@@ -5987,7 +6022,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     Paragraph::new(sanitized)
                         .scroll((scroll, 0))
                         .style(Style::default().bg(colors().background))
-                        .block(surface_block(
+                        .block(floating_block(
                             format!(" {title} "),
                             if selected {
                                 colors().accent_bright
@@ -6015,7 +6050,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 Paragraph::new(sanitized)
                     .scroll((recovery.scroll, 0))
                     .style(Style::default().bg(colors().background))
-                    .block(surface_block(format!(" {name} "), colors().accent_bright)),
+                    .block(floating_block(format!(" {name} "), colors().accent_bright)),
                 content,
             );
         }
@@ -6382,12 +6417,18 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         render_git_sync(frame, view, modal);
         return;
     }
-    let title = if history.branch_pane {
+    let title = if area.width < 72 {
+        if history.branch_pane {
+            " BRANCHES · Esc back "
+        } else {
+            " HISTORY · Esc back "
+        }
+    } else if history.branch_pane {
         " GIT BRANCHES · b base · v compare · s stashes · w worktrees "
     } else {
         " GIT HISTORY · Ctrl-U remotes · Ctrl-P pick · Ctrl-R revert · Tab branches "
     };
-    let block = surface_block(title, colors().accent_bright);
+    let block = floating_block(title, colors().accent_bright);
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     let scope = history.tip.as_deref().unwrap_or("HEAD");
@@ -10164,6 +10205,34 @@ mod tests {
         assert!(output.contains("Loading workspace snapshot"));
         assert!(!output.contains("branch unavailable"));
         assert!(!output.contains("0 changed"));
+    }
+
+    #[test]
+    fn history_overlay_has_clean_backdrop_and_phone_bounds() {
+        let (mut state, root) = overlay_state();
+        state.surface = DevSurface::Git;
+        state.git_history.open = true;
+        for (width, height) in [(42, 12), (42, 20), (80, 24), (124, 36)] {
+            let buffer = rendered_buffer(&state, width, height);
+            let output = buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(!output.contains("GLASS DEV"));
+            assert!(output.contains('┌') && output.contains('└'));
+            assert!(output.contains("HISTORY"));
+            if width == 42 {
+                assert!(output.contains("Esc back"));
+            }
+            for row in 0..height {
+                for column in [0, 1, width - 2, width - 1] {
+                    assert!(buffer[(column, row)].symbol().trim().is_empty());
+                }
+            }
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

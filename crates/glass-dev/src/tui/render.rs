@@ -110,10 +110,8 @@ pub(super) fn footer_height(state: &DevTuiState, area: Rect) -> u16 {
         let (rows, _) = composer_visual_rows(state, area.width.saturating_sub(2));
         let capacity = area.height.saturating_sub(9).clamp(1, 6);
         (rows.len().min(usize::from(capacity)) as u16).saturating_add(2)
-    } else if area.height < 16 {
-        2
     } else {
-        3
+        2
     }
 }
 
@@ -349,6 +347,90 @@ fn git_header_label(state: &DevTuiState) -> Option<String> {
     })
 }
 
+fn workspace_status_label(state: &DevTuiState) -> String {
+    let routine = state.status.ends_with(" selected")
+        || [
+            "Ready",
+            "Workspace ready",
+            "Language service",
+            "Code navigation",
+            "Command palette closed",
+            "File picker closed",
+        ]
+        .iter()
+        .any(|prefix| state.status.starts_with(prefix));
+    if !routine {
+        return state.status.clone();
+    }
+    match state.surface {
+        DevSurface::Code if !state.focused_editor_path.is_empty() => format!(
+            "Code · {} · Ln {}:{}",
+            file_view::classify(&state.focused_editor_path).label(),
+            state.focused_editor_line,
+            state.focused_editor_column
+        ),
+        DevSurface::Git => format!(
+            "Git · {} changed {} · Enter diff",
+            state.git_entries.len(),
+            if state.git_entries.len() == 1 {
+                "file"
+            } else {
+                "files"
+            }
+        ),
+        DevSurface::Terminal => format!(
+            "Terminal · {} running {}",
+            state.process_entries.len(),
+            if state.process_entries.len() == 1 {
+                "process"
+            } else {
+                "processes"
+            }
+        ),
+        DevSurface::App => {
+            if state.browser_workspace.state().url.is_empty() {
+                "Browser · no page open".into()
+            } else {
+                "Browser · page ready".into()
+            }
+        }
+        _ => format!("{} · Ctrl-K actions", state.surface.label()),
+    }
+}
+
+fn render_empty_surface(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    message: &str,
+    action: &str,
+    detail: &str,
+) {
+    let block = surface_block(title, colors().accent_bright);
+    let lines = vec![
+        Line::default(),
+        Line::styled(
+            message.to_owned(),
+            Style::default()
+                .fg(colors().text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::default(),
+        Line::styled(
+            action.to_owned(),
+            Style::default().fg(colors().accent_bright),
+        ),
+        Line::default(),
+        Line::styled(detail.to_owned(), Style::default().fg(colors().muted)),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
 fn status_line(state: &DevTuiState, width: u16) -> Line<'static> {
     if state.surface == DevSurface::Agent {
         return agent_status_line(state, width);
@@ -360,7 +442,7 @@ fn status_line(state: &DevTuiState, width: u16) -> Line<'static> {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            compact_line(&state.status, width.saturating_sub(3)),
+            compact_line(&workspace_status_label(state), width.saturating_sub(3)),
             status_style(state),
         ),
     ])
@@ -2403,22 +2485,20 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let matches = state.file_picker_matches();
-    let mut lines = vec![palette_fixed_line(
-        if state.file_picker_query.is_empty() {
-            format!("FILTER · {} files", state.files.len())
-        } else {
-            format!(
-                "FILTER · {}/{}  {}",
-                matches.len(),
-                state.files.len(),
-                state.file_picker_query
-            )
-        },
-        inner.width,
-        Style::default()
-            .fg(colors().accent_bright)
-            .add_modifier(Modifier::BOLD),
-    )];
+    let mut query = input_spans(
+        "Find ",
+        Style::default().fg(colors().muted),
+        &state.file_picker_query,
+        state.file_picker_cursor,
+        inner.width.saturating_sub(6),
+    );
+    if inner.width >= 54 {
+        query.push(Span::styled(
+            format!("  {}/{}", matches.len(), state.files.len()),
+            Style::default().fg(colors().muted),
+        ));
+    }
+    let mut lines = vec![Line::from(query)];
     if matches.is_empty() {
         lines.push(palette_fixed_line(
             "No matching files",
@@ -5067,6 +5147,35 @@ pub(super) fn browser_entity_at(
 
 fn render_app_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let browser = state.browser_workspace.state();
+    if browser.url.is_empty()
+        && browser.targets.is_empty()
+        && matches!(
+            browser.connection,
+            glass_browser::browser_workspace::BrowserConnectionPhase::Detached
+        )
+        && browser.transient_errors.is_empty()
+        && browser.recovery_reason.is_none()
+        && !state.browser_visual_live
+        && state.workflow_recording.is_none()
+    {
+        let mut detail = "Open a URL or preview your running app.".to_string();
+        if let Some(hint) = state
+            .process_urls
+            .iter()
+            .find_map(|url| ssh_forward_hint(url))
+        {
+            detail.push_str(&format!("\n\nLocal browser from SSH client:\n{hint}"));
+        }
+        render_empty_surface(
+            frame,
+            area,
+            " BROWSER ",
+            "No page open",
+            "Browser actions · Ctrl-K",
+            &detail,
+        );
+        return;
+    }
     let geometry = app_surface_geometry(state, area);
     let address = if browser.url.is_empty() {
         "No page · Ctrl-K → Navigate to a URL".into()
@@ -5160,6 +5269,17 @@ pub(super) fn process_hit_at(
 }
 
 fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    if state.snapshot_ready && state.process_entries.is_empty() {
+        render_empty_surface(
+            frame,
+            area,
+            " TERMINAL ",
+            "No managed processes yet",
+            "Run the detected suite · s",
+            "Choose a project command from Ctrl-K actions.",
+        );
+        return;
+    }
     let geometry = terminal_surface_geometry(area);
     let process_count = state.process_entries.len();
     let healthy_count = state
@@ -8783,49 +8903,10 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         );
         spans.push(Span::styled(hint, Style::default().fg(colors().muted)));
         vec![Line::from(spans)]
-    } else if area.height <= 2 {
-        vec![status_line(state, area.width.saturating_sub(2))]
     } else {
-        let mut line = vec![
-            Span::styled(
-                format!(" {glyph} "),
-                Style::default()
-                    .fg(glyph_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                compact_line(&state.status, area.width.saturating_sub(5)),
-                status_style(state),
-            ),
-        ];
-        if state.refresh_latency_ms >= 200 {
-            line.push(Span::styled(
-                format!(" · refresh {}ms", state.refresh_latency_ms),
-                Style::default().fg(colors().muted),
-            ));
-        }
-        let activity = activity_summary(state);
-        if activity != "idle" {
-            line.push(Span::styled(
-                format!(" · {activity}"),
-                Style::default().fg(colors().accent_bright),
-            ));
-        }
-        vec![
-            Line::from(Span::styled(
-                compact_line(
-                    &super::bindings::dock_placeholder(state.surface),
-                    area.width.saturating_sub(2),
-                ),
-                Style::default().fg(colors().muted),
-            )),
-            if state.surface == DevSurface::Agent {
-                agent_status_line(state, area.width.saturating_sub(2))
-            } else {
-                Line::from(line)
-            },
-        ]
+        vec![status_line(state, area.width.saturating_sub(2))]
     };
+
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().bg(colors().background))
@@ -8974,6 +9055,31 @@ mod tests {
                 assert!(text.contains("refunds"));
             }
         }
+    }
+
+    #[test]
+    fn idle_surfaces_have_one_next_action_and_routine_status_is_stable() {
+        let (mut state, root) = overlay_state();
+        state.snapshot_ready = true;
+        state.surface = DevSurface::Terminal;
+        state.process_entries.clear();
+        let output = rendered(&state, 42, 20);
+        assert!(output.contains("No managed processes yet"));
+        assert!(!output.contains(" LOGS "));
+        state.surface = DevSurface::App;
+        let output = rendered(&state, 42, 20);
+        assert!(output.contains("No page open"));
+        assert!(!output.contains("--tui-live"));
+        state.surface = DevSurface::Code;
+        state.focused_editor_path = "a.py".into();
+        state.status = "Language service · python".into();
+        let stable = workspace_status_label(&state);
+        state.refresh_latency_ms = 999;
+        assert_eq!(workspace_status_label(&state), stable);
+        state.status = "Error: could not save buffer".into();
+        assert_eq!(workspace_status_label(&state), state.status);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -175,6 +175,25 @@ impl LanguageService {
         })
     }
 
+    pub(crate) fn diagnostic_server(
+        &self,
+        diagnostic: &LanguageDiagnostic,
+        content: &str,
+    ) -> Option<String> {
+        let hash: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+        self.diagnostic_batches
+            .iter()
+            .find(|batch| {
+                batch.path == diagnostic.path
+                    && batch.source_hash == hash
+                    && batch
+                        .diagnostics
+                        .iter()
+                        .any(|(stored, _)| stored == diagnostic)
+            })
+            .map(|batch| batch.server.clone())
+    }
+
     pub(crate) fn quick_fixes(
         &mut self,
         diagnostic: &LanguageDiagnostic,

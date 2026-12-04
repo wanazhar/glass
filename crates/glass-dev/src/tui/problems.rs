@@ -236,10 +236,14 @@ pub(super) fn diagnostic_fixes(
     let original = project
         .buffer_or_file_content(&path)
         .map_err(|err| err.to_string())?;
-    let mut documents = project
-        .buffers()
-        .map(|buffer| (buffer.path.clone(), buffer.content.clone()))
-        .collect::<Vec<_>>();
+    let server = workspace
+        .language()
+        .diagnostic_server(diagnostic, &original)
+        .ok_or("Refresh diagnostics before requesting a quick fix")?;
+    if crate::language_routes::select(workspace, &path)? != server {
+        return Err("Diagnostic server differs from the current file route; refresh diagnostics with the routed server".into());
+    }
+    let mut documents = crate::language_routes::documents(workspace, &server);
     if !documents.iter().any(|(document, _)| document == &path) {
         documents.push((path.clone(), original.clone()));
     }

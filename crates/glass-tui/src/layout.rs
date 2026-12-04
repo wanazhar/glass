@@ -394,6 +394,89 @@ impl Layout {
     }
 }
 
+fn completed_activity_summary(card: &crate::ToolCard, identity: &str) -> Option<String> {
+    fn count_before(text: &str, word: &str) -> Option<usize> {
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        words.windows(2).find_map(|p| {
+            (p[1].trim_matches([',', ';', '.']) == word)
+                .then(|| p[0].parse().ok())
+                .flatten()
+        })
+    }
+    let output = crate::markdown::sanitize(&card.output);
+    let command = crate::markdown::sanitize(card.command.trim());
+    if let Some(line) = output
+        .lines()
+        .rev()
+        .find(|line| line.contains(" passed") || line.contains(" failed"))
+    {
+        let passed = count_before(line, "passed");
+        let failed = count_before(line, "failed").unwrap_or(0);
+        if let Some(passed) = passed {
+            return Some(format!(
+                "Tests · {passed} passed{}",
+                if failed > 0 {
+                    format!(" · {failed} failed")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    if output.lines().any(|line| line.trim() == "OK") {
+        if let Some(count) = output.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("Ran"))
+                .then(|| words.next()?.parse::<usize>().ok())
+                .flatten()
+        }) {
+            return Some(format!("Tests · {count} passed"));
+        }
+    }
+    if command.contains("git diff") {
+        if let Some(line) = output
+            .lines()
+            .rev()
+            .find(|line| line.contains(" file changed") || line.contains(" files changed"))
+        {
+            let files = count_before(line, "file").or_else(|| count_before(line, "files"))?;
+            let inserted = count_before(line, "insertion(+)")
+                .or_else(|| count_before(line, "insertions(+)"))
+                .unwrap_or(0);
+            let deleted = count_before(line, "deletion(-)")
+                .or_else(|| count_before(line, "deletions(-)"))
+                .unwrap_or(0);
+            return Some(format!(
+                "Git diff · {files} file{} · +{inserted} −{deleted}",
+                if files == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if command.is_empty() || command == "bash" || command.eq_ignore_ascii_case(identity) {
+        return None;
+    }
+    let command = command.lines().next().unwrap_or_default();
+    if matches!(identity.to_ascii_lowercase().as_str(), "read" | "files") {
+        let path = command
+            .split_whitespace()
+            .last()
+            .unwrap_or(command)
+            .trim_matches(['\"', '\'']);
+        return Some(format!(
+            "Read · {}",
+            path.rsplit('/').next().unwrap_or(path)
+        ));
+    }
+    Some(format!(
+        "{} · {command}",
+        if identity == "Terminal" {
+            "Run"
+        } else {
+            identity
+        }
+    ))
+}
+
 fn glass_tool_lines(
     card: &crate::ToolCard,
     role: Role,
@@ -483,6 +566,36 @@ fn glass_tool_lines(
     // its original index and card, so selection, search and expansion still
     // refer to the exact same tool call and complete output.
     if !card.expanded && !failed && status != "running" && !card.call_id.starts_with("subagent:") {
+        if file_path.is_none() {
+            if let Some(summary) = completed_activity_summary(card, &identity) {
+                let label = crate::text::clip(&format!("✓ {group} · {summary}"), width);
+                let elapsed = if crate::text::width(&label) + crate::text::width(&duration) <= width
+                {
+                    duration.as_str()
+                } else {
+                    ""
+                };
+                rows[0] = Line::from(vec![
+                    Span::styled(
+                        format!(
+                            "{label}{}",
+                            " ".repeat(if elapsed.is_empty() {
+                                0
+                            } else {
+                                width.saturating_sub(
+                                    crate::text::width(&label) + crate::text::width(elapsed),
+                                )
+                            })
+                        ),
+                        Style::new().fg(theme::color(tone)),
+                    ),
+                    Span::styled(
+                        elapsed.to_owned(),
+                        Style::new().fg(theme::color(Tone::Muted)),
+                    ),
+                ]);
+            }
+        }
         if let Some(path) = file_path {
             if crate::text::width(&header) > width {
                 rows[0] = Line::from(Span::styled(
@@ -498,16 +611,6 @@ fn glass_tool_lines(
                     Style::new().fg(theme::color(Tone::Body)),
                 )));
             }
-        } else if let Some(summary) = output.lines().rev().find(|line| {
-            let line = line.trim();
-            line.starts_with("test result:")
-                || line.starts_with("Ran ") && line.contains(" test")
-                || line == "OK"
-        }) {
-            rows.push(Line::from(Span::styled(
-                crate::text::clip(&format!("  {}", summary.trim()), width),
-                Style::new().fg(theme::color(Tone::Success)),
-            )));
         }
         if card.truncated {
             rows.push(Line::from(Span::styled(
@@ -834,6 +937,39 @@ mod tests {
                     .all(|row| crate::text::width(&row.to_string()) <= usize::from(width))
             );
         }
+    }
+
+    #[test]
+    fn completed_activity_summaries_use_observed_results_and_command_identity() {
+        let mut card = crate::ToolCard {
+            expanded: false,
+            call_id: "t".into(),
+            command: "python -m unittest".into(),
+            output: "Ran 3 tests in 0.1s\n\nOK".into(),
+            status: "completed".into(),
+            elapsed_ms: None,
+            truncated: false,
+        };
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Tests · 3 passed")
+        );
+        card.command = "git diff --stat".into();
+        card.output = " 1 file changed, 2 insertions(+), 3 deletions(-)".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Git diff · 1 file · +2 −3")
+        );
+        card.output = "not a test result".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Run · git diff --stat")
+        );
+        card.command = "src/billing/invoice.py".into();
+        assert_eq!(
+            completed_activity_summary(&card, "read").as_deref(),
+            Some("Read · invoice.py")
+        );
     }
 
     #[test]

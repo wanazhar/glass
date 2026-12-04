@@ -1796,6 +1796,7 @@ fn translate_event(params: &Value) -> Vec<Value> {
                 "parentSessionId": params.get("sessionId").cloned().unwrap_or(Value::Null),
                 "parentTurnId": params.get("turnId").cloned().unwrap_or(Value::Null),
                 "toolName": data.get("name").cloned().unwrap_or(Value::Null),
+                "command": data.get("title").or_else(|| data.get("command")).and_then(Value::as_str).unwrap_or_default(),
                 "callId": data.get("callId").cloned().unwrap_or(Value::Null),
             }));
         }
@@ -3590,6 +3591,16 @@ mod tests {
         assert_eq!(events[0]["data"]["seq"], 4);
         assert_eq!(events[0]["data"]["text"], "bounded output");
         assert!(events[0].get("assistantMessageEvent").is_none());
+    }
+
+    #[test]
+    fn tool_start_retains_the_presentation_title_without_arguments() {
+        let events = translate_event(&json!({"type":"tool_start", "data":{
+            "name":"bash", "callId":"title-1", "title":"python -m unittest -v",
+            "arguments":{"secret":"not presentation"}
+        }}));
+        assert_eq!(events[0]["command"], "python -m unittest -v");
+        assert!(events[0].get("arguments").is_none());
     }
 
     #[test]

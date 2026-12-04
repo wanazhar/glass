@@ -3642,16 +3642,16 @@ fn file_search_spans(
     };
     let query = query.trim().rsplit('/').next().unwrap_or("").to_lowercase();
     if !query.is_empty() {
-        use unicode_segmentation::UnicodeSegmentation;
         spans = spans
             .into_iter()
             .flat_map(|span| {
                 let folded = span.content.to_lowercase();
                 let matched = folded.find(&query).map(|start| start..start + query.len());
                 let mut offset = 0;
-                span.content
-                    .graphemes(true)
-                    .map(|g| {
+                let line = Line::raw(span.content.as_ref());
+                line.styled_graphemes(span.style)
+                    .map(|grapheme| {
+                        let g = grapheme.symbol;
                         let end = offset + g.to_lowercase().len();
                         let hit = matched
                             .as_ref()

@@ -185,30 +185,14 @@ pub(crate) fn screen_geometry(state: &DevTuiState, area: Rect) -> ScreenGeometry
                 context: Some(columns[2]),
             }
         }
-        ResponsiveClass::Compact => {
-            if state.surface == DevSurface::Agent {
-                return ScreenGeometry {
-                    header,
-                    body,
-                    footer,
-                    navigation: None,
-                    surface: body,
-                    context: None,
-                };
-            }
-            let columns = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(22), Constraint::Min(36)])
-                .split(body);
-            ScreenGeometry {
-                header,
-                body,
-                footer,
-                navigation: Some(columns[0]),
-                surface: columns[1],
-                context: None,
-            }
-        }
+        ResponsiveClass::Compact => ScreenGeometry {
+            header,
+            body,
+            footer,
+            navigation: None,
+            surface: body,
+            context: None,
+        },
         ResponsiveClass::Phone => ScreenGeometry {
             header,
             body,
@@ -4338,23 +4322,32 @@ struct CodeSurfaceGeometry {
 }
 
 fn code_surface_geometry(state: &DevTuiState, area: Rect) -> CodeSurfaceGeometry {
+    let has_review = !state.editor_comments.is_empty()
+        || !state.editor_proposals.is_empty()
+        || !state.editor_checkpoints.is_empty();
     if stack_for_phone(state, area) {
+        let review_height = if has_review && area.height >= 16 {
+            4
+        } else {
+            0
+        };
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Percentage(28),
-                Constraint::Percentage(52),
-                Constraint::Percentage(20),
+                Constraint::Length((area.height / 4).clamp(3, 5)),
+                Constraint::Min(4),
+                Constraint::Length(review_height),
             ])
             .split(area);
         return CodeSurfaceGeometry {
             files: rows[0],
             editor: rows[1],
-            collaboration: Some(rows[2]),
+            collaboration: (review_height > 0).then_some(rows[2]),
             lsp: None,
         };
     }
-    if area.width < 96 {
+    let has_lsp = !state.lsp.trim().is_empty() && !state.lsp.starts_with("No language server");
+    if area.width < 96 || (!has_review && !has_lsp) {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(24), Constraint::Min(28)])
@@ -6722,6 +6715,11 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         };
         let diff = if diff.is_empty() {
             "No changes on this side"
+        } else if area.width < 96 && state.git_hunk.is_none() {
+            // The selected path already lives in the title. Start a narrow
+            // review at the hunk rather than spending its first screen on
+            // repeated diff/index/path metadata. Every hunk remains present.
+            diff.find("\n@@").map_or(diff, |start| &diff[start + 1..])
         } else {
             diff
         };
@@ -6762,6 +6760,13 @@ struct GitSurfaceGeometry {
 }
 
 fn git_surface_geometry(state: &DevTuiState, area: Rect) -> GitSurfaceGeometry {
+    if state.git_diff_open && area.width < 96 {
+        return GitSurfaceGeometry {
+            summary: Rect::default(),
+            files: Rect::default(),
+            diff: area,
+        };
+    }
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(4), Constraint::Min(5)])
@@ -6810,6 +6815,10 @@ pub(super) fn git_file_hit_at(
 
 fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if state.thread_git_review.is_some() {
+        render_git_diff_panel(frame, state, area);
+        return;
+    }
+    if state.git_diff_open && area.width < 96 {
         render_git_diff_panel(frame, state, area);
         return;
     }
@@ -9903,6 +9912,32 @@ mod tests {
         let compact = rendered(&state, 64, 24);
         assert!(compact.contains("CORE · GC TASKS"));
         assert!(compact.contains("generation-11"));
+    }
+
+    #[test]
+    fn compact_workspaces_prioritize_source_and_open_diffs() {
+        let mut state = state(TuiLayout::Auto);
+        state.surface = DevSurface::Code;
+        state.lsp.clear();
+        let area = Rect::new(0, 0, 80, 24);
+        let screen = screen_geometry(&state, area);
+        assert!(screen.navigation.is_none());
+        let code = code_surface_geometry(&state, screen.surface);
+        assert!(code.editor.width >= 54);
+        assert!(code.collaboration.is_none());
+        assert!(code.editor.height >= 17);
+        state.surface = DevSurface::Git;
+        state.snapshot_ready = true;
+        state.git_diff_open = true;
+        state.git_diff_path = Some("src/long/path/invoice.py".into());
+        state.git_diff = "diff --git a/invoice.py b/invoice.py\nindex aaaaaaa..bbbbbbb 100644\n--- a/invoice.py\n+++ b/invoice.py\n@@ -1 +1 @@\n-before_value\n+after_value\n".into();
+        let output = rendered(&state, 42, 20);
+        assert!(output.contains("before_value"), "{output}");
+        assert!(output.contains("after_value"), "{output}");
+        assert!(!output.contains("diff --git"), "{output}");
+        let geometry = git_surface_geometry(&state, Rect::new(0, 2, 42, 15));
+        assert!(geometry.files.is_empty());
+        assert_eq!(geometry.diff.height, 15);
     }
 
     #[test]

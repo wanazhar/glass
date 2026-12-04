@@ -58,6 +58,8 @@ pub struct AgentConfig {
 pub struct EditorConfig {
     pub engine: Option<String>,
     pub fim: FimConfig,
+    pub save_actions: crate::development::project::SaveActionConfig,
+    pub languages: BTreeMap<String, crate::development::project::SaveActionConfig>,
 }
 
 /// Optional fill-in-the-middle provider for editor ghosts.
@@ -1223,6 +1225,17 @@ input_schema = {{ type = "object", required = ["text"] }}
         }
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn customization_accepts_editor_save_actions_and_language_overrides() {
+        let config: GlassConfig = toml::from_str("[editor.save_actions]\nformat=true\norganize_imports=true\n[editor.languages.python]\nserver='python'\nformat=false\n").unwrap();
+        assert_eq!(config.editor.save_actions.format, Some(true));
+        assert_eq!(
+            config.editor.languages["python"].server.as_deref(),
+            Some("python")
+        );
+        assert_eq!(config.editor.languages["python"].format, Some(false));
     }
 
     #[test]

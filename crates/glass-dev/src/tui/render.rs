@@ -1970,7 +1970,20 @@ fn editor_document_tabs(
     let mut spans = vec![Span::styled(" FILES ", Style::default().fg(colors().muted))];
     let mut used = 7u16;
     let mut targets = Vec::new();
-    let first = active.saturating_sub(1);
+    let total_width = documents.iter().map(|document| {
+        let name = document.path.rsplit('/').next().unwrap_or(&document.path);
+        let dirty = if document.path == state.focused_editor_path {
+            state.focused_editor_dirty
+        } else {
+            document.dirty
+        };
+        Line::raw(format!(" {}{} ", path_suffix(name, 21), if dirty { " ●" } else { "" })).width()
+    }).sum::<usize>();
+    let first = if total_width + usize::from(used) <= usize::from(width) {
+        0
+    } else {
+        active.saturating_sub(1)
+    };
     let mut shown = first;
     for (index, document) in documents.iter().enumerate().skip(first) {
         let name = document.path.rsplit('/').next().unwrap_or(&document.path);
@@ -1985,7 +1998,8 @@ fn editor_document_tabs(
             if dirty { " ●" } else { "" }
         );
         let len = Line::raw(label.as_str()).width() as u16;
-        if used + len + 7 > width {
+        let overflow_width = if index + 1 < documents.len() { 7 } else { 0 };
+        if used + len + overflow_width > width {
             break;
         }
         let style = if index == active {

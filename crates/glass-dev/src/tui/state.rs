@@ -10388,16 +10388,33 @@ impl DevTuiState {
     }
 
     pub fn file_picker_matches(&self) -> Vec<usize> {
-        self.files
+        let query = self.file_picker_query.trim();
+        let mut matches = self.files
             .iter()
             .enumerate()
             .filter_map(|(index, path)| {
-                (fuzzy_contains(path, self.file_picker_query.trim())
+                (fuzzy_contains(path, query)
                     && (!self.file_picker_buffers
                         || self.editor_layout.documents.iter().any(|d| d.path == *path)))
                 .then_some(index)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            let query = query.to_lowercase();
+            matches.sort_by_key(|index| {
+                let name = self.files[*index].rsplit('/').next().unwrap_or_default().to_lowercase();
+                if name == query {
+                    0
+                } else if name.contains(&query) {
+                    1
+                } else if fuzzy_contains(&name, &query) {
+                    2
+                } else {
+                    3
+                }
+            });
+        }
+        matches
     }
 
     pub fn insert_file_picker_char(&mut self, character: char) {
@@ -23017,6 +23034,16 @@ mod tests {
         assert!(!state.file_picker_open);
         assert_eq!(state.focused_editor_path, "src/main.rs");
         assert!(state.code_edit_mode);
+        state.files = vec![
+            "src/service_handlers/invoice.py".into(),
+            "src/billing/invoice_service.py".into(),
+            "src/payments/service.py".into(),
+            "src/refunds/service.py".into(),
+        ];
+        state.open_file_picker();
+        state.file_picker_query = "service.py".into();
+        let matches = state.file_picker_matches();
+        assert_eq!(matches, vec![2, 3, 1, 0], "exact basenames must precede fuzzy path matches");
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 

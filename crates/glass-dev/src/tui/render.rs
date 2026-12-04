@@ -7,6 +7,7 @@ use super::state::{
     safe_browser_url,
 };
 use glass_browser::browser::{NATIVE_BEFOREUNLOAD_MESSAGE, NATIVE_DIALOG_TEXT_LIMIT_BYTES};
+use glass_tui::theme::workspace::colors;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -17,18 +18,6 @@ use ratatui::widgets::{
 
 // Glass Dev uses graphite surfaces, teal workspace accents, and violet Core
 // accents; status colors remain reserved for success, warnings, and errors.
-const ACCENT: Color = Color::Rgb(45, 183, 167);
-const ACCENT_BRIGHT: Color = Color::Rgb(79, 214, 195);
-const PANEL_BORDER: Color = Color::Rgb(48, 54, 61);
-const PANEL_BACKGROUND: Color = Color::Rgb(22, 27, 34);
-const PANEL_INSET: Color = Color::Rgb(13, 17, 23);
-const ACTIVE_BACKGROUND: Color = Color::Rgb(22, 55, 55);
-const TEXT: Color = Color::Rgb(230, 237, 243);
-const MUTED: Color = Color::Rgb(139, 148, 158);
-const SUCCESS: Color = Color::Rgb(126, 231, 135);
-const WARNING: Color = Color::Rgb(210, 153, 34);
-const ERROR: Color = Color::Rgb(255, 123, 114);
-const PURPLE: Color = Color::Rgb(180, 145, 230);
 fn panel_text(content: &str) -> Text<'static> {
     Text::from(
         content
@@ -38,28 +27,28 @@ fn panel_text(content: &str) -> Text<'static> {
                 let heading = is_panel_heading(trimmed);
                 let style = if heading {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD)
                 } else if trimmed.starts_with("Keys:")
                     || trimmed.starts_with("Use ")
                     || trimmed.starts_with("Composer:")
                     || trimmed.starts_with("Try ")
                 {
-                    Style::default().fg(MUTED)
+                    Style::default().fg(colors().muted)
                 } else if trimmed.starts_with('✓') {
-                    Style::default().fg(SUCCESS)
+                    Style::default().fg(colors().success)
                 } else if trimmed.starts_with('×')
                     || (trimmed.contains("failed")
                         && !trimmed.contains("0 failed")
                         && !trimmed.starts_with("failed 0"))
                 {
-                    Style::default().fg(ERROR)
+                    Style::default().fg(colors().error)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 if heading {
                     Line::from(vec![
-                        Span::styled("▎ ", Style::default().fg(ACCENT)),
+                        Span::styled("▎ ", Style::default().fg(colors().accent)),
                         Span::styled(line.to_string(), style),
                     ])
                 } else {
@@ -91,20 +80,20 @@ fn status_glyph(state: &DevTuiState) -> (&'static str, Color) {
         || status.contains("denied")
         || status.contains("cancelled")
     {
-        ("×", ERROR)
+        ("×", colors().error)
     } else if status.contains("confirm")
         || status.contains("approval")
         || status.contains("required")
     {
-        ("!", WARNING)
+        ("!", colors().warning)
     } else if status.contains("working")
         || status.contains("loading")
         || status.contains("running")
         || status.contains("sending")
     {
-        ("◐", ACCENT_BRIGHT)
+        ("◐", colors().accent_bright)
     } else {
-        ("●", SUCCESS)
+        ("●", colors().success)
     }
 }
 
@@ -218,12 +207,12 @@ fn navigation_block() -> Block<'static> {
         .title(" SURFACES ")
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(PANEL_BORDER))
+        .border_style(Style::default().fg(colors().border))
         .padding(Padding::horizontal(1))
 }
 
@@ -288,12 +277,12 @@ fn command_menu_list_block(surface: DevSurface) -> Block<'static> {
         .title(format!(" ACTIONS · {} ", surface.label()))
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(PANEL_BORDER))
+        .border_style(Style::default().fg(colors().border))
         .padding(Padding::horizontal(1))
 }
 
@@ -414,11 +403,11 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
         ResponsiveClass::Phone
     );
     let (kind, accent) = match dialog.pending.dialog.dialog_type.as_str() {
-        "alert" => ("ALERT", WARNING),
-        "confirm" => ("CONFIRM", ACCENT_BRIGHT),
-        "prompt" => ("PROMPT", ACCENT_BRIGHT),
-        "beforeunload" => ("LEAVE PAGE?", WARNING),
-        _ => ("DIALOG", WARNING),
+        "alert" => ("ALERT", colors().warning),
+        "confirm" => ("CONFIRM", colors().accent_bright),
+        "prompt" => ("PROMPT", colors().accent_bright),
+        "beforeunload" => ("LEAVE PAGE?", colors().warning),
+        _ => ("DIALOG", colors().warning),
     };
     let width = area.width.min(82);
     let height = area.height.min(16);
@@ -439,7 +428,7 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent))
-        .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+        .style(Style::default().fg(colors().text).bg(colors().background))
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     frame.render_widget(Clear, modal);
@@ -470,7 +459,7 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
         } else {
             dialog.pending.dialog.message.as_str()
         })
-        .style(Style::default().fg(TEXT))
+        .style(Style::default().fg(colors().text))
         .wrap(Wrap { trim: false }),
         rows[row],
     );
@@ -484,7 +473,7 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
     };
     frame.render_widget(
         Paragraph::new(page)
-            .style(Style::default().fg(MUTED))
+            .style(Style::default().fg(colors().muted))
             .wrap(Wrap { trim: false }),
         rows[row],
     );
@@ -497,18 +486,18 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
         let after = dialog.prompt_input.chars().skip(cursor).collect::<String>();
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("› ", Style::default().fg(ACCENT_BRIGHT)),
+                Span::styled("› ", Style::default().fg(colors().accent_bright)),
                 Span::raw(before),
                 Span::styled(
                     "▏",
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(ACCENT_BRIGHT)
+                        .fg(colors().on_accent)
+                        .bg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(after),
             ]))
-            .style(Style::default().fg(TEXT).bg(PANEL_INSET)),
+            .style(Style::default().fg(colors().text).bg(colors().inset)),
             rows[row],
         );
         row += 1;
@@ -516,7 +505,7 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
     if let Some(error) = dialog.error.as_deref() {
         frame.render_widget(
             Paragraph::new(compact_line(&format!("Error: {error}"), inner.width))
-                .style(Style::default().fg(ERROR)),
+                .style(Style::default().fg(colors().error)),
             rows[row],
         );
         row += 1;
@@ -551,12 +540,12 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
         ),
     };
     frame.render_widget(
-        Paragraph::new(first_hint).style(Style::default().fg(MUTED)),
+        Paragraph::new(first_hint).style(Style::default().fg(colors().muted)),
         rows[row],
     );
     row += 1;
     frame.render_widget(
-        Paragraph::new(second_hint).style(Style::default().fg(MUTED)),
+        Paragraph::new(second_hint).style(Style::default().fg(colors().muted)),
         rows[row],
     );
     if is_prompt {
@@ -567,7 +556,7 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
                 dialog.prompt_input.len(),
                 NATIVE_DIALOG_TEXT_LIMIT_BYTES
             ))
-            .style(Style::default().fg(MUTED)),
+            .style(Style::default().fg(colors().muted)),
             rows[row],
         );
     }
@@ -622,7 +611,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
             return;
         }
         Some(ActiveOverlay::CommandPalette) => {
-            frame.render_widget(Block::default().bg(PANEL_INSET), area);
+            frame.render_widget(Block::default().bg(colors().inset), area);
             render_command_palette(frame, state, area);
             return;
         }
@@ -720,7 +709,9 @@ fn render_secret_prompt(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     let body = vec![
         Line::from(Span::styled(
             "Core requests a scoped secret",
-            Style::default().fg(PURPLE).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().core)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(format!("Purpose: {}", request.purpose)),
         Line::from(format!("Destination: {}", request.destination)),
@@ -742,7 +733,7 @@ fn render_secret_prompt(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded),
             )
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .wrap(Wrap { trim: true }),
         modal,
     );
@@ -803,12 +794,12 @@ fn render_tool_output_inspector(frame: &mut Frame<'_>, state: &DevTuiState, area
     } else {
         lines.push(Line::from(Span::styled(
             "This tool result is no longer available in the selected conversation.",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
 
     frame.render_widget(
-        Block::default().style(Style::default().bg(PANEL_BACKGROUND)),
+        Block::default().style(Style::default().bg(colors().background)),
         area,
     );
     frame.render_widget(
@@ -816,12 +807,16 @@ fn render_tool_output_inspector(frame: &mut Frame<'_>, state: &DevTuiState, area
             Span::styled(
                 owner,
                 Style::default()
-                    .fg(if owner == "GLASS" { ACCENT } else { PURPLE })
+                    .fg(if owner == "GLASS" {
+                        colors().accent
+                    } else {
+                        colors().core
+                    })
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  Tool output", Style::default().fg(TEXT)),
+            Span::styled("  Tool output", Style::default().fg(colors().text)),
         ]))
-        .style(Style::default().bg(PANEL_BACKGROUND)),
+        .style(Style::default().bg(colors().background)),
         Rect {
             x: area.x,
             y: area.y,
@@ -830,12 +825,12 @@ fn render_tool_output_inspector(frame: &mut Frame<'_>, state: &DevTuiState, area
         },
     );
     frame.render_widget(
-        Paragraph::new(Text::from(lines)).style(Style::default().bg(PANEL_BACKGROUND)),
+        Paragraph::new(Text::from(lines)).style(Style::default().bg(colors().background)),
         content,
     );
     frame.render_widget(
         Paragraph::new("↑/↓ or PgUp/PgDn scroll · Esc close")
-            .style(Style::default().fg(MUTED).bg(PANEL_BACKGROUND)),
+            .style(Style::default().fg(colors().muted).bg(colors().background)),
         Rect {
             x: area.x,
             y: area.bottom().saturating_sub(1),
@@ -868,8 +863,8 @@ fn gc_command_menu_block() -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(PURPLE))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().core))
+        .bg(colors().background)
         .padding(Padding::horizontal(1))
 }
 
@@ -895,13 +890,21 @@ fn gc_command_menu_content(
     let mut search = vec![
         Span::styled(
             "/ ",
-            Style::default().fg(PURPLE).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().core)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(state.gc_command_query.clone(), Style::default().fg(TEXT)),
-        Span::styled("▏", Style::default().fg(PURPLE)),
+        Span::styled(
+            state.gc_command_query.clone(),
+            Style::default().fg(colors().text),
+        ),
+        Span::styled("▏", Style::default().fg(colors().core)),
     ];
     if state.gc_command_loading {
-        search.push(Span::styled("  CORE loading", Style::default().fg(PURPLE)));
+        search.push(Span::styled(
+            "  CORE loading",
+            Style::default().fg(colors().core),
+        ));
     }
     let mut lines = vec![Line::from(search)];
     let mut command_for_line = vec![None];
@@ -1031,14 +1034,14 @@ fn gc_command_menu_content(
         let command_index = first_item + visible_index.saturating_sub(first_item);
         let selected = command_index == state.gc_command_selected;
         let bg = if selected {
-            ACTIVE_BACKGROUND
+            colors().selection
         } else {
-            PANEL_BACKGROUND
+            colors().background
         };
         let marker = if selected { "› " } else { "  " };
         let (owner, owner_color) = match item.owner {
-            GcPaletteOwner::Core => ("CORE", PURPLE),
-            GcPaletteOwner::Glass => ("GLASS", ACCENT_BRIGHT),
+            GcPaletteOwner::Core => ("CORE", colors().core),
+            GcPaletteOwner::Glass => ("GLASS", colors().accent_bright),
         };
         let suffix = if item.hint.is_empty() {
             String::new()
@@ -1050,7 +1053,7 @@ fn gc_command_menu_content(
             row_width.saturating_sub(9),
         );
         lines.push(Line::from(vec![
-            Span::styled(marker, Style::default().fg(ACCENT_BRIGHT).bg(bg)),
+            Span::styled(marker, Style::default().fg(colors().accent_bright).bg(bg)),
             Span::styled(
                 format!("{owner} "),
                 Style::default()
@@ -1061,7 +1064,11 @@ fn gc_command_menu_content(
             Span::styled(
                 text,
                 Style::default()
-                    .fg(if selected { TEXT } else { MUTED })
+                    .fg(if selected {
+                        colors().text
+                    } else {
+                        colors().muted
+                    })
                     .bg(bg)
                     .add_modifier(if selected {
                         Modifier::BOLD
@@ -1081,12 +1088,12 @@ fn gc_command_menu_content(
     });
     lines.push(Line::from(Span::styled(
         compact_line(&description, row_width),
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     )));
     command_for_line.push(None);
     lines.push(Line::from(Span::styled(
         "↑↓ move · Enter run · Tab complete · Esc close",
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     )));
     command_for_line.push(None);
     GcCommandMenuContent {
@@ -1196,11 +1203,15 @@ fn render_send_attempt_retry_confirmation(frame: &mut Frame<'_>, state: &DevTuiS
         .unwrap_or(" RETRY MESSAGE DELIVERY ");
     let block = Block::default()
         .title(title)
-        .title_style(Style::default().fg(WARNING).add_modifier(Modifier::BOLD))
+        .title_style(
+            Style::default()
+                .fg(colors().warning)
+                .add_modifier(Modifier::BOLD),
+        )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(WARNING))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().warning))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let preview = state
@@ -1212,18 +1223,18 @@ fn render_send_attempt_retry_confirmation(frame: &mut Frame<'_>, state: &DevTuiS
         palette_fixed_line(
             "Core may have partly processed the previous request; retry can repeat work.",
             inner.width,
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ),
         palette_fixed_line(
             "This resends the stored text with the same client message ID and a new attempt ID.",
             inner.width,
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ),
-        palette_fixed_line(&preview, inner.width, Style::default().fg(MUTED)),
+        palette_fixed_line(&preview, inner.width, Style::default().fg(colors().muted)),
         palette_fixed_line(
             "Enter or y retry · Esc or n keep it for review",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ),
     ];
     frame.render_widget(Clear, modal);
@@ -1243,13 +1254,13 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         .title(" ATTENTION INBOX ")
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT_BRIGHT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent_bright))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     if state.attention_detail_open {
@@ -1279,14 +1290,14 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         };
         frame.render_widget(
             Paragraph::new(text)
-                .style(Style::default().fg(TEXT))
+                .style(Style::default().fg(colors().text))
                 .wrap(Wrap { trim: true })
                 .scroll((state.attention_detail_scroll, 0)),
             rows[0],
         );
         frame.render_widget(
             Paragraph::new("↑↓ scroll · Enter inspect · Esc back")
-                .style(Style::default().fg(MUTED)),
+                .style(Style::default().fg(colors().muted)),
             rows[1],
         );
         return;
@@ -1303,7 +1314,7 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     let mut lines = vec![palette_fixed_line(
         summary,
         inner.width,
-        Style::default().fg(ACCENT_BRIGHT),
+        Style::default().fg(colors().accent_bright),
     )];
     if matches.is_empty() {
         let message = if state.attention_items.is_empty() {
@@ -1314,7 +1325,7 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         lines.push(palette_fixed_line(
             message,
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     } else {
         let visible = usize::from(inner.height.saturating_sub(2)) / 2;
@@ -1327,15 +1338,17 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         for index in matches.into_iter().skip(start).take(visible) {
             let item = &state.attention_items[index];
             let style = if index == state.attention_selection {
-                Style::default().fg(PANEL_BACKGROUND).bg(ACCENT_BRIGHT)
+                Style::default()
+                    .fg(colors().background)
+                    .bg(colors().accent_bright)
             } else {
-                Style::default().fg(TEXT)
+                Style::default().fg(colors().text)
             };
             lines.push(palette_fixed_line(&item.title, inner.width, style));
             lines.push(palette_fixed_line(
                 format!("  {}", item.detail),
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
     }
@@ -1347,7 +1360,7 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     lines.push(palette_fixed_line(
         hint,
         inner.width,
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     ));
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
@@ -1373,7 +1386,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         } else {
             " REPLACE PREVIEW "
         };
-        let block = surface_block(title, ACCENT_BRIGHT);
+        let block = surface_block(title, colors().accent_bright);
         let inner = block.inner(modal);
         let mut lines = vec![Line::from("←/→ files · ↑/↓ diff · a apply · Esc back")];
         if let Some(plan) = &preview.resource {
@@ -1390,7 +1403,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 title,
                 inner.width,
-                Style::default().fg(TEXT),
+                Style::default().fg(colors().text),
             ));
         }
         if preview.files_skipped > 0 {
@@ -1403,7 +1416,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 error,
                 inner.width,
-                Style::default().fg(WARNING),
+                Style::default().fg(colors().warning),
             ));
         } else if search.apply_pending.is_some() {
             lines.push(Line::from("Applying reviewed replacements…"));
@@ -1417,7 +1430,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     file.path
                 ),
                 inner.width,
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ));
             lines.push(Line::from(format!(
                 "h/l horizontal · column {}",
@@ -1436,9 +1449,9 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 .take(visible)
             {
                 let color = match line.as_bytes().first() {
-                    Some(b'+') => SUCCESS,
-                    Some(b'-') => WARNING,
-                    _ => MUTED,
+                    Some(b'+') => colors().success,
+                    Some(b'-') => colors().warning,
+                    _ => colors().muted,
                 };
                 let text: String = line
                     .chars()
@@ -1458,7 +1471,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         frame.render_widget(Clear, modal);
         frame.render_widget(
             Paragraph::new(lines)
-                .style(Style::default().bg(PANEL_BACKGROUND))
+                .style(Style::default().bg(colors().background))
                 .block(block),
             modal,
         );
@@ -1466,7 +1479,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     }
     let block = surface_block(
         " FIND SOURCE · Tab scope · Ctrl-R regex · Ctrl-T replace ",
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let inner = block.inner(modal);
     let mut lines = Vec::new();
@@ -1490,14 +1503,18 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             format!("{field}{indicator}"),
             inner.width,
-            Style::default().fg(if focused { ACCENT_BRIGHT } else { MUTED }),
+            Style::default().fg(if focused {
+                colors().accent_bright
+            } else {
+                colors().muted
+            }),
         ));
     }
     if search.editing_replacement {
         lines.push(palette_fixed_line(
             format!("Replace · {}▏", search.replacement),
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
     }
     let detail = if let Some(error) = &search.error {
@@ -1525,7 +1542,7 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     lines.push(palette_fixed_line(
         detail,
         inner.width,
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     ));
     if let Some(results) = &search.results {
         let visible = usize::from(inner.height).saturating_sub(lines.len()) / 2;
@@ -1535,10 +1552,12 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             let (prefix, style) = if selected {
                 (
                     "▸ ",
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND),
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection),
                 )
             } else {
-                ("  ", Style::default().fg(TEXT))
+                ("  ", Style::default().fg(colors().text))
             };
             lines.push(palette_fixed_line(
                 format!("{prefix}{}:{}:{}", hit.path, hit.line, hit.column),
@@ -1548,14 +1567,14 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 &hit.text,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         modal,
     );
@@ -1580,13 +1599,13 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
         .title(title)
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let (query, selection, len) = if project {
@@ -1599,7 +1618,7 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     let mut lines = vec![palette_fixed_line(
         format!("Find · {query}▏"),
         inner.width,
-        Style::default().fg(ACCENT_BRIGHT),
+        Style::default().fg(colors().accent_bright),
     )];
     let detail = if query.trim().is_empty() {
         if project {
@@ -1623,7 +1642,7 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     lines.push(palette_fixed_line(
         detail,
         inner.width,
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     ));
     let visible = usize::from(inner.height.saturating_sub(2)) / if project { 2 } else { 1 };
     let selected = if selection < len { selection } else { 0 };
@@ -1632,10 +1651,12 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
         let (marker, style) = if index == selection {
             (
                 "▸ ",
-                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND),
+                Style::default()
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection),
             )
         } else {
-            ("  ", Style::default().fg(TEXT))
+            ("  ", Style::default().fg(colors().text))
         };
         if project {
             let row = &state.project_search.hits[index];
@@ -1647,7 +1668,7 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
             lines.push(palette_fixed_line(
                 &row.hit.preview,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         } else {
             let hit = &state.transcript_search.hits[index];
@@ -1675,13 +1696,13 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         .title(" THREAD FOLLOW-UP QUEUE ")
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT_BRIGHT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent_bright))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let mut lines = Vec::new();
@@ -1689,23 +1710,25 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         lines.push(palette_fixed_line(
             "RETRY UNRESOLVED DELIVERY?",
             inner.width,
-            Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().warning)
+                .add_modifier(Modifier::BOLD),
         ));
         lines.push(palette_fixed_line(
             "The runtime may already have accepted this message. Retrying can send it twice.",
             inner.width,
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ));
         lines.push(palette_fixed_line(
             "Enter or y retry · Esc or n keep it for review",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     } else if state.follow_up_queue_is_editing() {
         lines.push(palette_fixed_line(
             "EDIT FOLLOW-UP · Enter save · Esc cancel · Ctrl-A/E move cursor",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
         lines.push(palette_fixed_line(
             format!(
@@ -1717,14 +1740,14 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                 state.follow_up_queue_edit_text,
             ),
             inner.width,
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ));
     } else {
         let Some((current_run, entries)) = state.follow_up_queue_view() else {
             lines.push(palette_fixed_line(
                 "Loading thread queue…",
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
             frame.render_widget(Clear, modal);
             frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
@@ -1733,13 +1756,13 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         lines.push(palette_fixed_line(
             format!("Active destination · {}", short_run_id(current_run)),
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
         if entries.is_empty() {
             lines.push(palette_fixed_line(
                 "No queued follow-ups · a add · s add steer to the active run",
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         } else {
             for (index, entry) in entries.iter().enumerate() {
@@ -1762,9 +1785,11 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                     label,
                     inner.width,
                     if index == state.follow_up_queue_selection {
-                        Style::default().fg(PANEL_BACKGROUND).bg(ACCENT_BRIGHT)
+                        Style::default()
+                            .fg(colors().background)
+                            .bg(colors().accent_bright)
                     } else {
-                        Style::default().fg(TEXT)
+                        Style::default().fg(colors().text)
                     },
                 ));
             }
@@ -1772,7 +1797,7 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         lines.push(palette_fixed_line(
             "a follow-up · s steer · e edit · < > order · d remove · t retarget · Enter send · Esc close",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     }
     frame.render_widget(Clear, modal);
@@ -1802,9 +1827,9 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     let content = state.focused_editor_content.as_str();
     let line_count = content.split('\n').count().max(1);
     let dirty = if state.focused_editor_dirty {
-        ("● UNSAVED", WARNING)
+        ("● UNSAVED", colors().warning)
     } else {
-        ("○ saved", SUCCESS)
+        ("○ saved", colors().success)
     };
     let brand = if area.width < 72 {
         if state.editor_layout.split {
@@ -1841,24 +1866,26 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             Span::styled(
                 brand,
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(ACCENT_BRIGHT)
+                    .fg(colors().on_accent)
+                    .bg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!(" {path} "),
-                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(colors().text)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(dirty.0, Style::default().fg(dirty.1)),
             Span::styled(
                 format!(" {} ", state.editor_engine.mode.label()),
                 Style::default()
-                    .fg(Color::Black)
+                    .fg(colors().on_accent)
                     .bg(
                         if matches!(state.editor_engine.mode, super::editor::EditorMode::Insert) {
-                            SUCCESS
+                            colors().success
                         } else {
-                            ACCENT
+                            colors().accent
                         },
                     )
                     .add_modifier(Modifier::BOLD),
@@ -1889,15 +1916,15 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 ),
                 area.width.saturating_sub(2),
             ),
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )),
     ];
     frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(PANEL_BACKGROUND)),
+        Paragraph::new(header).style(Style::default().bg(colors().background)),
         rows[0],
     );
 
-    let editor_block = surface_block(" SOURCE ", ACCENT_BRIGHT);
+    let editor_block = surface_block(" SOURCE ", colors().accent_bright);
     let editor_inner = editor_block.inner(rows[1]);
     let marks = editor_mark_glyphs(state);
     let notes = state.editor_source_notes();
@@ -1921,7 +1948,9 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             file_view::insert_ghost_at_cursor(
                 &mut wrapped,
                 ghost,
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().muted)
+                    .add_modifier(Modifier::ITALIC),
             );
         }
         super::coverage::highlight(state, &mut wrapped.text);
@@ -1929,7 +1958,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         let cursor = wrapped.cursor;
         frame.render_widget(
             Paragraph::new(wrapped.text)
-                .style(Style::default().fg(TEXT).bg(PANEL_INSET))
+                .style(Style::default().fg(colors().text).bg(colors().inset))
                 .scroll((state.editor_scroll_line.min(u16::MAX as usize) as u16, 0))
                 .block(editor_block),
             rows[1],
@@ -1958,14 +1987,16 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 state.focused_editor_column.saturating_sub(1) as usize,
                 source_length,
                 ghost,
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().muted)
+                    .add_modifier(Modifier::ITALIC),
             );
         }
         super::coverage::highlight(state, &mut text);
         super::code_structure::project(&mut text, &state.collapsed_folds());
         frame.render_widget(
             Paragraph::new(text)
-                .style(Style::default().fg(TEXT).bg(PANEL_INSET))
+                .style(Style::default().fg(colors().text).bg(colors().inset))
                 .scroll((
                     state.editor_scroll_line.min(u16::MAX as usize) as u16,
                     state.editor_scroll_column.min(u16::MAX as usize) as u16,
@@ -2016,21 +2047,24 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
                 compact_line(&state.status, area.width.saturating_sub(2)),
                 status_style(state),
             )),
-            Line::from(Span::styled(editor_help, Style::default().fg(MUTED))),
+            Line::from(Span::styled(
+                editor_help,
+                Style::default().fg(colors().muted),
+            )),
             Line::from(Span::styled(
                 exit_help,
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
             )),
         ];
         frame.render_widget(
             Paragraph::new(footer)
-                .style(Style::default().bg(PANEL_BACKGROUND))
+                .style(Style::default().bg(colors().background))
                 .block(
                     Block::default()
                         .borders(Borders::TOP)
-                        .border_style(Style::default().fg(PANEL_BORDER))
+                        .border_style(Style::default().fg(colors().border))
                         .padding(Padding::horizontal(1)),
                 )
                 .wrap(Wrap { trim: true }),
@@ -2088,7 +2122,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         frame.render_widget(
             Paragraph::new(compact_multiline(overlay, modal.width.saturating_sub(2)))
                 .wrap(Wrap { trim: false })
-                .block(surface_block(" NOTE ", ACCENT)),
+                .block(surface_block(" NOTE ", colors().accent)),
             modal,
         );
     }
@@ -2151,7 +2185,7 @@ fn render_editor_exit_prompt(
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(panel_text(content))
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .block(
                 Block::default()
                     .title(if unsaved {
@@ -2161,13 +2195,21 @@ fn render_editor_exit_prompt(
                     })
                     .title_style(
                         Style::default()
-                            .fg(if unsaved { WARNING } else { ACCENT_BRIGHT })
+                            .fg(if unsaved {
+                                colors().warning
+                            } else {
+                                colors().accent_bright
+                            })
                             .add_modifier(Modifier::BOLD),
                     )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(if unsaved { WARNING } else { ACCENT }))
-                    .bg(PANEL_BACKGROUND)
+                    .border_style(Style::default().fg(if unsaved {
+                        colors().warning
+                    } else {
+                        colors().accent
+                    }))
+                    .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: false }),
@@ -2192,15 +2234,19 @@ fn render_quit_confirmation(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
                 "QUIT?\n\nEnter quit · Esc stay"
             },
         ))
-        .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+        .style(Style::default().fg(colors().text).bg(colors().background))
         .block(
             Block::default()
                 .title(" EXIT · confirm ")
-                .title_style(Style::default().fg(WARNING).add_modifier(Modifier::BOLD))
+                .title_style(
+                    Style::default()
+                        .fg(colors().warning)
+                        .add_modifier(Modifier::BOLD),
+                )
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(WARNING))
-                .bg(PANEL_BACKGROUND)
+                .border_style(Style::default().fg(colors().warning))
+                .bg(colors().background)
                 .padding(Padding::horizontal(1)),
         )
         .wrap(Wrap { trim: false }),
@@ -2221,13 +2267,13 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .title(" OPEN FILE · Ctrl-P · type to filter · Enter open · Esc close ")
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let matches = state.file_picker_matches();
@@ -2244,14 +2290,14 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         },
         inner.width,
         Style::default()
-            .fg(ACCENT_BRIGHT)
+            .fg(colors().accent_bright)
             .add_modifier(Modifier::BOLD),
     )];
     if matches.is_empty() {
         lines.push(palette_fixed_line(
             "No matching files",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     } else {
         let visible = inner.height.saturating_sub(1) as usize;
@@ -2264,11 +2310,11 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             let marker = if selected { "▸ " } else { "  " };
             let style = if selected {
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(TEXT).bg(PANEL_BACKGROUND)
+                Style::default().fg(colors().text).bg(colors().background)
             };
             lines.push(Line::from(Span::styled(
                 palette_row_text(&format!("{marker}{path}"), inner.width),
@@ -2279,7 +2325,7 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .block(block),
         modal,
     );
@@ -2325,13 +2371,13 @@ fn render_conversation_picker(
         .title(format!(" {title} · Enter open · Esc "))
         .title_style(
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let matches = state.conversation_picker_matches(picker);
@@ -2343,7 +2389,7 @@ fn render_conversation_picker(
         heading,
         inner.width,
         Style::default()
-            .fg(ACCENT_BRIGHT)
+            .fg(colors().accent_bright)
             .add_modifier(Modifier::BOLD),
     )];
     let footer = if !matches.is_empty() && !matches.contains(&selected) {
@@ -2362,7 +2408,7 @@ fn render_conversation_picker(
                 "No matching conversations"
             },
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     } else {
         let visible = usize::from(inner.height.saturating_sub(1 + u16::from(footer.is_some())));
@@ -2386,12 +2432,15 @@ fn render_conversation_picker(
                 (
                     "▸ ",
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
-                ("  ", Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+                (
+                    "  ",
+                    Style::default().fg(colors().text).bg(colors().background),
+                )
             };
             lines.push(palette_fixed_line(
                 format!("{marker}{label} · {detail}"),
@@ -2404,13 +2453,13 @@ fn render_conversation_picker(
         lines.push(palette_fixed_line(
             footer,
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .block(block),
         modal,
     );
@@ -2453,25 +2502,25 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         Span::styled(
             if navigation.is_some() { "URL" } else { "GLASS" },
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  ", Style::default().fg(MUTED)),
+        Span::styled("  ", Style::default().fg(colors().muted)),
         Span::styled(
             navigation
                 .unwrap_or(state.command_input.as_str())
                 .to_string(),
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ),
-        Span::styled("▏", Style::default().fg(ACCENT_BRIGHT)),
+        Span::styled("▏", Style::default().fg(colors().accent_bright)),
     ])];
     for (offset, action_index) in visible.iter().enumerate() {
         let action = &state.surface_actions()[*action_index];
         let selected_row = first + offset == state.palette_selection;
         let background = if selected_row {
-            ACTIVE_BACKGROUND
+            colors().selection
         } else {
-            PANEL_BACKGROUND
+            colors().background
         };
         let marker = if selected_row { "› " } else { "  " };
         let key = if action.key.is_empty() || action.key == "/" {
@@ -2489,11 +2538,18 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
             width.saturating_sub(8),
         );
         lines.push(Line::from(vec![
-            Span::styled(marker, Style::default().fg(ACCENT_BRIGHT).bg(background)),
+            Span::styled(
+                marker,
+                Style::default().fg(colors().accent_bright).bg(background),
+            ),
             Span::styled(
                 row,
                 Style::default()
-                    .fg(if selected_row { TEXT } else { MUTED })
+                    .fg(if selected_row {
+                        colors().text
+                    } else {
+                        colors().muted
+                    })
                     .bg(background)
                     .add_modifier(if selected_row {
                         Modifier::BOLD
@@ -2506,16 +2562,16 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     if navigation.is_none() && visible.is_empty() {
         lines.push(Line::from(Span::styled(
             "No matching actions",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     lines.push(Line::from(Span::styled(
         compact_line(selected, width.saturating_sub(6)),
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     )));
     lines.push(Line::from(Span::styled(
         "↑↓ move · Enter run · Esc close",
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     )));
     let height = u16::try_from(lines.len().saturating_add(2))
         .unwrap_or(u16::MAX)
@@ -2529,8 +2585,8 @@ fn render_command_palette(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(ACCENT))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().accent))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     frame.render_widget(Clear, modal);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
@@ -2602,20 +2658,20 @@ fn render_help(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let content = help_content(state.surface);
     frame.render_widget(
         Paragraph::new(panel_text(&content))
-            .style(Style::default().fg(TEXT))
+            .style(Style::default().fg(colors().text))
             .scroll((state.help_scroll, 0))
             .block(
                 Block::default()
                     .title(" HELP · ↑↓ scroll · ?/Esc ")
                     .title_style(
                         Style::default()
-                            .fg(ACCENT_BRIGHT)
+                            .fg(colors().accent_bright)
                             .add_modifier(Modifier::BOLD),
                     )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Plain)
-                    .border_style(Style::default().fg(PANEL_BORDER))
-                    .bg(PANEL_BACKGROUND)
+                    .border_style(Style::default().fg(colors().border))
+                    .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: false }),
@@ -2685,18 +2741,22 @@ fn render_native_gc_ui_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: R
         .split(modal);
     let block = Block::default()
         .title(title)
-        .title_style(Style::default().fg(PURPLE).add_modifier(Modifier::BOLD))
+        .title_style(
+            Style::default()
+                .fg(colors().core)
+                .add_modifier(Modifier::BOLD),
+        )
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(PURPLE))
-        .bg(PANEL_BACKGROUND)
+        .border_style(Style::default().fg(colors().core))
+        .bg(colors().background)
         .padding(Padding::horizontal(1));
     frame.render_widget(
         Paragraph::new(query)
-            .style(Style::default().fg(MUTED))
+            .style(Style::default().fg(colors().muted))
             .block(
                 Block::default()
-                    .bg(PANEL_BACKGROUND)
+                    .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             ),
         rows[0],
@@ -2705,7 +2765,7 @@ fn render_native_gc_ui_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: R
         Paragraph::new(Text::from(
             lines.into_iter().map(Line::from).collect::<Vec<_>>(),
         ))
-        .style(Style::default().fg(TEXT))
+        .style(Style::default().fg(colors().text))
         .scroll((panel.scroll, 0))
         .block(block)
         .wrap(Wrap { trim: false }),
@@ -2761,7 +2821,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                 "Watching {} · read only",
                 viewer.parent_agent.as_str()
             ))
-            .style(Style::default().fg(MUTED).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().muted).bg(colors().background))
             .alignment(ratatui::layout::Alignment::Center),
             rows[0],
         );
@@ -2772,16 +2832,20 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         };
         frame.render_widget(
             Paragraph::new(output)
-                .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+                .style(Style::default().fg(colors().text).bg(colors().background))
                 .scroll((u16::try_from(inspector.scroll).unwrap_or(u16::MAX), 0))
                 .block(
                     Block::default()
                         .title(format!(" {header} "))
-                        .title_style(Style::default().fg(PURPLE).add_modifier(Modifier::BOLD))
+                        .title_style(
+                            Style::default()
+                                .fg(colors().core)
+                                .add_modifier(Modifier::BOLD),
+                        )
                         .borders(Borders::ALL)
                         .border_type(BorderType::Plain)
-                        .border_style(Style::default().fg(PURPLE))
-                        .bg(PANEL_BACKGROUND)
+                        .border_style(Style::default().fg(colors().core))
+                        .bg(colors().background)
                         .padding(Padding::horizontal(1)),
                 )
                 .wrap(Wrap { trim: false }),
@@ -2789,13 +2853,13 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         );
         if let Some(error) = viewer.error.as_deref() {
             frame.render_widget(
-                Paragraph::new(error).style(Style::default().fg(ERROR)),
+                Paragraph::new(error).style(Style::default().fg(colors().error)),
                 rows[2],
             );
         } else {
             frame.render_widget(
                 Paragraph::new(footer)
-                    .style(Style::default().fg(MUTED).bg(PANEL_BACKGROUND))
+                    .style(Style::default().fg(colors().muted).bg(colors().background))
                     .alignment(ratatui::layout::Alignment::Center),
                 rows[2],
             );
@@ -2827,7 +2891,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
             "Watching {} · main draft is preserved",
             viewer.parent_agent.as_str()
         ))
-        .style(Style::default().fg(MUTED).bg(PANEL_BACKGROUND))
+        .style(Style::default().fg(colors().muted).bg(colors().background))
         .alignment(ratatui::layout::Alignment::Center),
         chunks[0],
     );
@@ -2842,10 +2906,17 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                 child["childSessionId"].as_str().unwrap_or("unknown"),
                 label
             );
-            lines.push(Line::from(Span::styled(scope, Style::default().fg(PURPLE))));
+            lines.push(Line::from(Span::styled(
+                scope,
+                Style::default().fg(colors().core),
+            )));
             let handoff = super::projection::ChildHandoff::from_row(child);
             for (label, detail) in handoff.lines() {
-                let color = if label == "Blocker" { ERROR } else { TEXT };
+                let color = if label == "Blocker" {
+                    colors().error
+                } else {
+                    colors().text
+                };
                 lines.push(Line::from(Span::styled(
                     format!("{label} · {}", subagent_display_text(detail)),
                     Style::default().fg(color),
@@ -2953,11 +3024,19 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
             lines.push(Line::from(vec![
                 Span::styled(
                     if selected { "› " } else { "  " },
-                    Style::default().fg(if selected { ACCENT_BRIGHT } else { MUTED }),
+                    Style::default().fg(if selected {
+                        colors().accent_bright
+                    } else {
+                        colors().muted
+                    }),
                 ),
                 Span::styled(
                     format!("{label} · {}{suffix}", subagent_display_text(&detail)),
-                    Style::default().fg(if kind == "bash" { ACCENT_BRIGHT } else { TEXT }),
+                    Style::default().fg(if kind == "bash" {
+                        colors().accent_bright
+                    } else {
+                        colors().text
+                    }),
                 ),
             ]));
         }
@@ -2974,7 +3053,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                    TEXT,
+                    colors().text,
                 ),
                 "tool_start" => (
                     "TOOL",
@@ -2989,7 +3068,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("call id unavailable")
                     ),
-                    ACCENT_BRIGHT,
+                    colors().accent_bright,
                 ),
                 "tool_end" => (
                     if event.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -3014,9 +3093,9 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                             .unwrap_or_default()
                     ),
                     if event.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
-                        ERROR
+                        colors().error
                     } else {
-                        TEXT
+                        colors().text
                     },
                 ),
                 "finished" => (
@@ -3026,7 +3105,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("finished")
                         .to_string(),
-                    MUTED,
+                    colors().muted,
                 ),
                 _ => continue,
             };
@@ -3038,12 +3117,12 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         if viewer.child_entries.is_empty() && viewer.entries_request_id.is_some() {
             lines.push(Line::from(Span::styled(
                 "Loading child transcript…",
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )));
         } else if viewer.child_entries.is_empty() && viewer.error.is_none() {
             lines.push(Line::from(Span::styled(
                 "This child session has no visible transcript entries yet.",
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )));
         }
     } else if viewer.list_request_id.is_empty()
@@ -3052,7 +3131,7 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
     {
         lines.push(Line::from(Span::styled(
             "No linked child sessions for this parent conversation.",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     } else {
         for (index, child) in viewer.children.iter().enumerate() {
@@ -3074,12 +3153,16 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                 Span::styled(
                     prefix,
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     format!("{task_position}  {state:<12} "),
-                    Style::default().fg(if state == "failed" { ERROR } else { MUTED }),
+                    Style::default().fg(if state == "failed" {
+                        colors().error
+                    } else {
+                        colors().muted
+                    }),
                 ),
                 Span::styled(
                     format!(
@@ -3093,38 +3176,45 @@ fn render_subagents_viewer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                         ),
                         child["taskText"].as_str().unwrap_or(task_id)
                     ),
-                    Style::default().fg(TEXT),
+                    Style::default().fg(colors().text),
                 ),
             ]));
         }
         if !viewer.list_request_id.is_empty() {
             lines.push(Line::from(Span::styled(
                 "Loading linked child sessions…",
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )));
         }
     }
     if let Some(error) = viewer.error.as_deref() {
-        lines.push(Line::from(Span::styled(error, Style::default().fg(ERROR))));
+        lines.push(Line::from(Span::styled(
+            error,
+            Style::default().fg(colors().error),
+        )));
     }
     let body = Paragraph::new(Text::from(lines))
-        .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+        .style(Style::default().fg(colors().text).bg(colors().background))
         .scroll((u16::try_from(viewer.entries_scroll).unwrap_or(u16::MAX), 0))
         .block(
             Block::default()
                 .title(title)
-                .title_style(Style::default().fg(PURPLE).add_modifier(Modifier::BOLD))
+                .title_style(
+                    Style::default()
+                        .fg(colors().core)
+                        .add_modifier(Modifier::BOLD),
+                )
                 .borders(Borders::ALL)
                 .border_type(BorderType::Plain)
-                .border_style(Style::default().fg(PURPLE))
-                .bg(PANEL_BACKGROUND)
+                .border_style(Style::default().fg(colors().core))
+                .bg(colors().background)
                 .padding(Padding::horizontal(1)),
         )
         .wrap(Wrap { trim: false });
     frame.render_widget(body, chunks[1]);
     frame.render_widget(
         Paragraph::new(instructions)
-            .style(Style::default().fg(MUTED).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().muted).bg(colors().background))
             .alignment(ratatui::layout::Alignment::Center),
         chunks[2],
     );
@@ -3196,10 +3286,10 @@ fn render_factory_home(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     );
     frame.render_widget(
         Paragraph::new(source)
-            .style(Style::default().fg(TEXT).bg(PANEL_INSET))
+            .style(Style::default().fg(colors().text).bg(colors().inset))
             .block(surface_block(
                 format!(" SOURCE · {} ", state.editor_engine.mode.label()),
-                ACCENT_BRIGHT,
+                colors().accent_bright,
             )),
         columns[1],
     );
@@ -3246,7 +3336,7 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Line::from(input_spans(
                 " file: ",
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
                 &state.file_picker_query,
                 state.file_picker_cursor,
@@ -3263,7 +3353,7 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Line::from(input_spans(
                 prefix,
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
                 input,
                 cursor,
@@ -3278,18 +3368,18 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     "Ctrl-Tab surfaces · Ctrl-K actions · ? help",
                     geometry.footer.width.saturating_sub(2),
                 ),
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )),
             status_line(state, geometry.footer.width.saturating_sub(2)),
         ]
     };
     frame.render_widget(
         Paragraph::new(footer_lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(
                 Block::default()
                     .borders(Borders::TOP)
-                    .border_style(Style::default().fg(PANEL_BORDER))
+                    .border_style(Style::default().fg(colors().border))
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: true }),
@@ -3301,8 +3391,8 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
     let brand = Span::styled(
         " GLASS DEV ",
         Style::default()
-            .fg(Color::Black)
-            .bg(ACCENT)
+            .fg(colors().on_accent)
+            .bg(colors().accent)
             .add_modifier(Modifier::BOLD),
     );
     let surface_label = if state.surface == DevSurface::Agent {
@@ -3313,18 +3403,22 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
     let surface = Span::styled(
         format!(" {surface_label} "),
         Style::default()
-            .fg(ACCENT_BRIGHT)
+            .fg(colors().accent_bright)
             .add_modifier(Modifier::BOLD),
     );
     let git = git_header_label(state);
     let path = Span::styled(
         compact_path(&state.snapshot_root, area.width.saturating_sub(32)),
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     );
     let git_span = git.map(|branch| {
         Span::styled(
             format!("{branch} · "),
-            Style::default().fg(if state.git_dirty { WARNING } else { SUCCESS }),
+            Style::default().fg(if state.git_dirty {
+                colors().warning
+            } else {
+                colors().success
+            }),
         )
     });
     let mut meta = vec![Span::raw(" ")];
@@ -3345,7 +3439,7 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
     };
 
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(PANEL_BACKGROUND)),
+        Paragraph::new(lines).style(Style::default().bg(colors().background)),
         area,
     );
 }
@@ -3417,16 +3511,18 @@ fn render_navigation(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             let selected = surface == state.surface;
             let style = if selected {
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(TEXT)
+                Style::default().fg(colors().text)
             };
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if selected { " › " } else { "   " },
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(colors().accent)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
                 Span::styled(surface.label(), style),
@@ -3436,7 +3532,7 @@ fn render_navigation(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .collect::<Vec<_>>();
     frame.render_widget(
         List::new(items)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(navigation_block()),
         area,
     );
@@ -3452,12 +3548,12 @@ fn surface_block(title: impl Into<String>, title_color: Color) -> Block<'static>
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(PANEL_BORDER))
+        .border_style(Style::default().fg(colors().border))
         .padding(Padding::horizontal(1))
 }
 
 pub(super) fn panel_content_area(area: Rect) -> Rect {
-    surface_block("", ACCENT_BRIGHT).inner(area)
+    surface_block("", colors().accent_bright).inner(area)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3532,7 +3628,7 @@ fn render_panel(
     }
     frame.render_widget(
         Paragraph::new(panel_text(&content.into()))
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .block(surface_block(title, title_color))
             .wrap(Wrap { trim: false }),
         area,
@@ -3552,7 +3648,7 @@ fn render_scrolled_panel(
     }
     frame.render_widget(
         Paragraph::new(panel_text(&content.into()))
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+            .style(Style::default().fg(colors().text).bg(colors().background))
             .scroll((scroll.min(u16::MAX as usize) as u16, 0))
             .block(surface_block(title, title_color))
             .wrap(Wrap { trim: false }),
@@ -3574,15 +3670,15 @@ fn stack_for_phone(state: &DevTuiState, area: Rect) -> bool {
 fn status_color(line: &str) -> Color {
     let lower = line.to_ascii_lowercase();
     if lower.starts_with('✓') || lower.contains("ready") || lower.contains("connected") {
-        SUCCESS
+        colors().success
     } else if lower.starts_with('×') || lower.contains("failed") || lower.contains("error") {
-        ERROR
+        colors().error
     } else if lower.starts_with('!') || lower.contains("blocked") || lower.contains("required") {
-        WARNING
+        colors().warning
     } else if lower.starts_with('●') || lower.contains("running") || lower.contains("working") {
-        ACCENT_BRIGHT
+        colors().accent_bright
     } else {
-        TEXT
+        colors().text
     }
 }
 
@@ -3609,8 +3705,8 @@ fn render_status_list(
         .collect::<Vec<_>>();
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
-            .block(surface_block(title, ACCENT_BRIGHT))
+            .style(Style::default().fg(colors().text).bg(colors().background))
+            .block(surface_block(title, colors().accent_bright))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -3717,7 +3813,7 @@ pub(super) fn agent_conversation_text(
         let mut lines = vec![
             Line::from(Span::styled(
                 "CORE REASONING · Ctrl-T or Esc to return",
-                Style::default().fg(WARNING),
+                Style::default().fg(colors().warning),
             )),
             Line::from(""),
         ];
@@ -3726,7 +3822,7 @@ pub(super) fn agent_conversation_text(
         } else {
             lines.push(Line::from(Span::styled(
                 "No provider reasoning is available for this thread.",
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )));
         }
         return Text::from(lines);
@@ -3769,9 +3865,9 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
         let line = &mut lines[index];
         if matches!(trimmed, "Notice" | "ERROR" | "⚠ ALERT") {
             let (label, tone) = match trimmed {
-                "ERROR" => ("ERROR ·", ERROR),
-                "⚠ ALERT" => ("ACTION ·", WARNING),
-                _ => ("SYSTEM ·", MUTED),
+                "ERROR" => ("ERROR ·", colors().error),
+                "⚠ ALERT" => ("ACTION ·", colors().warning),
+                _ => ("SYSTEM ·", colors().muted),
             };
             let leading = raw.len().saturating_sub(trimmed.len());
             *line = Line::from(Span::styled(
@@ -3798,9 +3894,17 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
 
         if let Some(body) = trimmed.strip_prefix("system ") {
             let (label, tone, cleaned) = if let Some(error) = body.strip_prefix("ERROR") {
-                ("ERROR ·", ERROR, error.trim_start_matches([' ', '×', '·']))
+                (
+                    "ERROR ·",
+                    colors().error,
+                    error.trim_start_matches([' ', '×', '·']),
+                )
             } else if let Some(alert) = body.strip_prefix("⚠ ALERT") {
-                ("ACTION ·", WARNING, alert.trim_start_matches([' ', '·']))
+                (
+                    "ACTION ·",
+                    colors().warning,
+                    alert.trim_start_matches([' ', '·']),
+                )
             } else {
                 let body = body.strip_prefix("SYSTEM").unwrap_or(body);
                 let body = body.trim_start_matches([' ', '·', ':']);
@@ -3810,15 +3914,47 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
                     .or_else(|| body.strip_prefix("× "))
                     .unwrap_or(body);
                 if let Some(rest) = body.strip_prefix("CORE · ") {
-                    ("CORE ·", if failed { ERROR } else { PURPLE }, rest)
+                    (
+                        "CORE ·",
+                        if failed {
+                            colors().error
+                        } else {
+                            colors().core
+                        },
+                        rest,
+                    )
                 } else if let Some(rest) = body.strip_prefix("GLASS · ") {
-                    ("GLASS ·", if failed { ERROR } else { ACCENT_BRIGHT }, rest)
+                    (
+                        "GLASS ·",
+                        if failed {
+                            colors().error
+                        } else {
+                            colors().accent_bright
+                        },
+                        rest,
+                    )
                 } else if body.contains("glass.") {
-                    ("GLASS ·", if failed { ERROR } else { ACCENT_BRIGHT }, body)
+                    (
+                        "GLASS ·",
+                        if failed {
+                            colors().error
+                        } else {
+                            colors().accent_bright
+                        },
+                        body,
+                    )
                 } else if body.contains("coreCommand") || body.contains("models/list") {
-                    ("CORE ·", if failed { ERROR } else { PURPLE }, body)
+                    (
+                        "CORE ·",
+                        if failed {
+                            colors().error
+                        } else {
+                            colors().core
+                        },
+                        body,
+                    )
                 } else {
-                    ("SYSTEM ·", MUTED, body)
+                    ("SYSTEM ·", colors().muted, body)
                 }
             };
             let leading = raw.len().saturating_sub(trimmed.len());
@@ -3847,11 +3983,13 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
 
         if let Some(tone) = lifecycle_tone {
             for span in &mut line.spans {
-                span.style = span.style.fg(if tone == ERROR || tone == WARNING {
-                    TEXT
-                } else {
-                    tone
-                });
+                span.style = span
+                    .style
+                    .fg(if tone == colors().error || tone == colors().warning {
+                        colors().text
+                    } else {
+                        tone
+                    });
             }
             continue;
         }
@@ -3862,7 +4000,7 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
                 .iter()
                 .any(|span| span.style.add_modifier.contains(Modifier::REVERSED));
             let mut style = Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD);
             if selected {
                 style = style.add_modifier(Modifier::REVERSED);
@@ -3872,13 +4010,13 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
             for span in &mut line.spans {
                 span.style = span
                     .style
-                    .fg(ACCENT_BRIGHT)
-                    .bg(Color::Rgb(34, 40, 50))
+                    .fg(colors().accent_bright)
+                    .bg(colors().current_line)
                     .add_modifier(Modifier::BOLD);
             }
         } else if user_block {
             for span in &mut line.spans {
-                span.style = span.style.fg(TEXT).bg(Color::Rgb(34, 40, 50));
+                span.style = span.style.fg(colors().text).bg(colors().current_line);
             }
         } else if trimmed.starts_with("GLASS AGENT") {
             let leading = raw.len().saturating_sub(trimmed.len());
@@ -3886,7 +4024,9 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
                 .spans
                 .iter()
                 .any(|span| span.style.add_modifier.contains(Modifier::REVERSED));
-            let mut style = Style::default().fg(PURPLE).add_modifier(Modifier::BOLD);
+            let mut style = Style::default()
+                .fg(colors().core)
+                .add_modifier(Modifier::BOLD);
             if selected {
                 style = style.add_modifier(Modifier::REVERSED);
             }
@@ -3898,7 +4038,7 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
             *line = Line::from(spans);
         } else if trimmed.starts_with("Thinking…") {
             for span in &mut line.spans {
-                span.style = span.style.fg(MUTED).add_modifier(Modifier::ITALIC);
+                span.style = span.style.fg(colors().muted).add_modifier(Modifier::ITALIC);
             }
         }
     }
@@ -3957,7 +4097,7 @@ fn render_agent_conversation_panel(
             area.width.saturating_sub(2).max(1),
             area.height.max(1),
         ))
-        .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
+        .style(Style::default().fg(colors().text).bg(colors().background))
         .wrap(Wrap { trim: false }),
         area,
     );
@@ -3972,15 +4112,17 @@ fn render_agent_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     let mut header = vec![
         Span::styled(
             "CORE",
-            Style::default().fg(PURPLE).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().core)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("  ", Style::default().fg(MUTED)),
+        Span::styled("  ", Style::default().fg(colors().muted)),
         Span::styled(
             presence,
             Style::default().fg(if presence == "Working" {
-                ACCENT_BRIGHT
+                colors().accent_bright
             } else {
-                MUTED
+                colors().muted
             }),
         ),
     ];
@@ -3992,23 +4134,23 @@ fn render_agent_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     {
         header.push(Span::styled(
             format!(" · {origin}"),
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     }
     if approval {
         header.push(Span::styled(
             " · approval needed",
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
     } else if !state.agent_readiness.starts_with("✓ Ready") {
         header.push(Span::styled(
             " · setup required",
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
     }
     frame.render_widget(
         Paragraph::new(Line::from(header))
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .wrap(Wrap { trim: false }),
         rows[0],
     );
@@ -4078,7 +4220,7 @@ fn render_agent_workspace_context(frame: &mut Frame<'_>, state: &DevTuiState, ar
         rows[0],
         " WORKSPACE ",
         workspace_content,
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     if state.git_diff_open {
         render_git_diff_panel(frame, state, rows[1]);
@@ -4092,12 +4234,12 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let items = if state.files.is_empty() && !state.snapshot_ready {
         vec![ListItem::new(Line::from(Span::styled(
             "Loading workspace snapshot…",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )))]
     } else if state.files.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
             "No project files found · create or open a file",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )))]
     } else {
         state
@@ -4133,17 +4275,17 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 };
                 let style = if selected {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD)
                 } else if focused && state.focused_editor_dirty {
-                    Style::default().fg(WARNING)
+                    Style::default().fg(colors().warning)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("{marker} "), Style::default().fg(ACCENT)),
-                    Span::styled(icon, Style::default().fg(MUTED)),
+                    Span::styled(format!("{marker} "), Style::default().fg(colors().accent)),
+                    Span::styled(icon, Style::default().fg(colors().muted)),
                     Span::styled(compact_path(path, area.width.saturating_sub(9)), style),
                 ]))
                 .style(style)
@@ -4160,7 +4302,7 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     list_geometry.apply_to_list_state(&mut list_state);
     frame.render_stateful_widget(
         List::new(items)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(surface_block(
                 format!(
                     " FILES{} · {} ",
@@ -4171,7 +4313,7 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     },
                     selected
                 ),
-                ACCENT_BRIGHT,
+                colors().accent_bright,
             )),
         area,
         &mut list_state,
@@ -4225,9 +4367,9 @@ fn render_code_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: R
     super::code_structure::project(&mut source, &state.collapsed_folds());
     frame.render_widget(
         Paragraph::new(source)
-            .style(Style::default().bg(PANEL_INSET))
+            .style(Style::default().bg(colors().inset))
             .scroll((state.current_scroll(), 0))
-            .block(surface_block(title, ACCENT_BRIGHT))
+            .block(surface_block(title, colors().accent_bright))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -4331,7 +4473,13 @@ fn render_editor_collaboration(frame: &mut Frame<'_>, state: &DevTuiState, area:
                 }),
         );
     }
-    render_panel(frame, area, " REVIEW ", lines.join("\n"), ACCENT_BRIGHT);
+    render_panel(
+        frame,
+        area,
+        " REVIEW ",
+        lines.join("\n"),
+        colors().accent_bright,
+    );
 }
 
 fn render_editor_lsp(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -4344,7 +4492,7 @@ fn render_editor_lsp(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         } else {
             state.lsp.clone()
         },
-        WARNING,
+        colors().warning,
     );
 }
 
@@ -4459,7 +4607,7 @@ fn render_browser_visual(
             area,
             " LIVE VIEW · PAUSED ",
             format!("{}\n{}", browser_progress(state, browser), reason),
-            WARNING,
+            colors().warning,
         );
         return;
     }
@@ -4478,7 +4626,7 @@ fn render_browser_visual(
                 area,
                 " LIVE VIEW ",
                 "Live browser view is active",
-                SUCCESS,
+                colors().success,
             );
             return;
         }
@@ -4505,7 +4653,7 @@ fn render_browser_visual(
         area,
         format!(" VISUAL PLANE · {} ", browser.presentation_label()),
         content,
-        WARNING,
+        colors().warning,
     );
 }
 
@@ -4537,7 +4685,13 @@ fn render_browser_inspector(
     browser: &glass_browser::browser_workspace::BrowserWorkspaceState,
 ) {
     let content = browser_inspector_content(state, area, browser);
-    render_panel(frame, area, " INSPECTOR ", content.rendered, ACCENT_BRIGHT);
+    render_panel(
+        frame,
+        area,
+        " INSPECTOR ",
+        content.rendered,
+        colors().accent_bright,
+    );
 }
 
 struct BrowserInspectorContent {
@@ -4687,7 +4841,13 @@ fn render_app_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         browser.connection_label(),
         address,
     );
-    render_panel(frame, geometry.toolbar, " BROWSER ", toolbar, ACCENT_BRIGHT);
+    render_panel(
+        frame,
+        geometry.toolbar,
+        " BROWSER ",
+        toolbar,
+        colors().accent_bright,
+    );
 
     render_browser_visual(frame, state, geometry.visual, browser);
     if let Some(inspector) = geometry.inspector {
@@ -4698,7 +4858,7 @@ fn render_app_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         geometry.workflow,
         " WORKFLOW ",
         &state.workflow,
-        PURPLE,
+        colors().core,
     );
 }
 
@@ -4792,7 +4952,7 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         geometry.summary,
         " TERMINAL ",
         format!("{process_count_label} processes · {healthy_count_label} healthy · {selected}"),
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     if !state.snapshot_ready {
         render_panel(
@@ -4800,7 +4960,7 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
             geometry.processes,
             " PROCESSES ",
             "Loading workspace snapshot…",
-            ACCENT_BRIGHT,
+            colors().accent_bright,
         );
     } else if state.process_entries.is_empty() {
         let empty_state = if state.processes.trim().is_empty()
@@ -4815,7 +4975,7 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
             geometry.processes,
             " PROCESSES ",
             empty_state,
-            ACCENT_BRIGHT,
+            colors().accent_bright,
         );
     } else {
         let items = state
@@ -4837,11 +4997,11 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
                 let detail = entry.url.clone().unwrap_or_else(|| entry.command.clone());
                 let style = if selected {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
@@ -4869,10 +5029,10 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         list_geometry.apply_to_list_state(&mut list_state);
         frame.render_stateful_widget(
             List::new(items)
-                .style(Style::default().bg(PANEL_BACKGROUND))
+                .style(Style::default().bg(colors().background))
                 .block(surface_block(
                     format!(" PROCESSES · {} ", process_count),
-                    ACCENT_BRIGHT,
+                    colors().accent_bright,
                 )),
             geometry.processes,
             &mut list_state,
@@ -4884,7 +5044,7 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
     } else {
         state.process_logs.clone()
     };
-    render_panel(frame, geometry.logs, " LOGS ", logs, PURPLE);
+    render_panel(frame, geometry.logs, " LOGS ", logs, colors().core);
 }
 
 fn render_task_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -4919,10 +5079,10 @@ fn render_task_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     };
     frame.render_widget(
         List::new(items)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(surface_block(
                 format!(" TASKS · {task_count_label} "),
-                ACCENT_BRIGHT,
+                colors().accent_bright,
             )),
         area,
     );
@@ -4973,7 +5133,13 @@ fn render_tasks_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
         .direction(Direction::Vertical)
         .constraints([Constraint::Percentage(34), Constraint::Min(5)])
         .split(rows[1]);
-    render_panel(frame, summary_rows[0], " SUMMARY · GLASS ", summary, PURPLE);
+    render_panel(
+        frame,
+        summary_rows[0],
+        " SUMMARY · GLASS ",
+        summary,
+        colors().core,
+    );
     render_core_task_graph(frame, state, summary_rows[1]);
 }
 
@@ -5038,7 +5204,7 @@ fn render_core_task_graph(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
             "Not loaded · / Refresh GC task graph".into(),
         ),
     };
-    render_panel(frame, area, title, body, ACCENT_BRIGHT);
+    render_panel(frame, area, title, body, colors().accent_bright);
 }
 
 fn task_counts(state: &DevTuiState) -> (usize, usize, usize) {
@@ -5083,11 +5249,11 @@ fn render_todo_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 let marker = if selected { "›" } else { " " };
                 let style = if selected {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
@@ -5106,8 +5272,8 @@ fn render_todo_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     }
     frame.render_stateful_widget(
         List::new(items)
-            .style(Style::default().bg(PANEL_BACKGROUND))
-            .block(surface_block(" TODOS ", ACCENT_BRIGHT)),
+            .style(Style::default().bg(colors().background))
+            .block(surface_block(" TODOS ", colors().accent_bright)),
         area,
         &mut list_state,
     );
@@ -5123,17 +5289,17 @@ fn git_entry_status(entry: &crate::git::GitStatusEntry) -> String {
 
 fn git_entry_status_color(entry: &crate::git::GitStatusEntry) -> Color {
     if entry.untracked {
-        WARNING
+        colors().warning
     } else if entry.index_status == 'U' || entry.worktree_status == 'U' {
-        ERROR
+        colors().error
     } else if entry.index_status != ' ' && entry.worktree_status != ' ' {
-        PURPLE
+        colors().core
     } else if entry.index_status != ' ' {
-        SUCCESS
+        colors().success
     } else if entry.worktree_status != ' ' {
-        ERROR
+        colors().error
     } else {
-        MUTED
+        colors().muted
     }
 }
 
@@ -5141,12 +5307,12 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     let items = if !state.snapshot_ready {
         vec![ListItem::new(Line::from(Span::styled(
             "Loading workspace snapshot…",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )))]
     } else if state.git_entries.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
             "No changed files · working tree clean",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )))]
     } else {
         state
@@ -5166,7 +5332,11 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                     Span::styled(
                         format!("{marker} "),
                         Style::default()
-                            .fg(if selected { ACCENT_BRIGHT } else { MUTED })
+                            .fg(if selected {
+                                colors().accent_bright
+                            } else {
+                                colors().muted
+                            })
                             .add_modifier(if selected {
                                 Modifier::BOLD
                             } else {
@@ -5182,7 +5352,11 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                     Span::styled(
                         compact_path(&path, area.width.saturating_sub(9)),
                         Style::default()
-                            .fg(if selected { TEXT } else { MUTED })
+                            .fg(if selected {
+                                colors().text
+                            } else {
+                                colors().muted
+                            })
                             .add_modifier(if selected {
                                 Modifier::BOLD
                             } else {
@@ -5191,7 +5365,7 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                     ),
                 ]);
                 ListItem::new(line).style(if selected {
-                    Style::default().bg(ACTIVE_BACKGROUND)
+                    Style::default().bg(colors().selection)
                 } else {
                     Style::default()
                 })
@@ -5208,7 +5382,7 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     list_geometry.apply_to_list_state(&mut list_state);
     frame.render_stateful_widget(
         List::new(items)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(surface_block(
                 if !state.snapshot_ready {
                     " CHANGES · … ".to_string()
@@ -5240,7 +5414,7 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
                     }
                     title
                 },
-                ACCENT_BRIGHT,
+                colors().accent_bright,
             )),
         area,
         &mut list_state,
@@ -5259,7 +5433,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     } else {
         " DEBUG ACTIONS "
     };
-    let block = surface_block(title, ACCENT_BRIGHT);
+    let block = surface_block(title, colors().accent_bright);
     let inner = block.inner(area);
     let mut lines = Vec::new();
     if debug.panel == Some(Panel::Breakpoint) {
@@ -5277,7 +5451,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 debug.condition
             ),
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
         lines.push(Line::from("Hit condition (empty = every hit)"));
         lines.push(palette_fixed_line(
@@ -5287,7 +5461,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 debug.hit_condition
             ),
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
         if debug.settings_load || debug.settings_pending.is_some() {
             lines.push(Line::from("Working…"));
@@ -5296,7 +5470,8 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             let characters: Vec<_> = notice.chars().filter(|c| !c.is_control()).collect();
             for chunk in characters.chunks(usize::from(inner.width).max(1)).take(6) {
                 lines.push(
-                    Line::from(chunk.iter().collect::<String>()).style(Style::default().fg(MUTED)),
+                    Line::from(chunk.iter().collect::<String>())
+                        .style(Style::default().fg(colors().muted)),
                 );
             }
         }
@@ -5308,7 +5483,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 format!("Frame {}: {}", debug.selection + 1, frame.name),
                 inner.width,
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ));
         }
         if state.code_debug_stop().is_none() {
@@ -5320,7 +5495,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 format!("Expression: {input}▏"),
                 inner.width,
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ));
         }
         if debug.settings_load || debug.settings_pending.is_some() || debug.request.is_some() {
@@ -5330,7 +5505,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 notice,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
         let visible = inner.height.saturating_sub(lines.len() as u16) as usize;
@@ -5365,9 +5540,9 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 ),
                 inner.width,
                 Style::default().fg(if index == debug.watch_selection {
-                    ACCENT_BRIGHT
+                    colors().accent_bright
                 } else {
-                    TEXT
+                    colors().text
                 }),
             ));
         }
@@ -5401,9 +5576,11 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         for (index, row) in debug.frames.iter().enumerate().skip(start).take(stack_rows) {
             let selected = index == debug.selection;
             let style = if selected {
-                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                Style::default()
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
             } else {
-                Style::default().fg(TEXT)
+                Style::default().fg(colors().text)
             };
             let label = match row.line {
                 Some(line) => format!("{} {} · {line}", if selected { "▸" } else { " " }, row.name),
@@ -5419,13 +5596,13 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             heading,
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
         if let Some(notice) = &debug.notice {
             lines.push(palette_fixed_line(
                 notice,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         } else if debug.locals.is_empty() {
             lines.push(Line::from(if debug.variable_levels.is_empty() {
@@ -5455,9 +5632,11 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 label,
                 inner.width,
                 if selected {
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 },
             ));
         }
@@ -5465,7 +5644,7 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         area,
     );
@@ -5481,14 +5660,17 @@ fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         width,
         height,
     );
-    let block = surface_block(" RUN AND DEBUG · Enter select · Esc close ", ACCENT_BRIGHT);
+    let block = surface_block(
+        " RUN AND DEBUG · Enter select · Esc close ",
+        colors().accent_bright,
+    );
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     if state.focused_editor_dirty {
         lines.push(palette_fixed_line(
             "Save to run a test at the cursor",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     }
     if !menu
@@ -5499,7 +5681,7 @@ fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             "Debug profiles use [dap.NAME.launch] in glass.toml",
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
     }
     if menu.rows.is_empty() {
@@ -5510,9 +5692,11 @@ fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     for (index, row) in menu.rows.iter().enumerate().skip(start).take(visible) {
         let selected = index == menu.selection;
         let style = if selected {
-            Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+            Style::default()
+                .fg(colors().accent_bright)
+                .bg(colors().selection)
         } else {
-            Style::default().fg(TEXT)
+            Style::default().fg(colors().text)
         };
         lines.push(palette_fixed_line(
             format!("{} {}", if selected { "▸" } else { " " }, row.label()),
@@ -5523,7 +5707,7 @@ fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         modal,
     );
@@ -5546,14 +5730,14 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     } else {
         " PROBLEMS · Enter source · a quick fixes · r rerun suite · Esc close "
     };
-    let block = surface_block(title, ACCENT_BRIGHT);
+    let block = surface_block(title, colors().accent_bright);
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     if let Some(notice) = &view.fix_notice {
         lines.push(palette_fixed_line(
             notice,
             inner.width,
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
     }
     if view.fix_pending.is_some() {
@@ -5567,7 +5751,7 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             &fixes.path,
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
         let visible = usize::from(inner.height).saturating_sub(lines.len());
         let start = view.fix_selection.saturating_sub(visible.saturating_sub(1));
@@ -5586,9 +5770,11 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 ),
                 inner.width,
                 if selected {
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 },
             ));
         }
@@ -5602,13 +5788,15 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         for (index, row) in view.rows.iter().enumerate().skip(start).take(visible) {
             let is_selected = view.selection == index;
             let color = match row.label {
-                "Warning" => MUTED,
-                "Info" => TEXT,
-                _ => ERROR,
+                "Warning" => colors().muted,
+                "Info" => colors().text,
+                _ => colors().error,
             };
             let marker = if is_selected { "▸" } else { " " };
             let style = if is_selected {
-                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                Style::default()
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
             } else {
                 Style::default().fg(color)
             };
@@ -5626,19 +5814,19 @@ fn render_problems(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 format!("  {location}"),
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
     }
     lines.push(palette_fixed_line(
         &state.status,
         inner.width,
-        Style::default().fg(MUTED),
+        Style::default().fg(colors().muted),
     ));
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         modal,
     );
@@ -5658,7 +5846,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         } else {
             " GIT RECOVERY · Esc close · F5 refresh "
         },
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let inner = block.inner(modal);
     let mut lines = Vec::new();
@@ -5666,7 +5854,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             error,
             inner.width,
-            Style::default().fg(ERROR),
+            Style::default().fg(colors().error),
         ));
     }
     let mut content_area = None;
@@ -5689,7 +5877,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             format!("{operation} · {} unresolved{actions}", data.conflicts.len()),
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
         if let Some(path) = &data.path {
             let index = data
@@ -5705,25 +5893,25 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                         path_suffix(path, usize::from(inner.width).saturating_sub(prefix.len()))
                     ),
                     inner.width,
-                    Style::default().fg(TEXT),
+                    Style::default().fg(colors().text),
                 ));
                 lines.push(palette_fixed_line(
                     "f whole file · Enter edit · ↑↓ file",
                     inner.width,
-                    Style::default().fg(ACCENT_BRIGHT),
+                    Style::default().fg(colors().accent_bright),
                 ));
                 if data.result.is_some() {
                     lines.push(palette_fixed_line(
                         "w save · s stage saved · Tab version",
                         inner.width,
-                        Style::default().fg(MUTED),
+                        Style::default().fg(colors().muted),
                     ));
                 }
             } else {
                 lines.push(palette_fixed_line(
                     format!("{prefix}{path} · f whole file · Enter edit · w save · s stage saved"),
                     inner.width,
-                    Style::default().fg(TEXT),
+                    Style::default().fg(colors().text),
                 ));
             }
             let regions = data
@@ -5744,7 +5932,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(palette_fixed_line(
                 region_text,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
             let saved = if data.result.is_none() {
                 "unavailable"
@@ -5757,7 +5945,11 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 lines.push(palette_fixed_line(
                     format!("Merged result {saved} · PgUp/PgDn scroll"),
                     inner.width,
-                    Style::default().fg(if data.result_dirty { WARNING } else { MUTED }),
+                    Style::default().fg(if data.result_dirty {
+                        colors().warning
+                    } else {
+                        colors().muted
+                    }),
                 ));
             }
             let top = lines.len().min(usize::from(inner.height)) as u16;
@@ -5772,7 +5964,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         modal,
     );
@@ -5807,10 +5999,14 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 frame.render_widget(
                     Paragraph::new(sanitized)
                         .scroll((scroll, 0))
-                        .style(Style::default().bg(PANEL_BACKGROUND))
+                        .style(Style::default().bg(colors().background))
                         .block(surface_block(
                             format!(" {title} "),
-                            if selected { ACCENT_BRIGHT } else { MUTED },
+                            if selected {
+                                colors().accent_bright
+                            } else {
+                                colors().muted
+                            },
                         )),
                     pane,
                 );
@@ -5831,8 +6027,8 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             frame.render_widget(
                 Paragraph::new(sanitized)
                     .scroll((recovery.scroll, 0))
-                    .style(Style::default().bg(PANEL_BACKGROUND))
-                    .block(surface_block(format!(" {name} "), ACCENT_BRIGHT)),
+                    .style(Style::default().bg(colors().background))
+                    .block(surface_block(format!(" {name} "), colors().accent_bright)),
                 content,
             );
         }
@@ -5842,13 +6038,13 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
 fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, area: Rect) {
     let block = surface_block(
         " GIT BLAME · Enter commit · o source · Esc back ",
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let inner = block.inner(area);
     let mut lines = vec![palette_fixed_line(
         &view.path,
         inner.width,
-        Style::default().fg(ACCENT_BRIGHT),
+        Style::default().fg(colors().accent_bright),
     )];
     if view.pending.is_some() || view.read_requested {
         lines.push(Line::from("Reading line attribution…"));
@@ -5861,7 +6057,7 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
                 data.total
             ),
             inner.width,
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         ));
         if let Some(row) = data.lines.get(view.selection) {
             let author = if row.commit.is_none() {
@@ -5872,7 +6068,7 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
             lines.push(palette_fixed_line(
                 format!("Line {} · {author} · {}", row.line, row.summary),
                 inner.width,
-                Style::default().fg(TEXT),
+                Style::default().fg(colors().text),
             ));
         }
         if data.lines.is_empty() {
@@ -5883,7 +6079,7 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
         lines.push(palette_fixed_line(
             error,
             inner.width,
-            Style::default().fg(ERROR),
+            Style::default().fg(colors().error),
         ));
     }
     if view.pending.is_none()
@@ -5903,9 +6099,11 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
                 ),
                 inner.width,
                 if selected {
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 },
             ));
         }
@@ -5913,7 +6111,7 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         area,
     );
@@ -5927,24 +6125,24 @@ fn render_git_commit_action(
     if let Some(plan) = &view.plan {
         let block = surface_block(
             " REBASE PLAN · selected commit is the base, excluded from the plan ",
-            ACCENT_BRIGHT,
+            colors().accent_bright,
         );
         let inner = block.inner(area);
         let mut lines = vec![
             palette_fixed_line(
                 format!("Base {} · HEAD {}", &plan.base[..12], &plan.head[..12]),
                 inner.width,
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ),
             palette_fixed_line(
                 format!("Undo ref {}", plan.backup),
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ),
             palette_fixed_line(
                 "j/k select · J/K reorder · p pick · s squash · f fixup · r reword · d drop",
                 inner.width,
-                Style::default().fg(TEXT),
+                Style::default().fg(colors().text),
             ),
             Line::from(
                 "Enter reviews confirmation · Esc cancels · reword: Ctrl-U clear, Enter finish",
@@ -5954,7 +6152,7 @@ fn render_git_commit_action(
             lines.push(palette_fixed_line(
                 error,
                 inner.width,
-                Style::default().fg(ERROR),
+                Style::default().fg(colors().error),
             ));
         }
         if view.pending.is_some() {
@@ -5969,7 +6167,7 @@ fn render_git_commit_action(
             lines.push(palette_fixed_line(
                 format!("Message {}", plan.entries[view.selection].message),
                 inner.width,
-                Style::default().fg(WARNING),
+                Style::default().fg(colors().warning),
             ));
         }
         let visible = usize::from(inner.height).saturating_sub(lines.len());
@@ -5990,16 +6188,18 @@ fn render_git_commit_action(
                 ),
                 inner.width,
                 if selected {
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 },
             ));
         }
         frame.render_widget(Clear, area);
         frame.render_widget(
             Paragraph::new(lines)
-                .style(Style::default().bg(PANEL_BACKGROUND))
+                .style(Style::default().bg(colors().background))
                 .block(block),
             area,
         );
@@ -6007,7 +6207,7 @@ fn render_git_commit_action(
     }
     let block = surface_block(
         " COMMIT ACTION · Enter review confirmation · Esc back ",
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let inner = block.inner(area);
     let mut lines = Vec::new();
@@ -6015,7 +6215,7 @@ fn render_git_commit_action(
         lines.push(palette_fixed_line(
             error,
             inner.width,
-            Style::default().fg(ERROR),
+            Style::default().fg(colors().error),
         ));
     }
     if view.pending.is_some() {
@@ -6032,7 +6232,7 @@ fn render_git_commit_action(
                 &review.head[..12]
             ),
             inner.width,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
         ));
         if review.action == crate::git::actions::CommitAction::Amend {
             lines.push(Line::from(
@@ -6050,7 +6250,7 @@ fn render_git_commit_action(
                 view.message
             ),
             inner.width,
-            Style::default().fg(TEXT),
+            Style::default().fg(colors().text),
         ));
         if view.confirming {
             lines.push(Line::from(
@@ -6067,14 +6267,14 @@ fn render_git_commit_action(
             lines.push(palette_fixed_line(
                 line,
                 inner.width,
-                Style::default().fg(TEXT),
+                Style::default().fg(colors().text),
             ));
         }
     }
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         area,
     );
@@ -6083,7 +6283,7 @@ fn render_git_commit_action(
 fn render_git_sync(frame: &mut Frame<'_>, view: &super::git_sync::View, area: Rect) {
     let block = surface_block(
         " REMOTES · Enter review · f fetch · l pull · p push · u publish · r refresh · Esc back ",
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let inner = block.inner(area);
     let mut lines = Vec::new();
@@ -6135,7 +6335,7 @@ fn render_git_sync(frame: &mut Frame<'_>, view: &super::git_sync::View, area: Re
                 target.branch
             ));
             lines.push(if index == view.selection {
-                line.style(Style::default().fg(ACCENT_BRIGHT))
+                line.style(Style::default().fg(colors().accent_bright))
             } else {
                 line
             });
@@ -6150,7 +6350,7 @@ fn render_git_sync(frame: &mut Frame<'_>, view: &super::git_sync::View, area: Re
                 "{} to the selected destination? y confirm · n cancel",
                 operation.label()
             ))
-            .style(Style::default().fg(ACCENT_BRIGHT)),
+            .style(Style::default().fg(colors().accent_bright)),
         );
     }
     if let Some(notice) = &view.notice {
@@ -6200,7 +6400,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     } else {
         " GIT HISTORY · Ctrl-U remotes · Ctrl-P pick · Ctrl-R revert · Tab branches "
     };
-    let block = surface_block(title, ACCENT_BRIGHT);
+    let block = surface_block(title, colors().accent_bright);
     let inner = block.inner(modal);
     let mut lines = Vec::new();
     let scope = history.tip.as_deref().unwrap_or("HEAD");
@@ -6216,13 +6416,15 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     lines.push(palette_fixed_line(
         heading,
         inner.width,
-        Style::default().fg(ACCENT_BRIGHT),
+        Style::default().fg(colors().accent_bright),
     ));
     let push_row = |lines: &mut Vec<Line<'static>>, row: String, selected: bool| {
         let style = if selected {
-            Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+            Style::default()
+                .fg(colors().accent_bright)
+                .bg(colors().selection)
         } else {
-            Style::default().fg(TEXT)
+            Style::default().fg(colors().text)
         };
         lines.push(palette_fixed_line(
             format!("{}{row}", if selected { "▸ " } else { "  " }),
@@ -6234,7 +6436,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         lines.push(palette_fixed_line(
             error.lines().next().unwrap_or("History unavailable"),
             inner.width,
-            Style::default().fg(ERROR),
+            Style::default().fg(colors().error),
         ));
     } else if history.pending.is_some() {
         lines.push(Line::from("Loading Git history…"));
@@ -6293,7 +6495,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                         rows.push(palette_fixed_line(
                             format!("  {lane}"),
                             inner.width,
-                            Style::default().fg(MUTED),
+                            Style::default().fg(colors().muted),
                         ));
                     }
                     commit.graph.last().map_or("", String::as_str)
@@ -6327,7 +6529,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     frame.render_widget(Clear, modal);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         modal,
     );
@@ -6339,7 +6541,7 @@ fn render_git_worktrees(
     area: Rect,
     root: &str,
 ) {
-    let block = surface_block(" GIT WORKTREES ", ACCENT_BRIGHT);
+    let block = surface_block(" GIT WORKTREES ", colors().accent_bright);
     let inner = block.inner(area);
     let mut lines = vec![Line::from(
         "Enter open Glass · n create · d remove · r refresh · Esc back",
@@ -6348,7 +6550,7 @@ fn render_git_worktrees(
         lines.push(palette_fixed_line(
             notice,
             inner.width,
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
     }
     if view.pending.is_some() {
@@ -6358,7 +6560,7 @@ fn render_git_worktrees(
         lines.push(palette_fixed_line(
             message,
             inner.width,
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
         lines.push(Line::from("Enter/Y approve · Esc/N cancel"));
     } else if let Some(form) = &view.form {
@@ -6371,9 +6573,9 @@ fn render_git_worktrees(
             ),
             inner.width,
             Style::default().fg(if form.branch_field {
-                MUTED
+                colors().muted
             } else {
-                ACCENT_BRIGHT
+                colors().accent_bright
             }),
         ));
         lines.push(palette_fixed_line(
@@ -6384,9 +6586,9 @@ fn render_git_worktrees(
             ),
             inner.width,
             Style::default().fg(if form.branch_field {
-                ACCENT_BRIGHT
+                colors().accent_bright
             } else {
-                MUTED
+                colors().muted
             }),
         ));
         lines.push(Line::from(if form.existing_branch {
@@ -6410,9 +6612,11 @@ fn render_git_worktrees(
                 "detached HEAD"
             });
             let style = if selected {
-                Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                Style::default()
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
             } else {
-                Style::default().fg(TEXT)
+                Style::default().fg(colors().text)
             };
             lines.push(palette_fixed_line(
                 format!(
@@ -6435,19 +6639,19 @@ fn render_git_worktrees(
             lines.push(palette_fixed_line(
                 path,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
             lines.push(palette_fixed_line(
                 &row.status,
                 inner.width,
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
     }
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         area,
     );
@@ -6464,7 +6668,7 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
     } else {
         " GIT STASHES ".into()
     };
-    let block = surface_block(title, ACCENT_BRIGHT);
+    let block = surface_block(title, colors().accent_bright);
     let inner = block.inner(area);
     let mut lines = vec![Line::from(if view.diff.is_some() {
         "↑/↓ scroll · a apply · Esc back"
@@ -6475,7 +6679,7 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
         lines.push(palette_fixed_line(
             message,
             inner.width,
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
         lines.push(Line::from("Enter/Y approve · Esc/N cancel"));
     }
@@ -6483,7 +6687,7 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
         lines.push(palette_fixed_line(
             notice.lines().next().unwrap_or(notice),
             inner.width,
-            Style::default().fg(WARNING),
+            Style::default().fg(colors().warning),
         ));
     }
     if view.pending.is_some() {
@@ -6516,9 +6720,11 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
                 ),
                 inner.width,
                 if selected {
-                    Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                    Style::default()
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 },
             ));
         }
@@ -6526,7 +6732,7 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(block),
         area,
     );
@@ -6550,26 +6756,26 @@ fn render_git_branch_comparison(
         frame.render_widget(
             Paragraph::new(body)
                 .scroll((source.scroll, 0))
-                .style(Style::default().bg(PANEL_BACKGROUND))
-                .block(surface_block(title, ACCENT_BRIGHT)),
+                .style(Style::default().bg(colors().background))
+                .block(surface_block(title, colors().accent_bright)),
             modal,
         );
         return;
     }
-    let block = surface_block(" BRANCH COMPARISON ", ACCENT_BRIGHT);
+    let block = surface_block(" BRANCH COMPARISON ", colors().accent_bright);
     let inner = block.inner(modal);
     let label = format!("{} ← {}", review.base_label, review.target_label);
     let mut lines = vec![palette_fixed_line(
         label,
         inner.width,
-        Style::default().fg(ACCENT_BRIGHT),
+        Style::default().fg(colors().accent_bright),
     )];
     match &review.result {
         None => lines.push(Line::from("Loading branch comparison…")),
         Some(Err(error)) => lines.push(palette_fixed_line(
             error,
             inner.width,
-            Style::default().fg(ERROR),
+            Style::default().fg(colors().error),
         )),
         Some(Ok(result)) => {
             lines.push(Line::from(format!(
@@ -6603,7 +6809,7 @@ fn render_git_branch_comparison(
                 lines.push(palette_fixed_line(
                     error,
                     inner.width,
-                    Style::default().fg(ERROR),
+                    Style::default().fg(colors().error),
                 ));
             }
             let rows: Vec<String> = match review.pane {
@@ -6640,9 +6846,11 @@ fn render_git_branch_comparison(
                     format!("{} {row}", if selected { "▸" } else { " " }),
                     inner.width,
                     if selected {
-                        Style::default().fg(ACCENT_BRIGHT).bg(ACTIVE_BACKGROUND)
+                        Style::default()
+                            .fg(colors().accent_bright)
+                            .bg(colors().selection)
                     } else {
-                        Style::default().fg(TEXT)
+                        Style::default().fg(colors().text)
                     },
                 ));
             }
@@ -6652,7 +6860,7 @@ fn render_git_branch_comparison(
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
-            .style(Style::default().bg(PANEL_BACKGROUND)),
+            .style(Style::default().bg(colors().background)),
         modal,
     );
 }
@@ -6694,7 +6902,7 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         };
         frame.render_widget(
             Paragraph::new(format!("Base {base} · Head {head}"))
-                .style(Style::default().fg(ACCENT_BRIGHT)),
+                .style(Style::default().fg(colors().accent_bright)),
             rows[0],
         );
         let scroll = review
@@ -6702,21 +6910,33 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             .min(diff.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16);
         frame.render_widget(
             Paragraph::new(diff)
-                .style(Style::default().bg(PANEL_INSET))
+                .style(Style::default().bg(colors().inset))
                 .scroll((scroll, 0))
-                .block(surface_block(title, ACCENT_BRIGHT))
+                .block(surface_block(title, colors().accent_bright))
                 .wrap(Wrap { trim: false }),
             rows[1],
         );
         return;
     }
     if !state.snapshot_ready {
-        render_panel(frame, area, " DIFF ", "Loading workspace snapshot…", PURPLE);
+        render_panel(
+            frame,
+            area,
+            " DIFF ",
+            "Loading workspace snapshot…",
+            colors().core,
+        );
         return;
     }
     if state.git_diff_open {
         if state.git_diff.starts_with("REVIEW") {
-            render_panel(frame, area, " REVIEW ", &state.git_diff, ACCENT_BRIGHT);
+            render_panel(
+                frame,
+                area,
+                " REVIEW ",
+                &state.git_diff,
+                colors().accent_bright,
+            );
             return;
         }
         let path = state.git_diff_path.as_deref().unwrap_or("WORKTREE");
@@ -6728,7 +6948,7 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         if let Some(view) = &state.git_lines {
             let block = surface_block(
                 format!(" {side} LINES · Space select · a apply · * all · Esc back "),
-                ACCENT_BRIGHT,
+                colors().accent_bright,
             );
             let inner = block.inner(area);
             let mut lines = vec![Line::from(format!(
@@ -6751,9 +6971,9 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
                     label,
                     inner.width,
                     Style::default().fg(if index == view.cursor {
-                        ACCENT_BRIGHT
+                        colors().accent_bright
                     } else {
-                        TEXT
+                        colors().text
                     }),
                 ));
             }
@@ -6800,9 +7020,9 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         };
         frame.render_widget(
             Paragraph::new(file_view::render_diff(path, diff))
-                .style(Style::default().bg(PANEL_INSET))
+                .style(Style::default().bg(colors().inset))
                 .scroll((state.current_scroll(), 0))
-                .block(surface_block(heading, ACCENT_BRIGHT))
+                .block(surface_block(heading, colors().accent_bright))
                 .wrap(Wrap { trim: false }),
             area,
         );
@@ -6814,7 +7034,7 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             area,
             " DIFF ",
             "j/k choose a file\nEnter/d diff · Space stage · c commit · o open",
-            PURPLE,
+            colors().core,
         );
         return;
     };
@@ -6823,7 +7043,7 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
         area,
         " DIFF ",
         format!("{path}\nEnter/d loads the diff · Space stages"),
-        PURPLE,
+        colors().core,
     );
 }
 
@@ -6948,7 +7168,7 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             state.git_ahead, state.git_behind
         ),
         change_summary,
-        PURPLE,
+        colors().core,
     );
     render_git_file_list(frame, state, geometry.files);
     render_git_diff_panel(frame, state, geometry.diff);
@@ -6971,14 +7191,14 @@ fn render_debug_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             } else {
                 "Loading workspace snapshot…".to_string()
             },
-            ACCENT_BRIGHT,
+            colors().accent_bright,
         );
         render_panel(
             frame,
             geometry.variables,
             " VARIABLES ",
             "Starts after a session is selected",
-            ACCENT_BRIGHT,
+            colors().accent_bright,
         );
         render_status_list(
             frame,
@@ -7015,7 +7235,7 @@ fn render_debug_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
         geometry.variables,
         " VARIABLES ",
         debug_variable_lines(state).join("\n"),
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     render_status_list(
         frame,
@@ -7246,7 +7466,11 @@ fn render_debug_list(
     lines: &[String],
     focused: bool,
 ) {
-    let color = if focused { ACCENT_BRIGHT } else { MUTED };
+    let color = if focused {
+        colors().accent_bright
+    } else {
+        colors().muted
+    };
     render_panel(frame, area, title, lines.join("\n"), color);
 }
 
@@ -7410,7 +7634,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         geometry.summary,
         " SERVICES ",
         summary,
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     if phone {
         let core_content = compact_multiline(
@@ -7436,7 +7660,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             geometry.core,
             " CORE · WORKSPACE ",
             core_content,
-            PURPLE,
+            colors().core,
         );
         let route_content = compact_multiline(
             &more_route_lines(state).join("\n"),
@@ -7452,7 +7676,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             route_geometry.panel,
             route_title,
             route_content,
-            WARNING,
+            colors().warning,
             route_geometry.scroll_offset,
         );
         return;
@@ -7473,7 +7697,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         },
         geometry.core.width.saturating_sub(4),
     );
-    render_panel(frame, geometry.core, " CORE ", core_content, PURPLE);
+    render_panel(frame, geometry.core, " CORE ", core_content, colors().core);
     let experiments_content = compact_multiline(
         &more_experiment_content(state),
         geometry
@@ -7490,7 +7714,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         experiments_area,
         " EXPERIMENTS ",
         experiments_content,
-        ACCENT_BRIGHT,
+        colors().accent_bright,
     );
     let installed_harnesses = state
         .harnesses
@@ -7515,7 +7739,7 @@ fn render_more_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         route_geometry.panel,
         " ROUTES ",
         routes_content,
-        WARNING,
+        colors().warning,
         route_geometry.scroll_offset,
     );
 }
@@ -7572,18 +7796,18 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 let selected = index == state.menu_selection;
                 let unavailable = !state.surface_action_available(*action);
                 let item_style = if unavailable {
-                    Style::default().fg(MUTED).bg(if selected {
-                        ACTIVE_BACKGROUND
+                    Style::default().fg(colors().muted).bg(if selected {
+                        colors().selection
                     } else {
-                        PANEL_BACKGROUND
+                        colors().background
                     })
                 } else if selected {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
@@ -7595,7 +7819,11 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                             "  "
                         },
                         Style::default()
-                            .fg(if unavailable { MUTED } else { ACCENT })
+                            .fg(if unavailable {
+                                colors().muted
+                            } else {
+                                colors().accent
+                            })
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(action.label, item_style),
@@ -7606,16 +7834,18 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 let selected = state.menu_selection == search_index;
                 let item_style = if selected {
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
-                        .bg(ACTIVE_BACKGROUND)
+                        .fg(colors().accent_bright)
+                        .bg(colors().selection)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(colors().text)
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
                         if selected { "› " } else { "  " },
-                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(colors().accent)
+                            .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled("Search commands", item_style),
                 ]))
@@ -7625,16 +7855,18 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 let selected = state.menu_selection == quit_index;
                 let item_style = if selected {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(WARNING)
+                        .fg(colors().on_accent)
+                        .bg(colors().warning)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(WARNING)
+                    Style::default().fg(colors().warning)
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
                         if selected { "› " } else { "  " },
-                        Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(colors().warning)
+                            .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled("Quit", item_style),
                 ]))
@@ -7673,7 +7905,7 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .with_selected(Some(state.menu_selection));
         frame.render_stateful_widget(
             List::new(items)
-                .style(Style::default().bg(PANEL_BACKGROUND))
+                .style(Style::default().bg(colors().background))
                 .block(command_menu_list_block(state.surface)),
             geometry.list_area,
             &mut menu_state,
@@ -7684,15 +7916,19 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     "{}\n{}\n{}",
                     selected_description, example, run_hint,
                 )))
-                .style(Style::default().fg(TEXT))
+                .style(Style::default().fg(colors().text))
                 .block(
                     Block::default()
                         .title(" DETAILS ")
-                        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+                        .title_style(
+                            Style::default()
+                                .fg(colors().accent)
+                                .add_modifier(Modifier::BOLD),
+                        )
                         .borders(Borders::ALL)
                         .border_type(BorderType::Plain)
-                        .border_style(Style::default().fg(PANEL_BORDER))
-                        .bg(PANEL_BACKGROUND)
+                        .border_style(Style::default().fg(colors().border))
+                        .bg(colors().background)
                         .padding(Padding::horizontal(1)),
                 )
                 .wrap(Wrap { trim: false }),
@@ -7704,19 +7940,19 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if active == Some(ActiveOverlay::BrowserTargetPicker) {
         frame.render_widget(
             Paragraph::new(panel_text(&state.browser_target_picker_view()))
-                .style(Style::default().fg(TEXT))
+                .style(Style::default().fg(colors().text))
                 .block(
                     Block::default()
                         .title(" TARGETS ")
                         .title_style(
                             Style::default()
-                                .fg(ACCENT_BRIGHT)
+                                .fg(colors().accent_bright)
                                 .add_modifier(Modifier::BOLD),
                         )
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(ACCENT))
-                        .bg(PANEL_BACKGROUND)
+                        .border_style(Style::default().fg(colors().accent))
+                        .bg(colors().background)
                         .padding(Padding::horizontal(1)),
                 )
                 .wrap(Wrap { trim: false }),
@@ -7743,15 +7979,19 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 offer.reason,
                 actions
             )))
-            .style(Style::default().fg(TEXT))
+            .style(Style::default().fg(colors().text))
             .block(
                 Block::default()
                     .title(" RECOVERY ")
-                    .title_style(Style::default().fg(WARNING).add_modifier(Modifier::BOLD))
+                    .title_style(
+                        Style::default()
+                            .fg(colors().warning)
+                            .add_modifier(Modifier::BOLD),
+                    )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Plain)
-                    .border_style(Style::default().fg(WARNING))
-                    .bg(PANEL_BACKGROUND)
+                    .border_style(Style::default().fg(colors().warning))
+                    .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: false }),
@@ -7769,15 +8009,19 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 "CONFIRM\n{}\nEnter/Y approve · Esc/N deny",
                 pending.summary
             )))
-            .style(Style::default().fg(TEXT))
+            .style(Style::default().fg(colors().text))
             .block(
                 Block::default()
                     .title(" CONFIRM ")
-                    .title_style(Style::default().fg(WARNING).add_modifier(Modifier::BOLD))
+                    .title_style(
+                        Style::default()
+                            .fg(colors().warning)
+                            .add_modifier(Modifier::BOLD),
+                    )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Plain)
-                    .border_style(Style::default().fg(WARNING))
-                    .bg(PANEL_BACKGROUND)
+                    .border_style(Style::default().fg(colors().warning))
+                    .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: false }),
@@ -7806,7 +8050,7 @@ fn draw_ansi_pane(
     if pane.columns == 0 || pane.rows == 0 || area.width < 2 || area.height < 2 {
         return;
     }
-    let frame_block = surface_block(" VISUAL PLANE · live pixels ", ACCENT_BRIGHT);
+    let frame_block = surface_block(" VISUAL PLANE · live pixels ", colors().accent_bright);
     frame.render_widget(frame_block, area);
     let inner = visual_pixel_area(area);
     if inner.width == 0 || inner.height == 0 {
@@ -7957,8 +8201,11 @@ fn render_context(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     };
     frame.render_widget(
         Paragraph::new(panel_text(&content))
-            .style(Style::default().fg(TEXT).bg(PANEL_BACKGROUND))
-            .block(surface_block(format!(" CONTEXT · {label} "), ACCENT))
+            .style(Style::default().fg(colors().text).bg(colors().background))
+            .block(surface_block(
+                format!(" CONTEXT · {label} "),
+                colors().accent,
+            ))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -7974,9 +8221,9 @@ fn input_spans(
     let (before, after) = input_preview(input, cursor, width);
     vec![
         Span::styled(prefix.to_string(), prefix_style),
-        Span::styled(before, Style::default().fg(TEXT)),
-        Span::styled("▌", Style::default().fg(ACCENT_BRIGHT)),
-        Span::styled(after, Style::default().fg(TEXT)),
+        Span::styled(before, Style::default().fg(colors().text)),
+        Span::styled("▌", Style::default().fg(colors().accent_bright)),
+        Span::styled(after, Style::default().fg(colors().text)),
     ]
 }
 
@@ -8030,19 +8277,19 @@ fn status_style(state: &DevTuiState) -> Style {
         || status.contains("denied")
         || status.contains("cancelled")
     {
-        Style::default().fg(ERROR)
+        Style::default().fg(colors().error)
     } else if status.contains("confirm")
         || status.contains("approval")
         || status.contains("required")
     {
-        Style::default().fg(WARNING)
+        Style::default().fg(colors().warning)
     } else if matches!(
         overlay::active_overlay(state),
         Some(ActiveOverlay::Composer | ActiveOverlay::CommandPalette)
     ) {
-        Style::default().fg(ACCENT_BRIGHT)
+        Style::default().fg(colors().accent_bright)
     } else {
-        Style::default().fg(SUCCESS)
+        Style::default().fg(colors().success)
     }
 }
 
@@ -8071,7 +8318,11 @@ fn composer_visual_rows(state: &DevTuiState, width: u16) -> (Vec<Line<'static>>,
             if is_cursor {
                 cursor_row = rows.len() - 1;
             }
-            let style = Style::default().fg(if is_cursor { ACCENT_BRIGHT } else { TEXT });
+            let style = Style::default().fg(if is_cursor {
+                colors().accent_bright
+            } else {
+                colors().text
+            });
             let row = rows.last_mut().expect("composer row");
             if let Some(span) = row.spans.last_mut().filter(|s| s.style == style) {
                 span.content.to_mut().push_str(symbol);
@@ -8116,7 +8367,7 @@ fn composer_input_lines(state: &DevTuiState, width: u16, height: u16) -> Vec<Lin
                 Span::styled(
                     prefix,
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
             );
@@ -8136,11 +8387,11 @@ fn agent_status_line(state: &DevTuiState, width: u16) -> Line<'static> {
         "●"
     };
     let glyph_color = if failed {
-        ERROR
+        colors().error
     } else if presence == "Working" {
-        ACCENT_BRIGHT
+        colors().accent_bright
     } else {
-        SUCCESS
+        colors().success
     };
     let default_status = matches!(
         state.status.as_str(),
@@ -8174,7 +8425,11 @@ fn agent_status_line(state: &DevTuiState, width: u16) -> Line<'static> {
         ),
         Span::styled(
             compact_line(&label, width.saturating_sub(3)),
-            Style::default().fg(if approval { WARNING } else { MUTED }),
+            Style::default().fg(if approval {
+                colors().warning
+            } else {
+                colors().muted
+            }),
         ),
     ])
 }
@@ -8191,7 +8446,7 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         if state.surface == DevSurface::Agent {
             for line in &mut lines {
                 for span in &mut line.spans {
-                    span.style = span.style.bg(Color::Rgb(34, 40, 50));
+                    span.style = span.style.bg(colors().current_line);
                 }
             }
             lines.push(agent_status_line(state, area.width.saturating_sub(2)));
@@ -8215,7 +8470,7 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Line::from(input_spans(
                 " file: ",
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
                 &state.file_picker_query,
                 state.file_picker_cursor,
@@ -8244,12 +8499,12 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         };
         let mut spans = input_spans(
             prefix,
-            Style::default().fg(ACCENT_BRIGHT),
+            Style::default().fg(colors().accent_bright),
             input,
             cursor,
             area.width.saturating_sub(8),
         );
-        spans.push(Span::styled(hint, Style::default().fg(MUTED)));
+        spans.push(Span::styled(hint, Style::default().fg(colors().muted)));
         vec![Line::from(spans)]
     } else {
         let mut line = vec![
@@ -8267,14 +8522,14 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         if state.refresh_latency_ms >= 200 {
             line.push(Span::styled(
                 format!(" · refresh {}ms", state.refresh_latency_ms),
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             ));
         }
         let activity = activity_summary(state);
         if activity != "idle" {
             line.push(Span::styled(
                 format!(" · {activity}"),
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ));
         }
         vec![
@@ -8283,7 +8538,7 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     &super::bindings::dock_placeholder(state.surface),
                     area.width.saturating_sub(2),
                 ),
-                Style::default().fg(MUTED),
+                Style::default().fg(colors().muted),
             )),
             if state.surface == DevSurface::Agent {
                 agent_status_line(state, area.width.saturating_sub(2))
@@ -8294,11 +8549,11 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     };
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(PANEL_BACKGROUND))
+            .style(Style::default().bg(colors().background))
             .block(
                 Block::default()
                     .borders(Borders::TOP)
-                    .border_style(Style::default().fg(PANEL_BORDER))
+                    .border_style(Style::default().fg(colors().border))
                     .padding(Padding::horizontal(1)),
             )
             .wrap(Wrap { trim: true }),
@@ -8514,19 +8769,19 @@ mod tests {
             .iter()
             .position(|cell| {
                 cell.symbol() == "Y"
-                    && cell.fg == ACCENT_BRIGHT
-                    && cell.bg == Color::Rgb(34, 40, 50)
+                    && cell.fg == colors().accent_bright
+                    && cell.bg == colors().current_line
             })
             .expect("user speaker label") as u16;
         let user_x = user_arrow % 80;
         let user_y = user_arrow / 80;
         let user_label = &chat_buffer[(user_x, user_y)];
-        assert_eq!(user_label.fg, ACCENT_BRIGHT);
-        assert_eq!(user_label.bg, Color::Rgb(34, 40, 50));
+        assert_eq!(user_label.fg, colors().accent_bright);
+        assert_eq!(user_label.bg, colors().current_line);
         assert!(user_label.modifier.contains(Modifier::BOLD));
         let user_body = &chat_buffer[(0, user_y + 1)];
-        assert_eq!(user_body.bg, Color::Rgb(34, 40, 50));
-        assert_eq!(user_body.fg, TEXT);
+        assert_eq!(user_body.bg, colors().current_line);
+        assert_eq!(user_body.fg, colors().text);
         for (width, height) in [(80, 24), (120, 40)] {
             let lines = rendered_lines(&chat_state, width, height);
             let output = lines.join("\n");
@@ -9292,7 +9547,7 @@ mod tests {
                     .cell((column, selected_row))
                     .expect("cell in buffer")
                     .bg
-                    == ACTIVE_BACKGROUND
+                    == colors().selection
             }),
             "selected palette row must use the active background"
         );
@@ -9528,10 +9783,10 @@ mod tests {
         assert!(rendered.contains("CORE · coreCommand · /status completed"));
         assert!(!rendered.contains("system SYSTEM"));
         assert!(!rendered.contains("ERROR ×"));
-        assert_eq!(lines[0].spans[0].style.fg, Some(MUTED));
-        assert_eq!(lines[1].spans[0].style.fg, Some(ACCENT_BRIGHT));
-        assert_eq!(lines[2].spans[0].style.fg, Some(ERROR));
-        assert_eq!(lines[3].spans[0].style.fg, Some(PURPLE));
+        assert_eq!(lines[0].spans[0].style.fg, Some(colors().muted));
+        assert_eq!(lines[1].spans[0].style.fg, Some(colors().accent_bright));
+        assert_eq!(lines[2].spans[0].style.fg, Some(colors().error));
+        assert_eq!(lines[3].spans[0].style.fg, Some(colors().core));
     }
 
     #[test]
@@ -9543,10 +9798,10 @@ mod tests {
         ];
         style_glass_transcript_lines(&mut lines);
         assert_eq!(lines[0].to_string(), "You");
-        assert_eq!(lines[0].spans[0].style.fg, Some(ACCENT_BRIGHT));
+        assert_eq!(lines[0].spans[0].style.fg, Some(colors().accent_bright));
         assert_eq!(lines[1].to_string(), "Glass");
-        assert_eq!(lines[1].spans[0].style.fg, Some(PURPLE));
-        assert_eq!(lines[2].spans[0].style.fg, Some(MUTED));
+        assert_eq!(lines[1].spans[0].style.fg, Some(colors().core));
+        assert_eq!(lines[2].spans[0].style.fg, Some(colors().muted));
         assert!(
             lines[2].spans[0]
                 .style

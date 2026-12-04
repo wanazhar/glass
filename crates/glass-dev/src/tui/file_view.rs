@@ -1,20 +1,9 @@
 use super::syntax::SyntaxHighlighter;
+use glass_tui::theme::workspace::colors;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use std::collections::BTreeMap;
 
-const TEXT: Color = Color::Rgb(230, 237, 243);
-const MUTED: Color = Color::Rgb(139, 148, 158);
-const ACCENT: Color = Color::Rgb(88, 166, 255);
-const ACCENT_BRIGHT: Color = Color::Rgb(121, 192, 255);
-const SUCCESS: Color = Color::Rgb(126, 231, 135);
-const WARNING: Color = Color::Rgb(210, 153, 34);
-const ERROR: Color = Color::Rgb(255, 123, 114);
-const PURPLE: Color = Color::Rgb(210, 168, 255);
-const PANEL_INSET: Color = Color::Rgb(13, 17, 23);
-const ACTIVE_BACKGROUND: Color = Color::Rgb(31, 50, 72);
-const DIFF_ADD: Color = Color::Rgb(20, 64, 39);
-const DIFF_REMOVE: Color = Color::Rgb(75, 32, 32);
 const MAX_HIGHLIGHT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,11 +131,11 @@ pub(crate) fn render_editor(
             .find(|line| editor_header_path(line) == Some(path))
         {
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(ACCENT)),
+                Span::styled("▎ ", Style::default().fg(colors().accent)),
                 Span::styled(
                     header.to_string(),
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
@@ -170,11 +159,11 @@ pub(crate) fn render_editor(
             markdown_highlighter = None;
             saw_editor_header = true;
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(ACCENT)),
+                Span::styled("▎ ", Style::default().fg(colors().accent)),
                 Span::styled(
                     line.to_string(),
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
@@ -186,9 +175,9 @@ pub(crate) fn render_editor(
             let mut rendered = vec![Span::styled(
                 format!("{gutter} │ "),
                 Style::default().fg(if gutter.trim_start().starts_with('▶') {
-                    SUCCESS
+                    colors().success
                 } else {
-                    MUTED
+                    colors().muted
                 }),
             )];
             let source_spans = editor_source_spans(
@@ -235,7 +224,7 @@ pub(crate) fn render_editor(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No file open · choose a file from the list",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
@@ -372,11 +361,11 @@ pub(crate) fn render_editable_source(
         );
         let gutter_style = if active {
             Style::default()
-                .fg(ACCENT_BRIGHT)
-                .bg(ACTIVE_BACKGROUND)
+                .fg(colors().accent_bright)
+                .bg(colors().selection)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(MUTED)
+            Style::default().fg(colors().muted)
         };
         let mark = decorations
             .marks
@@ -403,7 +392,9 @@ pub(crate) fn render_editable_source(
         {
             rendered.push(Span::styled(
                 format!("  {hint}"),
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().muted)
+                    .add_modifier(Modifier::ITALIC),
             ));
         }
         lines.push(Line::from(rendered));
@@ -411,7 +402,7 @@ pub(crate) fn render_editable_source(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No file open",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
@@ -594,7 +585,7 @@ pub(crate) fn render_editable_source_wrapped(
                     character: ' ',
                     style: Style::default()
                         .fg(Color::Black)
-                        .bg(ACCENT_BRIGHT)
+                        .bg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                     source_index: Some(cursor_index),
                     width: 1,
@@ -725,8 +716,6 @@ fn append_unit(spans: &mut Vec<Span<'static>>, unit: &StyledUnit) {
     }
 }
 
-const ACTIVE_LINE_BACKGROUND: Color = Color::Rgb(24, 34, 46);
-
 fn apply_active_line_background(spans: Vec<Span<'static>>, active: bool) -> Vec<Span<'static>> {
     if !active {
         return spans;
@@ -735,7 +724,7 @@ fn apply_active_line_background(spans: Vec<Span<'static>>, active: bool) -> Vec<
         .into_iter()
         .map(|span| {
             let style = if span.style.bg.is_none() {
-                span.style.bg(ACTIVE_LINE_BACKGROUND)
+                span.style.bg(colors().current_line)
             } else {
                 span.style
             };
@@ -764,11 +753,11 @@ fn apply_cursor_style(
     let cursor_index = cursor_column.saturating_sub(1) as usize;
     let primary_style = Style::default()
         .fg(Color::Black)
-        .bg(ACCENT_BRIGHT)
+        .bg(colors().accent_bright)
         .add_modifier(Modifier::BOLD);
     let extra_style = Style::default()
         .fg(Color::Black)
-        .bg(PURPLE)
+        .bg(colors().core)
         .add_modifier(Modifier::BOLD);
     let mut rendered = Vec::with_capacity(spans.len() + 1);
     let mut position = 0;
@@ -862,7 +851,7 @@ fn apply_selection_background(
             let selected = (selection_start..selection_end).contains(&position);
             if chunk_selected != Some(selected) && !chunk.is_empty() {
                 let chunk_style = if chunk_selected == Some(true) {
-                    style.bg(ACTIVE_BACKGROUND)
+                    style.bg(colors().selection)
                 } else {
                     style
                 };
@@ -874,7 +863,7 @@ fn apply_selection_background(
         }
         if !chunk.is_empty() {
             let chunk_style = if chunk_selected == Some(true) {
-                style.bg(ACTIVE_BACKGROUND)
+                style.bg(colors().selection)
             } else {
                 style
             };
@@ -985,8 +974,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
             lines.push(Line::from(Span::styled(
                 format!("        {line}"),
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
                     .add_modifier(Modifier::BOLD),
             )));
             continue;
@@ -1000,8 +989,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     "+",
                     line.strip_prefix('+').unwrap_or_default(),
-                    DIFF_ADD,
-                    SUCCESS,
+                    colors().diff_add,
+                    colors().success,
                 )
             } else if line.starts_with('-') && !line.starts_with("---") {
                 let number = format!("{old_line:>4}      ");
@@ -1010,8 +999,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     "-",
                     line.strip_prefix('-').unwrap_or_default(),
-                    DIFF_REMOVE,
-                    ERROR,
+                    colors().diff_remove,
+                    colors().error,
                 )
             } else if line.starts_with(' ') {
                 let number = format!("{old_line:>4} {new_line:>4} ");
@@ -1021,23 +1010,23 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     " ",
                     line.strip_prefix(' ').unwrap_or_default(),
-                    PANEL_INSET,
-                    MUTED,
+                    colors().inset,
+                    colors().muted,
                 )
             } else {
                 lines.push(Line::from(Span::styled(
                     line.to_string(),
                     Style::default().fg(if line.starts_with("diff ") {
-                        ACCENT_BRIGHT
+                        colors().accent_bright
                     } else {
-                        MUTED
+                        colors().muted
                     }),
                 )));
                 continue;
             };
 
         let mut rendered = vec![
-            Span::styled(gutter, Style::default().fg(MUTED).bg(background)),
+            Span::styled(gutter, Style::default().fg(colors().muted).bg(background)),
             Span::styled(
                 marker,
                 Style::default()
@@ -1072,7 +1061,7 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No diff",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
@@ -1108,7 +1097,12 @@ fn diff_hunk_start(line: &str, marker: char) -> Option<u32> {
 
 fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> Vec<Span<'static>> {
     if kind == FileKind::Plain {
-        return vec![span(line.to_string(), TEXT, background, Modifier::empty())];
+        return vec![span(
+            line.to_string(),
+            colors().text,
+            background,
+            Modifier::empty(),
+        )];
     }
     let chars = line.chars().collect::<Vec<_>>();
     let mut spans = Vec::new();
@@ -1117,7 +1111,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         if let Some(end) = comment_end(kind, &chars, index) {
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                MUTED,
+                colors().muted,
                 background,
                 Modifier::ITALIC,
             ));
@@ -1211,14 +1205,19 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         }
         spans.push(span(
             chars[index..end].iter().collect::<String>(),
-            TEXT,
+            colors().text,
             background,
             Modifier::empty(),
         ));
         index = end;
     }
     if spans.is_empty() {
-        spans.push(span(String::new(), TEXT, background, Modifier::empty()));
+        spans.push(span(
+            String::new(),
+            colors().text,
+            background,
+            Modifier::empty(),
+        ));
     }
     spans
 }
@@ -1564,7 +1563,9 @@ fn render_markdown_line(
         }
         return Line::from(Span::styled(
             line.to_string(),
-            Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().warning)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if let Some(kind) = *fence {
@@ -1575,26 +1576,31 @@ fn render_markdown_line(
     }
     if trimmed.starts_with('#') {
         return Line::from(vec![
-            Span::styled("▎ ", Style::default().fg(ACCENT)),
+            Span::styled("▎ ", Style::default().fg(colors().accent)),
             Span::styled(
                 line.to_string(),
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
             ),
         ]);
     }
     if trimmed.starts_with('>') {
         return Line::from(vec![
-            Span::styled("> ", Style::default().fg(PURPLE)),
+            Span::styled("> ", Style::default().fg(colors().core)),
             Span::styled(
                 trimmed.trim_start_matches('>').trim_start().to_string(),
-                Style::default().fg(PURPLE).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().core)
+                    .add_modifier(Modifier::ITALIC),
             ),
         ]);
     }
     if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-        return Line::from(Span::styled(line.to_string(), Style::default().fg(MUTED)));
+        return Line::from(Span::styled(
+            line.to_string(),
+            Style::default().fg(colors().muted),
+        ));
     }
     let indent = &line[..line.len() - trimmed.len()];
     let marker_len = trimmed
@@ -1607,7 +1613,9 @@ fn render_markdown_line(
         let body = &trimmed[marker_len..];
         let mut spans = vec![Span::styled(
             format!("{indent}{marker}"),
-            Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().success)
+                .add_modifier(Modifier::BOLD),
         )];
         spans.extend(markdown_inline_spans(body));
         return Line::from(spans);
@@ -1628,7 +1636,7 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
             let end = index + end + 2;
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                WARNING,
+                colors().warning,
                 None,
                 Modifier::empty(),
             ));
@@ -1649,7 +1657,7 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
                 let end = close + end + 3;
                 spans.push(span(
                     chars[index..end].iter().collect::<String>(),
-                    ACCENT,
+                    colors().accent,
                     None,
                     Modifier::UNDERLINED,
                 ));
@@ -1663,14 +1671,14 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
         }
         spans.push(span(
             chars[index..end].iter().collect::<String>(),
-            TEXT,
+            colors().text,
             None,
             Modifier::empty(),
         ));
         index = end;
     }
     if spans.is_empty() {
-        spans.push(span(String::new(), TEXT, None, Modifier::empty()));
+        spans.push(span(String::new(), colors().text, None, Modifier::empty()));
     }
     spans
 }
@@ -1680,7 +1688,9 @@ fn render_mermaid_source_line(line: &str) -> Line<'static> {
     if trimmed.starts_with("%%") {
         return Line::from(Span::styled(
             line.to_string(),
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default()
+                .fg(colors().muted)
+                .add_modifier(Modifier::ITALIC),
         ));
     }
     if trimmed.starts_with("flowchart")
@@ -1691,18 +1701,18 @@ fn render_mermaid_source_line(line: &str) -> Line<'static> {
         return Line::from(Span::styled(
             line.to_string(),
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         ));
     }
     let mut spans = Vec::new();
     for token in line.split_inclusive(|character: char| character.is_whitespace()) {
         let color = if token.contains("-->") || token.contains("->") || token.contains("==") {
-            SUCCESS
+            colors().success
         } else if token.contains('[') || token.contains('{') || token.contains('(') {
-            ACCENT
+            colors().accent
         } else {
-            TEXT
+            colors().text
         };
         spans.push(Span::styled(token.to_string(), Style::default().fg(color)));
     }
@@ -1721,13 +1731,21 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
             .filter_map(parse_sequence_edge)
             .map(|(from, to, label)| {
                 Line::from(vec![
-                    Span::styled(format!("{from:<16}"), Style::default().fg(ACCENT_BRIGHT)),
+                    Span::styled(
+                        format!("{from:<16}"),
+                        Style::default().fg(colors().accent_bright),
+                    ),
                     Span::styled(
                         " ──▶ ",
-                        Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(colors().success)
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!("{to:<16}"), Style::default().fg(ACCENT_BRIGHT)),
-                    Span::styled(label, Style::default().fg(TEXT)),
+                    Span::styled(
+                        format!("{to:<16}"),
+                        Style::default().fg(colors().accent_bright),
+                    ),
+                    Span::styled(label, Style::default().fg(colors().text)),
                 ])
             })
             .collect::<Vec<_>>();
@@ -1757,9 +1775,11 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
     let mut rows = vec![Line::from(vec![
         Span::styled(
             "DIAGRAM ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().accent)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(direction.to_string(), Style::default().fg(MUTED)),
+        Span::styled(direction.to_string(), Style::default().fg(colors().muted)),
     ])];
     for (from, to, label) in edges {
         let from_label = nodes.get(&from).map(String::as_str).unwrap_or(&from);
@@ -1776,21 +1796,23 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
         let mut line = vec![
             Span::styled(
                 format!("[{}]", from_label),
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ),
             Span::styled(
                 arrow.to_string(),
-                Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(colors().success)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("[{}]", to_label),
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ),
         ];
         if let Some(label) = label {
             line.push(Span::styled(
                 format!("  {label}"),
-                Style::default().fg(PURPLE),
+                Style::default().fg(colors().core),
             ));
         }
         rows.push(Line::from(line));
@@ -1982,7 +2004,7 @@ mod tests {
             output.lines[1]
                 .spans
                 .iter()
-                .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
+                .any(|span| span.style.bg == Some(colors().selection))
         );
     }
 
@@ -2003,7 +2025,7 @@ mod tests {
         assert!(output.lines.iter().any(|line| {
             line.spans
                 .iter()
-                .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
+                .any(|span| span.style.bg == Some(colors().selection))
         }));
     }
 
@@ -2027,7 +2049,7 @@ mod tests {
             output.lines[0]
                 .spans
                 .iter()
-                .any(|span| span.style.bg == Some(ACCENT_BRIGHT)),
+                .any(|span| span.style.bg == Some(colors().accent_bright)),
             "cursor cell should be visibly highlighted"
         );
         assert_eq!(output.lines[0].spans[0].content, "▶   1 │ ");
@@ -2195,7 +2217,7 @@ mod tests {
             .filter(|line| {
                 line.spans
                     .iter()
-                    .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
+                    .any(|span| span.style.bg == Some(colors().selection))
             })
             .count();
         assert!(selected_rows > 1);

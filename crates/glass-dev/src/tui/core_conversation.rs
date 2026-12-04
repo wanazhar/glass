@@ -115,6 +115,9 @@ impl Default for InlineTranscript {
 }
 
 impl InlineTranscript {
+    pub(super) fn invalidate_styles(&mut self) {
+        self.transcript.layout.invalidate_styles();
+    }
     pub(super) fn set_entries_if_changed(
         &mut self,
         entries: &[ConversationEntry],
@@ -218,12 +221,35 @@ impl InlineTranscript {
 fn tint_tool_identity(
     mut line: glass_tui::ratatui::text::Line<'static>,
 ) -> glass_tui::ratatui::text::Line<'static> {
-    use glass_tui::ratatui::style::Color;
+    use glass_tui::theme::{self, Tone};
+    let p = theme::workspace::colors();
+    let pairs = [
+        (Tone::Accent, p.accent_bright),
+        (Tone::Secondary, p.function),
+        (Tone::Success, p.success),
+        (Tone::Warning, p.warning),
+        (Tone::Error, p.error),
+        (Tone::Body, p.text),
+        (Tone::Muted, p.muted),
+        (Tone::Border, p.border),
+        (Tone::Core, p.core),
+    ];
+    for span in &mut line.spans {
+        if theme::no_color() {
+            span.style.fg = Some(glass_tui::ratatui::style::Color::Reset);
+            span.style.bg = Some(glass_tui::ratatui::style::Color::Reset);
+        } else if let Some((_, color)) = pairs
+            .iter()
+            .find(|(tone, _)| span.style.fg == Some(theme::color(*tone)))
+        {
+            span.style.fg = Some(*color);
+        }
+    }
     let text = line.to_string();
     let color = if text.contains("CORE ·") {
-        Some(Color::Rgb(180, 145, 230))
+        Some(glass_tui::theme::workspace::colors().core)
     } else if text.contains("GLASS ·") {
-        Some(Color::Rgb(79, 214, 195))
+        Some(glass_tui::theme::workspace::colors().accent_bright)
     } else {
         None
     };

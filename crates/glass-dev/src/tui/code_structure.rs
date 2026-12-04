@@ -28,6 +28,15 @@ struct Symbol {
     column: u32,
     depth: usize,
 }
+impl View {
+    pub(super) fn refresh_theme(&mut self) {
+        self.pending = None;
+        if let Some(data) = &mut self.data {
+            data.tokens.clear();
+        }
+        self.requested = self.enabled;
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Fold {
     pub start: u32,
@@ -170,14 +179,16 @@ fn semantic(content: &str, legend: &Value, value: &Value) -> Result<Vec<Semantic
             .ok_or("Semantic token type is outside its legend")?;
         let color = match kind {
             "namespace" | "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" => {
-                Color::Rgb(126, 231, 135)
+                glass_tui::theme::workspace::colors().success
             }
-            "function" | "method" => Color::Rgb(210, 168, 255),
-            "parameter" | "variable" | "property" | "enumMember" => Color::Rgb(121, 192, 255),
-            "keyword" | "modifier" | "operator" => Color::Rgb(255, 123, 114),
-            "string" | "regexp" => Color::Rgb(165, 214, 255),
-            "number" => Color::Rgb(121, 192, 255),
-            "comment" => Color::Rgb(139, 148, 158),
+            "function" | "method" => glass_tui::theme::workspace::colors().function,
+            "parameter" | "variable" | "property" | "enumMember" => {
+                glass_tui::theme::workspace::colors().number
+            }
+            "keyword" | "modifier" | "operator" => glass_tui::theme::workspace::colors().keyword,
+            "string" | "regexp" => glass_tui::theme::workspace::colors().string,
+            "number" => glass_tui::theme::workspace::colors().number,
+            "comment" => glass_tui::theme::workspace::colors().muted,
             _ => continue,
         };
         let mut style = Style::default().fg(color);
@@ -587,9 +598,9 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: 
                     symbol.line
                 ),
                 Style::default().fg(if i == v.selection {
-                    Color::Rgb(121, 192, 255)
+                    glass_tui::theme::workspace::colors().number
                 } else {
-                    Color::Rgb(230, 237, 243)
+                    glass_tui::theme::workspace::colors().text
                 }),
             )));
         }
@@ -611,7 +622,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: 
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(lines)
-            .style(Style::default().bg(Color::Rgb(13, 17, 23)))
+            .style(Style::default().bg(glass_tui::theme::workspace::colors().inset))
             .block(Block::default().borders(Borders::ALL).title(" OUTLINE ")),
         area,
     );
@@ -668,7 +679,7 @@ pub(super) fn project(text: &mut Text<'static>, folds: &[Fold]) -> Vec<usize> {
         if header && let Some(f) = active.filter(|f| f.start == source) {
             row.spans.push(Span::styled(
                 format!("  … {} lines", f.end - f.start),
-                Style::default().fg(Color::Rgb(139, 148, 158)),
+                Style::default().fg(glass_tui::theme::workspace::colors().muted),
             ));
         }
         indices.push(index);

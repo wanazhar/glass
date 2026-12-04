@@ -3,6 +3,9 @@ use ratatui::style::Color;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+/// Shared semantic colors for terminal workspaces and embedded conversations.
+pub mod workspace;
+
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 static ANIMATION: AtomicU8 = AtomicU8::new(0);
 pub const ANIMATION_NAMES: [&str; 8] = [

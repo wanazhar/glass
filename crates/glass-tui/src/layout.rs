@@ -309,6 +309,11 @@ impl Layout {
         self.last_width.unwrap_or(80)
     }
 
+    /// Rebuild cached presentation after a host changes its semantic palette.
+    pub fn invalidate_styles(&mut self) {
+        self.dirty = true;
+    }
+
     /// The lines visible in `area`, starting at `scroll`.
     ///
     /// Returns at most `area.height` items, which is the entire point: frame

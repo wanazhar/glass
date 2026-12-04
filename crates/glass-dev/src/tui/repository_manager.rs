@@ -492,7 +492,7 @@ fn draw_at(
 ) {
     use ratatui::{
         layout::Rect,
-        style::{Color, Style},
+        style::Style,
         text::Line,
         widgets::{Block, Borders, Clear, Paragraph, Wrap},
     };
@@ -506,7 +506,13 @@ fn draw_at(
     }
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(title.to_owned());
+        .title(title.to_owned())
+        .style(
+            Style::default()
+                .fg(glass_tui::theme::workspace::colors().text)
+                .bg(glass_tui::theme::workspace::colors().background),
+        )
+        .border_style(Style::default().fg(glass_tui::theme::workspace::colors().border));
     let inner = block.inner(area);
     let footer: Vec<_> = footer
         .into_iter()
@@ -556,7 +562,7 @@ fn draw_at(
     );
     frame.render_widget(
         Paragraph::new(footer)
-            .style(Style::default().fg(Color::Yellow))
+            .style(Style::default().fg(glass_tui::theme::workspace::colors().muted))
             .wrap(Wrap { trim: false }),
         foot,
     );

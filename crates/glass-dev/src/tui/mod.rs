@@ -497,6 +497,9 @@ pub(crate) fn run_with_browser_policy_and_resume(
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("Glass Dev TUI requires an interactive terminal; use a CLI subcommand or --mcp for non-interactive use".into());
     }
+    if let Ok(name) = std::env::var("GLASS_TUI_THEME") {
+        glass_tui::theme::workspace::select(&name)?;
+    }
     let mut state = DevTuiState::open_for_tui_with_browser_policy(root, layout, browser_policy)?;
     state.set_browser_start_defaults(browser_start_defaults);
     let mut visual = VisualRuntime::new(visual_options)?;

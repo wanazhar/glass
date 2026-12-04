@@ -1659,6 +1659,22 @@ fn execute_workspace(
     parts: Vec<&str>,
 ) -> Result<String, String> {
     let action = parts.first().copied().unwrap_or("inspect");
+    if command == "workspace" && action == "theme" {
+        let Some(name) = parts.get(1) else {
+            return Ok(format!(
+                "Theme {} · workspace theme NAME · {}",
+                glass_tui::theme::workspace::NAMES[glass_tui::theme::workspace::current()],
+                glass_tui::theme::workspace::NAMES.join(" · ")
+            ));
+        };
+        if parts.len() != 2 {
+            return Err("Use workspace theme NAME".into());
+        }
+        let name = glass_tui::theme::workspace::select(name)?;
+        state.core_transcript.borrow_mut().invalidate_styles();
+        state.code_structure.refresh_theme();
+        return Ok(format!("Workspace theme {name} · session preference"));
+    }
     if command == "daemon" {
         let (tool, mutating) = match action {
             "status" | "doctor" => ("glass.daemon.status", false),

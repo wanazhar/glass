@@ -521,6 +521,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "switch between open documents without losing unsaved edits",
     },
     SurfaceAction {
+        label: "Close document",
+        command: "editor close",
+        key: "",
+        description: "close the focused document with an explicit dirty-file resolution",
+    },
+    SurfaceAction {
         label: "Split editor",
         command: "editor split",
         key: ":",
@@ -2790,6 +2796,15 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         state.open_document_picker();
         return Ok("Open files · choose a document".into());
     }
+    if matches!(
+        action,
+        "close" | "close-save" | "close-discard" | "close-cancel"
+    ) {
+        if parts.len() != 1 {
+            return Err("editor close actions take no arguments".into());
+        }
+        return state.close_editor_document_action(action);
+    }
     if action == "ignored-files" {
         if parts.len() != 1 {
             return Err("editor ignored-files takes no arguments".into());
@@ -3021,7 +3036,7 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         }
         _ => {
             return Err(
-                "editor actions: open, selection, replace, replace-selection, save, undo, redo, compare, reload, keep-local, search, comments, comment, comment-selection, comment-resolve, proposals, propose, accept, reject, checkpoints, checkpoint, restore".into(),
+                "editor actions: open, close, close-save, close-discard, close-cancel, selection, replace, replace-selection, save, undo, redo, compare, reload, keep-local, search, comments, comment, comment-selection, comment-resolve, proposals, propose, accept, reject, checkpoints, checkpoint, restore".into(),
             );
         }
     };

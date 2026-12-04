@@ -318,6 +318,140 @@ impl DevTuiState {
             }
         ))
     }
+    pub(super) fn close_editor_document_action(&mut self, action: &str) -> Result<String, String> {
+        if action == "close-cancel" {
+            let Some(path) = self.close_document_prompt.take() else {
+                return Err("No document close is waiting for cancellation".into());
+            };
+            self.status = format!("Close canceled · {path} remains open");
+            return Ok(self.status.clone());
+        }
+        if !matches!(action, "close" | "close-save" | "close-discard") {
+            return Err("Unknown close-document action".into());
+        }
+        let path = self
+            .close_document_prompt
+            .clone()
+            .unwrap_or_else(|| self.focused_editor_path.clone());
+        if path.is_empty() {
+            return Err("Open a document before closing it".into());
+        }
+        let dirty = {
+            let workspace = self.ws()?;
+            workspace
+                .project()
+                .buffer(&path)
+                .map(|buffer| buffer.dirty)
+                .ok_or_else(|| format!("document {path} is not open"))?
+        };
+        if action == "close" {
+            if dirty {
+                self.close_document_prompt = Some(path.clone());
+                let message = format!(
+                    "Close {path}? unsaved changes · editor close-save saves · editor close-discard discards · editor close-cancel keeps it open"
+                );
+                self.status = message.clone();
+                return Ok(message);
+            }
+            return self.close_editor_document_now(&path);
+        }
+        if action == "close-save" && dirty {
+            self.ws_mut()?
+                .project_mut()
+                .save_buffer(&path)
+                .map_err(|error| error.to_string())?;
+        }
+        self.close_editor_document_now(&path)
+    }
+
+    fn close_editor_document_now(&mut self, path: &str) -> Result<String, String> {
+        let closing_focused = self.focused_editor_path == path;
+        let documents = self.editor_layout.documents.clone();
+        let closing_index = documents.iter().position(|document| document.path == path);
+        let neighbor = closing_index.and_then(|index| {
+            if documents.len() < 2 {
+                None
+            } else if index > 0 {
+                documents.get(index - 1)
+            } else {
+                documents.get(index + 1)
+            }
+        });
+        let neighbor_position = neighbor.map(|document| {
+            self.editor_layout
+                .positions
+                .get(&document.path)
+                .cloned()
+                .unwrap_or(Position {
+                    path: document.path.clone(),
+                    line: document.line,
+                    column: document.column,
+                    ..Position::default()
+                })
+        });
+        let neighbor_selection = neighbor.and_then(|document| document.selection.clone());
+        let was_editing = self.code_edit_mode;
+        let closed = self
+            .ws_mut()?
+            .project_mut()
+            .close_buffer(path)
+            .map_err(|error| error.to_string())?;
+        let closed_path = closed.path.clone();
+        self.close_document_prompt = None;
+        self.editor_layout.positions.remove(&closed_path);
+
+        let mut collapse_split = false;
+        for slot in &mut self.editor_layout.slots {
+            if slot.position.path == closed_path {
+                slot.position = Position::default();
+                slot.engine = None;
+                slot.snippet = None;
+                slot.selection = None;
+                slot.hash.clear();
+                collapse_split = true;
+            }
+        }
+        if collapse_split {
+            self.editor_layout.split = false;
+            self.editor_layout.active = 0;
+            self.editor_layout.slots[1] = Slot::default();
+        }
+        self.editor_layout.inactive = None;
+        if self
+            .editor_layout
+            .pending_focus
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == &closed_path)
+        {
+            self.editor_layout.pending_focus = None;
+        }
+
+        if closing_focused {
+            if let Some(position) = neighbor_position {
+                self.activate_editor_position(&position, neighbor_selection)?;
+                self.editor_engine.enter_normal();
+                self.code_assist.snippet = None;
+                self.code_edit_mode = was_editing;
+                self.surface = super::state::DevSurface::Code;
+            } else {
+                self.editor_buffer_index = 0;
+                self.refresh_editor_projection();
+                self.code_edit_mode = false;
+                self.surface = super::state::DevSurface::Code;
+            }
+        } else {
+            self.refresh_editor_projection();
+        }
+        self.editor_layout.last_tick = None;
+        self.tick_editor_layout();
+        let message = format!(
+            "Closed {closed_path} · {} open documents",
+            self.editor_layout.documents.len()
+        );
+        self.status = message.clone();
+        Ok(message)
+    }
+
     pub(super) fn restore_editor_layout(&mut self) {
         let result = || -> Result<Option<Saved>, String> {
             let path = self.layout_file()?;
@@ -609,6 +743,101 @@ mod tests {
         );
         state.switch_editor_document(index).unwrap();
         assert_eq!(state.focused_editor_path, "f39.rs");
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn close_document_lifecycle_requires_dirty_resolution() {
+        let root = std::env::temp_dir().join(crate::thread_store::random_id("close-doc").unwrap());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "original\n").unwrap();
+        std::fs::write(root.join("b.rs"), "neighbor\n").unwrap();
+        let mut state =
+            DevTuiState::open_for_tui(&root, glass_browser::cli::args::TuiLayout::Desktop).unwrap();
+        state.open_path("b.rs").unwrap();
+        state.open_path("a.rs").unwrap();
+        {
+            let workspace = state.workspace.clone();
+            let mut workspace = workspace.lock().unwrap();
+            workspace
+                .project_mut()
+                .edit_buffer("a.rs", "dirty memory\n".into(), Actor::local())
+                .unwrap();
+        }
+        state.refresh_editor_projection();
+
+        let message = crate::tui::command::execute(&mut state, "editor close").unwrap();
+        assert!(message.contains("unsaved changes"), "{message}");
+        assert_eq!(state.close_document_prompt.as_deref(), Some("a.rs"));
+        assert!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .project()
+                .buffer("a.rs")
+                .is_some_and(|buffer| buffer.content == "dirty memory\n"),
+            "dirty text is preserved until a resolution"
+        );
+        crate::tui::command::execute(&mut state, "editor close-cancel").unwrap();
+        assert!(state.close_document_prompt.is_none());
+        assert!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .project()
+                .buffer("a.rs")
+                .is_some_and(|buffer| buffer.content == "dirty memory\n")
+        );
+
+        crate::tui::command::execute(&mut state, "editor close").unwrap();
+        crate::tui::command::execute(&mut state, "editor close-discard").unwrap();
+        assert!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .project()
+                .buffer("a.rs")
+                .is_none()
+        );
+        assert!(
+            !state
+                .editor_layout
+                .documents
+                .iter()
+                .any(|document| document.path == "a.rs")
+        );
+        assert_eq!(state.focused_editor_path, "b.rs");
+
+        state.open_path("a.rs").unwrap();
+        assert_eq!(state.focused_editor_content, "original\n");
+        {
+            let workspace = state.workspace.clone();
+            let mut workspace = workspace.lock().unwrap();
+            workspace
+                .project_mut()
+                .edit_buffer("a.rs", "saved close\n".into(), Actor::local())
+                .unwrap();
+        }
+        state.refresh_editor_projection();
+        crate::tui::command::execute(&mut state, "editor close").unwrap();
+        crate::tui::command::execute(&mut state, "editor close-save").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.rs")).unwrap(),
+            "saved close\n"
+        );
+        assert!(
+            state
+                .workspace
+                .lock()
+                .unwrap()
+                .project()
+                .buffer("a.rs")
+                .is_none()
+        );
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

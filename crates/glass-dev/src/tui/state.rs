@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub process_urls: Vec<String>,
     selected_editor_proposal_id: Option<String>,
     pub editor_exit_prompt: Option<EditorExitPrompt>,
+    pub close_document_prompt: Option<String>,
     pub queued_tool_request: Option<(
         crate::development::ToolCall,
         crate::tools::DevelopmentToolContext,
@@ -2709,6 +2710,7 @@ impl DevTuiState {
             pending_composer_draft_loads: std::collections::BTreeMap::new(),
             pending_confirmation: None,
             editor_exit_prompt: None,
+            close_document_prompt: None,
             selected_editor_proposal_id: None,
             pending_browser_navigation: None,
             browser_dialog: None,

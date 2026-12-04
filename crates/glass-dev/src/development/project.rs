@@ -1097,6 +1097,20 @@ impl ProjectWorkspace {
         self.buffers.values()
     }
 
+    pub(crate) fn close_buffer(&mut self, path: &str) -> DevelopmentResult<EditorBuffer> {
+        let (_, relative) = self.resolve_path(path, true)?;
+        let buffer = self
+            .buffers
+            .remove(&relative)
+            .ok_or_else(|| DevelopmentError::NotFound(format!("buffer {relative}")))?;
+        self.undo.remove(&relative);
+        self.redo.remove(&relative);
+        self.revision = self.revision.saturating_add(1);
+        self.invalidate_tree_cache();
+        self.queue_editor_recovery();
+        Ok(buffer)
+    }
+
     /// Reconcile only currently open buffers against their confined paths.
     /// Filesystem observations carry no actor attribution.
     pub(crate) fn reconcile_open_buffers(&mut self) -> DevelopmentResult<bool> {

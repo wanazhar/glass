@@ -112,17 +112,11 @@ fn header_height() -> u16 {
     2
 }
 
-fn composer_visible_lines(state: &DevTuiState) -> u16 {
-    if overlay::active_overlay(state) != Some(ActiveOverlay::Composer) {
-        return 0;
-    }
-    let lines = state.composer_input.split('\n').count().max(1);
-    (lines as u16).clamp(1, 6)
-}
-
-pub(super) fn footer_height(state: &DevTuiState) -> u16 {
+pub(super) fn footer_height(state: &DevTuiState, area: Rect) -> u16 {
     if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
-        composer_visible_lines(state).saturating_add(2)
+        let (rows, _) = composer_visual_rows(state, area.width.saturating_sub(2));
+        let capacity = area.height.saturating_sub(9).clamp(1, 6);
+        (rows.len().min(usize::from(capacity)) as u16).saturating_add(2)
     } else {
         3
     }
@@ -135,7 +129,7 @@ fn shell_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
             .constraints([
                 Constraint::Length(header_height()),
                 Constraint::Min(8),
-                Constraint::Length(footer_height(state)),
+                Constraint::Length(footer_height(state, area)),
             ])
             .split(area),
         ResponsiveClass::Phone => Layout::default()
@@ -143,7 +137,7 @@ fn shell_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
             .constraints([
                 Constraint::Length(header_height()),
                 Constraint::Min(5),
-                Constraint::Length(footer_height(state)),
+                Constraint::Length(footer_height(state, area)),
             ])
             .split(area),
     };
@@ -2124,7 +2118,7 @@ fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
             Constraint::Min(4),
             Constraint::Length(
                 if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
-                    footer_height(state).max(4)
+                    footer_height(state, area).max(4)
                 } else {
                     4
                 },
@@ -3172,7 +3166,7 @@ fn render_factory_home(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .constraints([
             Constraint::Length(header_height()),
             Constraint::Min(8),
-            Constraint::Length(footer_height(state)),
+            Constraint::Length(footer_height(state, area)),
         ])
         .split(area);
     render_header(frame, state, rows[0], "factory");
@@ -3250,7 +3244,11 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     render_surface(frame, state, geometry.body);
     let active = overlay::active_overlay(state);
     let footer_lines = if active == Some(ActiveOverlay::Composer) {
-        let mut lines = composer_input_lines(state, geometry.footer.width.saturating_sub(6));
+        let mut lines = composer_input_lines(
+            state,
+            geometry.footer.width.saturating_sub(2),
+            geometry.footer.height.saturating_sub(2),
+        );
         lines.push(status_line(state, geometry.footer.width.saturating_sub(2)));
         lines
     } else if active == Some(ActiveOverlay::FilePicker) {
@@ -3382,14 +3380,13 @@ fn compact_line(text: &str, width: u16) -> String {
     if width == 0 {
         return String::new();
     }
-    let chars = text.chars().collect::<Vec<_>>();
-    if chars.len() <= width {
+    if glass_tui::text::width(text) <= width {
         return text.to_string();
     }
     if width == 1 {
         return "…".into();
     }
-    let mut compact = chars[..width - 1].iter().collect::<String>();
+    let mut compact = glass_tui::text::clip(text, width - 1);
     compact.push('…');
     compact
 }
@@ -7965,51 +7962,81 @@ fn status_style(state: &DevTuiState) -> Style {
     }
 }
 
-fn composer_input_lines(state: &DevTuiState, width: u16) -> Vec<Line<'static>> {
-    let prefix_style = Style::default()
-        .fg(ACCENT_BRIGHT)
-        .add_modifier(Modifier::BOLD);
-    let input = &state.composer_input;
-    let cursor = state.composer_cursor.min(input.len());
-    let mut start = 0;
-    let mut lines = Vec::new();
-    let mut cursor_line = 0;
-    let mut cursor_column = cursor;
-    for (index, part) in input.split('\n').enumerate() {
-        let end = start + part.len();
-        if cursor >= start && cursor <= end {
-            cursor_line = index;
-            cursor_column = cursor - start;
+// Build the exact visual rows once per projection. Explicit wrapping keeps the
+// cursor and row budget consistent with wide graphemes and multiline pastes.
+fn composer_visual_rows(state: &DevTuiState, width: u16) -> (Vec<Line<'static>>, usize) {
+    let capacity = usize::from(width.saturating_sub(2)).max(1);
+    let mut rows = vec![Line::default()];
+    let mut used = 0;
+    let mut offset = 0;
+    let cursor = state.composer_cursor.min(state.composer_input.len());
+    let mut cursor_row = 0;
+    let mut marked = false;
+    for (index, part) in state.composer_input.split('\n').enumerate() {
+        if index > 0 {
+            rows.push(Line::default());
+            used = 0;
+            offset += 1;
         }
-        start = end + 1;
-        lines.push(part);
-    }
-    if lines.is_empty() {
-        lines.push("");
-    }
-    let visible = composer_visible_lines(state) as usize;
-    let window_start = cursor_line.saturating_sub(visible.saturating_sub(1));
-    lines
-        .into_iter()
-        .enumerate()
-        .skip(window_start)
-        .take(visible)
-        .map(|(index, part)| {
-            let prefix = if index == window_start { "> " } else { "  " };
-            if index == cursor_line {
-                Line::from(input_spans(
-                    prefix,
-                    prefix_style,
-                    part,
-                    cursor_column,
-                    width,
-                ))
-            } else {
-                Line::from(vec![
-                    Span::styled(prefix.to_string(), prefix_style),
-                    Span::styled(part.to_string(), Style::default().fg(TEXT)),
-                ])
+        let mut push = |symbol: &str, is_cursor: bool| {
+            let cells = Span::raw(symbol).width();
+            if used + cells > capacity && used > 0 {
+                rows.push(Line::default());
+                used = 0;
             }
+            if is_cursor {
+                cursor_row = rows.len() - 1;
+            }
+            let style = Style::default().fg(if is_cursor { ACCENT_BRIGHT } else { TEXT });
+            let row = rows.last_mut().expect("composer row");
+            if let Some(span) = row.spans.last_mut().filter(|s| s.style == style) {
+                span.content.to_mut().push_str(symbol);
+            } else {
+                row.spans.push(Span::styled(symbol.to_owned(), style));
+            }
+            used += cells;
+        };
+        let line = Line::raw(part);
+        for grapheme in line.styled_graphemes(Style::default()) {
+            if !marked && cursor >= offset && cursor < offset + grapheme.symbol.len() {
+                push("▌", true);
+                marked = true;
+            }
+            push(grapheme.symbol, false);
+            offset += grapheme.symbol.len();
+        }
+        if !marked && cursor == offset {
+            push("▌", true);
+            marked = true;
+        }
+    }
+    (rows, cursor_row)
+}
+
+fn composer_input_lines(state: &DevTuiState, width: u16, height: u16) -> Vec<Line<'static>> {
+    let (rows, cursor_row) = composer_visual_rows(state, width);
+    let visible = usize::from(height).max(1);
+    let start = cursor_row.saturating_sub(visible.saturating_sub(1));
+    rows.into_iter()
+        .skip(start)
+        .take(visible)
+        .enumerate()
+        .map(|(i, mut row)| {
+            let prefix = if i == 0 {
+                if start > 0 { "… " } else { "> " }
+            } else {
+                "  "
+            };
+            row.spans.insert(
+                0,
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(ACCENT_BRIGHT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            );
+            row
         })
         .collect()
 }
@@ -8062,7 +8089,7 @@ fn agent_status_line(state: &DevTuiState, width: u16) -> Line<'static> {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            label,
+            compact_line(&label, width.saturating_sub(3)),
             Style::default().fg(if approval { WARNING } else { MUTED }),
         ),
     ])
@@ -8072,7 +8099,11 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let (glyph, glyph_color) = status_glyph(state);
     let active = overlay::active_overlay(state);
     let lines = if active == Some(ActiveOverlay::Composer) {
-        let mut lines = composer_input_lines(state, area.width.saturating_sub(5));
+        let mut lines = composer_input_lines(
+            state,
+            area.width.saturating_sub(2),
+            area.height.saturating_sub(2),
+        );
         if state.surface == DevSurface::Agent {
             for line in &mut lines {
                 for span in &mut line.spans {
@@ -8088,7 +8119,10 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                         .fg(glyph_color)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(state.status.clone(), status_style(state)),
+                Span::styled(
+                    compact_line(&state.status, area.width.saturating_sub(5)),
+                    status_style(state),
+                ),
             ]));
         }
         lines
@@ -8141,7 +8175,10 @@ fn render_status(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     .fg(glyph_color)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(state.status.clone(), status_style(state)),
+            Span::styled(
+                compact_line(&state.status, area.width.saturating_sub(5)),
+                status_style(state),
+            ),
         ];
         if state.refresh_latency_ms >= 200 {
             line.push(Span::styled(
@@ -10244,11 +10281,36 @@ mod tests {
         );
 
         let output = rendered(&state, 48, 18);
-        assert!(output.contains("…"));
         assert!(output.contains("development commands"));
         assert!(output.contains("CORE"));
         assert!(output.contains("Enter sends"));
         assert!(output.contains("▌"));
+    }
+
+    #[test]
+    fn multiline_composer_keeps_cursor_and_send_status_at_every_terminal_size() {
+        let mut state = state(TuiLayout::Auto);
+        state.surface = DevSurface::Agent;
+        state.open_composer();
+        state.insert_composer_text(&format!(
+            "{} café 日本語 e\u{301} 👩‍💻\nFINAL_DRAFT",
+            "long draft ".repeat(30)
+        ));
+        for (width, height) in [(110, 34), (80, 24), (58, 24), (42, 20), (42, 12)] {
+            let output = rendered(&state, width, height);
+            assert!(
+                output.contains("FINAL_DRAFT▌"),
+                "{width}x{height}\n{output}"
+            );
+            assert!(output.contains("Enter sends"), "{width}x{height}\n{output}");
+            let rows =
+                composer_input_lines(&state, width - 2, height.saturating_sub(9).clamp(1, 6));
+            assert!(rows.iter().all(|row| row.width() <= usize::from(width - 2)));
+        }
+        state.composer_cursor = 0;
+        let output = rendered(&state, 42, 12);
+        assert!(output.contains("> ▌long draft"), "{output}");
+        assert!(output.contains("Enter sends"));
     }
 
     #[test]

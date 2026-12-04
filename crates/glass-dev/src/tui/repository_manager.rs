@@ -408,6 +408,16 @@ pub(super) fn form_body(
     let selected = selected.min(fields.len().saturating_sub(1));
     let short = area.height < 16;
     let mut body = vec![title.to_owned()];
+    let label_width = fields
+        .iter()
+        .map(|(label, _)| label.len())
+        .max()
+        .unwrap_or(0)
+        .min(usize::from(area.width.saturating_sub(8)) / 2);
+    let label_text = |label: &str| {
+        let text = glass_tui::text::clip(label, label_width);
+        format!("{text:<label_width$}")
+    };
     let mut focus = 0;
     for (i, (label, value)) in fields.iter().enumerate() {
         if short && i != selected {
@@ -417,9 +427,9 @@ pub(super) fn form_body(
             if short {
                 body.push(format!("Field {}/{} · {label}", i + 1, fields.len()));
             }
-            let budget = usize::from(area.width.saturating_sub(2))
-                .saturating_mul(2)
-                .saturating_sub(4);
+            let budget = usize::from(area.width.min(84).saturating_sub(10))
+                .saturating_sub(if short { 0 } else { label_width + 2 })
+                .max(4);
             let line = ratatui::text::Line::raw(value.as_str());
             let mut used = 1;
             let mut tail = Vec::new();
@@ -444,10 +454,10 @@ pub(super) fn form_body(
             body.push(if short {
                 format!("› {preview}▌")
             } else {
-                format!("› {label}: {preview}▌")
+                format!("› {}: {preview}▌", label_text(label))
             });
         } else {
-            body.push(format!("  {label}: {value}"));
+            body.push(format!("  {}: {value}", label_text(label)));
         }
     }
     (body, focus)
@@ -504,6 +514,29 @@ fn draw_at(
         }
         Line::from(text)
     }
+    let area = if matches!(&position, Position::Focus(_)) && area.height >= 16 {
+        let width = area.width.saturating_sub(4).min(84).max(1);
+        let measure = |rows: &[String]| {
+            Paragraph::new(
+                rows.iter()
+                    .map(|row| Line::raw(row.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .wrap(Wrap { trim: false })
+            .line_count(width.saturating_sub(2).max(1))
+        };
+        let height = (measure(&body) + measure(&footer).min(5) + 3)
+            .min(usize::from(area.height.saturating_sub(2)))
+            .max(6) as u16;
+        Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        )
+    } else {
+        area
+    };
     let block = glass_tui::theme::workspace::pane(title.to_owned());
     let inner = block.inner(area);
     let footer: Vec<_> = footer

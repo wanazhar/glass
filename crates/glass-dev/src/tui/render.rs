@@ -5874,7 +5874,16 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
 fn render_run_menu(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let menu = &state.run_menu;
     let width = area.width.saturating_sub(4).min(90);
-    let height = area.height.saturating_sub(4).min(18);
+    let supplemental = usize::from(state.focused_editor_dirty)
+        + usize::from(
+            !menu
+                .rows
+                .iter()
+                .any(|r| matches!(r, super::run_menu::RunTarget::Debug(_))),
+        )
+        + usize::from(menu.rows.is_empty());
+    let height = (menu.rows.len() + supplemental + 2).clamp(4, 18) as u16;
+    let height = height.min(area.height.saturating_sub(4).max(1));
     let modal = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,

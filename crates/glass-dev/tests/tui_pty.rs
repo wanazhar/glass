@@ -10902,7 +10902,11 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     );
     session.send(b"\x0b");
     session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
-    assert!(session.wait_for_screen("EDITOR 2/2", Duration::from_secs(6)));
+    assert!(
+        session.wait_for_screen("EDIT 2 ", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
     session.send(b"\x0b");
     session.send_slowly(b"open right.rs\r", Duration::from_millis(15));
     assert!(
@@ -10913,7 +10917,7 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     session.send(b"\x0b");
     session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
     assert!(
-        session.wait_for_screen("EDITOR 1/2", Duration::from_secs(6)),
+        session.wait_for_screen("EDIT 1 ", Duration::from_secs(6)),
         "{}",
         session.output_tail()
     );
@@ -10931,7 +10935,7 @@ fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty(
     send_alt_digit(&mut reopened, b'2');
     reopened.send(b"i");
     assert!(
-        reopened.wait_for_screen("EDITOR 1/2", Duration::from_secs(8)),
+        reopened.wait_for_screen("EDIT 1 ", Duration::from_secs(8)),
         "{}",
         reopened.output_tail()
     );

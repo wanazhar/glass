@@ -583,51 +583,50 @@ fn glass_tool_lines(
     // its original index and card, so selection, search and expansion still
     // refer to the exact same tool call and complete output.
     if !card.expanded && !failed && status != "running" && !card.call_id.starts_with("subagent:") {
-        if file_path.is_none() {
-            if let Some(summary) = completed_activity_summary(card, &identity) {
-                let label = crate::text::clip(&format!("✓ {group} · {summary}"), width);
-                let elapsed = if crate::text::width(&label) + crate::text::width(&duration) <= width
-                {
-                    duration.as_str()
-                } else {
-                    ""
-                };
-                rows[0] = Line::from(vec![
-                    Span::styled(
-                        format!(
-                            "{label}{}",
-                            " ".repeat(if elapsed.is_empty() {
-                                0
-                            } else {
-                                width.saturating_sub(
-                                    crate::text::width(&label) + crate::text::width(elapsed),
-                                )
-                            })
-                        ),
-                        Style::new().fg(theme::color(tone)),
-                    ),
-                    Span::styled(
-                        elapsed.to_owned(),
-                        Style::new().fg(theme::color(Tone::Muted)),
-                    ),
-                ]);
-            }
-        }
-        if let Some(path) = file_path {
-            if crate::text::width(&header) > width {
-                rows[0] = Line::from(Span::styled(
-                    crate::text::clip(
-                        &format!("✓ {group} · {identity} · {state}{duration}"),
-                        width,
+        if file_path.is_none()
+            && let Some(summary) = completed_activity_summary(card, &identity)
+        {
+            let label = crate::text::clip(&format!("✓ {group} · {summary}"), width);
+            let elapsed = if crate::text::width(&label) + crate::text::width(&duration) <= width {
+                duration.as_str()
+            } else {
+                ""
+            };
+            rows[0] = Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{label}{}",
+                        " ".repeat(if elapsed.is_empty() {
+                            0
+                        } else {
+                            width.saturating_sub(
+                                crate::text::width(&label) + crate::text::width(elapsed),
+                            )
+                        })
                     ),
                     Style::new().fg(theme::color(tone)),
-                ));
-                let basename = path.rsplit('/').next().unwrap_or(path);
-                rows.push(Line::from(Span::styled(
-                    crate::text::clip(&format!("  {basename} (+{added} −{removed})"), width),
-                    Style::new().fg(theme::color(Tone::Body)),
-                )));
-            }
+                ),
+                Span::styled(
+                    elapsed.to_owned(),
+                    Style::new().fg(theme::color(Tone::Muted)),
+                ),
+            ]);
+        }
+        if let Some(path) = file_path
+            && crate::text::width(&header) > width
+        {
+            rows[0] = Line::from(Span::styled(
+                crate::text::clip(
+                    &format!("✓ {group} · {identity} · {state}{duration}"),
+                    width,
+                ),
+                Style::new().fg(theme::color(tone)),
+            ));
+            let basename = path.rsplit('/').next().unwrap_or(path);
+            rows.push(Line::from(Span::styled(
+                crate::text::clip(&format!("  {basename} (+{added} −{removed})"), width),
+                Style::new().fg(theme::color(Tone::Body)),
+            )));
         }
         if card.truncated {
             rows.push(Line::from(Span::styled(

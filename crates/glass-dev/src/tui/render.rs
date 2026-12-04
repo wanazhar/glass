@@ -5541,104 +5541,125 @@ fn git_entry_status_color(entry: &crate::git::GitStatusEntry) -> Color {
     }
 }
 
+fn git_change_group(state: &DevTuiState, index: usize) -> &'static str {
+    let entry = &state.git_entries[index];
+    if state.git_conflicts.contains(&entry.path)
+        || entry.index_status == 'U'
+        || entry.worktree_status == 'U'
+    {
+        "Conflicts"
+    } else if entry.untracked {
+        "Untracked"
+    } else if entry.worktree_status != ' ' {
+        "Unstaged"
+    } else {
+        "Staged"
+    }
+}
+
+fn git_display_rows(state: &DevTuiState) -> Vec<Option<usize>> {
+    let mut rows = Vec::new();
+    let mut group = "";
+    for index in 0..state.git_entries.len() {
+        let current = git_change_group(state, index);
+        if current != group {
+            rows.push(None);
+            group = current;
+        }
+        rows.push(Some(index));
+    }
+    rows
+}
+
 fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let items = if !state.snapshot_ready {
-        vec![ListItem::new(Line::from(Span::styled(
-            "Loading workspace snapshot…",
+    let rows = git_display_rows(state);
+    let mut items = Vec::new();
+    if !state.snapshot_ready || rows.is_empty() {
+        items.push(ListItem::new(Line::styled(
+            if state.snapshot_ready {
+                "Working tree clean"
+            } else {
+                "Loading changes…"
+            },
             Style::default().fg(colors().muted),
-        )))]
-    } else if state.git_entries.is_empty() {
-        vec![ListItem::new(Line::from(Span::styled(
-            "No changed files · working tree clean",
-            Style::default().fg(colors().muted),
-        )))]
+        )));
     } else {
-        state
-            .git_entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let selected = index == state.selected_git_file;
-                let status = git_entry_status(entry);
-                let marker = if selected { "›" } else { " " };
-                let mut spans = vec![
-                    Span::styled(
-                        format!("{marker} "),
-                        Style::default().fg(colors().accent_bright),
-                    ),
-                    Span::styled(
-                        format!("{status:<2} "),
-                        Style::default().fg(if entry.untracked {
-                            colors().muted
-                        } else {
-                            colors().warning
-                        }),
-                    ),
-                ];
-                let used = Line::from(spans.clone()).width() as u16;
-                let available = panel_content_area(area).width.saturating_sub(used);
-                spans.extend(file_path_spans(&entry.path, available, selected));
-                if let Some(original) = &entry.original_path {
-                    let used = Line::from(spans.clone()).width() as u16;
-                    let room = panel_content_area(area).width.saturating_sub(used);
-                    if room > 4 {
-                        spans.push(Span::styled(
-                            format!(" ← {}", path_suffix(original, usize::from(room - 3))),
-                            Style::default().fg(colors().muted),
-                        ));
-                    }
-                }
-                let line = Line::from(spans);
-                ListItem::new(line).style(if selected {
-                    Style::default().bg(colors().selection)
-                } else {
+        for (row, index) in rows.iter().enumerate() {
+            let Some(index) = index else {
+                let next = rows.get(row + 1).and_then(|i| *i).unwrap_or(0);
+                let group = git_change_group(state, next);
+                let count = (0..state.git_entries.len())
+                    .filter(|i| git_change_group(state, *i) == group)
+                    .count();
+                items.push(ListItem::new(Line::styled(
+                    format!("{group} · {count}"),
                     Style::default()
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let item_count = if state.snapshot_ready {
-        state.git_entries.len()
-    } else {
-        0
-    };
-    let list_geometry = indexed_list_geometry(area, item_count, state.selected_git_file);
-    let mut list_state = ListState::default();
-    list_geometry.apply_to_list_state(&mut list_state);
+                        .fg(colors().muted)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                continue;
+            };
+            let entry = &state.git_entries[*index];
+            let selected = *index == state.selected_git_file;
+            let mixed =
+                entry.index_status != ' ' && entry.worktree_status != ' ' && !entry.untracked;
+            let mut spans = vec![
+                Span::styled(
+                    format!("{} ", if selected { "›" } else { " " }),
+                    Style::default().fg(colors().accent_bright),
+                ),
+                Span::styled(
+                    format!("{:<2} ", git_entry_status(entry)),
+                    Style::default().fg(git_entry_status_color(entry)),
+                ),
+            ];
+            let available = panel_content_area(area).width.saturating_sub(5);
+            let badge = if mixed && available > 26 {
+                " · staged too"
+            } else {
+                ""
+            };
+            spans.extend(file_path_spans(
+                &entry.path,
+                available.saturating_sub(badge.len() as u16),
+                selected,
+            ));
+            if !badge.is_empty() {
+                spans.push(Span::styled(badge, Style::default().fg(colors().core)));
+            }
+            if let Some(original) = &entry.original_path {
+                let used = Line::from(spans.clone()).width() as u16;
+                let room = panel_content_area(area).width.saturating_sub(used);
+                if room > 4 {
+                    spans.push(Span::styled(
+                        format!(" ← {}", path_suffix(original, usize::from(room - 3))),
+                        Style::default().fg(colors().muted),
+                    ));
+                }
+            }
+            items.push(ListItem::new(Line::from(spans)).style(if selected {
+                Style::default().bg(colors().selection)
+            } else {
+                Style::default()
+            }));
+        }
+    }
+    let selected = rows
+        .iter()
+        .position(|row| *row == Some(state.selected_git_file))
+        .unwrap_or(0);
+    let geometry = indexed_list_geometry(area, rows.len(), selected);
+    let mut selection = ListState::default();
+    geometry.apply_to_list_state(&mut selection);
     frame.render_stateful_widget(
         List::new(items)
             .style(Style::default().bg(colors().background))
             .block(surface_block(
-                if !state.snapshot_ready {
-                    " CHANGES · … ".to_string()
-                } else {
-                    let mut title = format!(" CHANGES · {} ", state.git_entries.len());
-                    let conflicts = state.git_conflicts.len();
-                    let unstaged = state
-                        .git_entries
-                        .iter()
-                        .filter(|entry| entry.worktree_status != ' ' && !entry.untracked)
-                        .count();
-                    let untracked = state
-                        .git_entries
-                        .iter()
-                        .filter(|entry| entry.untracked)
-                        .count();
-                    if conflicts > 0 {
-                        title.push_str(&format!("· {conflicts}! "));
-                    }
-                    if unstaged > 0 {
-                        title.push_str(&format!("· {unstaged}M "));
-                    }
-                    if untracked > 0 {
-                        title.push_str(&format!("· {untracked}? "));
-                    }
-                    title
-                },
+                format!(" CHANGES · {} ", state.git_entries.len()),
                 colors().accent_bright,
             )),
         area,
-        &mut list_state,
+        &mut selection,
     );
 }
 
@@ -6742,19 +6763,35 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 if history.selection == row {
                     selected_row = rows.len();
                 }
-                push_row(
-                    &mut rows,
-                    format!(
-                        "{graph} {:12}  {}{}",
-                        &commit.id[..12],
-                        commit.subject,
-                        state
-                            .git_signing
-                            .verified
-                            .get(&commit.id)
-                            .map_or(String::new(), |label| format!(" · {label}"))
-                    ),
-                    history.selection == row,
+                let selected = history.selection == row;
+                let prefix = format!("{} {graph} ", if selected { "▸" } else { " " });
+                let hash = format!("{} ", &commit.id[..commit.id.len().min(8)]);
+                let subject = format!(
+                    "{}{}",
+                    commit.subject,
+                    state
+                        .git_signing
+                        .verified
+                        .get(&commit.id)
+                        .map_or(String::new(), |label| format!(" · {label}"))
+                );
+                let room = inner
+                    .width
+                    .saturating_sub(Line::raw(prefix.as_str()).width() as u16 + hash.len() as u16);
+                rows.push(
+                    Line::from(vec![
+                        Span::styled(prefix, Style::default().fg(colors().accent_bright)),
+                        Span::styled(hash, Style::default().fg(colors().muted)),
+                        Span::styled(
+                            compact_line(&subject, room),
+                            Style::default().fg(colors().text),
+                        ),
+                    ])
+                    .style(if selected {
+                        Style::default().bg(colors().selection)
+                    } else {
+                        Style::default()
+                    }),
                 );
             }
             let start = selected_row
@@ -7304,7 +7341,7 @@ fn git_surface_geometry(state: &DevTuiState, area: Rect) -> GitSurfaceGeometry {
     }
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Min(5)])
+        .constraints([Constraint::Length(2), Constraint::Min(5)])
         .split(area);
     let columns = if stack_for_phone(state, rows[1]) {
         Layout::default()
@@ -7334,18 +7371,22 @@ pub(super) fn git_file_hit_at(
     column: u16,
     row: u16,
 ) -> Option<usize> {
-    let item_count = if state.snapshot_ready {
-        state.git_entries.len()
-    } else {
-        0
-    };
+    if !state.snapshot_ready {
+        return None;
+    }
+    let rows = git_display_rows(state);
+    let selected = rows
+        .iter()
+        .position(|row| *row == Some(state.selected_git_file))
+        .unwrap_or(0);
     indexed_list_hit(
         git_file_list_area(state, area),
-        item_count,
-        state.selected_git_file,
+        rows.len(),
+        selected,
         column,
         row,
     )
+    .and_then(|index| rows.get(index).copied().flatten())
 }
 
 fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -7358,11 +7399,6 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         return;
     }
     let geometry = git_surface_geometry(state, area);
-    let branch = if state.snapshot_ready {
-        state.git_branch.as_str()
-    } else {
-        "loading…"
-    };
     let (staged, unstaged, untracked) = state.git_entries.iter().fold(
         (0usize, 0usize, 0usize),
         |(staged, unstaged, untracked), entry| {
@@ -7377,36 +7413,37 @@ fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             }
         },
     );
-    let change_count = if state.snapshot_ready {
-        state.git_entries.len().to_string()
+    let change_summary = if !state.snapshot_ready {
+        "Loading changes…".into()
+    } else if state.git_entries.is_empty() {
+        "Working tree clean".into()
     } else {
-        "…".into()
+        let count = state.git_entries.len();
+        let mut parts = vec![format!(
+            "{count} {}",
+            if count == 1 { "file" } else { "files" }
+        )];
+        for (count, label) in [
+            (staged, "staged"),
+            (unstaged, "unstaged"),
+            (untracked, "untracked"),
+            (state.git_conflicts.len(), "conflicts"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {label}"));
+            }
+        }
+        parts.join(" · ")
     };
-    let change_summary = if state.snapshot_ready && area.width < 58 {
-        format!(
-            "S:{staged} · U:{unstaged} · ?:{untracked} · !:{}\n↑↓ files · Enter diff · Space stage",
-            state.git_conflicts.len(),
-        )
-    } else if state.snapshot_ready && area.width < 96 {
-        format!(
-            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · !{}\n↑↓ select · Enter diff · b blame · Space stage · c commit",
-            state.git_conflicts.len(),
-        )
-    } else if state.snapshot_ready {
-        format!(
-            "{change_count} files · {staged} staged · {unstaged} unstaged · {untracked} untracked · {} conflicts\n↑/↓ files · Enter diff · Space stage/unstage · c commit · l history",
-            state.git_conflicts.len(),
-        )
+    let sync = if state.git_ahead > 0 || state.git_behind > 0 {
+        format!(" · ↑{} ↓{}", state.git_ahead, state.git_behind)
     } else {
-        "Waiting for workspace snapshot · Git status will appear here".into()
+        String::new()
     };
     render_panel(
         frame,
         geometry.summary,
-        format!(
-            " GIT · {branch} · ↑{} ↓{} ",
-            state.git_ahead, state.git_behind
-        ),
+        format!(" GIT{sync} "),
         change_summary,
         colors().core,
     );

@@ -559,6 +559,32 @@ against its preview. A changed target prevents the entire buffer update.
 Refresh diagnostics before requesting a new fix for changed source. **r**
 still reruns the check attached to a build or test failure.
 
+Save actions are opt-in in `glass.toml`:
+
+```toml
+[editor.save_actions]
+format = true
+organize_imports = true
+server = "rust"
+tab_size = 4
+insert_spaces = true
+
+[editor.languages.python]
+server = "python"
+organize_imports = false
+```
+
+Language entries inherit unspecified project defaults; extension keys are also
+accepted. With actions enabled, Ctrl-S and the editor exit-save choice run on the
+workspace actor: organize imports first, format the result, then atomically save.
+Queued typing resumes after completion. The governed editor-save tool uses the same
+pipeline. Configure a running server name, or start exactly one server. Formatter
+and import failures leave the original buffer/disk unchanged and show the error.
+Save actions accept single-file text edits; command-backed actions, other-file edits,
+resource operations and stale document versions require the manual refactor preview.
+Formatting options are bounded to tab sizes 1–16. Configuration is loaded with the
+project; restart Glass after changing save-action settings.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

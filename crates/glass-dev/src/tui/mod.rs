@@ -45,6 +45,7 @@ pub mod render;
 mod repository_assets;
 mod repository_manager;
 mod run_menu;
+mod save_actions;
 mod snapshot;
 mod snippets;
 /// Public reducer state and surface-selection types for the development TUI.
@@ -1930,6 +1931,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         for event in visual_events {
             handle_herdr_event(&mut state, &mut visual, event);
         }
+        render_requested |= state.poll_save_actions(&worker);
         render_requested |= state.flush_pending_editor_input();
         render_requested |= command::resume_deferred_tool(&mut state);
         #[cfg(unix)]

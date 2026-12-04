@@ -318,7 +318,9 @@ impl DevelopmentToolRouter {
                 Ok(serde_json::json!({"replacements":matches}))
             }
             "glass.editor.save" => {
-                map_service(workspace.project_mut().save_buffer(string("path")?))
+                let path=string("path")?;
+                let buffer=workspace.project().buffer(path).cloned().ok_or_else(||DevelopmentError::NotFound(format!("buffer {path}")))?;
+                map_service(crate::editor_save::save(workspace,&buffer).map_err(DevelopmentError::Process))
             }
             "glass.editor.diff" => map_service(workspace.project_mut().diff()),
             "glass.editor.buffers" => Ok(serde_json::to_value(

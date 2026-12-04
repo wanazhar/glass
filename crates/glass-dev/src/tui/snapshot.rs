@@ -43,6 +43,10 @@ enum ActorRequest {
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    SaveEditor {
+        buffer: crate::development::EditorBuffer,
+        reply: Sender<Result<crate::development::EditorBuffer, String>>,
+    },
     RepositoryAssets {
         request: super::repository_assets::Request,
         reply: Sender<Result<super::repository_assets::Response, String>>,
@@ -690,6 +694,16 @@ impl SnapshotWorker {
             .map_err(|_| "Hierarchy worker stopped".to_owned())?;
         Ok(result)
     }
+    pub(super) fn save_editor(
+        &self,
+        buffer: crate::development::EditorBuffer,
+    ) -> Result<Receiver<Result<crate::development::EditorBuffer, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::SaveEditor { buffer, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn code_assist(
         &self,
         request: super::code_assist::Request,
@@ -1216,6 +1230,13 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::code_hierarchy::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::SaveEditor { buffer, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| crate::editor_save::save(&mut ws, &buffer));
                 let _ = reply.send(result);
             }
             ActorRequest::CodeAssist { request, reply } => {

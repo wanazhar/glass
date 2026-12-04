@@ -65,6 +65,18 @@ pub struct BrowserConfig {
 pub struct EditorConfig {
     #[serde(default)]
     pub engine: Option<String>,
+    #[serde(default)]
+    pub save_actions: SaveActionConfig,
+    #[serde(default)]
+    pub languages: BTreeMap<String, SaveActionConfig>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveActionConfig {
+    pub format: Option<bool>,
+    pub organize_imports: Option<bool>,
+    pub server: Option<String>,
+    pub tab_size: Option<u8>,
+    pub insert_spaces: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

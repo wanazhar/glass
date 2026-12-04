@@ -11626,3 +11626,66 @@ fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges
     assert_eq!(value["merged"], true);
     assert_eq!(value["reviewers"]["reviewers"][0], "alice");
 }
+
+#[test]
+fn configured_save_actions_are_ordered_and_formatter_failure_preserves_text_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let original = "use unused;\nfn   demo( ){ }\n";
+    std::fs::write(root.join("00-save.rs"), original).unwrap();
+    std::fs::write(
+        root.join("glass.toml"),
+        "[editor.save_actions]\nformat=true\norganize_imports=true\nserver='fixture'\n",
+    )
+    .unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_save.py");
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(15)));
+    s.send_slowly(b":open 00-save.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"i");
+    assert!(s.wait_for_screen("INSERT", Duration::from_secs(8)));
+    s.send(b"\x1b[200~// unsaved\n\x1b[201~");
+    assert!(s.wait_for_screen("// unsaved", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-format-failure"), "").unwrap();
+    s.send(b"\x13");
+    assert!(
+        s.wait_for_screen("Save actions failed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-save.rs")).unwrap(),
+        original
+    );
+    assert!(s.wait_for_screen("use unused;", Duration::from_secs(3)));
+    std::fs::remove_file(root.join(".fake-format-failure")).unwrap();
+    s.send(b"\x13");
+    assert!(
+        s.wait_for_screen("configured save actions complete", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-save.rs")).unwrap(),
+        "// unsaved\nfn demo() {}\n"
+    );
+    capture_pty_frame("save-actions-complete", 110, 34, &s.buffer);
+}

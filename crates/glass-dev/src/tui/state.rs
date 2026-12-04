@@ -2101,6 +2101,7 @@ pub struct DevTuiState {
     pub editor_scroll_column: usize,
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
+    pub(super) save_actions: super::save_actions::View,
     pub syntax: IncrementalSyntax,
     pub last_verify: Option<String>,
     pub last_proof_ok: Option<bool>,
@@ -2677,6 +2678,7 @@ impl DevTuiState {
             code_edit_mode: false,
             editor_soft_wrap: false,
             editor_layout: Default::default(),
+            save_actions: Default::default(),
             editor_scroll_line: 0,
             editor_scroll_column: 0,
             editor_engine: EditorEngine {
@@ -14164,6 +14166,12 @@ impl DevTuiState {
         let Some(prompt) = self.editor_exit_prompt else {
             return;
         };
+        if prompt == EditorExitPrompt::Unsaved
+            && matches!(code, crossterm::event::KeyCode::Char('s' | 'S'))
+            && self.request_save_actions(true)
+        {
+            return;
+        }
         match prompt {
             EditorExitPrompt::Clean => match code {
                 crossterm::event::KeyCode::Enter
@@ -14352,6 +14360,9 @@ impl DevTuiState {
     }
 
     fn workspace_is_temporarily_busy(&self) -> bool {
+        if self.save_actions.inflight() {
+            return true;
+        }
         self.workspace
             .try_lock()
             .err()
@@ -14363,7 +14374,7 @@ impl DevTuiState {
     pub fn flush_pending_editor_input(&mut self) -> bool {
         let preview_processed = self.flush_pending_lsp_preview_result();
         let acceptance_processed = self.flush_pending_editor_acceptance();
-        if self.pending_editor_input.is_empty() {
+        if self.pending_editor_input.is_empty() || self.save_actions.inflight() {
             return preview_processed || acceptance_processed;
         }
         if self.workspace.try_lock().is_err() {
@@ -14407,6 +14418,12 @@ impl DevTuiState {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) {
+        if code == crossterm::event::KeyCode::Char('s')
+            && modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && self.request_save_actions(false)
+        {
+            return;
+        }
         if matches!(
             code,
             crossterm::event::KeyCode::Tab | crossterm::event::KeyCode::BackTab

@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) git_resolve: super::git_resolve::View,
     pub(super) debug_workflows: super::debug_workflows::View,
     pub(super) debug_console: super::debug_console::View,
     pub(super) coverage: super::coverage::View,
@@ -2685,6 +2686,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            git_resolve: super::git_resolve::View::default(),
             debug_workflows: super::debug_workflows::View::default(),
             debug_console: super::debug_console::View::default(),
             coverage: super::coverage::View::default(),
@@ -4758,6 +4760,11 @@ impl DevTuiState {
             "debug-console" => {
                 self.close_palette();
                 self.open_debug_console();
+                None
+            }
+            "git-whole-conflict" => {
+                self.close_palette();
+                self.open_git_resolve();
                 None
             }
             "test-coverage" => {

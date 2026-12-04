@@ -47,6 +47,10 @@ enum ActorRequest {
         request: super::debug_console::Request,
         reply: Sender<Result<super::debug_console::Response, String>>,
     },
+    GitResolve {
+        request: super::git_resolve::Request,
+        reply: Sender<Result<super::git_resolve::Response, String>>,
+    },
     DebugWorkflows {
         request: super::debug_workflows::Request,
         reply: Sender<Result<super::debug_workflows::Response, String>>,
@@ -728,6 +732,16 @@ impl SnapshotWorker {
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }
+    pub(super) fn git_resolve(
+        &self,
+        request: super::git_resolve::Request,
+    ) -> Result<Receiver<Result<super::git_resolve::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::GitResolve { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
     pub(super) fn debug_workflows(
         &self,
         request: super::debug_workflows::Request,
@@ -1321,6 +1335,13 @@ fn worker_loop(
                     .lock()
                     .map_err(|e| e.to_string())
                     .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitResolve { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::git_resolve::execute(&mut ws, request));
                 let _ = reply.send(result);
             }
             ActorRequest::DebugWorkflows { request, reply } => {

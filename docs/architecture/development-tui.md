@@ -255,9 +255,20 @@ conflicted files, press **c** and confirm to continue the operation. Press
 
 Region choices support bounded UTF-8 text with ordinary, diff3, or zdiff3
 conflict markers. Incomplete or nested markers require manual editing.
-Binary files, oversized versions, missing working files, and non-regular
-index entries require resolving the file outside the text resolver. You
-can then stage the resolution from recovery.
+Binary and missing-file conflicts use **f** for the whole-file resolver. Non-regular\nindex entries and oversized versions remain outside the text region editor.
+
+Press **f** in conflict recovery, or choose **Resolve whole conflict** in the Git
+palette, for whole-file choices. **2** selects ours, **3** theirs, and **d** deletion.
+A missing side also means deletion, which handles modify/delete conflicts.
+Tab edits the destination for a rename; destinations must be unused. Enter reviews
+the chosen side, paths and byte count; **y** writes and stages the result. Resolve
+each remaining rename-conflict path explicitly before continuing the Git operation.
+
+The whole-file resolver preserves binary bytes and executable modes, admits regular
+files up to 8 MiB, and rejects dirty Code buffers, symlinks, gitlinks or changed
+index/worktree snapshots. Original worktree bytes and unmerged index records are
+retained under the Git directory's private `glass-conflict-backups` folder. A failed
+stage restores unchanged files written by that attempt and reports the backup path.
 
 In Git History, press **Tab** to see local branches. Select the base and press
 **b**, then select the target and press **v**. HEAD is the default base. The

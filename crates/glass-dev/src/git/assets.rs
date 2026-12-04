@@ -101,7 +101,7 @@ fn literal_pattern(path: &str) -> String {
     pattern
 }
 impl GitService {
-    fn asset_path(&self, path: &str, exists: bool) -> GitResult<PathBuf> {
+    pub(super) fn asset_path(&self, path: &str, exists: bool) -> GitResult<PathBuf> {
         let path = super::validate_relative_path(path)?;
         if path.split('/').any(|p| matches!(p, ".git" | ".glass")) {
             return Err(invalid("Choose a repository file outside Git/Glass state"));

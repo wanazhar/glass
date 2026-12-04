@@ -8,6 +8,7 @@ pub(crate) mod rebase_plan;
 pub(crate) mod recovery_history;
 pub(crate) mod repository_admin;
 pub(crate) mod sync;
+pub(crate) mod whole_conflict;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

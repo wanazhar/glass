@@ -870,6 +870,12 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         description: "inspect nested repositories, review checkouts, manage LFS patterns and objects",
     },
     SurfaceAction {
+        label: "Resolve whole conflict",
+        command: "git-whole-conflict",
+        key: ":",
+        description: "choose whole-file sides, deletion or a rename destination",
+    },
+    SurfaceAction {
         label: "Repository management",
         command: "git-tools admin",
         key: ":",

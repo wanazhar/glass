@@ -12237,3 +12237,80 @@ fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
         })
     ));
 }
+
+#[test]
+fn whole_file_binary_conflicts_can_be_reviewed_and_renamed_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout).trim().to_owned()
+    };
+    std::fs::write(root.join("a.bin"), b"base\0").unwrap();
+    git(&["add", "a.bin"]);
+    git(&["commit", "-qm", "base"]);
+    let branch = git(&["branch", "--show-current"]);
+    git(&["branch", "other"]);
+    std::fs::write(root.join("a.bin"), b"ours\0\xff").unwrap();
+    git(&["commit", "-qam", "ours"]);
+    git(&["checkout", "-q", "other"]);
+    std::fs::write(root.join("a.bin"), b"theirs\0\xfe").unwrap();
+    git(&["commit", "-qam", "theirs"]);
+    assert!(
+        !Command::new("git")
+            .current_dir(&root)
+            .args(["merge", "--no-edit", &branch])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"u");
+    assert!(
+        s.wait_for_screen("a.bin", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"f");
+    assert!(
+        s.wait_for_screen("WHOLE-FILE CONFLICT", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"3\t\x15");
+    s.send_slowly(b"resolved.bin\t\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Replace and stage the whole file", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("whole-binary-conflict-review", 110, 34, &s.buffer);
+    assert!(!root.join("resolved.bin").exists());
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Whole-file resolution staged", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read(root.join("resolved.bin")).unwrap(),
+        b"ours\0\xff"
+    );
+    assert!(!root.join("a.bin").exists());
+    assert!(git(&["diff", "--name-only", "--diff-filter=U"]).is_empty());
+}

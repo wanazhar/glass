@@ -30,6 +30,7 @@ mod git_blame;
 mod git_history;
 mod git_lines;
 mod git_recovery;
+mod git_resolve;
 mod git_sync;
 mod git_tools;
 mod git_worktrees;
@@ -896,6 +897,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             .contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT)
                     {
                         state.problems.open = true;
+                    } else if active_overlay == Some(overlay::ActiveOverlay::GitResolve) {
+                        git_resolve::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugWorkflows) {
@@ -1970,6 +1973,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.tick_editor_layout();
         render_requested |= state.poll_git_stashes(&worker);
         render_requested |= state.poll_git_worktrees(&worker);
+        render_requested |= state.poll_git_resolve(&worker);
         render_requested |= state.git_recovery.poll();
         if state.git_recovery.open_editor {
             render_requested |= state.open_git_conflict_editor();
@@ -2668,6 +2672,7 @@ fn handle_git_recovery_key(
                 .and_then(|data| data.path.clone());
             state.request_git_recovery(worker, path);
         }
+        KeyCode::Char('f') if state.git_recovery.pending.is_none() => state.open_git_resolve(),
         KeyCode::Enter | KeyCode::Char('e') if state.git_recovery.pending.is_none() => {
             state.open_git_conflict_editor();
         }
@@ -3092,6 +3097,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::GitResolve) => git_resolve::paste(state, text),
         Some(overlay::ActiveOverlay::DebugWorkflows) => {}
         Some(overlay::ActiveOverlay::Coverage) => coverage::paste(state, text),
         Some(overlay::ActiveOverlay::DebugConsole) => debug_console::paste(state, text),

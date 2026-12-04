@@ -12519,3 +12519,148 @@ fn repository_signing_and_signed_tag_verification_work_in_real_pty() {
     );
     capture_pty_frame("signed-tag-verification", 110, 34, &s.buffer);
 }
+
+#[test]
+fn phone_workflows_keep_drafts_selections_editor_state_and_fields_visible() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let mut report = String::new();
+    for i in 0..14 {
+        let path = format!("src/billing/reporting/customer_invoice_reconciliation_batch_{i:02}.py");
+        let full = root.join(&path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, format!("def batch_{i:02}():\n    return 0\n")).unwrap();
+        report.push_str(&format!("SF:{path}\nDA:1,0\nDA:2,0\nend_of_record\n"));
+    }
+    std::fs::write(root.join("lcov.info"), report).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 42, 20, Some(&fake));
+    s.wait_for_agent_surface();
+    let draft = format!(
+        "{} café 日本語\nFINAL_DRAFT",
+        "preserve this draft ".repeat(20)
+    );
+    s.send(format!("\x1b[200~{draft}\x1b[201~").as_bytes());
+    assert!(
+        s.wait_for_screen("FINAL_DRAFT▌", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("Enter sends", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("phone-fixed-multiline-draft", 42, 20, &s.buffer);
+    fn resize(s: &mut Session, columns: u16, rows: u16) {
+        let window = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        s.terminal.set_size(rows, columns);
+        // SAFETY: the descriptor belongs to this test's PTY and the size lives
+        // through the ioctl. Signal only the exact Glass process we spawned.
+        unsafe {
+            assert_eq!(
+                libc::ioctl(s.master.as_raw_fd(), libc::TIOCSWINSZ, &window),
+                0
+            );
+            libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+        }
+        s.settle(Duration::from_millis(400));
+    }
+    resize(&mut s, 42, 12);
+    assert!(
+        s.wait_for_screen("FINAL_DRAFT▌", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("Enter sends", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("phone-keyboard-fixed-draft", 42, 12, &s.buffer);
+    resize(&mut s, 42, 20);
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test coverage\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Import LCOV", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(b"lcov.info\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Coverage imported", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjjjjjj");
+    assert!(
+        s.wait_for_screen("batch_07.py", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains('›'));
+    capture_pty_frame("phone-fixed-coverage-selection", 42, 20, &s.buffer);
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail()
+            .lines()
+            .next()
+            .unwrap()
+            .contains("batch_07.py")
+    );
+    s.send(b"i\x1b[200~# changed \x1b[201~");
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().lines().next().unwrap().contains("INSERT"));
+    capture_pty_frame("phone-fixed-editor-state", 42, 20, &s.buffer);
+    s.send(b"\x1b");
+    s.settle(Duration::from_millis(200));
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("discard and leave editor", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"D");
+    assert!(
+        s.wait_for_screen("FILES", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    send_alt_digit(&mut s, b'5');
+    resize(&mut s, 42, 12);
+    s.send(b"\x0b");
+    s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("openpgp▌", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\t\t\t\t");
+    assert!(
+        s.wait_for_screen("Field 5/5", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains("Sign tags"));
+    assert!(s.output_tail().contains("false▌"));
+    capture_pty_frame("phone-keyboard-fixed-signing", 42, 12, &s.buffer);
+}

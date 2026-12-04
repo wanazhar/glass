@@ -199,7 +199,8 @@ impl DapClient {
             ));
         }
         let mut command = Command::new(&config.command);
-        command.args(&config.arguments)
+        command
+            .args(&config.arguments)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

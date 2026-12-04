@@ -194,9 +194,9 @@ pub(super) fn render(
             _ => "delete",
         };
         let fields = vec![
-            ("Conflict".into(), v.path.clone()),
-            ("Choice".into(), choice.into()),
-            ("Destination".into(), v.destination.clone()),
+            ("Conflict", v.path.clone()),
+            ("Choice", choice.into()),
+            ("Destination", v.destination.clone()),
         ];
         let (mut rows, field) = super::repository_manager::form_body(
             "Resolve whole conflict",

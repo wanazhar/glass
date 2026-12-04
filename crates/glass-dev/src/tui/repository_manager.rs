@@ -628,17 +628,17 @@ mod viewport_tests {
     fn forms_keep_the_active_value_and_label_visible_above_a_phone_keyboard() {
         use ratatui::{Terminal, backend::TestBackend, layout::Rect};
         let fields = vec![
-            ("Format".into(), "ssh".into()),
+            ("Format", "ssh".into()),
             (
-                "Signing key".into(),
+                "Signing key",
                 "/home/example/.ssh/glass_workstation_signing_key_ed25519".into(),
             ),
             (
-                "Allowed signers".into(),
+                "Allowed signers",
                 "/home/example/.config/glass/git/organization_allowed_signers".into(),
             ),
-            ("Sign commits".into(), "false".into()),
-            ("Sign tags".into(), "false".into()),
+            ("Sign commits", "false".into()),
+            ("Sign tags", "false".into()),
         ];
         for (width, height) in [(42, 12), (42, 20), (58, 24), (80, 24), (110, 34)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

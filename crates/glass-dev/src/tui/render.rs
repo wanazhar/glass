@@ -93,7 +93,7 @@ fn status_glyph(state: &DevTuiState) -> (&'static str, Color) {
     {
         ("◐", colors().accent_bright)
     } else {
-        ("●", colors().success)
+        ("·", colors().muted)
     }
 }
 
@@ -1819,26 +1819,16 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
     let dirty = if state.focused_editor_dirty {
         ("● UNSAVED", colors().warning)
     } else {
-        ("○ saved", colors().success)
+        ("○ saved", colors().muted)
     };
-    let brand = if area.width < 72 {
-        if state.editor_layout.split {
-            if state.editor_layout.active == 0 {
-                " EDIT 1 "
-            } else {
-                " EDIT 2 "
-            }
-        } else {
-            " EDITOR "
-        }
-    } else if state.editor_layout.split {
+    let brand = if state.editor_layout.split {
         if state.editor_layout.active == 0 {
-            " GLASS DEV · EDITOR 1/2 "
+            " EDIT 1 "
         } else {
-            " GLASS DEV · EDITOR 2/2 "
+            " EDIT 2 "
         }
     } else {
-        " GLASS DEV · EDITOR "
+        " EDITOR "
     };
     let mode = state.editor_engine.mode.label();
     let reserved = Span::raw(brand).width() + Span::raw(dirty.0).width() + mode.len() + 4;
@@ -1856,8 +1846,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             Span::styled(
                 brand,
                 Style::default()
-                    .fg(colors().on_accent)
-                    .bg(colors().accent_bright)
+                    .fg(colors().muted)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
@@ -1870,39 +1859,24 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
             Span::styled(
                 format!(" {} ", state.editor_engine.mode.label()),
                 Style::default()
-                    .fg(colors().on_accent)
-                    .bg(
-                        if matches!(state.editor_engine.mode, super::editor::EditorMode::Insert) {
-                            colors().success
-                        } else {
-                            colors().accent
-                        },
-                    )
-                    .add_modifier(Modifier::BOLD),
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection),
             ),
         ]),
         Line::from(Span::styled(
             compact_line(
                 &format!(
-                    "{}Ln {} · Col {} · {}/{} · {} · hunks {} · {}",
+                    "{}Ln {} · Col {} · {} · {} lines{}",
                     if external { "EXTERNAL CHANGE · " } else { "" },
                     state.focused_editor_line,
                     state.focused_editor_column,
-                    state.focused_editor_line,
-                    line_count,
                     file_view::classify(&state.focused_editor_path).label(),
-                    state.editor_engine.hunks.len(),
-                    [
-                        super::editor::GutterMark::Lsp,
-                        super::editor::GutterMark::Git,
-                        super::editor::GutterMark::Agent,
-                        super::editor::GutterMark::Page,
-                        super::editor::GutterMark::Proof,
-                        super::editor::GutterMark::Comment,
-                    ]
-                    .into_iter()
-                    .map(super::editor::GutterMark::glyph)
-                    .collect::<String>(),
+                    line_count,
+                    if state.editor_engine.hunks.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {} hunks", state.editor_engine.hunks.len())
+                    },
                 ),
                 area.width.saturating_sub(2),
             ),
@@ -3379,58 +3353,43 @@ fn render_phone(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
 }
 
 fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: &str) {
-    let brand = Span::styled(
-        " GLASS DEV ",
-        Style::default()
-            .fg(colors().on_accent)
-            .bg(colors().accent)
-            .add_modifier(Modifier::BOLD),
-    );
-    let surface_label = if state.surface == DevSurface::Agent {
-        "Agent · WORKSPACE".to_string()
-    } else {
-        state.surface.label().to_string()
-    };
-    let surface = Span::styled(
-        format!(" {surface_label} "),
-        Style::default()
-            .fg(colors().accent_bright)
-            .add_modifier(Modifier::BOLD),
-    );
-    let git = git_header_label(state);
-    let path = Span::styled(
-        compact_path(&state.snapshot_root, area.width.saturating_sub(32)),
-        Style::default().fg(colors().muted),
-    );
-    let git_span = git.map(|branch| {
+    let workspace = state
+        .snapshot_root
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(&state.snapshot_root);
+    let mut top = vec![
+        Span::styled(" GLASS DEV ", Style::default().fg(colors().muted)),
         Span::styled(
-            format!("{branch} · "),
-            Style::default().fg(if state.git_dirty {
-                colors().warning
-            } else {
-                colors().success
-            }),
-        )
-    });
-    let mut meta = vec![Span::raw(" ")];
-    if let Some(git_span) = git_span.clone() {
-        meta.push(git_span);
+            format!(" / {}", state.surface.label()),
+            Style::default()
+                .fg(colors().accent_bright)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let mut metadata = vec![Span::styled(
+        format!(" {workspace}"),
+        Style::default().fg(colors().muted),
+    )];
+    if let Some(branch) = git_header_label(state) {
+        metadata.push(Span::styled(
+            format!(" · {branch}"),
+            Style::default().fg(colors().muted),
+        ));
     }
-    meta.push(path.clone());
-    let lines = if area.width < 104 {
-        vec![Line::from(vec![brand.clone(), surface]), Line::from(meta)]
+    let metadata = Line::from(metadata);
+    let lines = if area.width >= 104 {
+        let gap = usize::from(area.width)
+            .saturating_sub(Line::from(top.clone()).width() + metadata.width() + 1);
+        top.push(Span::raw(" ".repeat(gap)));
+        top.extend(metadata.spans);
+        vec![Line::from(top)]
     } else {
-        let mut line = vec![brand, Span::raw("  "), surface];
-        if let Some(git_span) = git_span {
-            line.push(Span::raw(" "));
-            line.push(git_span);
-        }
-        line.push(path);
-        vec![Line::from(line)]
+        vec![Line::from(top), metadata]
     };
-
     frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(colors().background)),
+        Paragraph::new(lines).style(Style::default().fg(colors().text).bg(colors().background)),
         area,
     );
 }
@@ -8279,7 +8238,7 @@ fn status_style(state: &DevTuiState) -> Style {
     ) {
         Style::default().fg(colors().accent_bright)
     } else {
-        Style::default().fg(colors().success)
+        Style::default().fg(colors().muted)
     }
 }
 
@@ -9645,7 +9604,7 @@ mod tests {
             untracked: false,
         }];
         let output = rendered(&state, 140, 40);
-        assert!(output.contains("Agent · WORKSPACE"));
+        assert!(output.contains("/ Agent"));
         assert!(!output.contains("CODING WORKSPACE"));
         assert!(output.contains("CORE"));
         assert!(output.contains("Idle"));

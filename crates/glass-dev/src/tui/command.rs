@@ -558,6 +558,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "toggle a saved breakpoint at the cursor",
     },
     SurfaceAction {
+        label: "Test explorer",
+        command: "test-explorer",
+        key: ":",
+        description: "collect, run and inspect individual tests",
+    },
+    SurfaceAction {
         label: "Run and Debug",
         command: "code-debug run",
         key: ":",

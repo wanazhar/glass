@@ -52,6 +52,7 @@ mod snippets;
 pub mod state;
 mod state_file;
 mod syntax;
+mod test_explorer;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -892,6 +893,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::TestExplorer) {
+                        test_explorer::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::RepositoryAssets) {
                         repository_assets::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::DebugAdvanced) {
@@ -1931,6 +1934,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         for event in visual_events {
             handle_herdr_event(&mut state, &mut visual, event);
         }
+        render_requested |= state.poll_test_explorer(&worker);
         render_requested |= state.poll_save_actions(&worker);
         render_requested |= state.flush_pending_editor_input();
         render_requested |= command::resume_deferred_tool(&mut state);
@@ -3066,6 +3070,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
                 state.code_assist.selection = 0;
             }
         }
+        Some(overlay::ActiveOverlay::TestExplorer) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}

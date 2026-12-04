@@ -11689,3 +11689,85 @@ fn configured_save_actions_are_ordered_and_formatter_failure_preserves_text_in_r
     );
     capture_pty_frame("save-actions-complete", 110, 34, &s.buffer);
 }
+
+#[test]
+fn test_explorer_collects_runs_reruns_failures_and_jumps_to_source_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+    std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+    std::fs::create_dir_all(root.join("pytest")).unwrap();
+    std::fs::write(root.join("pytest/__init__.py"), "").unwrap();
+    std::fs::write(
+        root.join("pytest/__main__.py"),
+        include_str!("fixtures/fake_pytest_explorer.py"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("tests/test_sample.py"),
+        "def test_first():\n    assert True\n\ndef test_second():\n    pass\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test explorer\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("pytest", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("test_second[param]", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjr");
+    assert!(
+        s.wait_for_screen("failed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"o");
+    assert!(
+        s.wait_for_screen("fixture assertion details", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    std::fs::write(root.join(".fake-pass"), "").unwrap();
+    s.send(b"f");
+    assert!(
+        s.wait_for_screen("passed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("test-explorer-cases", 110, 34, &s.buffer);
+    let receipts = std::fs::read_to_string(root.join("test-explorer-requests.jsonl")).unwrap();
+    assert!(receipts.contains("--collect-only"));
+    assert_eq!(
+        receipts
+            .lines()
+            .filter(|l| l.contains("./tests/test_sample.py::test_first"))
+            .count(),
+        2
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("def test_first", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+}

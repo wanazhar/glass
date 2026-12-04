@@ -46,5 +46,4 @@ impl RunMenu {
             .min(self.rows.len().saturating_sub(1));
     }
 }
-mod test_cursor;
-pub(super) use test_cursor::script_test_at;
+pub(super) use crate::testing::script_test_at;

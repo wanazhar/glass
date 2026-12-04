@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) test_explorer: super::test_explorer::View,
     pub syntax: IncrementalSyntax,
     pub last_verify: Option<String>,
     pub last_proof_ok: Option<bool>,
@@ -2679,6 +2680,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            test_explorer: Default::default(),
             editor_scroll_line: 0,
             editor_scroll_column: 0,
             editor_engine: EditorEngine {
@@ -4723,6 +4725,11 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "test-explorer" => {
+                self.close_palette();
+                self.open_test_explorer();
+                None
+            }
             "repository-assets" => {
                 self.close_palette();
                 self.open_repository_assets();

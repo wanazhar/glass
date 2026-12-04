@@ -7,7 +7,7 @@ pub(crate) fn supports_cursor(suite: &TestSuite) -> bool {
         TestFramework::Cargo | TestFramework::Pytest
     ) || node_runner(suite).is_some()
 }
-fn node_runner(suite: &TestSuite) -> Option<&'static str> {
+pub(super) fn node_runner(suite: &TestSuite) -> Option<&'static str> {
     if !matches!(
         suite.framework,
         TestFramework::Npm | TestFramework::Pnpm | TestFramework::Yarn
@@ -34,7 +34,7 @@ pub(super) fn arguments(root: &Path, suite: &TestSuite, filter: &str) -> TestRes
             "Test selection must match the suite runner and a project source file".into(),
         )
     };
-    if filter.is_empty() || filter.len() > 256 || filter.chars().any(char::is_control) {
+    if filter.is_empty() || filter.len() > 1024 || filter.chars().any(char::is_control) {
         return Err(invalid());
     }
     if suite.framework == TestFramework::Cargo {

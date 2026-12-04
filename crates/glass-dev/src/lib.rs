@@ -134,10 +134,10 @@ pub mod daemon;
 /// Debugging and semantic breakpoint support.
 mod debug_breakpoints;
 mod debug_options;
-mod editor_save;
 pub mod debugger;
 /// Files, editors, processes, language services, and project execution.
 pub mod development;
+mod editor_save;
 /// Experiment orchestration and comparison.
 pub mod experiments;
 /// One-shot adapters for installed external coding agents.

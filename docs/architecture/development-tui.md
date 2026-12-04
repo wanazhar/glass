@@ -585,6 +585,23 @@ resource operations and stale document versions require the manual refactor prev
 Formatting options are bounded to tab sizes 1–16. Configuration is loaded with the
 project; restart Glass after changing save-action settings.
 
+The Code palette's **Test explorer** shows detected suites, files and individual
+cases. Enter expands a suite and collects cases; **d** recollects. Cargo and pytest
+use the runner's collection output. Vitest uses its JSON list, while Jest lists
+test files and indexes literal test declarations (dynamic declarations remain
+available through suite execution). Existing local Node dependencies are required.
+Collection runs outside the workspace lock, with a 120-second deadline and bounded
+output; Esc cancels collection. Unsupported collectors retain suite execution.
+
+Use **r** to run the selected suite, file or case, **f** to rerun that suite's failed
+cases, **o** to inspect run output, and **x** to cancel an active run. **/** filters
+the tree and Tab toggles failed cases. Per-case runs display their latest status;
+suite runs keep suite-level output rather than inferring case outcomes. Enter on a
+case opens its source when the collector found an unambiguous location. Changed
+source requires recollection before case execution or source navigation. Save dirty
+Code buffers before running tests. File/failure queues admit 64 cases; run the whole
+suite for larger batches. Collection displays at most 4096 cases.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

@@ -232,7 +232,7 @@ pub(super) fn render(
     area: ratatui::layout::Rect,
 ) {
     use ratatui::{
-        style::{Color, Style},
+        style::Style,
         text::Line,
         widgets::{Block, Borders, Clear, Paragraph, Wrap},
     };
@@ -301,7 +301,7 @@ pub(super) fn render(
                     entry.message
                 ))
                 .style(if i == view.selection {
-                    Style::default().fg(Color::Cyan)
+                    Style::default().fg(glass_tui::theme::workspace::colors().accent_bright)
                 } else {
                     Style::default()
                 }),
@@ -317,7 +317,7 @@ pub(super) fn render(
                     .filter(|c| !c.is_control())
                     .collect::<String>(),
             )
-            .style(Style::default().fg(Color::Yellow)),
+            .style(Style::default().fg(glass_tui::theme::workspace::colors().warning)),
         );
     }
     if let Some(notice) = &view.notice {

@@ -755,10 +755,20 @@ fn apply_cursor_style(
         .fg(colors().on_accent)
         .bg(colors().accent_bright)
         .add_modifier(Modifier::BOLD);
+    let primary_style = if colors().accent_bright == Color::Reset {
+        primary_style.add_modifier(Modifier::REVERSED)
+    } else {
+        primary_style
+    };
     let extra_style = Style::default()
         .fg(colors().on_accent)
         .bg(colors().core)
         .add_modifier(Modifier::BOLD);
+    let extra_style = if colors().core == Color::Reset {
+        extra_style.add_modifier(Modifier::REVERSED)
+    } else {
+        extra_style
+    };
     let mut rendered = Vec::with_capacity(spans.len() + 1);
     let mut position = 0;
     for span in spans {
@@ -834,6 +844,14 @@ fn selection_columns(
     (start_column < end_column).then_some((start_column, end_column))
 }
 
+fn selection_style(style: Style) -> Style {
+    if colors().selection == Color::Reset {
+        style.add_modifier(Modifier::REVERSED)
+    } else {
+        style.bg(colors().selection)
+    }
+}
+
 fn apply_selection_background(
     spans: Vec<Span<'static>>,
     range: Option<(usize, usize)>,
@@ -851,7 +869,7 @@ fn apply_selection_background(
             let selected = (selection_start..selection_end).contains(&position);
             if chunk_selected != Some(selected) && !chunk.is_empty() {
                 let chunk_style = if chunk_selected == Some(true) {
-                    style.bg(colors().selection)
+                    selection_style(style)
                 } else {
                     style
                 };
@@ -863,7 +881,7 @@ fn apply_selection_background(
         }
         if !chunk.is_empty() {
             let chunk_style = if chunk_selected == Some(true) {
-                style.bg(colors().selection)
+                selection_style(style)
             } else {
                 style
             };

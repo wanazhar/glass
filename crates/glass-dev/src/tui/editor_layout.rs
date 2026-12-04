@@ -407,10 +407,7 @@ pub(super) fn render_inactive(
     state: &DevTuiState,
     area: ratatui::layout::Rect,
 ) {
-    use ratatui::{
-        style::{Color, Style},
-        widgets::{Block, Borders, Paragraph},
-    };
+    use ratatui::{style::Style, widgets::Paragraph};
     let slot = &state.editor_layout.slots[1 - state.editor_layout.active];
     let Some(buffer) = &state.editor_layout.inactive else {
         return;
@@ -431,7 +428,7 @@ pub(super) fn render_inactive(
                 slot.position.scroll_line.min(u16::MAX as usize) as u16,
                 slot.position.scroll_column.min(u16::MAX as usize) as u16,
             ))
-            .block(Block::default().borders(Borders::ALL).title(title))
+            .block(glass_tui::theme::workspace::pane(title))
             .style(Style::default().fg(glass_tui::theme::workspace::colors().muted)),
         area,
     );

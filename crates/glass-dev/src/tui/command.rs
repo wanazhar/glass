@@ -1038,6 +1038,12 @@ const MORE_ACTIONS: &[SurfaceAction] = &[
         description: "inspect resident workspace services",
     },
     SurfaceAction {
+        label: "Workspace theme",
+        command: "workspace theme NAME",
+        key: ":",
+        description: "Aurora, Amber, Monochrome, Orchid, Ocean, Light or Terminal",
+    },
+    SurfaceAction {
         label: "Harness catalog",
         command: "harness list",
         key: ":",

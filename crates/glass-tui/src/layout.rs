@@ -948,6 +948,7 @@ mod tests {
             output: "Ran 3 tests in 0.1s\n\nOK".into(),
             status: "completed".into(),
             elapsed_ms: None,
+            spill: None,
             truncated: false,
         };
         assert_eq!(

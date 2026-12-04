@@ -12071,6 +12071,22 @@ fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
         capture_pty_frame(&format!("language-routing-{path}"), 110, 34, &s.buffer);
         s.send(b"\x1b");
         assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+        s.send(b"\x0b");
+        s.send_slowly(b"Diagnostics\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen("Diagnostics refreshed", Duration::from_secs(15)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(!s.output_tail().contains("requires SERVER PATH"));
+        capture_pty_frame(
+            &format!("contextual-diagnostics-{path}"),
+            110,
+            34,
+            &s.buffer,
+        );
+        s.send(b"\x1b");
+        assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
         s.send(b"\x1b");
         assert!(s.wait_for_screen("FILES", Duration::from_secs(10)));
     }
@@ -12795,4 +12811,99 @@ fn workspace_themes_change_existing_editor_and_support_no_color_in_real_pty() {
         }
     }
     capture_pty_frame("theme-no-color", 80, 24, &s.buffer);
+}
+
+#[test]
+fn open_documents_keep_dirty_text_and_phone_overflow_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir_all(root.join("src/billing")).unwrap();
+    std::fs::write(root.join("src/billing/invoice_A.rs"), "fn invoice_A() {}\n").unwrap();
+    std::fs::write(root.join("src/billing/invoice_B.rs"), "fn invoice_B() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 80, 24, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        b":open src/billing/invoice_A.rs\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"i\x1b[200~// DIRTY_INVOICE \x1b[201~");
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(
+        b"open src/billing/invoice_B.rs\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("fn invoice_B", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail().contains("invoice_A.rs"),
+        "open tabs must include the other file: {}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Open files\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("OPEN FILES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(b"invoice_A.rs\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("DIRTY_INVOICE", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains("UNSAVED"));
+    s.set_window(42, 20);
+    unsafe {
+        libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+    }
+    assert!(
+        s.wait_for_screen("other files", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("open-documents-phone", 42, 20, &s.buffer);
+    s.send(b"\x1b[<0;10;2M\x1b[<0;10;2m");
+    assert!(
+        s.wait_for_screen("OPEN FILES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.set_window(42, 12);
+    unsafe {
+        libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+    }
+    s.settle(Duration::from_millis(300));
+    assert!(s.output_tail().contains("UNSAVED"));
+    assert!(s.output_tail().contains("NORMAL"));
+    capture_pty_frame("open-documents-phone-keyboard", 42, 12, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/billing/invoice_A.rs")).unwrap(),
+        "fn invoice_A() {}\n"
+    );
 }

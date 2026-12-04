@@ -3985,12 +3985,12 @@ fn style_glass_transcript_lines(lines: &mut [Line<'static>]) {
                 span.style = span
                     .style
                     .fg(colors().accent_bright)
-                    .bg(colors().current_line)
+                    .bg(colors().background)
                     .add_modifier(Modifier::BOLD);
             }
         } else if user_block {
             for span in &mut line.spans {
-                span.style = span.style.fg(colors().text).bg(colors().current_line);
+                span.style = span.style.fg(colors().text).bg(colors().background);
             }
         } else if trimmed.starts_with("GLASS AGENT") {
             let leading = raw.len().saturating_sub(trimmed.len());
@@ -8724,17 +8724,17 @@ mod tests {
             .position(|cell| {
                 cell.symbol() == "Y"
                     && cell.fg == colors().accent_bright
-                    && cell.bg == colors().current_line
+                    && cell.bg == colors().background
             })
             .expect("user speaker label") as u16;
         let user_x = user_arrow % 80;
         let user_y = user_arrow / 80;
         let user_label = &chat_buffer[(user_x, user_y)];
         assert_eq!(user_label.fg, colors().accent_bright);
-        assert_eq!(user_label.bg, colors().current_line);
+        assert_eq!(user_label.bg, colors().background);
         assert!(user_label.modifier.contains(Modifier::BOLD));
         let user_body = &chat_buffer[(0, user_y + 1)];
-        assert_eq!(user_body.bg, colors().current_line);
+        assert_eq!(user_body.bg, colors().background);
         assert_eq!(user_body.fg, colors().text);
         for (width, height) in [(80, 24), (120, 40)] {
             let lines = rendered_lines(&chat_state, width, height);

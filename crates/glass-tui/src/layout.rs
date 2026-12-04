@@ -202,7 +202,25 @@ impl Layout {
             return entry_lines(text, role, width, idx > 0);
         };
         if self.glass_presentation {
-            return glass_tool_lines(card, role, text, width);
+            let mut rows = glass_tool_lines(card, role, text, width);
+            if idx > 0 && !self.cards.contains_key(&(idx - 1)) {
+                let count = (idx..self.entries.len())
+                    .take_while(|i| self.cards.contains_key(i))
+                    .count();
+                rows.insert(
+                    0,
+                    Line::from(Span::styled(
+                        format!(
+                            "Activity · {count} tool{}",
+                            if count == 1 { "" } else { "s" }
+                        ),
+                        ratatui::style::Style::default()
+                            .fg(crate::theme::color(crate::theme::Tone::Muted)),
+                    )),
+                );
+                rows.insert(0, Line::default());
+            }
+            return rows;
         }
         let status = card.status.split(" · ").next().unwrap_or(&card.status);
         let failed = !matches!(status, "exit 0" | "completed" | "running");
@@ -460,6 +478,45 @@ fn glass_tool_lines(
             .fg(theme::color(tone))
             .add_modifier(Modifier::BOLD),
     ))];
+
+    // Completed activity is grouped into compact summaries. Each entry keeps
+    // its original index and card, so selection, search and expansion still
+    // refer to the exact same tool call and complete output.
+    if !card.expanded && !failed && status != "running" {
+        if let Some(path) = file_path {
+            if crate::text::width(&header) > width {
+                rows[0] = Line::from(Span::styled(
+                    crate::text::clip(
+                        &format!("✓ {group} · {identity} · {state}{duration}"),
+                        width,
+                    ),
+                    Style::new().fg(theme::color(tone)),
+                ));
+                let basename = path.rsplit('/').next().unwrap_or(path);
+                rows.push(Line::from(Span::styled(
+                    crate::text::clip(&format!("  {basename} (+{added} −{removed})"), width),
+                    Style::new().fg(theme::color(Tone::Body)),
+                )));
+            }
+        } else if let Some(summary) = output.lines().rev().find(|line| {
+            let line = line.trim();
+            line.starts_with("test result:")
+                || line.starts_with("Ran ") && line.contains(" test")
+                || line == "OK"
+        }) {
+            rows.push(Line::from(Span::styled(
+                crate::text::clip(&format!("  {}", summary.trim()), width),
+                Style::new().fg(theme::color(Tone::Success)),
+            )));
+        }
+        if card.truncated {
+            rows.push(Line::from(Span::styled(
+                "  Output truncated in the event",
+                Style::new().fg(theme::color(Tone::Warning)),
+            )));
+        }
+        return rows;
+    }
 
     if !command.is_empty() && command != raw_identity && command != identity {
         let command_line = if card.expanded {

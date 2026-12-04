@@ -556,13 +556,8 @@ pub fn pair_apply_step(
     let prefix = common_prefix_len(original, proposed);
     let suffix = common_suffix_len(original, proposed, prefix);
     let new_mid = &proposed[prefix..proposed.len() - suffix];
-    let new_mid_columns = new_mid
-        .chars()
-        .map(|character| {
-            ratatui::text::Span::raw(character.to_string())
-                .width()
-                .max(1)
-        })
+    let new_mid_columns = glass_tui::text::graphemes(new_mid)
+        .map(|cluster| glass_tui::text::grapheme_width(cluster).max(1))
         .sum::<usize>();
     let next = revealed.saturating_add(step.max(1)).min(new_mid_columns);
     let content = pair_apply_content(original, proposed, next);
@@ -572,15 +567,13 @@ pub fn pair_apply_step(
 fn display_columns_to_bytes(value: &str, columns: usize) -> usize {
     let mut bytes = 0usize;
     let mut width = 0usize;
-    for character in value.chars() {
-        let character_width = ratatui::text::Span::raw(character.to_string())
-            .width()
-            .max(1);
+    for cluster in glass_tui::text::graphemes(value) {
+        let character_width = glass_tui::text::grapheme_width(cluster).max(1);
         if width.saturating_add(character_width) > columns {
             break;
         }
         width += character_width;
-        bytes += character.len_utf8();
+        bytes += cluster.len();
     }
     bytes
 }
@@ -1633,13 +1626,8 @@ mod tests {
         let content = pair_apply_content("", proposed, 2);
         assert_eq!(content, "界");
         assert_eq!(pair_apply_caret("", proposed, 2), "界".len());
-        let full_columns = proposed
-            .chars()
-            .map(|character| {
-                ratatui::text::Span::raw(character.to_string())
-                    .width()
-                    .max(1)
-            })
+        let full_columns = glass_tui::text::graphemes(proposed)
+            .map(|cluster| glass_tui::text::grapheme_width(cluster).max(1))
             .sum();
         assert_eq!(pair_apply_content("", proposed, full_columns), proposed);
         assert_eq!(pair_apply_caret("", proposed, full_columns), proposed.len());

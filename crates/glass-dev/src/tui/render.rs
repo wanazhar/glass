@@ -2915,7 +2915,7 @@ fn palette_fixed_line(content: impl Into<String>, width: u16, style: Style) -> L
 
 fn palette_row_text(content: &str, width: u16) -> String {
     let mut row = compact_line(content, width);
-    let padding = usize::from(width).saturating_sub(row.chars().count());
+    let padding = usize::from(width).saturating_sub(glass_tui::text::width(&row));
     if padding > 0 {
         row.push_str(&" ".repeat(padding));
     }
@@ -2978,8 +2978,8 @@ fn render_native_gc_ui_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: R
         .iter()
         .map(|line| u16::try_from(line.chars().count()).unwrap_or(u16::MAX))
         .chain([
-            u16::try_from(title.chars().count()).unwrap_or(u16::MAX),
-            u16::try_from(query.chars().count()).unwrap_or(u16::MAX),
+            u16::try_from(glass_tui::text::width(&title)).unwrap_or(u16::MAX),
+            u16::try_from(glass_tui::text::width(&query)).unwrap_or(u16::MAX),
         ])
         .max()
         .unwrap_or(0)
@@ -3860,15 +3860,7 @@ fn file_path_spans(path: &str, width: u16, selected: bool) -> Vec<Span<'static>>
 }
 
 fn compact_path(path: &str, width: u16) -> String {
-    let width = usize::from(width.max(8));
-    let chars = path.chars().collect::<Vec<_>>();
-    if chars.len() <= width {
-        return path.to_string();
-    }
-    let suffix = chars[chars.len().saturating_sub(width.saturating_sub(2))..]
-        .iter()
-        .collect::<String>();
-    format!("…{suffix}")
+    path_suffix(path, usize::from(width.max(8)))
 }
 fn compact_line(text: &str, width: u16) -> String {
     let width = usize::from(width);
@@ -4768,7 +4760,7 @@ fn code_editor_title(state: &DevTuiState, width: u16) -> String {
         " · {language} · {edit_state} · Ln {} Col {} ",
         state.focused_editor_line, state.focused_editor_column,
     );
-    let path_width = usize::from(width).saturating_sub(suffix.chars().count() + 2);
+    let path_width = usize::from(width).saturating_sub(glass_tui::text::width(&suffix) + 2);
     format!(
         " {}{} ",
         compact_path(&state.focused_editor_path, path_width as u16),
@@ -8691,46 +8683,66 @@ fn input_spans(
 }
 
 fn input_preview(input: &str, cursor: usize, width: u16) -> (String, String) {
-    let chars = input.chars().collect::<Vec<_>>();
-    let cursor = input
-        .char_indices()
-        .take_while(|(index, _)| *index < cursor.min(input.len()))
-        .count();
+    let cursor = cursor.min(input.len());
+    let cursor = if glass_tui::text::is_grapheme_boundary(input, cursor) {
+        cursor
+    } else {
+        glass_tui::text::prev_grapheme_boundary(input, cursor)
+    };
     let max_input = usize::from(width.max(8)).saturating_sub(1);
-    if chars.len() <= max_input {
-        return (
-            chars[..cursor].iter().collect(),
-            chars[cursor..].iter().collect(),
-        );
+    if glass_tui::text::width(input) <= max_input {
+        return (input[..cursor].to_string(), input[cursor..].to_string());
     }
 
-    let window = max_input.saturating_sub(2);
+    // Reserve the two viewport ellipses, then allocate terminal cells rather
+    // than scalar characters. Rebalancing keeps cursor context useful when the
+    // caret is near either end without ever cutting a grapheme.
+    let window = max_input.saturating_sub(2).max(1);
     let mut before_capacity = window / 2;
     let mut after_capacity = window - before_capacity;
-    let before_available = cursor;
-    let after_available = chars.len().saturating_sub(cursor);
-    if before_available < before_capacity {
-        after_capacity += before_capacity - before_available;
-        before_capacity = before_available;
+    let before_source = &input[..cursor];
+    let after_source = &input[cursor..];
+    let mut before_text = grapheme_suffix_cells(before_source, before_capacity);
+    let mut after_text = glass_tui::text::clip(after_source, after_capacity);
+    let before_used = glass_tui::text::width(&before_text);
+    if before_used < before_capacity {
+        after_capacity += before_capacity - before_used;
+        after_text = glass_tui::text::clip(after_source, after_capacity);
     }
-    if after_available < after_capacity {
-        before_capacity =
-            (before_capacity + after_capacity - after_available).min(before_available);
-        after_capacity = after_available;
+    let after_used = glass_tui::text::width(&after_text);
+    if after_used < after_capacity {
+        before_capacity += after_capacity - after_used;
+        before_text = grapheme_suffix_cells(before_source, before_capacity);
     }
 
-    let start = cursor.saturating_sub(before_capacity);
-    let end = (cursor + after_capacity).min(chars.len());
-    let mut before = String::new();
-    if start > 0 {
-        before.push('…');
+    let truncated_before = before_text.len() < before_source.len();
+    let truncated_after = after_text.len() < after_source.len();
+    if truncated_before {
+        before_text.insert(0, '…');
     }
-    before.extend(chars[start..cursor].iter());
-    let mut after = chars[cursor..end].iter().collect::<String>();
-    if end < chars.len() {
-        after.push('…');
+    if truncated_after {
+        after_text.push('…');
     }
-    (before, after)
+    (before_text, after_text)
+}
+
+fn grapheme_suffix_cells(text: &str, limit: usize) -> String {
+    let clusters = glass_tui::text::graphemes(text).collect::<Vec<_>>();
+    let mut used = 0usize;
+    let mut suffix = Vec::new();
+    for cluster in clusters.into_iter().rev() {
+        if cluster.chars().all(char::is_control) {
+            continue;
+        }
+        let cells = glass_tui::text::grapheme_width(cluster);
+        if used.saturating_add(cells) > limit {
+            break;
+        }
+        used += cells;
+        suffix.push(cluster);
+    }
+    suffix.reverse();
+    suffix.concat()
 }
 
 fn status_style(state: &DevTuiState) -> Style {
@@ -11454,6 +11466,43 @@ mod tests {
         let output = rendered(&state, 42, 12);
         assert!(output.contains("> ▌long draft"), "{output}");
         assert!(output.contains("Enter sends"));
+    }
+
+    #[test]
+    fn compact_labels_use_terminal_cells_without_splitting_graphemes() {
+        let compact = compact_path("src/invoice/abc👩‍💻.py", 7);
+        assert!(glass_tui::text::width(&compact) <= 8, "{compact:?}");
+        assert!(!compact.contains('\u{200d}') || compact.contains("👩‍💻"));
+
+        let row = palette_row_text("界ab", 8);
+        assert_eq!(glass_tui::text::width(&row), 8);
+    }
+
+    #[test]
+    fn input_preview_uses_cells_without_splitting_joined_graphemes() {
+        let input = "ab👩‍💻cd🇯🇵efgh界界";
+        let emoji_end = "ab👩‍💻".len();
+        for width in 8..15 {
+            let (before, after) = input_preview(input, emoji_end, width);
+            assert!(
+                glass_tui::text::width(&before) + glass_tui::text::width(&after)
+                    <= usize::from(width.max(8)).saturating_sub(1),
+                "width {width}: {before:?}|{after:?}"
+            );
+            for part in [&before, &after] {
+                if part.contains('\u{200d}') {
+                    assert!(part.contains("👩‍💻"), "split ZWJ preview: {part:?}");
+                }
+                if part.contains('🇯') || part.contains('🇵') {
+                    assert!(part.contains("🇯🇵"), "split flag preview: {part:?}");
+                }
+            }
+        }
+
+        let (before, after) = input_preview(input, input.len(), 12);
+        assert!(before.starts_with('…'));
+        assert!(after.is_empty());
+        assert!(glass_tui::text::width(&before) <= 11);
     }
 
     #[test]

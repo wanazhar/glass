@@ -431,7 +431,7 @@ pub(crate) fn insert_ghost_at_cursor(source: &mut WrappedEditorSource, ghost: &s
     let mut column = 0;
     let mut inserted = false;
     for span in old_spans {
-        for character in span.content.chars() {
+        for cluster in glass_tui::text::graphemes(&span.content) {
             if !inserted && column == cursor.column {
                 spans.push(Span::styled(ghost.to_string(), style));
                 inserted = true;
@@ -439,14 +439,15 @@ pub(crate) fn insert_ghost_at_cursor(source: &mut WrappedEditorSource, ghost: &s
             append_unit(
                 &mut spans,
                 &StyledUnit {
-                    character,
+                    text: cluster.to_string(),
                     style: span.style,
                     source_index: None,
-                    width: display_width(character),
-                    whitespace: character.is_whitespace(),
+                    source_end: None,
+                    width: display_width(cluster),
+                    whitespace: cluster.chars().all(char::is_whitespace),
                 },
             );
-            column = column.saturating_add(display_width(character));
+            column = column.saturating_add(display_width(cluster));
         }
     }
     if !inserted {
@@ -505,9 +506,10 @@ pub(crate) fn insert_ghost_at_source_cursor(
 
 #[derive(Clone)]
 struct StyledUnit {
-    character: char,
+    text: String,
     style: Style,
     source_index: Option<usize>,
+    source_end: Option<usize>,
     width: usize,
     whitespace: bool,
 }
@@ -560,7 +562,8 @@ pub(crate) fn render_editable_source_wrapped(
         let mut source_units = Vec::new();
         let mut source_index = 0;
         for span in source_spans {
-            for character in span.content.chars() {
+            for cluster in glass_tui::text::graphemes(&span.content) {
+                let cluster_chars = cluster.chars().count();
                 let unit_index = if source_index < actual_source_length {
                     Some(source_index)
                 } else if active && cursor_index >= actual_source_length {
@@ -568,32 +571,45 @@ pub(crate) fn render_editable_source_wrapped(
                 } else {
                     None
                 };
-                for _ in 0..if character == '\t' { 4 } else { 1 } {
+                let unit_end = unit_index.map(|start| {
+                    if start == cursor_index && cursor_index >= actual_source_length {
+                        start.saturating_add(1)
+                    } else {
+                        start.saturating_add(cluster_chars)
+                    }
+                });
+                for _ in 0..if cluster == "\t" { 4 } else { 1 } {
                     source_units.push(StyledUnit {
-                        character: if character == '\t' { ' ' } else { character },
+                        text: if cluster == "\t" {
+                            " ".into()
+                        } else {
+                            cluster.into()
+                        },
                         style: span.style,
                         source_index: unit_index,
-                        width: if character == '\t' {
+                        source_end: unit_end,
+                        width: if cluster == "\t" {
                             1
                         } else {
-                            display_width(character)
+                            display_width(cluster)
                         },
-                        whitespace: character.is_whitespace(),
+                        whitespace: cluster.chars().all(char::is_whitespace),
                     });
                 }
-                source_index += 1;
+                source_index += cluster_chars;
             }
         }
         let chunks = wrap_units(source_units, source_width);
         for (chunk_index, mut chunk) in chunks.into_iter().enumerate() {
             if chunk.is_empty() && active && cursor_index >= actual_source_length {
                 chunk.push(StyledUnit {
-                    character: ' ',
+                    text: " ".into(),
                     style: Style::default()
                         .fg(colors().on_accent)
                         .bg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                     source_index: Some(cursor_index),
+                    source_end: Some(cursor_index.saturating_add(1)),
                     width: 1,
                     whitespace: true,
                 });
@@ -609,7 +625,13 @@ pub(crate) fn render_editable_source_wrapped(
             }
             let mut column = prefix_width;
             for unit in chunk {
-                if active && unit.source_index == Some(cursor_index) && cursor.is_none() {
+                if active
+                    && unit.source_index.is_some_and(|start| {
+                        start <= cursor_index
+                            && unit.source_end.is_some_and(|end| cursor_index < end)
+                    })
+                    && cursor.is_none()
+                {
                     cursor = Some(EditorVisualCursor {
                         row: lines.len(),
                         column,
@@ -715,19 +737,23 @@ pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text
 }
 
 fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {
-    span.content
-        .chars()
-        .flat_map(|character| {
-            (0..if character == '\t' { 4 } else { 1 }).map(move |_| StyledUnit {
-                character: if character == '\t' { ' ' } else { character },
+    glass_tui::text::graphemes(&span.content)
+        .flat_map(|cluster| {
+            (0..if cluster == "\t" { 4 } else { 1 }).map(move |_| StyledUnit {
+                text: if cluster == "\t" {
+                    " ".into()
+                } else {
+                    cluster.into()
+                },
                 style: span.style,
                 source_index: None,
-                width: if character == '\t' {
+                source_end: None,
+                width: if cluster == "\t" {
                     1
                 } else {
-                    display_width(character)
+                    display_width(cluster)
                 },
-                whitespace: character.is_whitespace(),
+                whitespace: cluster.chars().all(char::is_whitespace),
             })
         })
         .collect()
@@ -743,8 +769,8 @@ pub(crate) fn expand_source_tabs(text: &mut Text<'static>) {
     }
 }
 
-fn display_width(character: char) -> usize {
-    Span::raw(character.to_string()).width()
+fn display_width(text: &str) -> usize {
+    glass_tui::text::width(text)
 }
 
 fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
@@ -800,10 +826,10 @@ fn append_unit(spans: &mut Vec<Span<'static>>, unit: &StyledUnit) {
         && previous.style == unit.style
     {
         let mut content = previous.content.to_string();
-        content.push(unit.character);
+        content.push_str(&unit.text);
         *previous = Span::styled(content, unit.style);
     } else {
-        spans.push(Span::styled(unit.character.to_string(), unit.style));
+        spans.push(Span::styled(unit.text.clone(), unit.style));
     }
 }
 
@@ -861,15 +887,20 @@ fn apply_cursor_style(
         extra_style
     };
     let mut rendered = Vec::with_capacity(spans.len() + 1);
-    let mut position = 0;
+    let mut position = 0usize;
     for span in spans {
         let style = span.style;
         let mut chunk = String::new();
         let mut chunk_kind = None::<u8>;
-        for character in span.content.chars() {
-            let kind = if active && position == cursor_index {
+        for cluster in glass_tui::text::graphemes(&span.content) {
+            let cluster_chars = cluster.chars().count();
+            let cluster_end = position.saturating_add(cluster_chars);
+            let kind = if active && position <= cursor_index && cursor_index < cluster_end {
                 1
-            } else if extra_columns.contains(&position) {
+            } else if extra_columns
+                .iter()
+                .any(|column| position <= *column && *column < cluster_end)
+            {
                 2
             } else {
                 0
@@ -885,8 +916,8 @@ fn apply_cursor_style(
                 ));
             }
             chunk_kind = Some(kind);
-            chunk.push(character);
-            position += 1;
+            chunk.push_str(cluster);
+            position = cluster_end;
         }
         if !chunk.is_empty() {
             rendered.push(Span::styled(
@@ -951,13 +982,15 @@ fn apply_selection_background(
         return spans;
     };
     let mut rendered = Vec::with_capacity(spans.len() + 2);
-    let mut position = 0;
+    let mut position = 0usize;
     for span in spans {
         let style = span.style;
         let mut chunk = String::new();
         let mut chunk_selected = None;
-        for character in span.content.chars() {
-            let selected = (selection_start..selection_end).contains(&position);
+        for cluster in glass_tui::text::graphemes(&span.content) {
+            let cluster_chars = cluster.chars().count();
+            let cluster_end = position.saturating_add(cluster_chars);
+            let selected = position < selection_end && cluster_end > selection_start;
             if chunk_selected != Some(selected) && !chunk.is_empty() {
                 let chunk_style = if chunk_selected == Some(true) {
                     selection_style(style)
@@ -967,8 +1000,8 @@ fn apply_selection_background(
                 rendered.push(Span::styled(std::mem::take(&mut chunk), chunk_style));
             }
             chunk_selected = Some(selected);
-            chunk.push(character);
-            position += 1;
+            chunk.push_str(cluster);
+            position = cluster_end;
         }
         if !chunk.is_empty() {
             let chunk_style = if chunk_selected == Some(true) {
@@ -2450,5 +2483,77 @@ mod tests {
         let plain = symbols(rendered);
         assert!(plain.starts_with("fn main() {}"));
         assert!(plain.len() >= MAX_HIGHLIGHT_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod grapheme_width_tests {
+    use super::*;
+
+    fn decorations() -> EditorDecorations<'static> {
+        EditorDecorations {
+            marks: &[],
+            inlays: &[],
+            semantic: &[],
+            extra_selections: &[],
+        }
+    }
+
+    #[test]
+    fn wrapped_editable_source_never_splits_joined_graphemes() {
+        let content = "ab👩‍💻cd界界e\u{301}xyz";
+        for width in 10..22 {
+            let wrapped = render_editable_source_wrapped(
+                "plain.txt",
+                content,
+                1,
+                1,
+                None,
+                width,
+                &decorations(),
+            );
+            assert!(
+                wrapped
+                    .text
+                    .lines
+                    .iter()
+                    .all(|line| line.width() <= usize::from(width)),
+                "width {width}"
+            );
+            for row in wrapped.text.lines.iter().map(Line::to_string) {
+                if row.contains('\u{200d}') {
+                    assert!(row.contains("👩‍💻"), "split ZWJ row: {row:?}");
+                }
+                if row.contains('\u{301}') {
+                    assert!(row.contains("e\u{301}"), "split accent row: {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cursor_and_selection_track_complete_joined_graphemes() {
+        let decorations = decorations();
+        let wrapped =
+            render_editable_source_wrapped("plain.txt", "x👩‍💻y", 1, 5, None, 12, &decorations);
+        let cursor = wrapped.cursor.expect("cursor after joined emoji");
+        assert!(cursor.column < 12);
+
+        let selection = crate::development::TextSelection {
+            anchor: crate::development::TextPosition { line: 1, column: 2 },
+            active: crate::development::TextPosition { line: 1, column: 5 },
+        };
+        let rendered =
+            render_editable_source("plain.txt", "x👩‍💻y", 1, 1, Some(&selection), &decorations);
+        for span in rendered.lines[0]
+            .spans
+            .iter()
+            .filter(|span| span.content.contains('\u{200d}'))
+        {
+            assert!(
+                span.content.contains("👩‍💻"),
+                "split selection span: {span:?}"
+            );
+        }
     }
 }

@@ -14444,13 +14444,12 @@ impl DevTuiState {
         let source_line = lines.get(cursor_line).copied().unwrap_or_default();
         let prefix = source_line.chars().take(cursor_index).collect::<String>();
         let cursor_column = gutter_width
-            + prefix
-                .chars()
-                .map(|c| {
-                    if c == '\t' {
+            + glass_tui::text::graphemes(&prefix)
+                .map(|cluster| {
+                    if cluster == "\t" {
                         4
                     } else {
-                        glass_tui::text::char_width(c)
+                        glass_tui::text::grapheme_width(cluster)
                     }
                 })
                 .sum::<usize>();

@@ -405,14 +405,30 @@ fn completed_activity_summary(card: &crate::ToolCard, identity: &str) -> Option<
     }
     let output = crate::markdown::sanitize(&card.output);
     let command = crate::markdown::sanitize(card.command.trim());
-    if let Some(line) = output
-        .lines()
-        .rev()
-        .find(|line| line.contains(" passed") || line.contains(" failed"))
+    let tests = identity == "Terminal"
+        && [
+            "pytest",
+            "unittest",
+            "cargo test",
+            "npm test",
+            "pnpm test",
+            "bun test",
+            "go test",
+            "dotnet test",
+            "vitest",
+            "jest",
+            "ctest",
+        ]
+        .iter()
+        .any(|runner| command.contains(runner));
+    if tests
+        && let Some(line) = output
+            .lines()
+            .rev()
+            .find(|line| line.contains(" passed") || line.contains(" failed"))
     {
-        let passed = count_before(line, "passed");
         let failed = count_before(line, "failed").unwrap_or(0);
-        if let Some(passed) = passed {
+        if let Some(passed) = count_before(line, "passed") {
             return Some(format!(
                 "Tests · {passed} passed{}",
                 if failed > 0 {
@@ -423,34 +439,35 @@ fn completed_activity_summary(card: &crate::ToolCard, identity: &str) -> Option<
             ));
         }
     }
-    if output.lines().any(|line| line.trim() == "OK") {
-        if let Some(count) = output.lines().find_map(|line| {
+    if tests
+        && output.lines().any(|line| line.trim() == "OK")
+        && let Some(count) = output.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             (words.next() == Some("Ran"))
                 .then(|| words.next()?.parse::<usize>().ok())
                 .flatten()
-        }) {
-            return Some(format!("Tests · {count} passed"));
-        }
+        })
+    {
+        return Some(format!("Tests · {count} passed"));
     }
-    if command.contains("git diff") {
-        if let Some(line) = output
+    if matches!(identity, "Terminal" | "Git")
+        && command.contains("git diff")
+        && let Some(line) = output
             .lines()
             .rev()
             .find(|line| line.contains(" file changed") || line.contains(" files changed"))
-        {
-            let files = count_before(line, "file").or_else(|| count_before(line, "files"))?;
-            let inserted = count_before(line, "insertion(+)")
-                .or_else(|| count_before(line, "insertions(+)"))
-                .unwrap_or(0);
-            let deleted = count_before(line, "deletion(-)")
-                .or_else(|| count_before(line, "deletions(-)"))
-                .unwrap_or(0);
-            return Some(format!(
-                "Git diff · {files} file{} · +{inserted} −{deleted}",
-                if files == 1 { "" } else { "s" }
-            ));
-        }
+    {
+        let files = count_before(line, "file").or_else(|| count_before(line, "files"))?;
+        let inserted = count_before(line, "insertion(+)")
+            .or_else(|| count_before(line, "insertions(+)"))
+            .unwrap_or(0);
+        let deleted = count_before(line, "deletion(-)")
+            .or_else(|| count_before(line, "deletions(-)"))
+            .unwrap_or(0);
+        return Some(format!(
+            "Git diff · {files} file{} · +{inserted} −{deleted}",
+            if files == 1 { "" } else { "s" }
+        ));
     }
     if command.is_empty() || command == "bash" || command.eq_ignore_ascii_case(identity) {
         return None;
@@ -458,8 +475,8 @@ fn completed_activity_summary(card: &crate::ToolCard, identity: &str) -> Option<
     let command = command.lines().next().unwrap_or_default();
     if matches!(identity.to_ascii_lowercase().as_str(), "read" | "files") {
         let path = command
-            .split_whitespace()
-            .last()
+            .strip_prefix("glass.file.read ")
+            .or_else(|| command.strip_prefix("read "))
             .unwrap_or(command)
             .trim_matches(['\"', '\'']);
         return Some(format!(
@@ -965,6 +982,12 @@ mod tests {
         assert_eq!(
             completed_activity_summary(&card, "Terminal").as_deref(),
             Some("Run · git diff --stat")
+        );
+        card.command = "echo 99 passed".into();
+        card.output = "99 passed".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Run · echo 99 passed")
         );
         card.command = "src/billing/invoice.py".into();
         assert_eq!(

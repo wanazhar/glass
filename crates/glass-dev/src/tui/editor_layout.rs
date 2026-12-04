@@ -516,6 +516,57 @@ pub(super) fn render_inactive(
 mod tests {
     use super::*;
     #[test]
+    fn document_switching_retains_dirty_text_selection_and_position() {
+        let root = std::env::temp_dir().join(crate::thread_store::random_id("documents").unwrap());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "a\nb\nc\n").unwrap();
+        std::fs::write(root.join("b.rs"), "other\n").unwrap();
+        let mut state =
+            DevTuiState::open_for_tui(&root, glass_browser::cli::args::TuiLayout::Desktop).unwrap();
+        state.open_path("a.rs").unwrap();
+        let selection = TextSelection {
+            anchor: crate::development::TextPosition { line: 2, column: 1 },
+            active: crate::development::TextPosition { line: 2, column: 2 },
+        };
+        {
+            let mut ws = state.workspace.lock().unwrap();
+            let project = ws.project_mut();
+            project
+                .edit_buffer("a.rs", "a\nb changed\nc\n".into(), Actor::local())
+                .unwrap();
+            project.set_buffer_cursor("a.rs", 2, 2).unwrap();
+            project
+                .set_buffer_selection("a.rs", Some(selection.clone()), Actor::local())
+                .unwrap();
+        }
+        state.refresh_editor_projection();
+        state.editor_scroll_line = 1;
+        state.open_path("b.rs").unwrap();
+        let index = state
+            .editor_layout
+            .documents
+            .iter()
+            .position(|d| d.path == "a.rs")
+            .unwrap();
+        state.switch_editor_document(index).unwrap();
+        assert_eq!(state.focused_editor_path, "a.rs");
+        assert_eq!(state.focused_editor_line, 2);
+        assert_eq!(state.focused_editor_column, 2);
+        assert_eq!(state.focused_editor_selection, Some(selection));
+        assert!(state.focused_editor_dirty);
+        assert!(state.focused_editor_content.contains("b changed"));
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        assert!(state.switch_editor_document(1 - index).is_err());
+        assert_eq!(state.focused_editor_path, "a.rs");
+        drop(guard);
+        state.open_document_picker();
+        assert_eq!(state.file_picker_matches().len(), 2);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn panes_retain_independent_positions_and_restore_layout() {
         let root = std::env::temp_dir().join(crate::thread_store::random_id("panes").unwrap());
         std::fs::create_dir(&root).unwrap();

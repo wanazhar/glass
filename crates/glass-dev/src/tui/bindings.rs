@@ -73,12 +73,3 @@ pub fn curriculum_help(surface: DevSurface) -> String {
         documented_shortcut_help()
     )
 }
-
-pub fn dock_placeholder(surface: DevSurface) -> String {
-    let command_hint = if surface == DevSurface::Agent {
-        "/ commands · Ctrl-Tab surfaces"
-    } else {
-        "Ctrl-K actions · Ctrl-Tab surfaces"
-    };
-    format!("Message Glass about {}…    {command_hint}", surface.label())
-}

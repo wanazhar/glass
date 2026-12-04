@@ -9103,6 +9103,52 @@ mod tests {
     }
 
     #[test]
+    fn git_group_headers_do_not_select_files_and_file_rows_keep_their_identity() {
+        let (mut state, root) = overlay_state();
+        state.snapshot_ready = true;
+        state.surface = DevSurface::Git;
+        state.git_entries = vec![
+            crate::git::GitStatusEntry {
+                path: "a.rs".into(),
+                original_path: None,
+                index_status: ' ',
+                worktree_status: 'M',
+                untracked: false,
+            },
+            crate::git::GitStatusEntry {
+                path: "b.rs".into(),
+                original_path: None,
+                index_status: 'M',
+                worktree_status: ' ',
+                untracked: false,
+            },
+            crate::git::GitStatusEntry {
+                path: "c.rs".into(),
+                original_path: None,
+                index_status: '?',
+                worktree_status: '?',
+                untracked: true,
+            },
+        ];
+        let area = Rect::new(0, 0, 80, 24);
+        let files = git_file_list_area(&state, area);
+        let inner = panel_content_area(files);
+        let rows = git_display_rows(&state);
+        for (row, index) in rows.iter().enumerate() {
+            assert_eq!(
+                git_file_hit_at(&state, area, inner.x, inner.y + row as u16),
+                *index
+            );
+        }
+        let output = rendered(&state, 80, 24);
+        for label in ["Unstaged · 1", "Staged · 1", "Untracked · 1"] {
+            assert!(output.contains(label), "{output}");
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn code_preview_title_identifies_path_language_and_edit_state() {
         let mut state = state(TuiLayout::Desktop);
         state.focused_editor_path = "src/lib.rs".into();

@@ -213,9 +213,9 @@ pub fn select(name: &str) -> Result<&'static str, String> {
         },
         Ordering::Relaxed,
     );
-    if index < 5 {
-        super::select(index);
-    }
+    // The shared transcript's indexed palette must stay deterministic when
+    // leaving Monochrome for a workspace-only Light or Terminal palette.
+    super::select(if index < 5 { index } else { 0 });
     Ok(NAMES[index])
 }
 

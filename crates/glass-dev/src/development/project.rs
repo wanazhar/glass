@@ -1,3 +1,4 @@
+mod recovery;
 pub(crate) mod resource_edits;
 use super::editor::{selection_offsets, text_position_at_offset, text_position_offset};
 use super::{
@@ -169,6 +170,7 @@ pub struct ExternalFileSnapshot {
 
 pub struct ProjectWorkspace {
     root: PathBuf,
+    recovery: recovery::Journal,
     detection: ProjectDetection,
     config: GlassProjectConfig,
     buffers: BTreeMap<String, EditorBuffer>,
@@ -266,6 +268,10 @@ impl ProjectWorkspace {
         }
         let mut workspace = Self {
             root: root.clone(),
+            recovery: recovery::Journal::new(
+                timeline.path().parent().unwrap().to_path_buf(),
+                root.clone(),
+            ),
             detection,
             config,
             buffers: BTreeMap::new(),
@@ -292,6 +298,7 @@ impl ProjectWorkspace {
             DevelopmentEventKind::WorkspaceOpened,
             serde_json::json!({"root": root}),
         );
+        workspace.recover_unsaved_buffers();
         Ok(workspace)
     }
 
@@ -453,6 +460,7 @@ impl ProjectWorkspace {
         self.buffers.insert(path.to_string(), updated.clone());
         self.revision = revision;
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(updated)
     }
 
@@ -843,6 +851,7 @@ impl ProjectWorkspace {
         self.redo = redo;
         self.revision = revision;
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(restored_buffers)
     }
 
@@ -1017,7 +1026,7 @@ impl ProjectWorkspace {
         path: &str,
         actor: Actor,
     ) -> DevelopmentResult<EditorBuffer> {
-        let (_, relative) = self.resolve_path(path, false)?;
+        let (_, relative) = self.resolve_path(path, true)?;
         if let Some(existing) = self.buffers.get(&relative) {
             return Ok(existing.clone());
         }
@@ -1068,6 +1077,7 @@ impl ProjectWorkspace {
         self.buffers.insert(relative.clone(), buffer.clone());
         self.undo.remove(&relative);
         self.redo.remove(&relative);
+        self.queue_editor_recovery();
         Ok(buffer)
     }
 
@@ -1295,6 +1305,7 @@ impl ProjectWorkspace {
         buffer.actor = actor;
         self.revision = self.revision.saturating_add(1);
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(())
     }
 
@@ -1317,6 +1328,7 @@ impl ProjectWorkspace {
         saved.external_change = None;
         saved.dirty = false;
         self.buffers.insert(path.into(), saved.clone());
+        self.queue_editor_recovery();
         Ok(saved)
     }
 
@@ -1338,6 +1350,7 @@ impl ProjectWorkspace {
         self.revision = self.revision.saturating_add(1);
         let result = buffer.clone();
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(result)
     }
 
@@ -1359,6 +1372,7 @@ impl ProjectWorkspace {
         self.revision = self.revision.saturating_add(1);
         let result = buffer.clone();
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(result)
     }
 
@@ -1439,6 +1453,7 @@ impl ProjectWorkspace {
             self.redo.insert(destination_relative.clone(), history);
         }
         self.revision = self.revision.saturating_add(1);
+        self.queue_editor_recovery();
         self.record_as(
             actor,
             DevelopmentEventKind::FileSaved,
@@ -1481,6 +1496,7 @@ impl ProjectWorkspace {
         self.undo.remove(&relative);
         self.redo.remove(&relative);
         self.revision = self.revision.saturating_add(1);
+        self.queue_editor_recovery();
         self.record_as(
             actor,
             DevelopmentEventKind::FileSaved,

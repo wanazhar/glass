@@ -419,6 +419,7 @@ impl ProjectWorkspace {
         }
         self.revision = self.revision.saturating_add(1);
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         self.record_as(Actor::local(),DevelopmentEventKind::FileSaved,serde_json::json!({"operation":"resource-refactor","receipt":plan.receipt,"paths":plan.nodes.iter().map(|n|&n.path).collect::<Vec<_>>()})).map_err(|e|e.to_string())?;
         Ok(plan.nodes.len())
     }

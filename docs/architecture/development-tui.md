@@ -327,6 +327,17 @@ synchronize unsaved buffers, and reject changed source snapshots. File results
 stay inside the project. Trees load lazily with at most 512 nodes and depth
 16; recursive edges are omitted with a notice.
 
+Ordinary unsaved editor text is journaled asynchronously beside the project
+timeline. After a crash or killed SSH session, Glass restores orphaned journals
+into dirty buffers and reports how many were recovered. Disk files remain unchanged;
+external changes use **editor compare**, **editor reload**, and **editor keep-local**.
+Live Glass sessions hold separate leases, so their journals are not imported by
+another session. A successful recovery is flushed to a replacement journal before
+old journals are retired. Recovery admits 64 dirty buffers and 8 MiB of text per
+session (16 MiB encoded); storage/limit failures stay visible. The most recently
+written journal is recoverable; in-flight writes can lag the last keystroke.
+Saving or discarding a buffer updates its journal. Manual checkpoints remain available.
+
 **Split editor** in the Code action palette opens two independently editable
 code panes. **Focus other editor** switches focus; **Close editor split** keeps
 the active pane. A click in the other fullscreen pane also switches focus.

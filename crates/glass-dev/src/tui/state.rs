@@ -2779,6 +2779,22 @@ impl DevTuiState {
             state.refresh();
         }
         state.restore_editor_layout();
+        if state
+            .workspace
+            .try_lock()
+            .ok()
+            .is_some_and(|ws| ws.project().recovered_buffer_count() > 0)
+        {
+            state.refresh_editor_projection();
+        }
+        if let Ok(ws) = state.workspace.try_lock() {
+            let count = ws.project().recovered_buffer_count();
+            if count > 0 {
+                state.status = format!(
+                    "Recovered {count} unsaved editor buffers · compare external changes before saving"
+                );
+            }
+        }
         Ok(state)
     }
 
@@ -11731,7 +11747,14 @@ impl DevTuiState {
             {
                 self.selected_file = index;
             }
-            self.queue_selected_file_preview();
+            if !(self.focused_editor_dirty
+                && !self
+                    .files
+                    .iter()
+                    .any(|path| path == &self.focused_editor_path))
+            {
+                self.queue_selected_file_preview();
+            }
         }
         if surface == DevSurface::Git {
             self.request_selected_git_diff();
@@ -12654,7 +12677,11 @@ impl DevTuiState {
         };
         let result = self.workspace.try_lock().and_then(|mut workspace| {
             let project = workspace.project_mut();
-            let path = project.normalize_existing_file_path(&requested_path)?;
+            let path = if project.buffer(&requested_path).is_some() {
+                requested_path.clone()
+            } else {
+                project.normalize_existing_file_path(&requested_path)?
+            };
             let already_open = project.buffer(&path).is_some();
             if !already_open {
                 project.open_buffer(&path, crate::development::Actor::local())?;
@@ -13814,6 +13841,15 @@ impl DevTuiState {
         };
         if changed {
             self.refresh_editor_projection();
+        }
+        let notice = self
+            .workspace
+            .try_lock()
+            .ok()
+            .and_then(|ws| ws.project().editor_recovery_notice());
+        if let Some(notice) = notice {
+            self.status = format!("Unsaved recovery: {notice}");
+            return true;
         }
         changed
     }

@@ -11447,3 +11447,53 @@ fn repository_assets_review_submodule_checkout_missing_objects_and_lfs_patterns_
             .contains("*.asset filter=lfs")
     );
 }
+
+#[test]
+fn unsaved_editor_journal_survives_process_death_and_preserves_changed_disk_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-recovery.rs"), "base").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-recovery.rs\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"i");
+    assert!(s.wait_for_screen("INSERT", Duration::from_secs(5)));
+    s.send(b"\x1b[200~my unsaved \x1b[201~");
+    assert!(
+        s.wait_for_screen("my unsaved base", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_secs(1));
+    s.kill();
+    std::fs::write(root.join("00-recovery.rs"), "external changes").unwrap();
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"i");
+    assert!(
+        s.wait_for_screen("my unsaved base", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("EXTERNAL CHANGE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-recovery.rs")).unwrap(),
+        "external changes"
+    );
+    capture_pty_frame("recovered-editor-buffer", 110, 34, &s.buffer);
+}

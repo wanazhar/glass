@@ -560,6 +560,10 @@ fn render_native_browser_dialog(frame: &mut Frame<'_>, state: &DevTuiState, area
 
 pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
     let area = frame.area();
+    frame.render_widget(
+        Block::default().style(Style::default().fg(colors().text).bg(colors().background)),
+        area,
+    );
     let active = overlay::active_overlay(state);
     match active {
         Some(ActiveOverlay::QuitConfirmation) => {

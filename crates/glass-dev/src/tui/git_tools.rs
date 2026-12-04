@@ -234,12 +234,10 @@ pub(super) fn render(
     use ratatui::{
         style::Style,
         text::Line,
-        widgets::{Block, Borders, Clear, Paragraph, Wrap},
+        widgets::{Clear, Paragraph, Wrap},
     };
     let view = &state.git_tools;
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" REFLOG AND RECOVERY ");
+    let block = glass_tui::theme::workspace::pane(" REFLOG AND RECOVERY ");
     let inner = block.inner(area);
     let mut lines = Vec::new();
     if view.pending.is_some() {

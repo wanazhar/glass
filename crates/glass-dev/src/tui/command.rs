@@ -594,6 +594,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "toggle a saved breakpoint at the cursor",
     },
     SurfaceAction {
+        label: "Debug console",
+        command: "debug-console",
+        key: ":",
+        description: "evaluate expressions and edit stopped local variables",
+    },
+    SurfaceAction {
         label: "Test explorer",
         command: "test-explorer",
         key: ":",

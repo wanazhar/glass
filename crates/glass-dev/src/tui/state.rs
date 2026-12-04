@@ -2102,6 +2102,7 @@ pub struct DevTuiState {
     pub editor_engine: EditorEngine,
     pub(super) editor_layout: super::editor_layout::View,
     pub(super) save_actions: super::save_actions::View,
+    pub(super) debug_console: super::debug_console::View,
     pub(super) code_structure: super::code_structure::View,
     pub(super) test_explorer: super::test_explorer::View,
     pub syntax: IncrementalSyntax,
@@ -2681,6 +2682,7 @@ impl DevTuiState {
             editor_soft_wrap: false,
             editor_layout: Default::default(),
             save_actions: Default::default(),
+            debug_console: super::debug_console::View::default(),
             code_structure: super::code_structure::View::default(),
             test_explorer: Default::default(),
             editor_scroll_line: 0,
@@ -4730,6 +4732,11 @@ impl DevTuiState {
             input if input.starts_with("code-structure ") => {
                 self.close_palette();
                 self.structure_action(input.trim_start_matches("code-structure "));
+                None
+            }
+            "debug-console" => {
+                self.close_palette();
+                self.open_debug_console();
                 None
             }
             "test-explorer" => {

@@ -703,6 +703,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::CodeSearch) => render_code_search(frame, state, area),
         Some(ActiveOverlay::CodeAssist) => super::code_assist::render(frame, state, area),
         Some(ActiveOverlay::GitHistory) => render_git_history(frame, state, area),
+        Some(ActiveOverlay::DebugConsole) => super::debug_console::render(frame, state, area),
         Some(ActiveOverlay::CodeStructure) => super::code_structure::overlay(frame, state, area),
         Some(ActiveOverlay::TestExplorer) => super::test_explorer::render(frame, state, area),
         Some(ActiveOverlay::RepositoryAssets) => {
@@ -5358,7 +5359,9 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         }
         lines.push(Line::from("q / Esc  Back"));
     } else {
-        lines.push(Line::from("j/k frames · Enter source · w watches · q back"));
+        lines.push(Line::from(
+            "j/k frames · Enter source · w watches · c console · q back",
+        ));
         lines.push(Line::from("CALL STACK"));
         let stack_rows = (inner.height / 3).max(1) as usize;
         let start = debug.selection.saturating_sub(stack_rows.saturating_sub(1));

@@ -19,6 +19,7 @@ mod code_watches;
 mod command;
 mod core_conversation;
 mod debug_advanced;
+mod debug_console;
 mod editor;
 mod editor_layout;
 mod file_view;
@@ -894,6 +895,8 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.problems.open = true;
                     } else if active_overlay == Some(overlay::ActiveOverlay::GitRecovery) {
                         handle_git_recovery_key(&mut state, &worker, key.code, key.modifiers);
+                    } else if active_overlay == Some(overlay::ActiveOverlay::DebugConsole) {
+                        debug_console::key(&mut state, &worker, key.code, key.modifiers);
                     } else if active_overlay == Some(overlay::ActiveOverlay::CodeStructure) {
                         code_structure::key(&mut state, key.code);
                     } else if active_overlay == Some(overlay::ActiveOverlay::TestExplorer) {
@@ -1988,6 +1991,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_code_hierarchy(&worker);
         render_requested |= state.poll_debug_settings(&worker);
         render_requested |= state.poll_debug_advanced(&worker);
+        render_requested |= state.poll_debug_console(&worker);
         render_requested |= state.poll_code_debug(&worker);
         if state.git_diff_requested && state.thread_git_review.is_none() {
             state.git_diff_requested = false;
@@ -2283,6 +2287,7 @@ fn handle_code_debug_panel_key(
             state.code_debug_action(action);
         }
         Some(Panel::Inspect | Panel::Watches) => match key.code {
+            KeyCode::Char('c') => state.open_debug_console(),
             KeyCode::Char('w') => state.code_debug.panel = Some(Panel::Watches),
             KeyCode::Down | KeyCode::Char('j') => state.select_code_debug_frame(1),
             KeyCode::Up | KeyCode::Char('k') => state.select_code_debug_frame(-1),
@@ -3077,6 +3082,7 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
         Some(overlay::ActiveOverlay::TestExplorer | overlay::ActiveOverlay::CodeStructure) => {}
         Some(overlay::ActiveOverlay::RepositoryAssets) => repository_assets::paste(state, text),
         Some(overlay::ActiveOverlay::DebugAdvanced) => debug_advanced::paste(state, text),
+        Some(overlay::ActiveOverlay::DebugConsole) => debug_console::paste(state, text),
         Some(overlay::ActiveOverlay::CodeHierarchy) => {}
         Some(overlay::ActiveOverlay::PrReview) => pr_review::paste(state, text),
         Some(overlay::ActiveOverlay::RepoManager) => repository_manager::paste(state, text),

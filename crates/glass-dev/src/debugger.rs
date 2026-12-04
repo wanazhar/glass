@@ -5,6 +5,7 @@
 //! LLDB, debugpy, Delve and JavaScript adapters can share one implementation.
 
 pub(crate) mod advanced;
+pub(crate) mod console;
 
 use crate::development::{ProcessManager, ProcessSnapshot};
 use serde::{Deserialize, Serialize};

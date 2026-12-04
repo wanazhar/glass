@@ -45,6 +45,7 @@ pub(super) enum ActiveOverlay {
     RepositoryAssets = 36,
     TestExplorer = 37,
     CodeStructure = 38,
+    DebugConsole = 39,
 }
 
 impl ActiveOverlay {
@@ -97,6 +98,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::ThreadGitReview)
     } else if state.git_recovery.open {
         Some(ActiveOverlay::GitRecovery)
+    } else if state.debug_console.open {
+        Some(ActiveOverlay::DebugConsole)
     } else if state.code_structure.focus {
         Some(ActiveOverlay::CodeStructure)
     } else if state.test_explorer.open {

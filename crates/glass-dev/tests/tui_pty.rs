@@ -11587,6 +11587,22 @@ fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges
     s.send(b"y");
     assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
     assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    for (keys, preview) in [
+        (b"Mjjjj\r".as_slice(), "Close this PR without merging"),
+        (b"Mjjjjj\r".as_slice(), "Reopen this PR"),
+        (b"Mjj\r".as_slice(), "Convert this PR to draft"),
+        (b"Mj\r".as_slice(), "Mark this PR ready for review"),
+    ] {
+        s.send(keys);
+        assert!(
+            s.wait_for_screen(preview, Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"y");
+        assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+        assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    }
     std::fs::write(root.join(".fake-gh-blocked"), "").unwrap();
     s.send(b"Mjjjjjjj\r");
     assert!(
@@ -11625,6 +11641,36 @@ fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges
     .unwrap();
     assert_eq!(value["merged"], true);
     assert_eq!(value["reviewers"]["reviewers"][0], "alice");
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"\x1b");
+    s.send(b"n");
+    assert!(
+        s.wait_for_screen("Head branch (publish first)", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        b"New draft\tDescription\t\x15topic\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Create draft PR: New draft", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("PR action completed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    let created: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(created["number"], 8);
+    assert_eq!(created["title"], "New draft");
+    assert_eq!(created["draft"], true);
 }
 
 #[test]
@@ -11849,4 +11895,132 @@ fn code_structure_renders_outline_folds_and_semantic_colors_in_real_pty() {
         "{}",
         s.output_tail()
     );
+}
+
+#[test]
+fn debugger_console_evaluates_edits_locals_and_rejects_old_stop_previews_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_console.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.launch]\nprogram='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Run and Debug\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Debug fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"j\r");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        s.settle(Duration::from_millis(200));
+        if s.output_tail().contains("Enter/Y approve") {
+            s.send(b"y");
+        }
+        if std::fs::read_to_string(root.join("console-dap.jsonl"))
+            .unwrap_or_default()
+            .contains("\"command\": \"configurationDone\"")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", s.output_tail());
+    }
+    s.settle(Duration::from_secs(2));
+    s.send(b"\x0b");
+    s.send_slowly(b"Debug console\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Console ready", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(b"count + 1\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("= 42", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.wait_for_screen("Console ready", Duration::from_secs(10)));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("count = 41", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"e\x1555\r");
+    assert!(
+        s.wait_for_screen("REVIEW VARIABLE CHANGE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("debug-variable-preview", 110, 34, &s.buffer);
+    assert!(
+        !std::fs::read_to_string(root.join("console-dap.jsonl"))
+            .unwrap()
+            .contains("\"command\": \"setVariable\"")
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("count = 55", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    // Inspect children, switch to the caller frame, then return to the original frame.
+    s.send(b"j\r");
+    assert!(
+        s.wait_for_screen("field = 99", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x7f]");
+    assert!(
+        s.wait_for_screen("frame 20", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("count = 100", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"[");
+    assert!(s.wait_for_screen("count = 55", Duration::from_secs(8)));
+    s.send(b"e\x1555\r");
+    assert!(s.wait_for_screen("REVIEW VARIABLE CHANGE", Duration::from_secs(8)));
+    std::fs::write(root.join(".fake-change-stop"), "").unwrap();
+    assert!(
+        s.wait_for_screen_without("REVIEW VARIABLE CHANGE", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    s.settle(Duration::from_millis(500));
+    let rows = std::fs::read_to_string(root.join("console-dap.jsonl")).unwrap();
+    assert_eq!(
+        rows.lines()
+            .filter(|l| l.contains("\"command\": \"setVariable\""))
+            .count(),
+        1
+    );
+    assert!(rows.lines().any(|line| {
+        serde_json::from_str::<serde_json::Value>(line).is_ok_and(|r| {
+            r["command"] == "evaluate"
+                && r["arguments"]["context"] == "repl"
+                && r["arguments"]["frameId"] == 10
+        })
+    }));
+    capture_pty_frame("debug-console-locals", 110, 34, &s.buffer);
 }

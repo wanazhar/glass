@@ -620,6 +620,23 @@ Semantic token positions use the server's UTF-16 ranges and legend; invalid,
 overlapping or oversized token responses fall back to syntax colors. Structure
 collection admits 2 MiB of source, 512 symbols, 4096 folds and 65,536 tokens.
 
+**Debug console** opens an interactive console for a stopped debug profile. It
+uses the inspector's selected frame, or the stopped thread's top frame. Enter
+evaluates the expression in DAP's `repl` context; Up/Down recall session history,
+and PgUp/PgDn scroll output. Tab opens locals. In locals, Enter expands a value,
+Backspace returns to its parent, **o** opens the latest evaluation's children,
+and **[ / ]** changes stack frames. The inspector's **c** also opens this console.
+
+Use **e** on a local to edit its value. Enter reviews the old/new values and **y**
+applies the change through `setVariable`, or `setExpression` when supported and an
+evaluable name is available. Read-only values cannot be changed. Glass rechecks the
+adapter process, stop sequence, thread, frame and current variable value before
+assignment. A resumed or changed stop clears old previews. Evaluations and accepted
+assignments can change program state; failed or uncertain requests are never retried
+automatically. Console history lasts for the TUI session, with 64 expressions,
+128 transcript entries and 64 KiB of output. Inputs admit 4096 bytes, variable pages
+64 values, and nesting 16 levels.
+
 The Code command `lsp format SERVER PATH` sends the current buffer contents,
 including unsaved edits, to the language server. Returned UTF-16 ranges are
 translated against that captured buffer into an exact-base editor proposal. It

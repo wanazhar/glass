@@ -84,7 +84,10 @@ fn theme() -> &'static Theme {
             .expect("syntect default theme set is not empty");
         (0..7)
             .map(|index| {
-                let p = glass_tui::theme::workspace::Palette::for_theme(index, false);
+                let p = glass_tui::theme::workspace::Palette::for_theme(
+                    if index == 6 { 0 } else { index },
+                    false,
+                );
                 // ANSI/default-terminal mode still uses a readable dark grammar;
                 // span conversion below translates these colors to ANSI roles.
                 let rgb = |color| match color {
@@ -217,7 +220,23 @@ fn syntax_span(style: SyntectStyle, text: &str, background: Option<Color>) -> Sp
     if glass_tui::theme::no_color() || glass_tui::theme::workspace::current() == 2 {
         terminal_style.fg = Some(glass_tui::theme::workspace::colors().text);
     } else if glass_tui::theme::workspace::current() == 6 {
-        terminal_style.fg = Some(Color::Reset);
+        let base = glass_tui::theme::workspace::Palette::for_theme(0, false);
+        let p = glass_tui::theme::workspace::colors();
+        let pairs = [
+            (base.text, p.text),
+            (base.muted, p.muted),
+            (base.keyword, p.keyword),
+            (base.function, p.function),
+            (base.string, p.string),
+            (base.number, p.number),
+            (base.accent_bright, p.accent_bright),
+        ];
+        terminal_style.fg = Some(
+            pairs
+                .iter()
+                .find(|(color, _)| Some(*color) == terminal_style.fg)
+                .map_or(Color::Reset, |(_, ansi)| *ansi),
+        );
     }
     if let Some(background) = background {
         terminal_style = terminal_style.bg(background);

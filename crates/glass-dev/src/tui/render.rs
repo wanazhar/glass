@@ -3405,10 +3405,20 @@ fn render_header(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, _mode: 
     }
     let metadata = Line::from(metadata);
     let lines = if area.height == 1 {
-        let gap = usize::from(area.width)
-            .saturating_sub(Line::from(top.clone()).width() + metadata.width() + 1);
+        let budget = usize::from(area.width).saturating_sub(Line::from(top.clone()).width() + 2);
+        let detail = if area.width < 104 {
+            path_suffix(
+                &git_header_label(state).unwrap_or_else(|| workspace.to_owned()),
+                budget,
+            )
+        } else {
+            compact_line(&metadata.to_string(), budget as u16)
+        };
+        let gap = usize::from(area.width).saturating_sub(
+            Line::from(top.clone()).width() + Line::raw(detail.as_str()).width() + 1,
+        );
         top.push(Span::raw(" ".repeat(gap)));
-        top.extend(metadata.spans);
+        top.push(Span::styled(detail, Style::default().fg(colors().muted)));
         vec![Line::from(top)]
     } else {
         vec![Line::from(top), metadata]

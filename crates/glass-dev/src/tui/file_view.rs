@@ -568,13 +568,19 @@ pub(crate) fn render_editable_source_wrapped(
                 } else {
                     None
                 };
-                source_units.push(StyledUnit {
-                    character,
-                    style: span.style,
-                    source_index: unit_index,
-                    width: display_width(character),
-                    whitespace: character.is_whitespace(),
-                });
+                for _ in 0..if character == '\t' { 4 } else { 1 } {
+                    source_units.push(StyledUnit {
+                        character: if character == '\t' { ' ' } else { character },
+                        style: span.style,
+                        source_index: unit_index,
+                        width: if character == '\t' {
+                            1
+                        } else {
+                            display_width(character)
+                        },
+                        whitespace: character.is_whitespace(),
+                    });
+                }
                 source_index += 1;
             }
         }
@@ -603,7 +609,7 @@ pub(crate) fn render_editable_source_wrapped(
             }
             let mut column = prefix_width;
             for unit in chunk {
-                if active && unit.source_index == Some(cursor_index) {
+                if active && unit.source_index == Some(cursor_index) && cursor.is_none() {
                     cursor = Some(EditorVisualCursor {
                         row: lines.len(),
                         column,
@@ -711,14 +717,30 @@ pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text
 fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {
     span.content
         .chars()
-        .map(|character| StyledUnit {
-            character,
-            style: span.style,
-            source_index: None,
-            width: display_width(character),
-            whitespace: character.is_whitespace(),
+        .flat_map(|character| {
+            (0..if character == '\t' { 4 } else { 1 }).map(move |_| StyledUnit {
+                character: if character == '\t' { ' ' } else { character },
+                style: span.style,
+                source_index: None,
+                width: if character == '\t' {
+                    1
+                } else {
+                    display_width(character)
+                },
+                whitespace: character.is_whitespace(),
+            })
         })
         .collect()
+}
+
+pub(crate) fn expand_source_tabs(text: &mut Text<'static>) {
+    for line in &mut text.lines {
+        for span in &mut line.spans {
+            if span.content.contains('\t') {
+                span.content = span.content.replace('\t', "    ").into();
+            }
+        }
+    }
 }
 
 fn display_width(character: char) -> usize {
@@ -2192,6 +2214,33 @@ mod tests {
                 .any(|span| span.content.contains(": ()")
                     && span.style.add_modifier.contains(Modifier::ITALIC)),
             "inlay hint should render as a muted italic suffix"
+        );
+    }
+
+    #[test]
+    fn wrapped_tabs_keep_source_indices_and_cursor_cell_position() {
+        let decorations = EditorDecorations {
+            marks: &[],
+            inlays: &[],
+            semantic: &[],
+            extra_selections: &[],
+        };
+        let wrapped =
+            render_editable_source_wrapped("a.rs", "\t東京_value", 1, 2, None, 40, &decorations);
+        let cursor = wrapped.cursor.unwrap();
+        assert_eq!(cursor.column, editor_gutter_prefix_width(1, &[]) + 4);
+        assert!(
+            wrapped
+                .text
+                .lines
+                .iter()
+                .all(|line| !line.to_string().contains('\t'))
+        );
+        let diff = render_diff_wrapped("a.rs", "@@ -1 +1 @@\n-\told\n+\tnew_value\n", 18);
+        assert!(
+            diff.lines
+                .iter()
+                .all(|line| line.width() <= 18 && !line.to_string().contains('\t'))
         );
     }
 

@@ -14421,7 +14421,17 @@ impl DevTuiState {
         let cursor_index = self.focused_editor_column.saturating_sub(1) as usize;
         let source_line = lines.get(cursor_line).copied().unwrap_or_default();
         let prefix = source_line.chars().take(cursor_index).collect::<String>();
-        let cursor_column = gutter_width + ratatui::text::Span::raw(prefix).width();
+        let cursor_column = gutter_width
+            + prefix
+                .chars()
+                .map(|c| {
+                    if c == '\t' {
+                        4
+                    } else {
+                        glass_tui::text::char_width(c)
+                    }
+                })
+                .sum::<usize>();
         if cursor_column < self.editor_scroll_column {
             self.editor_scroll_column = cursor_column;
         } else if cursor_column >= self.editor_scroll_column + viewport_width {

@@ -2183,6 +2183,7 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         }
         super::coverage::highlight(state, &mut text);
         super::code_structure::project(&mut text, &state.collapsed_folds());
+        file_view::expand_source_tabs(&mut text);
         frame.render_widget(
             Paragraph::new(text)
                 .style(Style::default().fg(colors().text).bg(colors().inset))

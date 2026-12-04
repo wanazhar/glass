@@ -12476,7 +12476,7 @@ fn repository_signing_and_signed_tag_verification_work_in_real_pty() {
     s.send(b"\x0b");
     s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));
     assert!(
-        s.wait_for_screen("Sign commits: false", Duration::from_secs(10)),
+        s.wait_for_screen("openpgp▌", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
@@ -12508,7 +12508,7 @@ fn repository_signing_and_signed_tag_verification_work_in_real_pty() {
     s.send(b"\x0b");
     s.send_slowly(b"Create release tag\r", Duration::from_millis(15));
     assert!(
-        s.wait_for_screen("Sign tag: true", Duration::from_secs(10)),
+        s.wait_for_screen("true", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );

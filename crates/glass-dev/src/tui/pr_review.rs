@@ -728,6 +728,18 @@ fn action_label(action: &Write) -> String {
         } => format!("Submit {event} review · {} inline comments", comments.len()),
     }
 }
+fn prose_lines(text: &str, width: u16) -> Vec<String> {
+    glass_tui::markdown::lines(text, usize::from(width).max(1))
+        .into_iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect()
+}
+
 fn fit_label(text: String, width: usize) -> String {
     let mut label = glass_tui::text::clip(&text, width);
     let used = glass_tui::text::width(&label);
@@ -951,7 +963,7 @@ pub(super) fn render(
                 }
                 Pane::Summary => {
                     body.push(d.pull.url.clone());
-                    body.extend(d.body.lines().map(str::to_owned));
+                    body.extend(prose_lines(&d.body, area.width.saturating_sub(3)));
                     scroll = v.selection;
                 }
                 Pane::Checks => {
@@ -1038,7 +1050,7 @@ pub(super) fn render(
                         ));
                         for c in &t.comments {
                             body.push(format!("{} · comment {}", c.author, c.id));
-                            body.extend(c.body.lines().map(str::to_owned));
+                            body.extend(prose_lines(&c.body, area.width.saturating_sub(3)));
                             body.push(String::new());
                         }
                         if t.more_comments.is_some() {
@@ -1146,6 +1158,29 @@ mod tests {
                 lines[deleted].spans[1].style.bg,
                 Some(colors.diff_remove),
                 "deletion keeps regular diff background"
+            );
+        }
+    }
+
+    #[test]
+    fn pr_prose_uses_markdown_structure_at_desktop_and_phone_widths() {
+        let markdown = "# Release plan\n- [ ] approve invoice migration\n- [x] write tests\n```python\ndef invoice_total(rows):\n    return sum(row.total for row in rows)\n```\nSee [the migration guide](https://example.invalid/guide).";
+        for width in [110, 42] {
+            let output = prose_lines(markdown, width).join("\n");
+            assert!(output.contains("◆ Release plan"), "{width}: {output}");
+            assert!(
+                output.contains("□ approve invoice migration"),
+                "{width}: {output}"
+            );
+            assert!(output.contains("✓ write tests"), "{width}: {output}");
+            assert!(output.contains("╭─ python"), "{width}: {output}");
+            assert!(output.contains("def invoice_total"), "{width}: {output}");
+            assert!(output.contains("the migration guide"), "{width}: {output}");
+            assert!(!output.contains("- [ ]"), "{width}: {output}");
+            assert!(!output.contains("```"), "{width}: {output}");
+            assert!(
+                !output.contains("[the migration guide]"),
+                "{width}: {output}"
             );
         }
     }

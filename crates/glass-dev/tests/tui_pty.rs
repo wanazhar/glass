@@ -4104,7 +4104,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("help", width, height, &session.buffer);
 
         let close_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"status");
         session.send(b"\r");
@@ -4125,7 +4125,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("status", width, height, &session.buffer);
 
         let model_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"model");
         session.send(b"\r");
@@ -4137,8 +4137,8 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("model", width, height, &session.buffer);
         // The first Escape returns from the model picker to the Core palette;
         // the second closes the palette and preserves its query as a draft.
-        session.send(b"\x1b");
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
+        session.send(b"\x1b[27u");
         session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f");
 
         let settings_start = session.output().len();
@@ -4183,12 +4183,12 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         );
         capture_pty_frame("settings", width, height, &session.buffer);
 
-        session.send(b"\x1b");
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
+        session.send(b"\x1b[27u");
         session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
         for command in ["history", "todo"] {
             let unsupported_start = session.output().len();
-            session.send(b"\x1b");
+            session.send(b"\x1b[27u");
             session.send(b"/");
             session.send(command.as_bytes());
             session.send(b"\r");
@@ -4222,7 +4222,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         }
 
         let error_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"error");
         session.send(b"\r");
@@ -4256,7 +4256,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         );
         capture_pty_frame("error", width, height, &session.buffer);
 
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"x");
         assert!(
             session.wait_for_composer_text("x", Duration::from_secs(4)),

@@ -883,6 +883,22 @@ fn render_pr_diff(
         Line::from("L/R anchors identify comment targets; wrapped rows repeat their anchor")
             .style(Style::default().fg(colors.muted)),
     ];
+    if let Some(notice) = &view.notice {
+        lines.extend(
+            glass_tui::text::wrap_words(notice, usize::from(inner.width))
+                .into_iter()
+                .take(2)
+                .map(|line| Line::from(line).style(Style::default().fg(colors.text))),
+        );
+    }
+    lines.push(
+        Line::from(format!(
+            "[{}] {} pending · v review · D drafts · E resume",
+            drafts::delivery_label(view.record.delivery),
+            view.record.comments.len()
+        ))
+        .style(Style::default().fg(colors.muted)),
+    );
     let capacity = usize::from(inner.height).saturating_sub(lines.len());
     let selected_visual = logical
         .iter()
@@ -1474,6 +1490,36 @@ mod tests {
         assert!(output.contains("RIGHT"), "{output}");
         assert!(output.contains('▌'), "{output}");
         assert!(output.contains("sentence 12"), "{output}");
+
+        state.pr_review.compose_visible = false;
+        state.pr_review.draft = None;
+        state.pr_review.pane = Pane::Diff;
+        state.pr_review.notice = Some("Comment queued locally · 1 pending".into());
+        state
+            .pr_review
+            .record
+            .comments
+            .push(super::super::pr_drafts::Inline {
+                path: "src/service.py".into(),
+                line: 42,
+                side: "RIGHT".into(),
+                body: "Keep the invoice test".into(),
+            });
+        terminal
+            .draw(|frame| render(frame, &state, ratatui::layout::Rect::new(0, 0, 42, 12)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let output = (0..12)
+            .map(|row| {
+                (0..42)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(output.contains("Comment queued locally"), "{output}");
+        assert!(output.contains("1 pending"), "{output}");
+        assert!(output.contains("R42"), "{output}");
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

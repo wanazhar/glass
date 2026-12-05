@@ -1853,6 +1853,16 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.move_transcript_selection(1);
                             }
+                            (KeyCode::Left, _) | (KeyCode::Char('h'), _)
+                                if state.surface == DevSurface::Code && !state.code_edit_mode =>
+                            {
+                                state.status = state.collapse_selected_file_directory();
+                            }
+                            (KeyCode::Right, _) | (KeyCode::Char('l'), _)
+                                if state.surface == DevSurface::Code && !state.code_edit_mode =>
+                            {
+                                state.status = state.expand_file_directory();
+                            }
                             (KeyCode::Up, _) | (KeyCode::Char('k'), _)
                                 if state.surface == DevSurface::Code =>
                             {

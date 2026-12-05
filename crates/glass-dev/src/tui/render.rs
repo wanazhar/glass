@@ -4705,7 +4705,21 @@ fn render_agent_workspace_context(frame: &mut Frame<'_>, state: &DevTuiState, ar
 }
 fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let inner = panel_content_area(area);
-    let items = if state.files.is_empty() {
+    let rows = super::file_browser::file_tree_rows(
+        &state.files,
+        &state.file_browser.collapsed_dirs,
+        state.selected_file,
+    );
+    let selected_row = rows.iter().position(|row| match row {
+        super::file_browser::FileTreeRow::File { index, .. } => *index == state.selected_file,
+        super::file_browser::FileTreeRow::Directory {
+            contains_selection,
+            expanded: false,
+            ..
+        } => *contains_selection,
+        super::file_browser::FileTreeRow::Directory { .. } => false,
+    });
+    let items = if rows.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
             if state.snapshot_ready {
                 "No project files found · create or open a file"
@@ -4715,52 +4729,82 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Style::default().fg(colors().muted),
         )))]
     } else {
-        state
-            .files
-            .iter()
+        rows.iter()
             .enumerate()
-            .map(|(index, path)| {
-                let selected = index == state.selected_file;
-                let focused = path == &state.focused_editor_path;
-                let marker = if selected {
-                    "›"
-                } else if focused && state.focused_editor_dirty {
-                    "●"
-                } else {
-                    " "
-                };
-                let git = state.git_entries.iter().find(|entry| entry.path == *path);
-                let icon = if let Some(entry) = git {
-                    if entry.untracked {
-                        "?? ".into()
-                    } else {
-                        format!("{}{} ", entry.index_status, entry.worktree_status)
+            .map(|(row_index, row)| {
+                let row_selected = Some(row_index) == selected_row;
+                let depth_indent = |depth: usize| "  ".repeat(depth.min(5));
+                let mut spans = Vec::new();
+                match row {
+                    super::file_browser::FileTreeRow::Directory {
+                        path,
+                        depth,
+                        file_count,
+                        expanded,
+                        ..
+                    } => {
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        spans.push(Span::styled(
+                            if row_selected { "› " } else { "  " },
+                            Style::default().fg(colors().accent_bright),
+                        ));
+                        spans.push(Span::styled(
+                            if *expanded { "▾ " } else { "▸ " },
+                            Style::default().fg(colors().accent_bright),
+                        ));
+                        spans.push(Span::styled(
+                            glass_tui::text::clip(
+                                &format!("{}{name} · {file_count} files", depth_indent(*depth)),
+                                usize::from(inner.width.saturating_sub(4)),
+                            ),
+                            Style::default()
+                                .fg(colors().text)
+                                .add_modifier(Modifier::BOLD),
+                        ));
                     }
-                } else if focused {
-                    " ▸ ".into()
-                } else {
-                    "   ".into()
-                };
-                let mut spans = vec![
-                    Span::styled(
-                        format!("{marker} "),
-                        Style::default().fg(if selected {
-                            colors().accent_bright
+                    super::file_browser::FileTreeRow::File { index, path, depth } => {
+                        let selected = *index == state.selected_file;
+                        let focused = path == &state.focused_editor_path;
+                        let marker = if selected {
+                            "›"
+                        } else if focused && state.focused_editor_dirty {
+                            "●"
                         } else {
-                            colors().warning
-                        }),
-                    ),
-                    Span::styled(
-                        icon,
-                        Style::default().fg(git.map_or(colors().muted, git_entry_status_color)),
-                    ),
-                ];
-                spans.extend(file_path_spans(
-                    path,
-                    inner.width.saturating_sub(5),
-                    selected,
-                ));
-                let style = if selected {
+                            " "
+                        };
+                        let git = state.git_entries.iter().find(|entry| entry.path == *path);
+                        let icon = if let Some(entry) = git {
+                            if entry.untracked {
+                                "?? ".into()
+                            } else {
+                                format!("{}{} ", entry.index_status, entry.worktree_status)
+                            }
+                        } else if focused {
+                            " ▸ ".into()
+                        } else {
+                            "   ".into()
+                        };
+                        spans.push(Span::styled(
+                            format!("{marker} "),
+                            Style::default().fg(if selected {
+                                colors().accent_bright
+                            } else {
+                                colors().warning
+                            }),
+                        ));
+                        spans.push(Span::styled(
+                            icon,
+                            Style::default().fg(git.map_or(colors().muted, git_entry_status_color)),
+                        ));
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        spans.extend(file_path_spans(
+                            &format!("{}{name}", depth_indent(*depth)),
+                            inner.width.saturating_sub(5),
+                            selected,
+                        ));
+                    }
+                }
+                let style = if row_selected {
                     Style::default().bg(colors().selection)
                 } else {
                     Style::default()
@@ -4769,11 +4813,11 @@ fn render_file_tree(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             })
             .collect::<Vec<_>>()
     };
-    let geometry = indexed_list_geometry(area, state.files.len(), state.selected_file);
+    let geometry = indexed_list_geometry(area, rows.len().max(1), selected_row.unwrap_or(0));
     let mut selection = ListState::default();
     geometry.apply_to_list_state(&mut selection);
     let title = format!(
-        " FILES{} · {} ",
+        " FILES{} · {} · h collapse ",
         if state.file_browser.show_ignored {
             " + ignored"
         } else {
@@ -5017,13 +5061,31 @@ pub(super) fn code_editor_area(state: &DevTuiState, area: Rect) -> Rect {
 }
 
 pub(super) fn file_hit_at(state: &DevTuiState, area: Rect, column: u16, row: u16) -> Option<usize> {
-    indexed_list_hit(
-        code_file_list_area(state, area),
-        state.files.len(),
+    let rows = super::file_browser::file_tree_rows(
+        &state.files,
+        &state.file_browser.collapsed_dirs,
         state.selected_file,
+    );
+    let selected_row = rows.iter().position(|tree_row| match tree_row {
+        super::file_browser::FileTreeRow::File { index, .. } => *index == state.selected_file,
+        super::file_browser::FileTreeRow::Directory {
+            contains_selection,
+            expanded: false,
+            ..
+        } => *contains_selection,
+        super::file_browser::FileTreeRow::Directory { .. } => false,
+    });
+    let row_index = indexed_list_hit(
+        code_file_list_area(state, area),
+        rows.len(),
+        selected_row.unwrap_or(0),
         column,
         row,
-    )
+    )?;
+    match rows.get(row_index) {
+        Some(super::file_browser::FileTreeRow::File { index, .. }) => Some(*index),
+        _ => None,
+    }
 }
 
 fn render_code_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -9402,6 +9464,30 @@ mod tests {
                 assert!(text.contains("refunds"));
             }
         }
+    }
+
+    #[test]
+    fn collapsed_file_tree_shows_one_directory_row_and_keeps_siblings_visible() {
+        let mut state = state(TuiLayout::Mobile);
+        state.snapshot_ready = true;
+        state.surface = DevSurface::Code;
+        state.files = vec![
+            "billing/invoice.py".into(),
+            "billing/refund.py".into(),
+            "reporting/daily.py".into(),
+            "reporting/monthly.py".into(),
+            "src/main.rs".into(),
+        ];
+        state.selected_file = 2;
+        state.file_browser.collapsed_dirs.insert("reporting".into());
+        let output = rendered(&state, 42, 20);
+        assert!(output.contains("reporting · 2 files"), "{output}");
+        assert!(
+            output.contains("invoice.py") || output.contains("refund.py"),
+            "billing remains expanded: {output}"
+        );
+        assert!(!output.contains("daily.py"), "{output}");
+        assert!(!output.contains("monthly.py"), "{output}");
     }
 
     #[test]

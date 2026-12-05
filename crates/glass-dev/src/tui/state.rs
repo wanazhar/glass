@@ -12264,9 +12264,34 @@ impl DevTuiState {
             self.selected_file = 0;
             return;
         }
-        self.selected_file = (self.selected_file as i32 + delta)
-            .clamp(0, self.files.len().saturating_sub(1) as i32)
-            as usize;
+        let visible = super::file_browser::visible_file_indices(
+            &self.files,
+            &self.file_browser.collapsed_dirs,
+            self.selected_file,
+        );
+        if visible.is_empty() {
+            return;
+        }
+        let current = self.selected_file;
+        self.selected_file = if let Some(position) =
+            visible.iter().position(|index| *index == current)
+        {
+            let next = (position as i32 + delta).clamp(0, visible.len().saturating_sub(1) as i32);
+            visible[next as usize]
+        } else if delta < 0 {
+            visible
+                .iter()
+                .copied()
+                .filter(|index| *index < current)
+                .last()
+                .unwrap_or(visible[0])
+        } else {
+            visible
+                .iter()
+                .copied()
+                .find(|index| *index > current)
+                .unwrap_or_else(|| visible[visible.len() - 1])
+        };
         if !self.code_edit_mode {
             self.open_selected_file();
         }
@@ -19687,6 +19712,7 @@ fn editor_offset(content: &str, line: u32, column: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::file_browser;
 
     #[test]
     fn session_picker_keeps_distinct_sources_and_origin_without_showing_paths() {
@@ -20531,6 +20557,58 @@ mod tests {
             .expect("source search action");
         assert!(state.resolve_surface_action(action).is_none());
         assert!(state.code_search.open);
+        std::fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
+    fn file_tree_collapse_keeps_other_directories_expanded_and_selection_identity() {
+        let (mut state, root) = routed_state("file-tree-collapse");
+        state.files = vec![
+            "billing/invoice.py".into(),
+            "billing/refund.py".into(),
+            "reporting/daily.py".into(),
+            "reporting/monthly.py".into(),
+            "src/main.rs".into(),
+        ];
+        state.selected_file = 2;
+        let selected = state.files[state.selected_file].clone();
+        assert!(
+            state
+                .collapse_selected_file_directory()
+                .contains("Collapsed reporting")
+        );
+        let rows = file_browser::file_tree_rows(
+            &state.files,
+            &state.file_browser.collapsed_dirs,
+            state.selected_file,
+        );
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::Directory { path, file_count: 2, expanded: false, contains_selection: true, .. }
+                if path == "reporting"
+        )));
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::File { path, .. } if path == "billing/invoice.py"
+        )));
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::File { path, .. } if path.starts_with("reporting/")
+        )));
+
+        state.replace_browser_files(state.files.clone(), Vec::new());
+        assert_eq!(state.files[state.selected_file], selected);
+        state.set_terminal_size(42, 12);
+        assert_eq!(state.files[state.selected_file], selected);
+        assert!(state.expand_file_directory().contains("Expanded reporting"));
+        assert!(
+            file_browser::visible_file_indices(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            )
+            .contains(&state.selected_file)
+        );
         std::fs::remove_dir_all(root).expect("remove test workspace");
     }
 

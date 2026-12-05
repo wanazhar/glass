@@ -2932,7 +2932,7 @@ fn fullscreen_editor_rows_single(
         .constraints([
             Constraint::Length(if area.height < 16 {
                 1
-            } else if area.width >= 72 && state.editor_layout.documents.len() > 1 {
+            } else if state.editor_layout.documents.len() > 1 {
                 3
             } else {
                 2
@@ -10340,6 +10340,33 @@ mod tests {
                 "panes should use dividers: {output}"
             );
         }
+    }
+
+    #[test]
+    fn compact_document_tabs_leave_cursor_coordinates_visible() {
+        let mut state = state(TuiLayout::Auto);
+        state.surface = DevSurface::Code;
+        state.code_edit_mode = true;
+        state.focused_editor_path = "src/main.rs".into();
+        state.focused_editor_content = "fn main() {}\n".into();
+        state.focused_editor_line = 1;
+        state.focused_editor_column = 4;
+        state.editor_layout.documents = vec![
+            super::super::editor_layout::Document::test("src/helper.rs", false),
+            super::super::editor_layout::Document::test("src/main.rs", false),
+        ];
+        for (width, height) in [(42, 20), (58, 24), (80, 24)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("Ln 1 · Col 4"), "{output}");
+            assert!(output.contains("main.rs"), "{output}");
+            assert!(output.contains("fn main()"), "{output}");
+            if width < 72 {
+                assert!(output.contains("Files 2/2"), "{output}");
+            }
+        }
+        let rows = fullscreen_editor_rows_single(&state, Rect::new(0, 0, 42, 12), true);
+        assert_eq!(rows[0].height, 1);
+        assert!(rows[1].height >= 8);
     }
 
     #[test]

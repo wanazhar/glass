@@ -8,6 +8,28 @@ pub(super) struct View {
     pub(super) diagnostics: Option<String>,
     pending: Option<Receiver<Result<String, String>>>,
 }
+impl View {
+    pub(super) fn health_label(&self, focused_path: &str) -> Option<String> {
+        if focused_path.is_empty() || self.path != focused_path {
+            return None;
+        }
+        if self.pending.is_some() {
+            return Some("LSP STARTING".into());
+        }
+        if let Some(server) = &self.server {
+            return Some(format!("LSP READY {server}"));
+        }
+        let error = self
+            .error
+            .as_deref()
+            .unwrap_or("no server configured")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect::<String>();
+        Some(format!("LSP UNAVAILABLE · {error}"))
+    }
+}
 impl super::state::DevTuiState {
     pub(super) fn poll_language_route(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
         if let Some(path) = self.language_route.diagnostics.clone() {
@@ -92,5 +114,35 @@ impl super::state::DevTuiState {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_health_survives_status_replacement() {
+        let mut view = View {
+            path: "src/service.py".into(),
+            ..View::default()
+        };
+        assert_eq!(
+            view.health_label("src/service.py").as_deref(),
+            Some("LSP UNAVAILABLE · no server configured")
+        );
+        let (_tx, rx) = std::sync::mpsc::channel();
+        view.pending = Some(rx);
+        assert_eq!(
+            view.health_label("src/service.py").as_deref(),
+            Some("LSP STARTING")
+        );
+        view.pending = None;
+        view.server = Some("pyright".into());
+        assert_eq!(
+            view.health_label("src/service.py").as_deref(),
+            Some("LSP READY pyright")
+        );
+        assert_eq!(view.health_label("src/other.py"), None);
     }
 }

@@ -2630,8 +2630,12 @@ fn render_fullscreen_editor_single(
         Line::from(Span::styled(
             compact_line(
                 &format!(
-                    "{}Ln {} · Col {} · {} · {} lines{}",
+                    "{}{}Ln {} · Col {} · {} · {} lines{}",
                     if external { "EXTERNAL CHANGE · " } else { "" },
+                    state
+                        .language_route
+                        .health_label(&state.focused_editor_path)
+                        .map_or(String::new(), |label| format!("{label} · ")),
                     state.focused_editor_line,
                     state.focused_editor_column,
                     file_view::classify(&state.focused_editor_path).label(),

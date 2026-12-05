@@ -1165,7 +1165,8 @@ pub(super) fn render(
     if v.detail.is_some() && !v.compose_visible && v.confirmation.is_none() && v.deletion.is_none()
     {
         footer.push(format!(
-            "{} pending comments · v draft review · D saved drafts · E resume draft",
+            "[{}] {} pending · v review · D drafts · E resume",
+            drafts::delivery_label(v.record.delivery),
             v.record.comments.len()
         ));
     }

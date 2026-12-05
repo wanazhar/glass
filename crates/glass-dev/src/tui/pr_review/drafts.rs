@@ -397,6 +397,13 @@ pub(super) fn handle(state: &mut super::super::state::DevTuiState, code: KeyCode
         _ => false,
     }
 }
+pub(super) fn delivery_label(delivery: Delivery) -> &'static str {
+    match delivery {
+        Delivery::Draft => "LOCAL DRAFT",
+        Delivery::Submitting => "SUBMITTING",
+        Delivery::Uncertain => "UNCERTAIN — CHECK PR BEFORE RETRY",
+    }
+}
 pub(super) fn render(v: &View, body: &mut Vec<String>, footer: &mut Vec<String>) {
     if let Some(text) = &v.saved_text {
         body.extend(text.lines().map(str::to_owned));
@@ -405,13 +412,9 @@ pub(super) fn render(v: &View, body: &mut Vec<String>, footer: &mut Vec<String>)
     }
     if v.pane == Pane::Drafts {
         body.push(format!(
-            "{} pending inline comments · {:?}",
-            v.record.comments.len(),
-            match v.record.delivery {
-                Delivery::Draft => "local draft",
-                Delivery::Submitting => "submitting",
-                Delivery::Uncertain => "delivery uncertain — inspect PR before retry",
-            }
+            "[{}] {} pending inline comments",
+            delivery_label(v.record.delivery),
+            v.record.comments.len()
         ));
         for (i, c) in v
             .record
@@ -446,10 +449,10 @@ pub(super) fn render(v: &View, body: &mut Vec<String>, footer: &mut Vec<String>)
                 &r.head[..12.min(r.head.len())],
                 &r.base[..12.min(r.base.len())],
                 r.comments.len(),
-                if r.delivery == Delivery::Uncertain {
-                    " · delivery uncertain"
-                } else {
-                    ""
+                match r.delivery {
+                    Delivery::Draft => " · local",
+                    Delivery::Submitting => " · submitting",
+                    Delivery::Uncertain => " · UNCERTAIN check PR",
                 }
             ));
         }
@@ -460,6 +463,15 @@ pub(super) fn render(v: &View, body: &mut Vec<String>, footer: &mut Vec<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivery_states_are_plain_text_at_phone_width() {
+        assert_eq!(delivery_label(Delivery::Draft), "LOCAL DRAFT");
+        assert_eq!(delivery_label(Delivery::Submitting), "SUBMITTING");
+        assert_eq!(
+            delivery_label(Delivery::Uncertain),
+            "UNCERTAIN — CHECK PR BEFORE RETRY"
+        );
+    }
     #[test]
     fn refresh_keeps_selected_file_thread_and_original_head_drafts() {
         let dir =

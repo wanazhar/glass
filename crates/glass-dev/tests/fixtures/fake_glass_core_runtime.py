@@ -708,7 +708,12 @@ def main() -> None:
                     "sessionId": "different-session" if mode == "describe-mismatch" else params.get("sessionId", SESSION_ID),
                     "cwd": os.path.join(os.getcwd(), "..") if mode == "wrong-cwd" else os.getcwd(),
                     "toolMode": "host" if mode == "wrong-tool-mode" else "mixed",
-                    "provider": "must-not-be-copied",
+                    "provider": "anthropic",
+                    "model": "claude-opus-4",
+                    "maxTokens": 8192,
+                    "imageInput": True,
+                    "reasoningBudget": 2048,
+                    "instructions": "must-not-be-copied",
                     "apiKeyEnv": "FIXTURE_SECRET_ENV",
                 },
             )

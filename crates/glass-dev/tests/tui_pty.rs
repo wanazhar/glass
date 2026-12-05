@@ -667,10 +667,21 @@ impl Session {
     /// Poll only output emitted after `offset`; stale full-screen redraws from
     /// earlier commands must not satisfy a later interaction assertion.
     fn wait_for_output_after(&mut self, offset: usize, probe: &str, timeout: Duration) -> bool {
+        // Ratatui can place spaces with cursor moves rather than writing them.
+        // Check the reconstructed screen too, but only for text absent at the
+        // checkpoint so a stale panel cannot satisfy a later command.
+        let (rows, cols) = self.terminal.screen().size();
+        let mut checkpoint = vt100::Parser::new(rows, cols, 0);
+        checkpoint.process(&self.buffer[..offset.min(self.buffer.len())]);
+        let was_visible = checkpoint.screen().contents().contains(probe);
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             self.settle(Duration::from_millis(200));
-            if self.visible_output_from(offset).contains(probe) {
+            if self.visible_output_from(offset).contains(probe)
+                || (!was_visible
+                    && self.buffer.len() > offset
+                    && self.terminal.screen().contents().contains(probe))
+            {
                 return true;
             }
         }
@@ -4047,7 +4058,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             std::fs::read_to_string(fixture_state.join("e2e-core-requests.jsonl"))
                 .unwrap_or_default()
         );
-        let help = session.visible_output_from(request_start);
+        let help = session.terminal.screen().contents();
         assert!(
             help.contains("/status"),
             "loaded Core help content missing at {width}x{height}: {help}"
@@ -4112,7 +4123,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "Core /settings did not open the provider settings panel at {width}x{height}\n{}",
             session.output_tail()
         );
-        let settings_frame = session.visible_output_from(settings_start);
+        let settings_frame = session.terminal.screen().contents();
         assert!(settings_frame.contains("claude-opus-4"), "{settings_frame}");
         assert!(
             settings_frame.contains("Choose a model below"),
@@ -4127,7 +4138,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "Core session details did not arrive through the settings RPC at {width}x{height}\n{}",
             session.output_tail()
         );
-        let settings_frame = session.visible_output_from(settings_start);
+        let settings_frame = session.terminal.screen().contents();
         assert!(
             !settings_frame.contains("must-not-be-copied"),
             "private session metadata leaked into the settings panel"
@@ -4146,22 +4157,24 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             assert!(
                 session.wait_for_output_after(
                     unsupported_start,
-                    "No action was run",
+                    &format!("CORE · /{command}"),
                     Duration::from_secs(5)
                 ),
                 "unsupported /{command} did not use an owner panel at {width}x{height}\n{}",
                 session.output_tail()
             );
+            let unsupported = session
+                .terminal
+                .screen()
+                .contents()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             assert!(
-                session
-                    .visible_output_from(unsupported_start)
-                    .contains("Not available in this Glass workspace")
+                unsupported.contains("Not available in this Glass workspace"),
+                "unsupported /{command} lost its explanation: {unsupported}"
             );
-            assert!(
-                session
-                    .visible_output_from(unsupported_start)
-                    .contains("No action was run")
-            );
+            assert!(unsupported.contains("No action was run"));
             capture_pty_frame(
                 &format!("unsupported-{command}"),
                 width,
@@ -4186,7 +4199,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "command error did not stay in its panel at {width}x{height}\n{}",
             session.output_tail()
         );
-        let error_panel = session.visible_output_from(error_start);
+        let error_panel = session.terminal.screen().contents();
         let runtime_requests =
             std::fs::read_to_string(fixture_state.join("e2e-core-requests.jsonl"))
                 .unwrap_or_default()
@@ -4205,7 +4218,6 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         );
         capture_pty_frame("error", width, height, &session.buffer);
 
-        let close_start = session.output().len();
         session.send(b"\x1b");
         session.send(b"x");
         assert!(
@@ -4213,7 +4225,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "Esc did not return focus to the always-ready composer at {width}x{height}\n{}",
             session.output_tail()
         );
-        let composer_frame = session.visible_output_from(close_start);
+        let composer_frame = session.terminal.screen().contents();
         assert!(
             !composer_frame.contains("Waiting for Glass Core /error"),
             "closed command panel resumed a pending state at {width}x{height}"

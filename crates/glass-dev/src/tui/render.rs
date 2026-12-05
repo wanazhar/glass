@@ -768,7 +768,6 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
                 | ActiveOverlay::GitResolve
                 | ActiveOverlay::DebugWorkflows
                 | ActiveOverlay::Coverage
-                | ActiveOverlay::DebugConsole
                 | ActiveOverlay::TestExplorer
                 | ActiveOverlay::RepositoryAssets
                 | ActiveOverlay::DebugAdvanced
@@ -8309,13 +8308,15 @@ fn render_debug_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
         &debug_session_lines(state),
         state.debug_pane == super::state::DebugPane::Sessions,
     );
-    render_debug_list(
-        frame,
-        geometry.threads.expect("debug thread panel geometry"),
-        " THREADS ",
-        &debug_thread_lines(state),
-        state.debug_pane == super::state::DebugPane::Threads,
-    );
+    if let Some(threads) = geometry.threads {
+        render_debug_list(
+            frame,
+            threads,
+            " THREADS ",
+            &debug_thread_lines(state),
+            state.debug_pane == super::state::DebugPane::Threads,
+        );
+    }
     render_debug_list(
         frame,
         geometry.frames.expect("debug frame panel geometry"),
@@ -8323,11 +8324,24 @@ fn render_debug_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
         &debug_frame_lines(state),
         state.debug_pane == super::state::DebugPane::Frames,
     );
+    if let Some(source) = geometry.source {
+        render_panel(
+            frame,
+            source,
+            " SOURCE ",
+            debug_source_lines(state).join("\n"),
+            colors().accent_bright,
+        );
+    }
     render_panel(
         frame,
         geometry.variables,
         " VARIABLES ",
-        debug_variable_lines(state).join("\n"),
+        debug_variable_lines(
+            state,
+            usize::from(panel_content_area(geometry.variables).width),
+        )
+        .join("\n"),
         colors().accent_bright,
     );
     render_status_list(
@@ -8339,7 +8353,47 @@ fn render_debug_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     );
 }
 
-fn debug_variable_lines(state: &DevTuiState) -> Vec<String> {
+fn debug_source_lines(state: &DevTuiState) -> Vec<String> {
+    let Some(frame) = state.selected_debug_frame() else {
+        return vec!["Select a stack frame to inspect source".into()];
+    };
+    let (Some(path), Some(target)) = (frame.path.as_deref(), frame.line) else {
+        return vec![format!("{} · no source location", frame.name)];
+    };
+    let mut lines = vec![format!("{path}:{target}")];
+    let relative = std::path::Path::new(path)
+        .strip_prefix(&state.snapshot_root)
+        .ok()
+        .and_then(|path| path.to_str())
+        .unwrap_or(path)
+        .to_string();
+    let content = state
+        .ws()
+        .ok()
+        .and_then(|ws| ws.project().buffer_or_file_content(&relative).ok());
+    let Some(content) = content else {
+        lines.push("Source is unavailable in the workspace".into());
+        return lines;
+    };
+    let first = target.saturating_sub(2).max(1);
+    let last = target + 2;
+    for (index, text) in content.lines().enumerate() {
+        let number = index as u64 + 1;
+        if !(first..=last).contains(&number) {
+            continue;
+        }
+        let text: String = text.chars().filter(|c| !c.is_control()).take(240).collect();
+        lines.push(format!(
+            "{} {:>4} {}",
+            if number == target { '›' } else { ' ' },
+            number,
+            text
+        ));
+    }
+    lines
+}
+
+fn debug_variable_lines(state: &DevTuiState, width: usize) -> Vec<String> {
     if let Some(notice) = &state.debug_variables_notice {
         vec![notice.clone()]
     } else if state.debug_variables.is_empty() {
@@ -8357,7 +8411,13 @@ fn debug_variable_lines(state: &DevTuiState) -> Vec<String> {
             .debug_variables
             .iter()
             .take(24)
-            .map(|variable| format!("{} = {}", variable.name, variable.value))
+            .flat_map(|variable| {
+                glass_tui::text::wrap_words(
+                    &format!("{} = {}", variable.name, variable.value),
+                    width.max(1),
+                )
+            })
+            .take(96)
             .collect()
     }
 }
@@ -8450,6 +8510,7 @@ struct DebugSurfaceGeometry {
     sessions: Rect,
     threads: Option<Rect>,
     frames: Option<Rect>,
+    source: Option<Rect>,
     variables: Rect,
     tests: Rect,
 }
@@ -8475,6 +8536,7 @@ fn debug_surface_geometry(state: &DevTuiState, area: Rect) -> DebugSurfaceGeomet
             sessions: rows[0],
             threads: None,
             frames: None,
+            source: None,
             variables: bottom[0],
             tests: bottom[1],
         };
@@ -8483,43 +8545,49 @@ fn debug_surface_geometry(state: &DevTuiState, area: Rect) -> DebugSurfaceGeomet
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Percentage(22),
+                Constraint::Percentage(15),
                 Constraint::Percentage(18),
-                Constraint::Percentage(20),
-                Constraint::Percentage(20),
-                Constraint::Percentage(20),
+                Constraint::Percentage(27),
+                Constraint::Percentage(30),
+                Constraint::Percentage(10),
             ])
             .split(area);
         return DebugSurfaceGeometry {
             sessions: rows[0],
-            threads: Some(rows[1]),
-            frames: Some(rows[2]),
+            threads: None,
+            frames: Some(rows[1]),
+            source: Some(rows[2]),
             variables: rows[3],
             tests: rows[4],
         };
     }
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(72), Constraint::Min(6)])
-        .split(area);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(28),
-            Constraint::Percentage(28),
-            Constraint::Min(24),
+            Constraint::Percentage(30),
+            Constraint::Percentage(44),
+            Constraint::Percentage(26),
         ])
-        .split(rows[0]);
-    let bottom = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(58), Constraint::Min(18)])
-        .split(rows[1]);
+        .split(area);
+    let navigation = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(34),
+            Constraint::Percentage(33),
+            Constraint::Percentage(33),
+        ])
+        .split(columns[0]);
+    let inspection = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
+        .split(columns[2]);
     DebugSurfaceGeometry {
-        sessions: columns[0],
-        threads: Some(columns[1]),
-        frames: Some(columns[2]),
-        variables: bottom[0],
-        tests: bottom[1],
+        sessions: navigation[0],
+        threads: Some(navigation[1]),
+        frames: Some(navigation[2]),
+        source: Some(columns[1]),
+        variables: inspection[0],
+        tests: inspection[1],
     }
 }
 
@@ -9700,6 +9768,58 @@ mod tests {
                 "panes should use dividers: {output}"
             );
         }
+    }
+
+    #[test]
+    fn debugger_keeps_stopped_source_beside_frame_locals() {
+        let (mut state, root) = overlay_state();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/invoice_service.py"),
+            "one\ntwo\nthree\ntotal = sum(items)\nfive\n",
+        )
+        .unwrap();
+        state.surface = DevSurface::Debug;
+        state.debug_sessions = vec![crate::tui::state::DebugSessionRow {
+            name: "debugpy".into(),
+            state: crate::debugger::DebugSessionState::Stopped,
+            pid: 9,
+            breakpoints: 1,
+            watches: 0,
+        }];
+        state.debug_threads = vec![crate::tui::state::DebugThreadRow {
+            id: 1,
+            name: "main".into(),
+        }];
+        state.debug_frames = vec![crate::tui::state::DebugFrameRow {
+            id: 12,
+            name: "invoice_service".into(),
+            path: Some("src/invoice_service.py".into()),
+            line: Some(4),
+        }];
+        state.debug_variables = vec![crate::tui::state::DebugVariableRow {
+            name: "items".into(),
+            value: "[alpha, beta, omega]".into(),
+            reference: None,
+        }];
+        let desktop = rendered_lines(&state, 110, 34).join("\n");
+        assert!(desktop.contains("SOURCE"), "{desktop}");
+        assert!(desktop.contains("src/invoice_service.py"), "{desktop}");
+        assert!(desktop.contains(":4"), "{desktop}");
+        assert!(desktop.contains("total ="), "{desktop}");
+        assert!(desktop.contains("sum(items)"), "{desktop}");
+        assert!(desktop.contains("VARIABLES"), "{desktop}");
+        assert!(desktop.contains("alpha"), "{desktop}");
+
+        state.layout = TuiLayout::Auto;
+        let narrow = rendered_lines(&state, 42, 20).join("\n");
+        assert!(narrow.contains("src/invoice_service.py"), "{narrow}");
+        assert!(narrow.contains(":4"), "{narrow}");
+        for token in ["alpha", "beta", "omega"] {
+            assert!(narrow.contains(token), "{token} missing: {narrow}");
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

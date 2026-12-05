@@ -461,6 +461,7 @@ pub(super) fn render(
 ) {
     let v = &state.debug_console;
     let mut body = Vec::new();
+    let mut focus = 0;
     if let Some(snapshot) = &v.snapshot {
         let label = snapshot
             .frames
@@ -497,13 +498,9 @@ pub(super) fn render(
         body.push("[Locals] · Tab returns to console".into());
         let visible = usize::from(area.height.saturating_sub(10)).max(1);
         if let Some(snapshot) = &v.snapshot {
-            for (i, local) in snapshot
-                .locals
-                .iter()
-                .enumerate()
-                .skip(v.selection.saturating_sub(visible - 1))
-                .take(visible)
-            {
+            let start = v.selection.saturating_sub(visible - 1);
+            focus = body.len() + v.selection.saturating_sub(start);
+            for (i, local) in snapshot.locals.iter().enumerate().skip(start).take(visible) {
                 body.push(format!(
                     "{}{}{} = {} {}",
                     if i == v.selection { "› " } else { "  " },
@@ -574,7 +571,7 @@ pub(super) fn render(
         }
         rows
     };
-    super::repository_manager::draw(frame, area, " DEBUG CONSOLE ", body, footer, 0);
+    super::repository_manager::draw_focused(frame, area, " DEBUG CONSOLE ", body, footer, focus);
 }
 
 #[cfg(test)]
@@ -634,5 +631,41 @@ mod tests {
         let resized = text(&state, 42, 20);
         assert!(resized.contains("invoice.total * tax"), "{resized}");
         assert!(resized.contains("Enter eval"), "{resized}");
+    }
+
+    #[test]
+    fn phone_locals_keep_the_selected_complete_value_visible() {
+        let mut state = state();
+        let value = "items=[invoice_subtotal_alpha, invoice_subtotal_beta, invoice_total_omega]";
+        state.debug_console.locals_focus = true;
+        state.debug_console.snapshot = Some(crate::debugger::console::Snapshot {
+            context: crate::debugger::console::Context {
+                pid: 7,
+                stop: crate::debugger::ProfileStop {
+                    sequence: 3,
+                    thread_id: 11,
+                },
+                frame: 47,
+            },
+            frames: vec![crate::debugger::console::Frame {
+                id: 47,
+                name: "invoice_service".into(),
+            }],
+            locals: vec![crate::debugger::console::Local {
+                name: "items".into(),
+                value: value.into(),
+                kind: "list".into(),
+                reference: None,
+                parent: 0,
+                expression: None,
+                read_only: true,
+            }],
+            can_set: false,
+        });
+        let output = text(&state, 42, 20);
+        let compact: String = output.chars().filter(|c| !c.is_whitespace()).collect();
+        let wanted: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(&wanted), "{output}");
+        assert!(output.contains("invoice_service"), "{output}");
     }
 }

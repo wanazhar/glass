@@ -6443,7 +6443,9 @@ impl DevTuiState {
                 debug.condition_path = self.focused_editor_path.clone();
                 debug.condition_line = self.focused_editor_line;
                 debug.condition.clear();
+                debug.condition_cursor = 0;
                 debug.hit_condition.clear();
+                debug.hit_cursor = 0;
                 debug.hit_field = false;
                 debug.condition_loading = true;
                 debug.settings_load = true;

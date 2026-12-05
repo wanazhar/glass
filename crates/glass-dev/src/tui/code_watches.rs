@@ -149,7 +149,9 @@ impl super::state::DevTuiState {
                         .cloned()
                         .unwrap_or_default();
                     debug.condition = conditions.condition.unwrap_or_default();
+                    debug.condition_cursor = debug.condition.chars().count();
                     debug.hit_condition = conditions.hit_condition.unwrap_or_default();
+                    debug.hit_cursor = debug.hit_condition.chars().count();
                     debug.condition_loading = false;
                 }
                 debug.notice = response.message;
@@ -178,6 +180,59 @@ pub(super) fn handle_key(
         return true;
     }
     if condition || debug.watch_input.is_some() {
+        if key.code == KeyCode::Tab && condition {
+            debug.hit_field = !debug.hit_field;
+            return true;
+        }
+        if condition {
+            match key.code {
+                KeyCode::Left => {
+                    if debug.hit_field {
+                        super::code_debug::cursor_left(&debug.hit_condition, &mut debug.hit_cursor);
+                    } else {
+                        super::code_debug::cursor_left(
+                            &debug.condition,
+                            &mut debug.condition_cursor,
+                        );
+                    }
+                    return true;
+                }
+                KeyCode::Right => {
+                    if debug.hit_field {
+                        super::code_debug::cursor_right(
+                            &debug.hit_condition,
+                            &mut debug.hit_cursor,
+                        );
+                    } else {
+                        super::code_debug::cursor_right(
+                            &debug.condition,
+                            &mut debug.condition_cursor,
+                        );
+                    }
+                    return true;
+                }
+                KeyCode::Home => {
+                    if debug.hit_field {
+                        super::code_debug::cursor_home(&mut debug.hit_cursor);
+                    } else {
+                        super::code_debug::cursor_home(&mut debug.condition_cursor);
+                    }
+                    return true;
+                }
+                KeyCode::End => {
+                    if debug.hit_field {
+                        super::code_debug::cursor_end(&debug.hit_condition, &mut debug.hit_cursor);
+                    } else {
+                        super::code_debug::cursor_end(
+                            &debug.condition,
+                            &mut debug.condition_cursor,
+                        );
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let input = if condition {
             if debug.hit_field {
                 &mut debug.hit_condition
@@ -195,16 +250,54 @@ pub(super) fn handle_key(
                     debug.watch_input = None;
                 }
             }
-            KeyCode::Tab if condition => debug.hit_field = !debug.hit_field,
             KeyCode::Backspace => {
-                input.pop();
+                if condition {
+                    if debug.hit_field {
+                        super::code_debug::backspace(
+                            &mut debug.hit_condition,
+                            &mut debug.hit_cursor,
+                        );
+                    } else {
+                        super::code_debug::backspace(
+                            &mut debug.condition,
+                            &mut debug.condition_cursor,
+                        );
+                    }
+                } else {
+                    input.pop();
+                }
             }
-            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => input.clear(),
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                input.clear();
+                if condition {
+                    if debug.hit_field {
+                        debug.hit_cursor = 0;
+                    } else {
+                        debug.condition_cursor = 0;
+                    }
+                }
+            }
             KeyCode::Char(c)
                 if !c.is_control()
                     && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT) =>
             {
-                if input.len() + c.len_utf8() <= 512 {
+                if condition {
+                    if debug.hit_field {
+                        super::code_debug::insert_char(
+                            &mut debug.hit_condition,
+                            &mut debug.hit_cursor,
+                            c,
+                            512,
+                        );
+                    } else {
+                        super::code_debug::insert_char(
+                            &mut debug.condition,
+                            &mut debug.condition_cursor,
+                            c,
+                            512,
+                        );
+                    }
+                } else if input.len() + c.len_utf8() <= 512 {
                     input.push(c);
                 }
             }
@@ -296,10 +389,45 @@ pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
         debug.watch_input.as_mut()
     };
     if let Some(input) = input {
-        for c in text.chars().filter(|c| !c.is_control()) {
-            if input.len() + c.len_utf8() <= 512 {
-                input.push(c);
+        if debug.panel == Some(Panel::Breakpoint) {
+            if debug.hit_field {
+                super::code_debug::insert_str(
+                    &mut debug.hit_condition,
+                    &mut debug.hit_cursor,
+                    text,
+                    512,
+                );
+            } else {
+                super::code_debug::insert_str(
+                    &mut debug.condition,
+                    &mut debug.condition_cursor,
+                    text,
+                    512,
+                );
+            }
+        } else {
+            for c in text.chars().filter(|c| !c.is_control()) {
+                if input.len() + c.len_utf8() <= 512 {
+                    input.push(c);
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    #[test]
+    fn breakpoint_text_can_be_edited_at_both_ends() {
+        let mut text = "invoice.total * tax_rate + shipping.total".to_string();
+        let mut cursor = text.chars().count();
+        super::super::code_debug::insert_char(&mut text, &mut cursor, '!', 512);
+        assert!(text.ends_with('!'));
+        super::super::code_debug::cursor_home(&mut cursor);
+        super::super::code_debug::insert_char(&mut text, &mut cursor, '(', 512);
+        assert!(text.starts_with('('));
+        assert!(super::super::code_debug::caret_window(&text, cursor, 24).contains('▌'));
+        super::super::code_debug::cursor_end(&text, &mut cursor);
+        assert!(super::super::code_debug::caret_window(&text, cursor, 24).contains('▌'));
     }
 }

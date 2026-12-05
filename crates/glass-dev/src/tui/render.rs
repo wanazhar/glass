@@ -6472,7 +6472,15 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             format!(
                 "{} {}",
                 if debug.hit_field { " " } else { "›" },
-                debug.condition
+                if debug.hit_field {
+                    debug.condition.clone()
+                } else {
+                    super::code_debug::caret_window(
+                        &debug.condition,
+                        debug.condition_cursor,
+                        usize::from(inner.width.saturating_sub(2)).max(1),
+                    )
+                }
             ),
             inner.width,
             Style::default().fg(colors().accent_bright),
@@ -6482,7 +6490,15 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             format!(
                 "{} {}",
                 if debug.hit_field { "›" } else { " " },
-                debug.hit_condition
+                if debug.hit_field {
+                    super::code_debug::caret_window(
+                        &debug.hit_condition,
+                        debug.hit_cursor,
+                        usize::from(inner.width.saturating_sub(2)).max(1),
+                    )
+                } else {
+                    debug.hit_condition.clone()
+                }
             ),
             inner.width,
             Style::default().fg(colors().accent_bright),

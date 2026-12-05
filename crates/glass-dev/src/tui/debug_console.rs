@@ -69,6 +69,7 @@ pub(super) struct View {
     locals_focus: bool,
     parents: Vec<(Vec<Local>, usize)>,
     input: String,
+    input_cursor: usize,
     history: Vec<String>,
     history_index: Option<usize>,
     transcript: VecDeque<String>,
@@ -379,14 +380,19 @@ pub(super) fn key(
         match code {
             KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
                 v.input.clear();
+                v.input_cursor = 0;
                 v.history_index = None;
             }
+            KeyCode::Left => super::code_debug::cursor_left(&v.input, &mut v.input_cursor),
+            KeyCode::Right => super::code_debug::cursor_right(&v.input, &mut v.input_cursor),
+            KeyCode::Home => super::code_debug::cursor_home(&mut v.input_cursor),
+            KeyCode::End => super::code_debug::cursor_end(&v.input, &mut v.input_cursor),
             KeyCode::Char(c) if !c.is_control() && v.input.len() + c.len_utf8() <= 4096 => {
-                v.input.push(c);
+                super::code_debug::insert_char(&mut v.input, &mut v.input_cursor, c, 4096);
                 v.history_index = None;
             }
             KeyCode::Backspace => {
-                v.input.pop();
+                super::code_debug::backspace(&mut v.input, &mut v.input_cursor);
                 v.history_index = None;
             }
             KeyCode::Up => {
@@ -395,6 +401,7 @@ pub(super) fn key(
                     .map_or(v.history.len().saturating_sub(1), |i| i.saturating_sub(1));
                 if let Some(text) = v.history.get(index) {
                     v.input = text.clone();
+                    super::code_debug::cursor_end(&v.input, &mut v.input_cursor);
                     v.history_index = Some(index);
                 }
             }
@@ -402,9 +409,11 @@ pub(super) fn key(
                 if let Some(index) = v.history_index {
                     if index + 1 < v.history.len() {
                         v.input = v.history[index + 1].clone();
+                        super::code_debug::cursor_end(&v.input, &mut v.input_cursor);
                         v.history_index = Some(index + 1);
                     } else {
                         v.input.clear();
+                        v.input_cursor = 0;
                         v.history_index = None;
                     }
                 }
@@ -421,6 +430,7 @@ pub(super) fn key(
                     return;
                 }
                 let expression = std::mem::take(&mut v.input);
+                v.input_cursor = 0;
                 v.history.push(expression.clone());
                 if v.history.len() > 64 {
                     v.history.remove(0);
@@ -438,6 +448,8 @@ pub(super) fn paste(state: &mut DevTuiState, text: &str) {
     if v.pending.is_some() {
         return;
     }
+    let target_is_input = v.edit.is_none() && !v.locals_focus;
+    let mut input_cursor = v.input_cursor;
     let target = if let Some(edit) = &mut v.edit {
         if edit.preview {
             return;
@@ -451,7 +463,14 @@ pub(super) fn paste(state: &mut DevTuiState, text: &str) {
     };
     let cleaned = clean(text, 4096);
     if target.len() + cleaned.len() <= 4096 {
-        target.push_str(&cleaned);
+        if target_is_input {
+            super::code_debug::insert_str(target, &mut input_cursor, &cleaned, 4096);
+        } else {
+            target.push_str(&cleaned);
+        }
+    }
+    if target_is_input {
+        v.input_cursor = input_cursor;
     }
 }
 pub(super) fn render(
@@ -533,7 +552,15 @@ pub(super) fn render(
                 .take(end)
                 .skip(end.saturating_sub(visible)),
         );
-        body.push(format!("> {}", clean(&v.input, 4096)));
+        body.push(format!(
+            "> {}",
+            super::code_debug::caret_window(
+                &clean(&v.input, 4096),
+                v.input_cursor,
+                usize::from(area.width.saturating_sub(4)).max(1)
+            )
+        ));
+        focus = body.len() - 1;
     }
     let compact = area.width <= 48 || area.height <= 14;
     let help = if let Some(edit) = &v.edit {
@@ -612,6 +639,26 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn long_console_input_keeps_caret_visible_at_both_ends() {
+        let mut state = state();
+        state.debug_console.input = "alpha + beta + gamma + delta + epsilon + zeta".into();
+        super::super::code_debug::cursor_end(
+            &state.debug_console.input,
+            &mut state.debug_console.input_cursor,
+        );
+        let end = text(&state, 42, 12);
+        assert!(end.contains('▌'), "{end}");
+        assert!(end.contains('›') || end.contains('‹'), "{end}");
+        super::super::code_debug::cursor_home(&mut state.debug_console.input_cursor);
+        let start = text(&state, 42, 12);
+        assert!(start.contains('▌'), "{start}");
+        assert_eq!(
+            state.debug_console.input,
+            "alpha + beta + gamma + delta + epsilon + zeta"
+        );
     }
 
     #[test]

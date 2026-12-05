@@ -920,24 +920,26 @@ impl LspClient {
             // stale responses queued in the language server and can make a
             // busy server spend the whole readiness window answering probes
             // Glass has already abandoned.
-            match self.request_result_with_timeout(
-                "textDocument/references",
-                params.clone(),
-                remaining,
-            ) {
+            match self.call("textDocument/references", params.clone(), remaining) {
                 Ok(response)
                     if response
-                        .result
-                        .as_array()
+                        .get("result")
+                        .and_then(Value::as_array)
                         .is_some_and(|references| !references.is_empty()) =>
                 {
                     return true;
                 }
+                Ok(response)
+                    if response.get("error").is_some_and(|error| {
+                        error.get("code").and_then(Value::as_i64) != Some(-32801)
+                            && !error.get("message").and_then(Value::as_str).is_some_and(
+                                |message| message.contains("No references found at position"),
+                            )
+                    }) =>
+                {
+                    return false;
+                }
                 Err(error) if error.to_string().contains("timed out") => {}
-                Err(error)
-                    if error
-                        .to_string()
-                        .contains("No references found at position") => {}
                 Err(_) => return false,
                 _ => {}
             }
@@ -1772,23 +1774,24 @@ mod tests {
         fs::write(root.join("src/second.rs"), call_site).unwrap();
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_workspace_edit.py");
-        let mut client = LspClient::spawn(
-            &root,
-            &python.to_string_lossy(),
-            &[fixture.to_string_lossy().into_owned()],
-        )
-        .unwrap();
-        client
-            .sync_document_with_content("src/second.rs", call_site)
+        for name in ["retry_slow_references", "retry_modified_references"] {
+            let mut client = LspClient::spawn(
+                &root,
+                &python.to_string_lossy(),
+                &[fixture.to_string_lossy().into_owned()],
+            )
             .unwrap();
-        let response = client
-            .rename_with_content("src/first.rs", 2, 4, "retry_slow_references", source)
-            .expect("a slow references response confirms the empty WorkspaceEdit was transient");
-        assert_eq!(
-            response.result["documentChanges"].as_array().unwrap().len(),
-            2
-        );
-        drop(client);
+            client
+                .sync_document_with_content("src/second.rs", call_site)
+                .unwrap();
+            let response = client
+                .rename_with_content("src/first.rs", 2, 4, name, source)
+                .expect("retry read-only references during indexing before the rename preview");
+            assert_eq!(
+                response.result["documentChanges"].as_array().unwrap().len(),
+                2
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

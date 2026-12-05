@@ -35,6 +35,8 @@ documents = {}
 versions = {}
 rename_attempts = 0
 slow_references = False
+modified_references = False
+references_attempts = 0
 workspace_quick_fix = '--workspace-quick-fix' in sys.argv
 quick_fix = '--quick-fix' in sys.argv or workspace_quick_fix
 
@@ -102,6 +104,11 @@ while True:
                 ]}},
             ]
     elif method == "textDocument/references":
+        references_attempts += 1
+        if modified_references and references_attempts == 1:
+            write_message({"jsonrpc": "2.0", "id": request_id,
+                           "error": {"code": -32801, "message": "content modified"}})
+            continue
         if slow_references:
             time.sleep(0.4)
         source_uri = request["params"]["textDocument"]["uri"]
@@ -118,10 +125,16 @@ while True:
         if request["params"].get("newName") == "retry_empty_once" and rename_attempts == 1:
             write_message({"jsonrpc": "2.0", "id": request_id, "result": {"documentChanges": []}})
             continue
-        if request["params"].get("newName") == "retry_slow_references" and rename_attempts == 1:
+        if request["params"].get("newName") == "retry_slow_references" and rename_attempts <= 2:
             slow_references = True
             write_message({"jsonrpc": "2.0", "id": request_id, "result": {"documentChanges": []}})
             continue
+        if request["params"].get("newName") == "retry_modified_references":
+            modified_references = True
+            if rename_attempts <= 2:
+                write_message({"jsonrpc": "2.0", "id": request_id, "result": None})
+                continue
+            assert references_attempts >= 2, "retry the invalidated references probe before renaming"
         source_uri = request["params"]["textDocument"]["uri"]
         source_path = Path(unquote(urlparse(source_uri).path))
         call_path = source_path.with_name("second.rs")

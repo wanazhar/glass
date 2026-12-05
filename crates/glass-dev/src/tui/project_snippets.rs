@@ -2,6 +2,65 @@
 use super::code_assist::{Candidate, Capture};
 use serde_json::{Value, json};
 use std::{fs::OpenOptions, io::Read, path::Path};
+fn line_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset.min(text.len())];
+    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
+fn insertion_preview(capture: &Capture, body: &str, description: &str) -> String {
+    let variables = super::snippets::variables(capture);
+    let expansion = match super::snippets::Model::parse(body, variables).and_then(|m| m.expand()) {
+        Ok(expansion) => expansion,
+        Err(error) => {
+            return format!("{description}\n\nSnippet cannot be expanded: {error}\n\n{body}");
+        }
+    };
+    let mut notes = Vec::new();
+    if let Some((&field, range)) = expansion
+        .ids
+        .iter()
+        .zip(&expansion.ranges)
+        .find(|(id, _)| **id != 0)
+    {
+        let value = &expansion.text[range.clone()];
+        let (line, column) = line_column(&expansion.text, range.start);
+        notes.push(format!(
+            "Initial field ${field}: `{value}` at line {line}, column {column}"
+        ));
+        if !value.is_empty() {
+            let occurrences: Vec<_> = expansion
+                .text
+                .match_indices(value)
+                .filter(|(offset, _)| *offset != range.start)
+                .map(|(offset, _)| {
+                    let (line, column) = line_column(&expansion.text, offset);
+                    format!("line {line}, column {column}")
+                })
+                .collect();
+            if !occurrences.is_empty() {
+                notes.push(format!("Mirrored occurrences: {}", occurrences.join(", ")));
+            }
+        }
+    }
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{}", notes.join("\n"))
+    };
+    format!(
+        "{description}\n\nInsertion preview:\n```\n{}\n```{notes}",
+        expansion.text
+    )
+}
+
 pub(super) fn read(root: &Path, capture: &Capture, all: bool) -> Result<Vec<Candidate>, String> {
     let path = root.join(".glass/snippets.json");
     if let Ok(metadata) = std::fs::symlink_metadata(root.join(".glass"))
@@ -103,7 +162,16 @@ pub(super) fn read(root: &Path, capture: &Capture, all: bool) -> Result<Vec<Cand
             return Err(format!("Snippet {name} exceeds name/body limits"));
         }
         let description = item["description"].as_str().unwrap_or("Project snippet");
-        rows.push(Candidate{label:format!("{} · {name}",prefixes[0]),detail:super::code_assist::documentation(&json!(format!("{description}\n\n{body}"))),item:json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true}),group:None});
+        rows.push(Candidate {
+            label: format!("{} · {name}", prefixes[0]),
+            detail: insertion_preview(capture, &body, description)
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+                .take(8192)
+                .collect(),
+            item: json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true}),
+            group: None,
+        });
     }
     Ok(rows)
 }
@@ -124,6 +192,49 @@ mod tests {
             position: crate::development::TextPosition { line: 1, column: 3 },
         };
         assert_eq!(read(&root, &c, false).unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_snippet_preview_matches_insertion_and_marks_mirrors() {
+        let root =
+            std::env::temp_dir().join(crate::thread_store::random_id("snippet-preview").unwrap());
+        std::fs::create_dir_all(root.join(".glass")).unwrap();
+        std::fs::write(root.join(".glass/snippets.json"),r#"{"Nest":{"prefix":"nest","body":"fn ${1:name}(${2:args}) {\n  ${1:name}(${2:args});\n}","description":"Nested"}}"#).unwrap();
+        let c = Capture {
+            path: "a.rs".into(),
+            server: String::new(),
+            content: "nest".into(),
+            disk: "nest".into(),
+            position: crate::development::TextPosition { line: 1, column: 5 },
+        };
+        let rows = read(&root, &c, false).unwrap();
+        assert_eq!(rows.len(), 1);
+        let detail = &rows[0].detail;
+        assert!(
+            detail.contains(
+                "fn name(args) {
+  name(args);
+}"
+            ),
+            "{detail}"
+        );
+        assert!(!detail.contains("${1:name}"), "{detail}");
+        assert!(detail.contains("Initial field $1"), "{detail}");
+        assert!(detail.contains("Mirrored occurrences"), "{detail}");
+        let (inserted, ranges) = crate::tui::code_assist::expand_snippet(
+            "fn ${1:name}(${2:args}) {
+  ${1:name}(${2:args});
+}",
+        )
+        .unwrap();
+        assert_eq!(
+            inserted,
+            "fn name(args) {
+  name(args);
+}"
+        );
+        assert!(ranges.len() >= 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

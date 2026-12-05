@@ -2008,6 +2008,8 @@ pub struct DevTuiState {
     pub expanded_tool_call_id: Option<String>,
     pub tool_output_inspector_call_id: Option<String>,
     pub tool_output_scroll: usize,
+    pub tool_output_query: String,
+    pub tool_output_find_input: bool,
     pub(super) tool_output_layout: RefCell<glass_tui::layout::Layout>,
     pub(super) tool_output_card_cache: RefCell<Option<(glass_tui::ToolCard, String, u16)>>,
     /// Shows provider reasoning in isolation after an explicit Ctrl-T toggle.
@@ -2630,6 +2632,8 @@ impl DevTuiState {
             expanded_tool_call_id: None,
             tool_output_inspector_call_id: None,
             tool_output_scroll: 0,
+            tool_output_query: String::new(),
+            tool_output_find_input: false,
             tool_output_layout: RefCell::new(glass_tui::layout::Layout::default()),
             tool_output_card_cache: RefCell::new(None),
             reasoning_view_open: false,
@@ -7238,8 +7242,10 @@ impl DevTuiState {
         if let Some(call_id) = call_id {
             self.tool_output_inspector_call_id = Some(call_id);
             self.tool_output_scroll = 0;
+            self.tool_output_query.clear();
+            self.tool_output_find_input = false;
             *self.tool_output_card_cache.borrow_mut() = None;
-            self.status = "Tool output · ↑/↓ or PgUp/PgDn to scroll · Esc close".into();
+            self.status = "Tool output · / find · y copy original · Esc close".into();
         } else {
             self.status = "Select a tool call · Ctrl-Shift-O opens full output".into();
         }
@@ -7248,9 +7254,89 @@ impl DevTuiState {
     pub fn close_tool_output_inspector(&mut self) {
         self.tool_output_inspector_call_id = None;
         self.tool_output_scroll = 0;
+        self.tool_output_query.clear();
+        self.tool_output_find_input = false;
         *self.tool_output_card_cache.borrow_mut() = None;
         *self.tool_output_layout.borrow_mut() = glass_tui::layout::Layout::default();
         self.status = "Returned to conversation".into();
+    }
+
+    pub fn tool_output_original(&self) -> Option<String> {
+        let call_id = self.tool_output_inspector_call_id.as_deref()?;
+        self.conversation_entries_view()
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .tool_card
+                    .as_ref()
+                    .is_some_and(|card| card.call_id == call_id)
+            })
+            .and_then(|entry| {
+                entry.tool_card.and_then(|card| {
+                    if card.output.trim().is_empty() {
+                        (!entry.text.trim().is_empty()).then_some(entry.text)
+                    } else {
+                        Some(card.output)
+                    }
+                })
+            })
+    }
+
+    pub fn tool_output_find(&mut self, next: bool) {
+        let Some(text) = self.tool_output_original() else {
+            self.status = "Tool output unavailable".into();
+            return;
+        };
+        let matches = tool_output_match_lines(&text, &self.tool_output_query);
+        if matches.is_empty() {
+            self.status = if self.tool_output_query.trim().is_empty() {
+                "Enter a find query".into()
+            } else {
+                format!("No tool output matches for '{}'", self.tool_output_query)
+            };
+            return;
+        }
+        let current = self.tool_output_scroll;
+        let position = if next {
+            matches.iter().position(|line| *line > current).unwrap_or(0)
+        } else {
+            matches
+                .iter()
+                .rposition(|line| *line < current)
+                .unwrap_or(matches.len() - 1)
+        };
+        let line = matches[position];
+        self.tool_output_scroll = line.saturating_sub(2);
+        self.status = format!(
+            "Match {}/{} · line {} · original output retained",
+            position + 1,
+            matches.len(),
+            line + 1
+        );
+    }
+
+    pub fn copy_tool_output_original(&mut self) {
+        let Some(text) = self.tool_output_original() else {
+            self.status = "Tool output unavailable".into();
+            return;
+        };
+        if text.len() > 512 * 1024 {
+            self.status = "Tool output exceeds the clipboard safety limit".into();
+            return;
+        }
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let mut stdout = std::io::stdout().lock();
+        let result =
+            std::io::Write::write_all(&mut stdout, format!("\x1b]52;c;{encoded}\x07").as_bytes())
+                .and_then(|_| std::io::Write::flush(&mut stdout));
+        self.status = match result {
+            Ok(()) => format!(
+                "Original tool output copy sequence sent · {} bytes · no transcript decoration",
+                text.len()
+            ),
+            Err(error) => format!("Could not copy original tool output: {error}"),
+        };
     }
 
     pub fn toggle_reasoning_view(&mut self) {
@@ -19471,6 +19557,16 @@ fn session_preview(item: &serde_json::Value) -> String {
     )
     .unwrap_or_else(|| "no message preview".into())
 }
+fn tool_output_match_lines(text: &str, query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter_map(|(line, text)| text.to_lowercase().contains(&query).then_some(line))
+        .collect()
+}
 fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerItem> {
     let items = value
         .as_array()
@@ -26562,5 +26658,21 @@ mod tests {
         drop(guard);
         drop(state);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+}
+
+#[cfg(test)]
+mod tool_output_find_tests {
+    use super::tool_output_match_lines;
+
+    #[test]
+    fn tool_output_search_finds_exact_lines_near_the_end() {
+        let mut text = (1..=200)
+            .map(|line| format!("build line {line}"))
+            .collect::<Vec<_>>();
+        text[197].push_str(" ERROR missing invoice tax");
+        let text = text.join("\n");
+        assert_eq!(tool_output_match_lines(&text, "missing invoice"), vec![197]);
+        assert!(text.lines().nth(197).unwrap().contains("ERROR"));
     }
 }

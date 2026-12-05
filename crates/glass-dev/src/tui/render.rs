@@ -974,9 +974,27 @@ fn render_tool_output_inspector(frame: &mut Frame<'_>, state: &DevTuiState, area
         Paragraph::new(Text::from(lines)).style(Style::default().bg(colors().background)),
         content,
     );
+    let footer = if state.tool_output_find_input || !state.tool_output_query.is_empty() {
+        format!(
+            "Find {}{} · Enter/n next · N prev · y copy original",
+            state.tool_output_query,
+            if state.tool_output_find_input {
+                "▌"
+            } else {
+                ""
+            }
+        )
+    } else if state.status.starts_with("Match ")
+        || state.status.starts_with("Original tool output")
+        || state.status.starts_with("No tool output")
+        || state.status.starts_with("Could not copy")
+    {
+        state.status.clone()
+    } else {
+        "↑/↓ or PgUp/PgDn scroll · / find · y copy original · Esc close".into()
+    };
     frame.render_widget(
-        Paragraph::new("↑/↓ or PgUp/PgDn scroll · Esc close")
-            .style(Style::default().fg(colors().muted).bg(colors().background)),
+        Paragraph::new(footer).style(Style::default().fg(colors().muted).bg(colors().background)),
         Rect {
             x: area.x,
             y: area.bottom().saturating_sub(1),

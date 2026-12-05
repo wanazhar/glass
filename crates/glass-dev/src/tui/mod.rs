@@ -598,26 +598,55 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             _ => {}
                         }
                     } else if active_overlay == Some(overlay::ActiveOverlay::ToolOutputInspector) {
-                        match key.code {
-                            KeyCode::Esc => state.close_tool_output_inspector(),
-                            KeyCode::Up => {
-                                state.tool_output_scroll =
-                                    state.tool_output_scroll.saturating_sub(1)
+                        if state.tool_output_find_input {
+                            match key.code {
+                                KeyCode::Esc => state.tool_output_find_input = false,
+                                KeyCode::Enter => {
+                                    state.tool_output_find_input = false;
+                                    state.tool_output_find(true);
+                                }
+                                KeyCode::Backspace => {
+                                    state.tool_output_query.pop();
+                                }
+                                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                                    state.tool_output_query.clear();
+                                }
+                                KeyCode::Char(c)
+                                    if !c.is_control()
+                                        && (key.modifiers.is_empty()
+                                            || key.modifiers == KeyModifiers::SHIFT)
+                                        && state.tool_output_query.len() + c.len_utf8() <= 256 =>
+                                {
+                                    state.tool_output_query.push(c);
+                                }
+                                _ => {}
                             }
-                            KeyCode::Down => {
-                                state.tool_output_scroll =
-                                    state.tool_output_scroll.saturating_add(1)
+                        } else {
+                            match key.code {
+                                KeyCode::Esc => state.close_tool_output_inspector(),
+                                KeyCode::Char('/') => state.tool_output_find_input = true,
+                                KeyCode::Char('n') => state.tool_output_find(true),
+                                KeyCode::Char('N') => state.tool_output_find(false),
+                                KeyCode::Char('y') => state.copy_tool_output_original(),
+                                KeyCode::Up => {
+                                    state.tool_output_scroll =
+                                        state.tool_output_scroll.saturating_sub(1)
+                                }
+                                KeyCode::Down => {
+                                    state.tool_output_scroll =
+                                        state.tool_output_scroll.saturating_add(1)
+                                }
+                                KeyCode::PageUp => {
+                                    state.tool_output_scroll =
+                                        state.tool_output_scroll.saturating_sub(10)
+                                }
+                                KeyCode::PageDown => {
+                                    state.tool_output_scroll =
+                                        state.tool_output_scroll.saturating_add(10)
+                                }
+                                KeyCode::Home => state.tool_output_scroll = 0,
+                                _ => {}
                             }
-                            KeyCode::PageUp => {
-                                state.tool_output_scroll =
-                                    state.tool_output_scroll.saturating_sub(10)
-                            }
-                            KeyCode::PageDown => {
-                                state.tool_output_scroll =
-                                    state.tool_output_scroll.saturating_add(10)
-                            }
-                            KeyCode::Home => state.tool_output_scroll = 0,
-                            _ => {}
                         }
                     } else if active_overlay == Some(overlay::ActiveOverlay::SubagentsViewer) {
                         let watching = state

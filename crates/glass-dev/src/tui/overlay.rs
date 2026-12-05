@@ -150,7 +150,10 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::ThemePreview)
     } else if state.command_mode {
         Some(ActiveOverlay::CommandPalette)
-    } else if state.code_edit_mode && !state.composer_mode {
+    } else if state.surface == super::state::DevSurface::Code
+        && state.code_edit_mode
+        && !state.composer_mode
+    {
         Some(ActiveOverlay::FullscreenEditor)
     } else if state.browser_recovery.is_some() {
         Some(ActiveOverlay::BrowserRecovery)
@@ -203,6 +206,42 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_editor_yields_to_other_surfaces_and_returns_with_its_mode() {
+        use super::super::state::DevSurface;
+        let (mut state, root) = state();
+        state.surface = DevSurface::Code;
+        state.code_edit_mode = true;
+        state.composer_mode = false;
+        assert_eq!(
+            active_overlay(&state),
+            Some(ActiveOverlay::FullscreenEditor)
+        );
+        for surface in [
+            DevSurface::Git,
+            DevSurface::Debug,
+            DevSurface::Terminal,
+            DevSurface::App,
+        ] {
+            state.show_surface(surface);
+            assert_ne!(
+                active_overlay(&state),
+                Some(ActiveOverlay::FullscreenEditor)
+            );
+            assert!(
+                state.code_edit_mode,
+                "retain the editor for the return trip"
+            );
+            state.show_surface(DevSurface::Code);
+            assert_eq!(
+                active_overlay(&state),
+                Some(ActiveOverlay::FullscreenEditor)
+            );
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn browser_recovery_waits_behind_every_active_overlay() {
         let (mut state, root) = state();
         state.browser_recovery = Some(super::super::state::BrowserRecoveryOffer::from_error(
@@ -217,6 +256,7 @@ mod tests {
         state.composer_mode = true;
         assert_eq!(active_overlay(&state), Some(ActiveOverlay::BrowserRecovery));
         state.composer_mode = false;
+        state.surface = super::super::state::DevSurface::Code;
         state.code_edit_mode = true;
         assert_eq!(
             active_overlay(&state),

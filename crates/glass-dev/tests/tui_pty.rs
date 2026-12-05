@@ -12795,6 +12795,15 @@ fn workspace_themes_change_existing_editor_and_support_no_color_in_real_pty() {
             Duration::from_millis(15),
         );
         assert!(
+            s.wait_for_screen(&format!("Theme preview {name}"), Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(s.output_tail().contains("Enter keep"));
+        assert!(s.output_tail().contains("Esc cancel"));
+        assert!(s.output_tail().contains("fn main"));
+        s.send(b"\x1b[13u");
+        assert!(
             s.wait_for_screen(&format!("Workspace theme {name}"), Duration::from_secs(10)),
             "{}",
             s.output_tail()
@@ -12812,6 +12821,12 @@ fn workspace_themes_change_existing_editor_and_support_no_color_in_real_pty() {
     let mut s = launch(true);
     s.send(b"\x0b");
     s.send_slowly(b"workspace theme Light\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Theme preview Light", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b[13u");
     assert!(
         s.wait_for_screen("Workspace theme Light", Duration::from_secs(10)),
         "{}",

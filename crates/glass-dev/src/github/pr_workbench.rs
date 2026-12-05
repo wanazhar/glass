@@ -71,6 +71,36 @@ pub(crate) struct Comment {
     pub body: String,
     pub hunk: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub name: String,
+    pub status: String,
+    pub conclusion: String,
+}
+impl Check {
+    pub(crate) fn outcome(&self) -> &'static str {
+        let conclusion = self.conclusion.as_str();
+        let state = self.status.as_str();
+        if matches!(
+            conclusion,
+            "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        ) || matches!(state, "ERROR" | "FAILURE")
+        {
+            "FAILED"
+        } else if conclusion == "SKIPPED" || state == "SKIPPED" {
+            "SKIPPED"
+        } else if conclusion.is_empty()
+            || matches!(
+                state,
+                "EXPECTED" | "PENDING" | "QUEUED" | "IN_PROGRESS" | "WAITING"
+            )
+        {
+            "PENDING"
+        } else {
+            "PASSED"
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Detail {
     pub repository: String,
@@ -80,7 +110,7 @@ pub(crate) struct Detail {
     pub file_page: u32,
     pub threads: Vec<Thread>,
     pub next_threads: Option<String>,
-    pub checks: Vec<String>,
+    pub checks: Vec<Check>,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Anchor {
@@ -300,19 +330,18 @@ pub(crate) fn detail(
         .into_iter()
         .flatten()
         .take(200)
-        .map(|check| {
-            format!(
-                "{} · {} · {}",
-                check["name"]
-                    .as_str()
-                    .or_else(|| check["context"].as_str())
-                    .unwrap_or("check"),
-                check["status"]
-                    .as_str()
-                    .or_else(|| check["state"].as_str())
-                    .unwrap_or_default(),
-                check["conclusion"].as_str().unwrap_or_default()
-            )
+        .map(|check| Check {
+            name: check["name"]
+                .as_str()
+                .or_else(|| check["context"].as_str())
+                .unwrap_or("check")
+                .into(),
+            status: check["status"]
+                .as_str()
+                .or_else(|| check["state"].as_str())
+                .unwrap_or_default()
+                .into(),
+            conclusion: check["conclusion"].as_str().unwrap_or_default().into(),
         })
         .collect();
     let latest = self_head(root, repo, number)?;

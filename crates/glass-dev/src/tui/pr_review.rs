@@ -536,7 +536,7 @@ fn handle_key_inner(
                 Pane::Checks => {
                     d.checks
                         .iter()
-                        .map(|text| wrapped_lines(text, state.terminal_width))
+                        .map(|check| wrapped_lines(&check.name, state.terminal_width))
                         .sum::<usize>()
                         + 5
                 }
@@ -1039,7 +1039,16 @@ pub(super) fn render(
                     scroll = v.selection;
                 }
                 Pane::Checks => {
-                    body.extend(d.checks.iter().cloned());
+                    for check in &d.checks {
+                        body.push(format!(
+                            "[{}] {}",
+                            check.outcome(),
+                            glass_tui::text::clip(
+                                &check.name,
+                                usize::from(area.width.saturating_sub(11)).max(1)
+                            )
+                        ));
+                    }
                     if d.checks.is_empty() {
                         body.push("No checks reported".into());
                     }
@@ -1344,6 +1353,20 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(running.readiness(), "RUNNING");
+    }
+
+    #[test]
+    fn check_rows_lead_with_text_outcomes() {
+        let check =
+            |name: &str, status: &str, conclusion: &str| crate::github::pr_workbench::Check {
+                name: name.into(),
+                status: status.into(),
+                conclusion: conclusion.into(),
+            };
+        assert_eq!(check("build", "COMPLETED", "FAILURE").outcome(), "FAILED");
+        assert_eq!(check("deploy", "COMPLETED", "SKIPPED").outcome(), "SKIPPED");
+        assert_eq!(check("required/test", "PENDING", "").outcome(), "PENDING");
+        assert_eq!(check("lint", "COMPLETED", "SUCCESS").outcome(), "PASSED");
     }
 
     #[test]

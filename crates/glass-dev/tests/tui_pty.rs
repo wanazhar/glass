@@ -1163,6 +1163,27 @@ fn select_project_thread(session: &mut Session, current: usize, target: usize) {
     assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 }
 
+fn open_send_retry_review(session: &mut Session, title: &str) {
+    for _ in 0..3 {
+        session.send(b"\x1b[27u\x0b");
+        session.send_slowly(b"agent retry\r", Duration::from_millis(20));
+        if session.wait_for_screen(title, Duration::from_secs(3)) {
+            return;
+        }
+        assert!(
+            session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Could not verify"),
+            "retry did not open its review or report transient contention\n{}",
+            session.output_tail()
+        );
+        session.settle(Duration::from_secs(1));
+    }
+    panic!("retry review did not open\n{}", session.output_tail());
+}
+
 fn wait_for_saved_thread_draft(
     session: &mut Session,
     registry_path: &std::path::Path,
@@ -2918,7 +2939,6 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     ] {
         select_project_thread(&mut session, previous_selection, target);
         previous_selection = target;
-        session.send(b"\r");
         let cursor = draft.len() - 5;
         let (draft_before_cursor, draft_after_cursor) = draft.split_at(cursor);
         assert!(
@@ -5521,11 +5541,8 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
     session.send(b"\r");
     assert!(session.wait_for("RETRY UNRESOLVED DELIVERY?", Duration::from_secs(5)));
     session.send(b"\r");
-    assert!(
-        session.wait_for("awaiting acknowledgement", Duration::from_secs(8)),
-        "confirmed retry did not dispatch\n{}",
-        session.output_tail()
-    );
+    // A fast Core can acknowledge before the next frame. Verify the durable
+    // acceptance and exact attempt below instead of requiring a transient label.
     let deadline = Instant::now() + Duration::from_secs(12);
     let settled = loop {
         let registry: serde_json::Value =
@@ -8389,9 +8406,7 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     // The registry is persisted before the TUI workspace snapshot has finished
     // observing the resumed Core run.
     session.settle(Duration::from_millis(750));
-    session.send(b"\x1b[27u");
-    session.send(b"\x0b");
-    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core response did not require an explicit retry confirmation\n{}",
@@ -8406,9 +8421,7 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     );
     let requests = std::fs::read_to_string(&requests_path).unwrap();
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
-    session.send(b"\x1b[27u");
-    session.send(b"\x0b");
-    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)));
     session.send(b"\r");
     let retry_deadline = Instant::now() + Duration::from_secs(8);
@@ -8504,7 +8517,16 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     let registry_path = fixture_state.join("threads/registry.json");
     let registry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
-    let thread = registry["threads"].as_array().unwrap().last().unwrap();
+    let thread = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| {
+            thread["sendAttempts"]
+                .as_array()
+                .is_some_and(|attempts| attempts.iter().any(|attempt| attempt["text"] == prompt))
+        })
+        .expect("the failed prompt must belong to one conversation");
     let attempts = thread["sendAttempts"].as_array().unwrap();
     assert_eq!(attempts.last().unwrap()["status"], "failed");
     assert!(attempts.last().unwrap()["engineRequestId"].is_string());
@@ -8519,9 +8541,7 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.send(b"\r");
     assert!(session.wait_for("Core turn failed · inspect it", Duration::from_secs(5)));
     session.send(b"\x1b");
-    session.send(b"\x1b[27u");
-    session.send(b"\x0b");
-    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core attempt did not open its retry confirmation\n{}",

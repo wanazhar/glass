@@ -3292,6 +3292,11 @@ fn route_paste(state: &mut DevTuiState, text: &str) {
             }
         }
         Some(overlay::ActiveOverlay::Composer) => state.insert_composer_text(text),
+        Some(overlay::ActiveOverlay::GcCommandMenu) => {
+            for character in text.chars().filter(|character| !character.is_control()) {
+                state.insert_gc_command_query(character);
+            }
+        }
         Some(overlay::ActiveOverlay::CommandPalette) => state.insert_palette_text(text),
         Some(overlay::ActiveOverlay::FullscreenEditor) => state.paste_editor_text(text),
         _ => {}
@@ -3720,6 +3725,27 @@ mod tests {
         assert_eq!(state.focused_editor_content, "// REVIEWEDoriginal\n");
         assert_eq!(state.editor_engine.mode, editor::EditorMode::Insert);
         assert!(!state.editor_input_pending());
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn core_palette_paste_filters_commands_and_preserves_the_composer() {
+        let (mut state, root) = overlay_test_state();
+        state.surface = DevSurface::Agent;
+        state.composer_input = "keep this draft".into();
+        state.composer_cursor = state.composer_input.len();
+        state.gc_command_menu_open = true;
+        state.gc_command_selected = 7;
+
+        route_paste(&mut state, "settings\r\n");
+
+        assert_eq!(state.gc_command_query, "settings");
+        assert_eq!(state.gc_command_selected, 0);
+        assert!(state.gc_command_menu_open);
+        assert_eq!(state.composer_input, "keep this draft");
+        assert_eq!(state.composer_cursor, "keep this draft".len());
+        assert!(state.running_tool_job.is_none());
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

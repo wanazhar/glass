@@ -1665,6 +1665,55 @@ fn palette_fixed_spans(spans: Vec<Span<'static>>, width: u16, style: Style) -> L
     Line::from(spans).style(style)
 }
 
+fn clip_cells_after(text: &str, column: usize, width: usize) -> String {
+    let mut output = String::new();
+    let mut position = 0usize;
+    let mut used = 0usize;
+    for (_, cluster) in glass_tui::text::grapheme_indices(text) {
+        let cells = glass_tui::text::grapheme_width(cluster);
+        let next = position + cells;
+        if next <= column {
+            position = next;
+            continue;
+        }
+        if position < column {
+            output.push(' ');
+            used += 1;
+        } else if used + cells <= width {
+            output.push_str(if cluster.chars().any(char::is_control) {
+                " "
+            } else {
+                cluster
+            });
+            used += cells;
+        }
+        if used >= width {
+            break;
+        }
+        position = next;
+    }
+    output
+}
+
+fn pan_diff_line(line: &str, column: usize, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut chars = line.chars();
+    let Some(sign) = chars.next() else {
+        return String::new();
+    };
+    if matches!(sign, '+' | '-') && width > 1 {
+        format!(
+            "{}{}",
+            sign,
+            clip_cells_after(chars.as_str(), column, width - 1)
+        )
+    } else {
+        clip_cells_after(line, column, width)
+    }
+}
+
 fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let search = &state.code_search;
     let desktop = area.width >= 72;
@@ -1759,14 +1808,8 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     Some(b'-') => colors().warning,
                     _ => colors().muted,
                 };
-                let text: String = line
-                    .chars()
-                    .skip(search.replacement_column)
-                    .take(usize::from(inner.width))
-                    .map(|ch| if ch.is_control() { ' ' } else { ch })
-                    .collect();
                 lines.push(palette_fixed_line(
-                    text,
+                    pan_diff_line(line, search.replacement_column, usize::from(inner.width)),
                     inner.width,
                     Style::default().fg(color),
                 ));
@@ -12378,6 +12421,21 @@ mod tests {
         assert!(compact.contains("invoice_total"), "{compact}");
         assert!(compact.contains("src/billing.rs:12:8"), "{compact}");
         assert!(compact.contains("Enter opens"), "{compact}");
+    }
+
+    #[test]
+    fn replacement_preview_pans_wide_cells_without_losing_diff_identity() {
+        let line = "+let label = \"界🙂 alphabetic tail\";";
+        let panned = pan_diff_line(line, 14, 18);
+        assert!(panned.starts_with('+'), "{panned}");
+        assert!(glass_tui::text::width(&panned) <= 18, "{panned}");
+        assert!(
+            panned.contains("alphabetic") || panned.contains("alpha"),
+            "{panned}"
+        );
+        let removed = pan_diff_line(&line.replacen('+', "-", 1), 14, 18);
+        assert!(removed.starts_with('-'), "{removed}");
+        assert_eq!(glass_tui::text::width("界🙂"), 4);
     }
 
     #[test]

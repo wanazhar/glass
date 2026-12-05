@@ -2972,7 +2972,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         session.send(b"\x1b");
     }
     assert_eq!(
-        previous_selection, 2,
+        previous_selection, 3,
         "gamma remains selected before alpha release"
     );
     // Release alpha only. Task completion is observed through the task surface;

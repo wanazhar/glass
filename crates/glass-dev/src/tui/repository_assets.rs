@@ -1,5 +1,5 @@
 //! Submodule and LFS operations with a separate immutable preview.
-use crate::git::assets::{Action, Plan, Snapshot};
+use crate::git::assets::{Action, LfsFile, Module, Plan, Snapshot};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::sync::{
     Arc,
@@ -289,6 +289,53 @@ pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
         }
     }
 }
+fn module_row(module: &Module) -> String {
+    let recorded = &module.index[..12.min(module.index.len())];
+    let (state, detail) = match &module.head {
+        None => (
+            "NOT INITIALIZED".to_string(),
+            "no checked-out HEAD".to_string(),
+        ),
+        Some(head) if *head != module.index => (
+            "MISMATCH".to_string(),
+            format!(
+                "recorded {} != HEAD {}",
+                recorded,
+                &head[..12.min(head.len())]
+            ),
+        ),
+        Some(head) => (
+            "in sync".to_string(),
+            format!("HEAD {}", &head[..12.min(head.len())]),
+        ),
+    };
+    format!(
+        "{state} · {} · {detail}{}",
+        module.path,
+        if module.dirty { " · modified" } else { "" }
+    )
+}
+
+fn lfs_row(file: &LfsFile) -> String {
+    let object = if file.downloaded {
+        "object local"
+    } else {
+        "OBJECT MISSING"
+    };
+    let checkout = if !file.downloaded {
+        "download needed"
+    } else if file.checkout {
+        "checked out"
+    } else {
+        "AWAITING CHECKOUT"
+    };
+    format!(
+        "{object} · {checkout} · {} · {}",
+        &file.oid[..12.min(file.oid.len())],
+        file.path
+    )
+}
+
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
@@ -322,42 +369,11 @@ pub(super) fn render(
         let rows: Vec<String> = match v.pane {
             Pane::Modules => {
                 footer=vec!["Enter nested changes · u initialize/checkout recorded commit · f fetch origin · Tab · Esc".into()];
-                s.modules
-                    .iter()
-                    .map(|m| {
-                        format!(
-                            "{} · recorded {} · {}{}",
-                            m.path,
-                            &m.index[..12.min(m.index.len())],
-                            m.head
-                                .as_ref()
-                                .map_or("not initialized".into(), |head| format!(
-                                    "HEAD {}",
-                                    &head[..12.min(head.len())]
-                                )),
-                            if m.dirty { " · modified" } else { "" }
-                        )
-                    })
-                    .collect()
+                s.modules.iter().map(module_row).collect()
             }
             Pane::Files => {
                 footer=vec!["f download selected object from origin · c checkout local object · Tab · r refresh · Esc".into()];
-                s.files
-                    .iter()
-                    .map(|f| {
-                        format!(
-                            "{} · {} · {} · {}",
-                            f.path,
-                            &f.oid[..12.min(f.oid.len())],
-                            if f.downloaded {
-                                "object local"
-                            } else {
-                                "object missing"
-                            },
-                            if f.checkout { "full file" } else { "pointer" }
-                        )
-                    })
-                    .collect()
+                s.files.iter().map(lfs_row).collect()
             }
             Pane::Patterns => {
                 footer = vec!["n track pattern · e untrack pattern · Tab · r refresh · Esc".into()];
@@ -399,4 +415,49 @@ pub(super) fn render(
         footer,
         scroll,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_asset_rows_lead_with_explicit_object_and_checkout_state() {
+        let missing = LfsFile {
+            path: "assets/video/very/long/path/invoice-demo.mp4".into(),
+            oid: "a".repeat(64),
+            downloaded: false,
+            checkout: false,
+        };
+        let waiting = LfsFile {
+            path: missing.path.clone(),
+            oid: "b".repeat(64),
+            downloaded: true,
+            checkout: false,
+        };
+        let missing_row = glass_tui::text::clip(&lfs_row(&missing), 40);
+        let waiting_row = glass_tui::text::clip(&lfs_row(&waiting), 40);
+        assert!(missing_row.contains("OBJECT MISSING"), "{missing_row}");
+        assert!(missing_row.contains("download needed"), "{missing_row}");
+        assert!(waiting_row.contains("object local"), "{waiting_row}");
+        assert!(waiting_row.contains("AWAITING CHECKOUT"), "{waiting_row}");
+    }
+
+    #[test]
+    fn submodule_rows_make_recorded_head_mismatch_explicit() {
+        let module = Module {
+            path: "vendor/service".into(),
+            index: "a".repeat(40),
+            head: Some("b".repeat(40)),
+            dirty: true,
+            url: String::new(),
+        };
+        let row = module_row(&module);
+        assert!(row.starts_with("MISMATCH"), "{row}");
+        assert!(
+            row.contains("recorded aaaaaaaaaaaa != HEAD bbbbbbbbbbbb"),
+            "{row}"
+        );
+        assert!(row.contains("modified"), "{row}");
+    }
 }

@@ -5309,13 +5309,50 @@ struct TerminalSurfaceGeometry {
     logs: Rect,
 }
 
-fn terminal_surface_geometry(area: Rect) -> TerminalSurfaceGeometry {
+fn terminal_panel_heights(height: u16, process_count: usize) -> (u16, u16, u16) {
+    if height == 0 {
+        return (0, 0, 0);
+    }
+    let summary = if height >= 18 {
+        3
+    } else if height >= 10 {
+        2
+    } else {
+        1
+    }
+    .min(height);
+    let remaining = height.saturating_sub(summary);
+    if remaining == 0 {
+        return (summary, 0, 0);
+    }
+    let minimum_logs = if height >= 18 {
+        6
+    } else if height >= 8 {
+        3
+    } else {
+        2
+    }
+    .min(remaining);
+    let process_cap = if height >= 18 { 10 } else { 5 };
+    let desired_process = (process_count.max(1) as u16 + 2).min(process_cap).max(3);
+    let maximum_process = remaining.saturating_sub(minimum_logs);
+    let processes = if maximum_process >= 3 {
+        desired_process.clamp(3, maximum_process)
+    } else {
+        maximum_process
+    }
+    .min(remaining);
+    (summary, processes, remaining - processes)
+}
+
+fn terminal_surface_geometry(area: Rect, process_count: usize) -> TerminalSurfaceGeometry {
+    let (summary, processes, logs) = terminal_panel_heights(area.height, process_count);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Percentage(48),
-            Constraint::Min(6),
+            Constraint::Length(summary),
+            Constraint::Length(processes),
+            Constraint::Length(logs),
         ])
         .split(area);
     TerminalSurfaceGeometry {
@@ -5325,8 +5362,22 @@ fn terminal_surface_geometry(area: Rect) -> TerminalSurfaceGeometry {
     }
 }
 
-pub(super) fn terminal_process_list_area(area: Rect) -> Rect {
-    terminal_surface_geometry(area).processes
+fn terminal_log_window(content: &str, width: usize, rows: usize, scrollback: usize) -> String {
+    let mut visual = Vec::new();
+    for line in content.lines() {
+        visual.extend(glass_tui::text::wrap(line, width.max(1)));
+    }
+    if visual.is_empty() {
+        return String::new();
+    }
+    let scrollback = scrollback.min(visual.len().saturating_sub(1));
+    let end = visual.len() - scrollback;
+    let start = end.saturating_sub(rows.max(1));
+    visual[start..end].join("\n")
+}
+
+pub(super) fn terminal_process_list_area(area: Rect, process_count: usize) -> Rect {
+    terminal_surface_geometry(area, process_count).processes
 }
 
 pub(super) fn process_hit_at(
@@ -5341,7 +5392,7 @@ pub(super) fn process_hit_at(
         0
     };
     indexed_list_hit(
-        terminal_process_list_area(area),
+        terminal_process_list_area(area, item_count),
         item_count,
         state.selected_process,
         column,
@@ -5361,8 +5412,8 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
         );
         return;
     }
-    let geometry = terminal_surface_geometry(area);
     let process_count = state.process_entries.len();
+    let geometry = terminal_surface_geometry(area, process_count);
     let healthy_count = state
         .process_entries
         .iter()
@@ -5483,7 +5534,20 @@ fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rec
     } else {
         state.process_logs.clone()
     };
-    render_panel(frame, geometry.logs, " LOGS ", logs, colors().core);
+    let log_content = panel_content_area(geometry.logs);
+    let scrollback = usize::from(state.current_scroll());
+    let logs = terminal_log_window(
+        &logs,
+        usize::from(log_content.width.max(1)),
+        usize::from(log_content.height.max(1)),
+        scrollback,
+    );
+    let log_title = if scrollback == 0 {
+        " LOGS · follow ".to_string()
+    } else {
+        format!(" LOGS · {scrollback} back · End tail ")
+    };
+    render_panel(frame, geometry.logs, log_title, logs, colors().core);
 }
 
 fn render_task_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -11211,6 +11275,71 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn terminal_layout_prioritizes_logs_and_scrollback_is_truthful() {
+        let (_, processes, logs) = terminal_panel_heights(28, 1);
+        assert_eq!(processes, 3);
+        assert!(
+            logs >= 18,
+            "single process leaves most height for logs: {logs}"
+        );
+        let (_, short_processes, short_logs) = terminal_panel_heights(8, 1);
+        assert_eq!(short_processes, 3);
+        assert!(
+            short_logs >= 3,
+            "short layout keeps useful log rows: {short_logs}"
+        );
+
+        let content = (1..=23)
+            .map(|index| format!("invoice-{index:03} settled"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let follow = terminal_log_window(&content, 80, 5, 0);
+        assert!(follow.contains("invoice-023 settled"), "{follow}");
+        let back = terminal_log_window(&content, 80, 5, 3);
+        assert_ne!(follow, back);
+        assert!(!back.contains("invoice-023 settled"), "{back}");
+        assert!(back.contains("invoice-020 settled"), "{back}");
+    }
+
+    #[test]
+    fn terminal_surface_keeps_process_identity_and_returns_to_log_tail() {
+        let mut state = state(TuiLayout::Mobile);
+        state.surface = DevSurface::Terminal;
+        state.snapshot_ready = true;
+        state.process_entries = vec![crate::tui::state::ProcessRow {
+            name: "billing".into(),
+            command: "python -m billing_worker --queue customer-invoices".into(),
+            pid: Some(4242),
+            health: crate::development::ProcessHealth::Healthy,
+            url: None,
+        }];
+        state.process_logs = (1..=23)
+            .map(|index| format!("invoice-{index:03} settled"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let follow = rendered(&state, 42, 20);
+        assert!(follow.contains("pid 4242"), "{follow}");
+        assert!(follow.contains("invoice-023 settled"), "{follow}");
+        assert!(follow.contains("LOGS"), "{follow}");
+
+        state.scroll_surface(-10);
+        let scrolled = rendered(&state, 42, 20);
+        assert_ne!(follow, scrolled);
+        assert!(!scrolled.contains("invoice-023 settled"), "{scrolled}");
+        state.scroll_end();
+        assert_eq!(state.current_scroll(), 0);
+        let tail = rendered(&state, 42, 20);
+        assert!(tail.contains("invoice-023 settled"), "{tail}");
+
+        let short = rendered(&state, 42, 12);
+        assert!(short.contains("billing"), "{short}");
+        assert!(short.contains("pid 4242"), "{short}");
+        assert!(short.contains("invoice-023 settled"), "{short}");
+        assert!(!short.contains("No managed processes"), "{short}");
+    }
+
     #[test]
     fn terminal_and_debug_surfaces_select_rows() {
         let mut state = state(TuiLayout::Desktop);

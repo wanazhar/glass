@@ -622,7 +622,10 @@ mod tests {
         state.selected_process = 24;
 
         let geometry = super::super::render::screen_geometry(&state, screen(&state));
-        let processes = super::super::render::terminal_process_list_area(geometry.surface);
+        let processes = super::super::render::terminal_process_list_area(
+            geometry.surface,
+            state.process_entries.len(),
+        );
         let (column, first_row) = first_content_point(processes);
         let content = super::super::render::panel_content_area(processes);
         let first_visible = 24usize

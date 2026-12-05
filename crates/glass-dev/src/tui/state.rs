@@ -12141,6 +12141,15 @@ impl DevTuiState {
     }
 
     pub fn scroll_surface(&mut self, delta: i32) {
+        if self.surface == DevSurface::Terminal {
+            let scroll = self.surface_scroll.entry(self.surface).or_default();
+            if delta < 0 {
+                *scroll = scroll.saturating_add((-delta) as usize);
+            } else {
+                *scroll = scroll.saturating_sub(delta as usize);
+            }
+            return;
+        }
         if self.surface == DevSurface::Agent {
             let (_, height) = super::render::agent_conversation_viewport_size(self);
             self.core_transcript
@@ -12157,6 +12166,13 @@ impl DevTuiState {
             self.core_transcript.borrow_mut().top();
             return;
         }
+        if self.surface == DevSurface::Terminal {
+            self.surface_scroll.insert(
+                self.surface,
+                self.surface_content_height().saturating_sub(1),
+            );
+            return;
+        }
         self.surface_scroll.insert(self.surface, 0);
     }
 
@@ -12165,6 +12181,8 @@ impl DevTuiState {
             let _ = super::render::agent_conversation_scroll_end(self);
             let (_, height) = super::render::agent_conversation_viewport_size(self);
             self.core_transcript.borrow_mut().follow_tail(height);
+        } else if self.surface == DevSurface::Terminal {
+            self.surface_scroll.insert(self.surface, 0);
         } else {
             self.surface_scroll.insert(
                 self.surface,
@@ -12181,7 +12199,7 @@ impl DevTuiState {
         let content = match self.surface {
             DevSurface::Code => &self.editor,
             DevSurface::App => &self.browser,
-            DevSurface::Terminal => &self.processes,
+            DevSurface::Terminal => &self.process_logs,
             DevSurface::Tasks => &self.tasks,
             DevSurface::Git => &self.git,
             DevSurface::Debug => &self.debugger,
@@ -12302,9 +12320,13 @@ impl DevTuiState {
             self.status = "No managed process selected".into();
             return;
         }
-        self.selected_process = (self.selected_process as i32 + delta)
+        let next = (self.selected_process as i32 + delta)
             .clamp(0, self.process_entries.len().saturating_sub(1) as i32)
             as usize;
+        if next != self.selected_process {
+            self.surface_scroll.insert(DevSurface::Terminal, 0);
+        }
+        self.selected_process = next;
         if let Some(entry) = self.selected_process_entry() {
             self.status = format!(
                 "{} · {} · Enter logs · Space restart · u Browser · x stop",

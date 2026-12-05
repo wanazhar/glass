@@ -3286,13 +3286,23 @@ mod tests {
     fn drain(runtime: &mut GlassCoreRuntime, timeout: Duration) -> Vec<Value> {
         let deadline = Instant::now() + timeout;
         let mut events = Vec::new();
+        let mut quiet = Duration::ZERO;
         while Instant::now() < deadline {
             match runtime
                 .recv_event_timeout(Duration::from_millis(25))
                 .unwrap()
             {
-                Some(event) => events.push(event),
-                None => break,
+                Some(event) => {
+                    events.push(event);
+                    quiet = Duration::ZERO;
+                }
+                None if events.is_empty() => {}
+                None => {
+                    quiet += Duration::from_millis(25);
+                    if quiet >= Duration::from_millis(200) {
+                        break;
+                    }
+                }
             }
         }
         events

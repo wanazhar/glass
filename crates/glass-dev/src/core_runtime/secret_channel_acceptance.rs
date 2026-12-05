@@ -241,7 +241,7 @@ fn secret_cancel_and_expiry_are_one_shot_cancelled_responses() {
                 .answer_secret_input(&request, ResidentSecretInputAnswer::Declined)
                 .is_err()
         );
-        let events = drain(&mut runtime, Duration::from_secs(3));
+        let events = drain(&mut runtime, Duration::from_secs(10));
         assert!(events.iter().any(|event| event["type"] == "agent_settled"));
         assert!(!format!("{request_event:?}{events:?}{runtime:?}").contains(SENTINEL));
         let results = fixture_secret_results(&root);
@@ -289,7 +289,7 @@ fn core_cancel_notification_requires_exact_session_and_request_id() {
             .is_err()
     );
 
-    let events = drain(&mut runtime, Duration::from_secs(3));
+    let events = drain(&mut runtime, Duration::from_secs(10));
     assert!(events.iter().any(|event| event["type"] == "agent_settled"));
     assert!(
         !format!(

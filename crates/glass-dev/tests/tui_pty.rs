@@ -1080,19 +1080,17 @@ fn retry_spawn_after_busy(session: &mut Session, role: &str, task: &str, mut off
             return;
         }
         let screen = session.terminal.screen().contents();
-        if !screen.contains("development conflict: workspace busy")
-            || !screen.contains("try again shortly")
-        {
+        if !screen.contains("development conflict: workspace busy") {
             return;
         }
         // Retry only the explicit lock failure. Callers still verify the
         // expected agent IDs and persisted rows, including duplicate counts.
         session.send(b"\x0b");
+        offset = session.buffer.len();
         session.send_slowly(
             format!("agent spawn {role} {task}\r").as_bytes(),
             Duration::from_millis(20),
         );
-        offset = session.buffer.len();
     }
 }
 
@@ -10448,8 +10446,12 @@ fn git_lines_stage_and_unstage_selected_changes_in_real_pty() {
     assert!(staged.contains("+ONE"), "{staged}");
     assert!(!staged.contains("+THREE"));
     session.send(b"s");
-    assert!(session.wait_for_screen("Staged", Duration::from_secs(8)));
-    session.send(b"]v*");
+    assert!(session.wait_for_screen("Staged · 00-lines.txt", Duration::from_secs(8)));
+    assert!(session.wait_for_screen_without("+THREE", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("+ONE", Duration::from_secs(8)));
+    session.send(b"]v");
+    assert!(session.wait_for_screen("Staged LINES", Duration::from_secs(5)));
+    session.send(b"*");
     assert!(session.wait_for_screen("2 selected", Duration::from_secs(5)));
     session.send(b"a");
     assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)));

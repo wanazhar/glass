@@ -30,6 +30,14 @@ impl Pane {
             Self::Bisect => "Bisect",
         }
     }
+    fn index(self) -> usize {
+        match self {
+            Self::Branches => 0,
+            Self::Tags => 1,
+            Self::Remotes => 2,
+            Self::Bisect => 3,
+        }
+    }
 }
 struct Form {
     kind: &'static str,
@@ -87,6 +95,7 @@ pub(super) struct View {
     snapshot: Option<Snapshot>,
     pane: Pane,
     selection: usize,
+    selections: [usize; 4],
     form: Option<Form>,
     plan: Option<Arc<Plan>>,
     inspection: Option<String>,
@@ -194,6 +203,14 @@ impl super::state::DevTuiState {
     }
 }
 impl View {
+    fn cycle_pane(&mut self) {
+        self.selections[self.pane.index()] = self.selection;
+        self.pane = self.pane.next();
+        self.selection =
+            self.selections[self.pane.index()].min(self.rows().len().saturating_sub(1));
+        self.selections[self.pane.index()] = self.selection;
+    }
+
     fn rows(&self) -> Vec<String> {
         let Some(s) = &self.snapshot else {
             return Vec::new();
@@ -289,10 +306,7 @@ pub(super) fn handle_key(
     let mut action = None;
     match code {
         KeyCode::Esc => view.open = false,
-        KeyCode::Tab => {
-            view.pane = view.pane.next();
-            view.selection = 0;
-        }
+        KeyCode::Tab => view.cycle_pane(),
         KeyCode::Up | KeyCode::Char('k') => view.selection = view.selection.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => {
             view.selection = (view.selection + 1).min(view.rows().len().saturating_sub(1))
@@ -617,16 +631,33 @@ fn draw_at(
         foot,
     );
 }
+fn section_strip(active: Pane, width: u16) -> String {
+    let labels = [Pane::Branches, Pane::Tags, Pane::Remotes, Pane::Bisect];
+    let full = labels
+        .into_iter()
+        .map(|pane| {
+            if pane.index() == active.index() {
+                format!("[{}]", pane.label())
+            } else {
+                pane.label().into()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" · ");
+    if glass_tui::text::width(&full) <= usize::from(width) {
+        full
+    } else {
+        format!("[{}] · Tab section", active.label())
+    }
+}
+
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
     area: ratatui::layout::Rect,
 ) {
     let view = &state.repository_manager;
-    let mut body = vec![format!(
-        "Branches · Tags · Remotes · Bisect     [{}]",
-        view.pane.label()
-    )];
+    let mut body = vec![section_strip(view.pane, area.width.saturating_sub(2))];
     let mut footer=vec!["Tab section · j/k select · Enter inspect · n new · e edit · d delete · r refresh · Esc close".into()];
     let mut scroll = 0;
     let mut focus = None;
@@ -806,5 +837,101 @@ mod viewport_tests {
             assert!(text.contains("_07.py"), "{width}x{height}\n{text}");
             assert!(text.contains("Enter open"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn rendered(state: &crate::tui::state::DevTuiState, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    state,
+                    ratatui::layout::Rect::new(0, 0, width, height),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|row| {
+                (0..width)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn fixture_state() -> (crate::tui::state::DevTuiState, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "glass-dev-repository-manager-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let state = crate::tui::state::DevTuiState::open(
+            &root,
+            glass_browser::cli::args::TuiLayout::Mobile,
+        )
+        .unwrap();
+        (state, root)
+    }
+
+    #[test]
+    fn narrow_repository_navigation_keeps_active_section_visible() {
+        let (mut state, root) = fixture_state();
+        state.repository_manager.open = true;
+        state.repository_manager.snapshot = Some(crate::git::repository_admin::Snapshot {
+            branches: vec![("main".into(), "a".repeat(40))],
+            tags: vec![("v1".into(), "b".repeat(40))],
+            remotes: vec!["origin https://example.invalid/repo.git".into()],
+            bisect: "not running".into(),
+            stamp: "stamp".into(),
+        });
+        for (pane, label) in [(Pane::Remotes, "[Remotes]"), (Pane::Bisect, "[Bisect]")] {
+            state.repository_manager.pane = pane;
+            for height in [20, 12] {
+                let output = rendered(&state, 42, height);
+                assert!(output.contains(label), "{label} at 42x{height}: {output}");
+            }
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repository_rows_keep_independent_selection_when_sections_cycle() {
+        let mut view = View {
+            snapshot: Some(crate::git::repository_admin::Snapshot {
+                branches: vec![
+                    ("alpha".into(), "a".repeat(40)),
+                    ("beta".into(), "b".repeat(40)),
+                ],
+                tags: vec![("v1".into(), "c".repeat(40)), ("v2".into(), "d".repeat(40))],
+                remotes: vec!["origin".into()],
+                bisect: String::new(),
+                stamp: "stamp".into(),
+            }),
+            ..Default::default()
+        };
+        view.selection = 1;
+        view.cycle_pane();
+        assert_eq!(view.pane.index(), Pane::Tags.index());
+        view.selection = 1;
+        view.cycle_pane();
+        view.cycle_pane();
+        view.cycle_pane();
+        assert_eq!(view.pane.index(), Pane::Branches.index());
+        assert_eq!(view.selection, 1);
     }
 }

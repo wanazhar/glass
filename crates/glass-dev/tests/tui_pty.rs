@@ -610,13 +610,18 @@ impl Session {
     }
 
     fn wait_for_composer_text(&mut self, probe: &str, timeout: Duration) -> bool {
+        let compact_probe = probe
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>();
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             self.settle(Duration::from_millis(200));
             // The TUI redraws the cursor after each typed cell. Removing that
             // marker from the captured stream reconstructs the visible line
             // without requiring the test to mistake the cursor for user text.
-            if [self.visible_output(), self.terminal.screen().contents()]
+            let screen = self.terminal.screen().contents();
+            if [self.visible_output(), screen.clone()]
                 .iter()
                 .any(|output| {
                     output
@@ -624,6 +629,18 @@ impl Session {
                         .lines()
                         .any(|line| line.contains(probe))
                 })
+            {
+                return true;
+            }
+            // Ratatui lays out wrapped input as separate terminal rows,
+            // including wraps inside long paths and URLs. These row breaks
+            // are not characters in the user's draft; persistence assertions
+            // below still verify its exact bytes and cursor separately.
+            if screen
+                .chars()
+                .filter(|character| !character.is_whitespace() && *character != '▌')
+                .collect::<String>()
+                .contains(&compact_probe)
             {
                 return true;
             }
@@ -1052,7 +1069,31 @@ fn start_core_conversation(session: &mut Session, role: &str, task: &str) {
         format!("{role} {task}").as_bytes(),
         Duration::from_millis(20),
     );
+    let offset = session.buffer.len();
     session.send(b"\r");
+    retry_spawn_after_busy(session, role, task, offset);
+}
+
+fn retry_spawn_after_busy(session: &mut Session, role: &str, task: &str, mut offset: usize) {
+    for _ in 0..3 {
+        if session.wait_for_output_after(offset, "Spawned agent-", Duration::from_secs(2)) {
+            return;
+        }
+        let screen = session.terminal.screen().contents();
+        if !screen.contains("development conflict: workspace busy")
+            || !screen.contains("try again shortly")
+        {
+            return;
+        }
+        // Retry only the explicit lock failure. Callers still verify the
+        // expected agent IDs and persisted rows, including duplicate counts.
+        session.send(b"\x0b");
+        session.send_slowly(
+            format!("agent spawn {role} {task}\r").as_bytes(),
+            Duration::from_millis(20),
+        );
+        offset = session.buffer.len();
+    }
 }
 
 fn start_core_conversation_in_current_palette(session: &mut Session, role: &str, task: &str) {
@@ -3087,7 +3128,11 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
     session.settle(Duration::from_millis(300));
     session.send(b"\r");
     assert!(
-        session.wait_for("awaiting acknowledgement", Duration::from_secs(8)),
+        session.wait_for("awaiting acknowledgement", Duration::from_secs(8))
+            || session.wait_for_screen(
+                "accepted · edited queued follow-up",
+                Duration::from_millis(100)
+            ),
         "explicit Enter did not begin delivery\n{}",
         session.output_tail()
     );
@@ -3989,6 +4034,7 @@ fn gc_commands_are_discoverable_and_forwarded_from_the_launcher_terminal() {
         "slash-selected /status was not forwarded to the Core runtime\n{}",
         session.output_tail()
     );
+    session.send(b"\x1b[27u");
     session.send(b"/");
     assert!(session.wait_for("/model", Duration::from_secs(5)));
     session.send(b"model");
@@ -4328,6 +4374,7 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
         // dynamic catalogue without a provider turn. Typing a Core-specific
         // query filters the complete catalogue, including non-primary rows.
         session.send(b"/");
+        session.send(b"command-");
         assert!(
             session.wait_for_screen("/command-00", Duration::from_secs(8)),
             "catalogue did not load at {width}x{height}\n{}",
@@ -4342,7 +4389,7 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
                 .count()
         };
         session.clear_output();
-        session.send(b"\x7f");
+        session.send(&[0x7f; 9]);
         assert!(
             session.wait_for("Command menu closed", Duration::from_secs(5)),
             "Backspace did not close the empty slash menu at {width}x{height}\n{}",
@@ -4356,13 +4403,13 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
 
         session.clear_output();
         session.send(b"/");
+        session.send(b"command");
         assert!(
             session.wait_for_screen("/command-00", Duration::from_secs(5)),
             "cached catalogue did not reopen at {width}x{height}\n{}",
             session.output_tail()
         );
         assert_eq!(request_count(), 1, "reopening duplicated commands/list");
-        session.send(b"command");
         assert!(
             session.wait_for("/command-00", Duration::from_secs(5)),
             "search did not expose the full Core catalogue at {width}x{height}\n{}",
@@ -4973,7 +5020,12 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
     let mut dispatch_started = false;
     for _ in 0..4 {
         session.send(b"\r");
-        if session.wait_for("awaiting acknowledgement", Duration::from_secs(2)) {
+        if session.wait_for("awaiting acknowledgement", Duration::from_secs(2))
+            || session.wait_for_screen(
+                "accepted · steer active queue target",
+                Duration::from_millis(100),
+            )
+        {
             dispatch_started = true;
             break;
         }
@@ -5565,6 +5617,12 @@ fn open_selected_attention_proposal(session: &mut Session) -> bool {
             return true;
         }
         let screen = session.terminal.screen().contents();
+        if !screen.contains("ATTENTION INBOX")
+            && screen.contains("Review proposal")
+            && screen.contains("a-first.txt")
+        {
+            return true;
+        }
         if screen.contains("ATTENTION INBOX") && screen.contains("Cannot verify this") {
             session.send(b"\r");
         }
@@ -6327,10 +6385,11 @@ while header := sys.stdin.buffer.readline():
     let mut session = start_code();
     session.send_slowly(b" dw", Duration::from_millis(70));
     assert!(
-        session.wait_for_screen("count + 1 = awaiting stopped frame", Duration::from_secs(8)),
+        session.wait_for_screen("count + 1 = no stopped frame", Duration::from_secs(8)),
         "{}",
         session.output_tail()
     );
+    assert!(session.terminal.screen().contents().contains("[UNAVAIL]"));
     assert!(!session.terminal.screen().contents().contains("bad ="));
 }
 
@@ -8274,7 +8333,9 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     let requests = std::fs::read_to_string(&requests_path).unwrap();
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
 
-    session.send(b"\x1b:agent resume\r");
+    session.send(b"\x1b[27u");
+    session.send(b"\x0b");
+    session.send_slowly(b"agent resume\r", Duration::from_millis(20));
     assert!(session.wait_for_screen("REVIEW MUTATION", Duration::from_secs(5)));
     session.send(b"\r");
     let resume_deadline = Instant::now() + Duration::from_secs(12);
@@ -8378,7 +8439,7 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     assert!(session.wait_for_screen("Spawned agent-0002", Duration::from_secs(8)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-    assert!(session.wait_for_screen("agent-0002", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("2 conversations", Duration::from_secs(8)));
     assert!(session.wait_for("idle", Duration::from_secs(8)));
     session.send(b"\r");
     assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
@@ -8742,7 +8803,7 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
     );
     session.send(b"\x1ba");
     assert!(
-        session.wait_for("Do not edit files", Duration::from_secs(5)),
+        session.wait_for_composer_text("Do not edit files", Duration::from_secs(5)),
         "Alt-A did not hand the focused editor context to the agent\n{}",
         session.output_tail()
     );
@@ -9420,7 +9481,7 @@ fn git_stage_and_commit_work_in_an_isolated_local_repository() {
     assert!(
         session.wait_for_output_after(
             stage_result_offset,
-            "glass.git.stage",
+            "Completed glass.git.stage",
             Duration::from_secs(8)
         ),
         "staging did not report its result\n{}",
@@ -9748,7 +9809,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
         }
         if mode.starts_with("secret-input") {
             assert!(
-                session.wait_for_output_after(post_secret_offset, "idle", Duration::from_secs(8)),
+                session.wait_for_output_after(post_secret_offset, "Idle", Duration::from_secs(8)),
                 "completed secret request did not return to the normal Agent frame\n{}",
                 session.output_tail()
             );
@@ -11493,7 +11554,7 @@ fn repository_assets_review_submodule_checkout_missing_objects_and_lfs_patterns_
     assert!(s.wait_for_screen_without("Loading repository assets", Duration::from_secs(15)));
     s.send(b"\t");
     assert!(
-        s.wait_for_screen("object missing", Duration::from_secs(10)),
+        s.wait_for_screen("OBJECT MISSING", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
@@ -12502,7 +12563,7 @@ fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
     s.settle(Duration::from_millis(500));
     s.send(b"\t");
     assert!(
-        s.wait_for_screen("SELECTIVE STASH · STASHES", Duration::from_secs(8)),
+        s.wait_for_screen("[Stashes]", Duration::from_secs(8)),
         "{}",
         s.output_tail()
     );

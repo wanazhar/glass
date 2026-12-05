@@ -1949,6 +1949,7 @@ pub struct DevTuiState {
     pub surface: DevSurface,
     pub layout: TuiLayout,
     pub quit_confirmation: bool,
+    pub(super) quit_check_pending: bool,
     pub quit: bool,
     pub command_mode: bool,
     pub theme_preview: Option<ThemePreview>,
@@ -2582,6 +2583,7 @@ impl DevTuiState {
             layout,
             quit: false,
             quit_confirmation: false,
+            quit_check_pending: false,
             command_mode: false,
             theme_preview: None,
             command_input: String::new(),
@@ -2948,6 +2950,7 @@ impl DevTuiState {
     }
 
     pub fn request_quit(&mut self) {
+        self.quit_check_pending = false;
         if !self.flush_pr_review_drafts() {
             self.status =
                 "PR draft save failed · open PR review to retry or remove the local draft".into();
@@ -3013,8 +3016,9 @@ impl DevTuiState {
                     Some((self.editor_buffer_index, self.focused_editor_path.clone()))
                 }
                 Err(_) => {
-                    self.status =
-                        "Workspace busy · retry quit after editor buffers can be checked".into();
+                    self.quit_confirmation = true;
+                    self.quit_check_pending = true;
+                    self.status = "Checking unsaved editor buffers · waiting for workspace".into();
                     return;
                 }
             }
@@ -3023,6 +3027,7 @@ impl DevTuiState {
                     .then(|| (self.editor_buffer_index, self.focused_editor_path.clone()))
             });
             if let Some((index, path)) = dirty_buffer {
+                self.quit_confirmation = false;
                 self.editor_buffer_index = index;
                 if !path.is_empty() {
                     self.focused_editor_path = path;
@@ -3043,6 +3048,10 @@ impl DevTuiState {
     }
 
     pub fn confirm_quit(&mut self) {
+        if self.quit_check_pending {
+            self.status = "Checking unsaved editor buffers · waiting for workspace".into();
+            return;
+        }
         if let Err(error) = self.dismiss_native_browser_dialog_for_quit() {
             self.quit_confirmation = false;
             if let Some(dialog) = self.browser_dialog.as_mut() {
@@ -3102,6 +3111,7 @@ impl DevTuiState {
     }
 
     pub fn cancel_quit(&mut self) {
+        self.quit_check_pending = false;
         self.quit_confirmation = false;
         #[cfg(unix)]
         self.composer_draft_discard_targets.clear();
@@ -3112,6 +3122,14 @@ impl DevTuiState {
             return;
         }
         self.status = "Quit dismissed · workspace remains open".into();
+    }
+
+    pub(super) fn poll_pending_quit(&mut self) -> bool {
+        if !self.quit_check_pending || self.workspace.try_lock().is_err() {
+            return false;
+        }
+        self.request_quit();
+        true
     }
 
     pub fn quit_menu_index(&self) -> usize {
@@ -22781,6 +22799,70 @@ mod tests {
             "variables": [{"name": "x", "value": "1"}]
         }));
         assert_eq!(variables[0].name, "x");
+    }
+
+    #[test]
+    fn pending_quit_rechecks_buffers_and_can_be_cancelled_during_contention() {
+        let root =
+            std::env::temp_dir().join(format!("glass-tui-pending-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("draft.txt"), "original\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        let handle = state.workspace.clone();
+
+        let mut guard = handle.try_lock().unwrap();
+        state.request_quit();
+        assert!(state.quit_check_pending);
+        assert!(state.quit_confirmation);
+        state.confirm_quit();
+        assert!(!state.quit, "Enter cannot bypass the pending buffer check");
+        state.cancel_quit();
+        drop(guard);
+        assert!(!state.poll_pending_quit());
+        assert!(!state.quit_confirmation);
+
+        guard = handle.try_lock().unwrap();
+        state.request_quit();
+        drop(guard);
+        assert!(state.poll_pending_quit());
+        assert!(state.quit_confirmation);
+        assert!(!state.quit_check_pending);
+        assert!(
+            !state.quit,
+            "The completed check still requires confirmation"
+        );
+        state.cancel_quit();
+
+        guard = handle.try_lock().unwrap();
+        state.request_quit();
+        guard
+            .project_mut()
+            .open_buffer("draft.txt", crate::development::Actor::local())
+            .unwrap();
+        guard
+            .project_mut()
+            .edit_buffer(
+                "draft.txt",
+                "unsaved\n".into(),
+                crate::development::Actor::local(),
+            )
+            .unwrap();
+        assert!(
+            !state.focused_editor_dirty,
+            "The cached view is intentionally stale"
+        );
+        drop(guard);
+        assert!(state.poll_pending_quit());
+        assert!(!state.quit_confirmation);
+        assert!(!state.quit_check_pending);
+        assert_eq!(state.editor_exit_prompt, Some(EditorExitPrompt::Unsaved));
+        assert!(!state.quit);
+        assert_eq!(
+            std::fs::read_to_string(root.join("draft.txt")).unwrap(),
+            "original\n"
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -2044,6 +2044,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
         render_requested |= state.poll_code_structure(&worker);
         render_requested |= state.poll_save_actions(&worker);
         render_requested |= state.flush_pending_editor_input();
+        render_requested |= state.poll_pending_quit();
         render_requested |= command::resume_deferred_tool(&mut state);
         #[cfg(unix)]
         {

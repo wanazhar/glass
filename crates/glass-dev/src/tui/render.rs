@@ -3023,13 +3023,13 @@ fn render_quit_confirmation(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     };
     frame.render_widget(Clear, modal);
     frame.render_widget(
-        Paragraph::new(panel_text(
-            if state.editor_exit_prompt == Some(EditorExitPrompt::Unsaved) {
-                "UNSAVED EDITOR CHANGES\n\nEnter discard and quit · Esc keep editing"
-            } else {
-                "QUIT?\n\nEnter quit · Esc stay"
-            },
-        ))
+        Paragraph::new(panel_text(if state.quit_check_pending {
+            "CHECKING EDITOR BUFFERS\n\nWaiting for workspace · Esc stay"
+        } else if state.editor_exit_prompt == Some(EditorExitPrompt::Unsaved) {
+            "UNSAVED EDITOR CHANGES\n\nEnter discard and quit · Esc keep editing"
+        } else {
+            "QUIT?\n\nEnter quit · Esc stay"
+        }))
         .style(Style::default().fg(colors().text).bg(colors().background))
         .block(
             Block::default()
@@ -12680,6 +12680,13 @@ command: python -u tools/preview.py"
         assert!(output.contains("QUIT?"));
         assert!(output.contains("Enter quit"));
         assert!(output.contains("Esc stay"));
+
+        state.quit_check_pending = true;
+        let waiting = rendered(&state, 42, 12);
+        assert!(waiting.contains("CHECKING EDITOR BUFFERS"), "{waiting}");
+        assert!(waiting.contains("Esc stay"), "{waiting}");
+        assert!(!waiting.contains("Enter quit"), "{waiting}");
+        state.quit_check_pending = false;
 
         state.editor_exit_prompt = Some(EditorExitPrompt::Unsaved);
         state.quit_confirmation = true;

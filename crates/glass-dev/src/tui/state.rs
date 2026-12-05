@@ -6441,19 +6441,23 @@ impl DevTuiState {
         path: &str,
         line: u32,
     ) -> crate::development::DevelopmentResult<()> {
-        let index = self.workspace.try_lock().and_then(|mut workspace| {
+        let (index, buffer) = self.workspace.try_lock().and_then(|mut workspace| {
             let project = workspace.project_mut();
             let buffer = project.open_buffer(path, crate::development::Actor::local())?;
             let last_line = buffer.content.lines().count().max(1) as u32;
             project.set_buffer_cursor(&buffer.path, line.min(last_line), 1)?;
             project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
-            Ok(project
+            let index = project
                 .buffers()
                 .position(|entry| entry.path == buffer.path)
-                .unwrap_or_default())
+                .unwrap_or_default();
+            let buffer = project.buffer(&buffer.path).cloned().ok_or_else(|| {
+                crate::development::DevelopmentError::NotFound("opened editor buffer".into())
+            })?;
+            Ok((index, buffer))
         })?;
-        self.editor_buffer_index = index;
-        self.refresh_editor_projection();
+        self.pending_open_file_edit = false;
+        self.publish_opened_editor_buffer(index, buffer);
         self.enter_code_edit_normal();
         Ok(())
     }
@@ -13299,13 +13303,14 @@ impl DevTuiState {
                 .buffers()
                 .position(|buffer| buffer.path == path)
                 .unwrap_or_default();
-            Ok((path, index, already_open))
+            let buffer = project.buffer(&path).cloned().ok_or_else(|| {
+                crate::development::DevelopmentError::NotFound("opened editor buffer".into())
+            })?;
+            Ok((path, index, already_open, buffer))
         });
         match result {
-            Ok((path, index, already_open)) => {
-                self.pending_open_file = None;
-                self.editor_buffer_index = index;
-                self.refresh_editor_projection();
+            Ok((path, index, already_open, buffer)) => {
+                self.publish_opened_editor_buffer(index, buffer);
                 OpenFileOutcome::Opened { path, already_open }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
@@ -14552,6 +14557,32 @@ impl DevTuiState {
         Ok(message)
     }
 
+    fn cache_focused_editor_buffer(&mut self, buffer: crate::development::EditorBuffer) {
+        if self.focused_editor_path != buffer.path {
+            self.editor_diagnostics.clear();
+            self.editor_inlays.clear();
+        }
+        self.focused_editor_path.clone_from(&buffer.path);
+        self.focused_editor_content.clone_from(&buffer.content);
+        self.focused_editor_dirty = buffer.dirty;
+        self.focused_editor_line = buffer.cursor_line;
+        self.focused_editor_column = buffer.cursor_column;
+        self.focused_editor_selection.clone_from(&buffer.selection);
+        self.syntax.sync(&buffer.path, &buffer.content);
+        self.focused_editor_buffer = Some(buffer);
+    }
+
+    fn publish_opened_editor_buffer(
+        &mut self,
+        index: usize,
+        buffer: crate::development::EditorBuffer,
+    ) {
+        self.pending_open_file = None;
+        self.editor_buffer_index = index;
+        self.cache_focused_editor_buffer(buffer);
+        self.refresh_editor_projection();
+    }
+
     pub fn refresh_editor_projection(&mut self) {
         let projection = self
             .workspace
@@ -14584,18 +14615,10 @@ impl DevTuiState {
         self.reconcile_selected_editor_proposal();
         self.editor_checkpoints = checkpoints;
         if let Some(buffer) = buffers.get(self.editor_buffer_index) {
-            self.focused_editor_buffer = Some(buffer.clone());
-            self.focused_editor_path = buffer.path.clone();
-            self.focused_editor_content = buffer.content.clone();
-            self.focused_editor_dirty = buffer.dirty;
-            self.focused_editor_line = buffer.cursor_line;
-            self.focused_editor_column = buffer.cursor_column;
-            self.focused_editor_selection = buffer.selection.clone();
+            self.cache_focused_editor_buffer(buffer.clone());
             self.editor_diagnostics = diagnostics.get(&buffer.path).cloned().unwrap_or_default();
             self.ensure_editor_cursor_visible();
             let path = self.focused_editor_path.clone();
-            let content = self.focused_editor_content.clone();
-            self.syntax.sync(&path, &content);
             if let Some(proposal) = self.selected_editor_proposal(&path) {
                 let line = native::line_hunks(&proposal.original, &proposal.proposed)
                     .first()
@@ -25044,6 +25067,67 @@ mod tests {
         assert_eq!((buffer.cursor_line, buffer.cursor_column), (1, 2));
         assert!(buffer.selection.is_none());
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn opened_buffer_identity_survives_deferred_projection() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-opened-buffer-projection-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("preview.txt"), "previous preview\n").unwrap();
+        std::fs::write(root.join("target.txt"), "target\nline two\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        state.files = vec!["preview.txt".into(), "target.txt".into()];
+        state.selected_file = 0;
+        state.pending_open_file = Some("preview.txt".into());
+        state.surface = DevSurface::Git;
+        let handle = state.workspace.clone();
+        let mut guard = handle.try_lock().unwrap();
+        guard
+            .project_mut()
+            .open_buffer("target.txt", crate::development::Actor::local())
+            .unwrap();
+        guard
+            .project_mut()
+            .set_buffer_cursor("target.txt", 2, 4)
+            .unwrap();
+        let index = guard
+            .project()
+            .buffers()
+            .position(|buffer| buffer.path == "target.txt")
+            .unwrap();
+        let buffer = guard.project().buffer("target.txt").unwrap().clone();
+
+        // The open succeeded, but another workspace operation wins the lock
+        // before the larger projection can be refreshed.
+        state.publish_opened_editor_buffer(index, buffer);
+        assert!(state.editor_projection_pending);
+        state.enter_code_edit_normal();
+        assert_eq!(state.surface, DevSurface::Code);
+        assert!(state.code_edit_mode);
+        assert_eq!(state.focused_editor_path, "target.txt");
+        assert_eq!(state.focused_editor_content, "target\nline two\n");
+        assert_eq!(
+            (state.focused_editor_line, state.focused_editor_column),
+            (2, 4)
+        );
+        assert!(state.pending_open_file.is_none());
+        drop(guard);
+        assert!(state.flush_pending_editor_input());
+        state.flush_pending_open_file();
+        assert_eq!(state.focused_editor_path, "target.txt");
+        assert!(
+            state
+                .ws()
+                .unwrap()
+                .project()
+                .buffer("preview.txt")
+                .is_none()
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

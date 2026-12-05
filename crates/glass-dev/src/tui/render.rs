@@ -802,6 +802,7 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         }
     }
     match active {
+        Some(ActiveOverlay::ThemePreview) => render_theme_preview(frame, state, area),
         Some(ActiveOverlay::CommandPalette) => render_command_palette(frame, state, area),
         Some(ActiveOverlay::FilePicker) => render_file_picker(frame, state, area),
         Some(ActiveOverlay::SessionPicker) => {
@@ -837,6 +838,72 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
         Some(ActiveOverlay::RunMenu) => render_run_menu(frame, state, area),
         _ => {}
     }
+}
+
+fn theme_sample_line(index: usize, selected: bool) -> Line<'static> {
+    let palette = glass_tui::theme::workspace::Palette::for_theme(index, false);
+    let name = glass_tui::theme::workspace::NAMES[index];
+    let base = if selected {
+        Style::default().bg(palette.selection)
+    } else {
+        Style::default()
+    };
+    Line::from(vec![
+        Span::styled(
+            if selected { "▸ " } else { "  " },
+            base.fg(palette.accent_bright),
+        ),
+        Span::styled(format!("{name} "), base.fg(palette.text)),
+        Span::styled("fn", base.fg(palette.keyword)),
+        Span::styled(" main", base.fg(palette.function)),
+        Span::styled(" \"ok\"", base.fg(palette.string)),
+        Span::styled(" +add", base.fg(palette.success)),
+        Span::styled(" -del", base.fg(palette.error)),
+        Span::styled(" agent", base.fg(palette.core)),
+    ])
+}
+
+fn render_theme_preview(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let width = area.width.saturating_sub(2).clamp(20, 58);
+    let height = area.height.saturating_sub(1).clamp(8, 12);
+    let modal = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let Some(preview) = state.theme_preview else {
+        return;
+    };
+    frame.render_widget(Clear, modal);
+    let block = surface_block(" THEME PREVIEW ", colors().accent_bright).borders(Borders::ALL);
+    let inner = block.inner(modal);
+    frame.render_widget(block, modal);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(
+                "Original {} · active {}",
+                glass_tui::theme::workspace::NAMES[preview.original],
+                glass_tui::theme::workspace::NAMES[preview.selection]
+            ),
+            Style::default().fg(colors().muted),
+        )),
+        Line::from(Span::styled(
+            "↑/↓ compare · Enter keep · Esc cancel",
+            Style::default().fg(colors().accent_bright),
+        )),
+    ];
+    let available = usize::from(inner.height).saturating_sub(3);
+    let start = preview
+        .selection
+        .saturating_sub(available.saturating_sub(1));
+    for index in start..(start + available).min(glass_tui::theme::workspace::NAMES.len()) {
+        lines.push(theme_sample_line(index, index == preview.selection));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(colors().background)),
+        inner,
+    );
 }
 
 fn render_secret_prompt(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -13578,5 +13645,25 @@ command: python -u tools/preview.py"
         assert_eq!(watch_value_label(Some(&err), false, true).0, "ERR");
         assert_eq!(watch_value_label(None, true, true).0, "EVAL");
         assert_eq!(watch_value_label(None, false, false).0, "UNAVAIL");
+    }
+}
+
+#[cfg(test)]
+mod theme_preview_render_tests {
+    use super::theme_sample_line;
+
+    #[test]
+    fn theme_samples_expose_interface_roles_before_names_truncate() {
+        for index in 0..glass_tui::theme::workspace::NAMES.len() {
+            let text = theme_sample_line(index, true)
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+            assert!(text.starts_with("▸ "), "{text}");
+            assert!(text.contains("fn main"), "{text}");
+            assert!(text.contains("+add"), "{text}");
+            assert!(text.contains("agent"), "{text}");
+        }
     }
 }

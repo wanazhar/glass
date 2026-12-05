@@ -1505,6 +1505,14 @@ pub(crate) fn run_with_browser_policy_and_resume(
                                 }
                             }
                         }
+                    } else if active_overlay == Some(overlay::ActiveOverlay::ThemePreview) {
+                        match key.code {
+                            KeyCode::Esc => state.cancel_theme_preview(),
+                            KeyCode::Enter => state.accept_theme_preview(),
+                            KeyCode::Up | KeyCode::Char('k') => state.move_theme_preview(-1),
+                            KeyCode::Down | KeyCode::Char('j') => state.move_theme_preview(1),
+                            _ => {}
+                        }
                     } else if active_overlay == Some(overlay::ActiveOverlay::CommandPalette) {
                         match (key.code, key.modifiers) {
                             (KeyCode::Esc, _) => state.close_palette(),

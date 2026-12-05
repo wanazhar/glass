@@ -1796,20 +1796,28 @@ fn execute_workspace(
 ) -> Result<String, String> {
     let action = parts.first().copied().unwrap_or("inspect");
     if command == "workspace" && action == "theme" {
-        let Some(name) = parts.get(1) else {
-            return Ok(format!(
-                "Theme {} · workspace theme NAME · {}",
-                glass_tui::theme::workspace::NAMES[glass_tui::theme::workspace::current()],
-                glass_tui::theme::workspace::NAMES.join(" · ")
-            ));
-        };
-        if parts.len() != 2 {
+        if parts.len() > 2 {
             return Err("Use workspace theme NAME".into());
         }
-        let name = glass_tui::theme::workspace::select(name)?;
-        state.core_transcript.borrow_mut().invalidate_styles();
-        state.code_structure.refresh_theme();
-        return Ok(format!("Workspace theme {name} · session preference"));
+        let selection = if let Some(name) = parts.get(1) {
+            glass_tui::theme::workspace::NAMES
+                .iter()
+                .position(|theme| theme.eq_ignore_ascii_case(name))
+                .or_else(|| name.eq_ignore_ascii_case("graphite").then_some(0))
+                .ok_or_else(|| {
+                    format!(
+                        "Choose a workspace theme: {}",
+                        glass_tui::theme::workspace::NAMES.join(", ")
+                    )
+                })?
+        } else {
+            glass_tui::theme::workspace::current()
+        };
+        state.open_theme_preview(selection);
+        return Ok(format!(
+            "Theme preview {} · ↑/↓ compare · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[selection]
+        ));
     }
     if command == "daemon" {
         let (tool, mutating) = match action {

@@ -1934,6 +1934,12 @@ impl ProductMode {
 const PALETTE_INPUT_LIMIT: usize = 8 * 1024;
 const COMPOSER_INPUT_LIMIT: usize = 16 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreview {
+    pub original: usize,
+    pub selection: usize,
+}
+
 pub struct DevTuiState {
     pub workspace: SharedDevelopmentWorkspace,
     /// Cloned directly so modal status/control never needs the workspace lock.
@@ -1945,6 +1951,7 @@ pub struct DevTuiState {
     pub quit_confirmation: bool,
     pub quit: bool,
     pub command_mode: bool,
+    pub theme_preview: Option<ThemePreview>,
     pub command_input: String,
     pub command_cursor: usize,
     pub command_history: Vec<String>,
@@ -2574,6 +2581,7 @@ impl DevTuiState {
             quit: false,
             quit_confirmation: false,
             command_mode: false,
+            theme_preview: None,
             command_input: String::new(),
             command_cursor: 0,
             command_history: Vec::new(),
@@ -4704,6 +4712,62 @@ impl DevTuiState {
             "Command search · {} actions · ↑↓ select · Enter run · Ctrl-P files",
             self.surface.label()
         );
+    }
+
+    pub fn open_theme_preview(&mut self, selection: usize) {
+        let selection = selection.min(glass_tui::theme::workspace::NAMES.len() - 1);
+        self.theme_preview = Some(ThemePreview {
+            original: glass_tui::theme::workspace::current(),
+            selection,
+        });
+        let _ = glass_tui::theme::workspace::select(glass_tui::theme::workspace::NAMES[selection]);
+        self.core_transcript.borrow_mut().invalidate_styles();
+        self.code_structure.refresh_theme();
+        self.status = format!(
+            "Previewing {} · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[selection]
+        );
+    }
+
+    pub fn move_theme_preview(&mut self, delta: isize) {
+        let Some(mut preview) = self.theme_preview else {
+            return;
+        };
+        let len = glass_tui::theme::workspace::NAMES.len() as isize;
+        preview.selection = ((preview.selection as isize + delta).rem_euclid(len)) as usize;
+        self.theme_preview = Some(preview);
+        let _ = glass_tui::theme::workspace::select(
+            glass_tui::theme::workspace::NAMES[preview.selection],
+        );
+        self.core_transcript.borrow_mut().invalidate_styles();
+        self.code_structure.refresh_theme();
+        self.status = format!(
+            "Previewing {} · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[preview.selection]
+        );
+    }
+
+    pub fn accept_theme_preview(&mut self) {
+        if let Some(preview) = self.theme_preview.take() {
+            self.status = format!(
+                "Workspace theme {} · session preference",
+                glass_tui::theme::workspace::NAMES[preview.selection]
+            );
+        }
+    }
+
+    pub fn cancel_theme_preview(&mut self) {
+        if let Some(preview) = self.theme_preview.take() {
+            let _ = glass_tui::theme::workspace::select(
+                glass_tui::theme::workspace::NAMES[preview.original],
+            );
+            self.core_transcript.borrow_mut().invalidate_styles();
+            self.code_structure.refresh_theme();
+            self.status = format!(
+                "Theme preview cancelled · restored {}",
+                glass_tui::theme::workspace::NAMES[preview.original]
+            );
+        }
     }
 
     pub fn close_palette(&mut self) {

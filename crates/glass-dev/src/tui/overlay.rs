@@ -20,6 +20,7 @@ pub(super) enum ActiveOverlay {
     MutationConfirmation = 11,
     FullscreenEditor = 12,
     Composer = 13,
+    ThemePreview = 45,
     CommandPalette = 14,
     BrowserRecovery = 15,
     AttentionInbox = 16,
@@ -145,6 +146,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::CodeSearch)
     } else if state.transcript_search.open || state.project_search.open {
         Some(ActiveOverlay::TranscriptSearch)
+    } else if state.theme_preview.is_some() {
+        Some(ActiveOverlay::ThemePreview)
     } else if state.command_mode {
         Some(ActiveOverlay::CommandPalette)
     } else if state.code_edit_mode && !state.composer_mode {

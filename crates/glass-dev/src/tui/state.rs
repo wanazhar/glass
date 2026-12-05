@@ -2146,7 +2146,7 @@ pub struct DevTuiState {
     pub editor_proposals: Vec<crate::development::EditorProposal>,
     pub editor_checkpoints: Vec<crate::development::EditorCheckpoint>,
     pub editor_diagnostics: Vec<crate::development::LanguageDiagnostic>,
-    pub editor_inlays: Vec<(u32, String)>,
+    pub editor_inlays: Vec<super::editor::EditorInlay>,
     pub last_crew_wake: Option<String>,
     pub agents: String,
     pub agent_readiness: String,
@@ -15788,37 +15788,39 @@ impl DevTuiState {
         marks
     }
 
-    pub fn editor_source_notes(&self) -> Vec<(u32, String)> {
-        let mut by_line = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    pub fn editor_source_notes(&self) -> Vec<super::editor::EditorInlay> {
+        let mut notes = Vec::new();
         for (line, note) in self.coverage_notes() {
-            by_line.entry(line).or_default().push(note);
+            notes.push(super::editor::EditorInlay {
+                line,
+                column: None,
+                label: note,
+            });
         }
-        for (line, hint) in &self.editor_inlays {
-            by_line.entry(*line).or_default().push(hint.clone());
-        }
+        notes.extend(self.editor_inlays.iter().cloned());
         let path = &self.focused_editor_path;
         for diagnostic in &self.editor_diagnostics {
             if diagnostic_matches_path(diagnostic, path) {
-                by_line
-                    .entry(diagnostic.start.line.saturating_add(1))
-                    .or_default()
-                    .push(format!("! {}", truncate_note(&diagnostic.message)));
+                notes.push(super::editor::EditorInlay {
+                    line: diagnostic.start.line.saturating_add(1),
+                    column: None,
+                    label: format!("! {}", truncate_note(&diagnostic.message)),
+                });
             }
         }
         for comment in &self.editor_comments {
             if comment.state == crate::development::EditorCommentState::Open
                 && (path.is_empty() || comment.path == *path)
             {
-                by_line
-                    .entry(comment.start_line)
-                    .or_default()
-                    .push(format!("# {}", truncate_note(&comment.text)));
+                notes.push(super::editor::EditorInlay {
+                    line: comment.start_line,
+                    column: None,
+                    label: format!("# {}", truncate_note(&comment.text)),
+                });
             }
         }
-        by_line
-            .into_iter()
-            .map(|(line, parts)| (line, parts.join("  ")))
-            .collect()
+        notes.sort_by_key(|note| (note.line, note.column.unwrap_or(u32::MAX)));
+        notes
     }
 
     fn page_source_lines(&self, path: &str) -> Vec<u32> {
@@ -23660,7 +23662,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|(line, note)| *line == 4 && note.contains("simplify this"))
+                .any(|note| note.line == 4 && note.label.contains("simplify this"))
         );
         state.focused_editor_line = 4;
         state.show_comment_thread();
@@ -23731,7 +23733,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|(line, note)| *line == 1 && note.contains("unused variable"))
+                .any(|note| note.line == 1 && note.label.contains("unused variable"))
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }

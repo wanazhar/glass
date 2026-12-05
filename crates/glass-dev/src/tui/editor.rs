@@ -1014,29 +1014,44 @@ fn slash_path(rest: &str) -> String {
     }
 }
 
-/// Parse LSP `textDocument/inlayHint` results into one-based line suffixes.
-pub fn parse_inlay_hints(value: &serde_json::Value) -> Vec<(u32, String)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorInlay {
+    pub line: u32,
+    /// Zero-based source character insertion column. `None` is a line suffix
+    /// used for diagnostics, coverage, and comments rather than an LSP inlay.
+    pub column: Option<u32>,
+    pub label: String,
+}
+
+/// Parse LSP `textDocument/inlayHint` results into one-based positioned hints.
+pub fn parse_inlay_hints(value: &serde_json::Value) -> Vec<EditorInlay> {
     let items = value
         .as_array()
         .or_else(|| value.get("result").and_then(serde_json::Value::as_array))
         .cloned()
         .unwrap_or_default();
-    let mut by_line = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    let mut hints = Vec::new();
     for item in items {
         let line = item
             .pointer("/position/line")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0) as u32
             + 1;
+        let column = item
+            .pointer("/position/character")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
         let label = inlay_label(&item["label"]);
         if !label.is_empty() {
-            by_line.entry(line).or_default().push(label);
+            hints.push(EditorInlay {
+                line,
+                column: Some(column),
+                label,
+            });
         }
     }
-    by_line
-        .into_iter()
-        .map(|(line, parts)| (line, parts.join(" ")))
-        .collect()
+    hints.sort_by_key(|hint| (hint.line, hint.column.unwrap_or(u32::MAX)));
+    hints
 }
 
 fn inlay_label(value: &serde_json::Value) -> String {
@@ -1512,12 +1527,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_inlay_hints_groups_labels_by_one_based_line() {
+    fn parse_inlay_hints_preserves_one_based_lines_and_source_columns() {
         let hints = parse_inlay_hints(&serde_json::json!([
-            {"position":{"line":0,"character":10},"label":": u32"},
-            {"position":{"line":0,"character":18},"label":[{"value":"-> "},{"value":"bool"}]}
+            {"position":{"line":0,"character":18},"label":[{"value":"right: "},{"value":"bool"}]},
+            {"position":{"line":0,"character":10},"label":"left: u32"}
         ]));
-        assert_eq!(hints, vec![(1, ": u32 -> bool".into())]);
+        assert_eq!(
+            hints,
+            vec![
+                EditorInlay {
+                    line: 1,
+                    column: Some(10),
+                    label: "left: u32".into()
+                },
+                EditorInlay {
+                    line: 1,
+                    column: Some(18),
+                    label: "right: bool".into()
+                },
+            ]
+        );
     }
 
     #[test]

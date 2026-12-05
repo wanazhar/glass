@@ -233,7 +233,7 @@ pub(crate) fn render_editor(
 pub(crate) struct EditorDecorations<'a> {
     pub semantic: &'a [super::code_structure::Semantic],
     pub marks: &'a [(u32, String)],
-    pub inlays: &'a [(u32, String)],
+    pub inlays: &'a [super::editor::EditorInlay],
     pub extra_selections: &'a [crate::development::TextSelection],
 }
 
@@ -297,6 +297,85 @@ pub(crate) fn coalesce_editor_marks(
         }
     }
     by_line.into_iter().collect()
+}
+
+fn byte_index_for_character(text: &str, character: usize) -> usize {
+    text.char_indices()
+        .nth(character)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len())
+}
+
+fn inlay_display(label: &str) -> String {
+    format!(" {} ", label.trim())
+}
+
+fn insert_inlay_span(
+    spans: &[Span<'static>],
+    column: usize,
+    label: &str,
+    style: Style,
+) -> Vec<Span<'static>> {
+    let display = inlay_display(label);
+    let mut output = Vec::with_capacity(spans.len() + 2);
+    let mut position = 0usize;
+    let mut inserted = false;
+    for span in spans {
+        let length = span.content.chars().count();
+        if !inserted && column <= position + length {
+            let offset = byte_index_for_character(&span.content, column.saturating_sub(position));
+            let (before, after) = span.content.split_at(offset);
+            if !before.is_empty() {
+                output.push(Span::styled(before.to_string(), span.style));
+            }
+            output.push(Span::styled(display.clone(), style));
+            if !after.is_empty() {
+                output.push(Span::styled(after.to_string(), span.style));
+            }
+            inserted = true;
+        } else {
+            output.push(span.clone());
+        }
+        position += length;
+    }
+    if !inserted {
+        output.push(Span::styled(display, style));
+    }
+    output
+}
+
+fn position_line_inlays(
+    source_spans: Vec<Span<'static>>,
+    inlays: &[super::editor::EditorInlay],
+    line_number: u32,
+) -> Vec<Span<'static>> {
+    let style = Style::default()
+        .fg(colors().muted)
+        .add_modifier(Modifier::ITALIC);
+    let mut positioned = inlays
+        .iter()
+        .filter(|hint| hint.line == line_number && hint.column.is_some())
+        .collect::<Vec<_>>();
+    positioned.sort_by_key(|hint| hint.column.unwrap_or(0));
+    let mut spans = source_spans;
+    for hint in positioned.iter().rev() {
+        spans = insert_inlay_span(
+            &spans,
+            hint.column.unwrap_or(0) as usize,
+            &hint.label,
+            style,
+        );
+    }
+    spans
+}
+
+fn suffix_line_inlays(inlays: &[super::editor::EditorInlay], line_number: u32) -> Option<String> {
+    let labels = inlays
+        .iter()
+        .filter(|hint| hint.line == line_number && hint.column.is_none())
+        .map(|hint| hint.label.clone())
+        .collect::<Vec<_>>();
+    (!labels.is_empty()).then(|| labels.join("  "))
 }
 
 pub(crate) fn render_editable_source(
@@ -384,12 +463,9 @@ pub(crate) fn render_editable_source(
             ),
             gutter_style,
         )];
+        let source_spans = position_line_inlays(source_spans, decorations.inlays, line_number);
         rendered.extend(source_spans);
-        if let Some((_, hint)) = decorations
-            .inlays
-            .iter()
-            .find(|(line, _)| *line == line_number)
-        {
+        if let Some(hint) = suffix_line_inlays(decorations.inlays, line_number) {
             rendered.push(Span::styled(
                 format!("  {hint}"),
                 Style::default()
@@ -561,10 +637,25 @@ pub(crate) fn render_editable_source_wrapped(
         let active = line_index + 1 == cursor_line as usize;
         let mut source_units = Vec::new();
         let mut source_index = 0;
+        let mut positional_hints = decorations
+            .inlays
+            .iter()
+            .filter(|hint| hint.line as usize == line_index + 1 && hint.column.is_some())
+            .map(|hint| inlay_display(&hint.label))
+            .collect::<Vec<_>>();
         for span in source_spans {
+            let is_positional_hint = positional_hints
+                .iter()
+                .position(|hint| hint == span.content.as_ref())
+                .map(|index| {
+                    positional_hints.remove(index);
+                })
+                .is_some();
             for cluster in glass_tui::text::graphemes(&span.content) {
                 let cluster_chars = cluster.chars().count();
-                let unit_index = if source_index < actual_source_length {
+                let unit_index = if is_positional_hint {
+                    None
+                } else if source_index < actual_source_length {
                     Some(source_index)
                 } else if active && cursor_index >= actual_source_length {
                     Some(cursor_index)
@@ -596,7 +687,9 @@ pub(crate) fn render_editable_source_wrapped(
                         whitespace: cluster.chars().all(char::is_whitespace),
                     });
                 }
-                source_index += cluster_chars;
+                if !is_positional_hint {
+                    source_index += cluster_chars;
+                }
             }
         }
         let chunks = wrap_units(source_units, source_width);
@@ -2226,7 +2319,11 @@ mod tests {
 
     #[test]
     fn editable_renderer_appends_muted_inlay_suffixes() {
-        let inlays = [(1, ": ()".into())];
+        let inlays = [super::super::editor::EditorInlay {
+            line: 1,
+            column: None,
+            label: ": ()".into(),
+        }];
         let output = render_editable_source(
             "src/main.rs",
             "fn main() {}\n",
@@ -2248,6 +2345,92 @@ mod tests {
                     && span.style.add_modifier.contains(Modifier::ITALIC)),
             "inlay hint should render as a muted italic suffix"
         );
+    }
+
+    #[test]
+    fn editable_renderer_places_argument_inlays_at_their_source_columns() {
+        let inlays = [
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(4),
+                label: "left:".into(),
+            },
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(11),
+                label: "right:".into(),
+            },
+        ];
+        let output = render_editable_source(
+            "src/main.rs",
+            "sum(alpha, beta)\n",
+            1,
+            1,
+            None,
+            &EditorDecorations {
+                marks: &[],
+                inlays: &inlays,
+                semantic: &[],
+                extra_selections: &[],
+            },
+        );
+        let text = output.lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(
+            text.contains("sum(") && text.contains("left:") && text.contains("right:"),
+            "{text}"
+        );
+        let left = text.find("left:").unwrap();
+        let alpha = text.find("alpha").unwrap();
+        let right = text.find("right:").unwrap();
+        let beta = text.find("beta").unwrap();
+        assert!(left < alpha && alpha < right && right < beta);
+        assert!(output.lines[0].spans.iter().any(|span| {
+            span.content.contains("left:") && span.style.add_modifier.contains(Modifier::ITALIC)
+        }));
+    }
+
+    #[test]
+    fn wrapped_editor_keeps_positional_inlays_outside_source_indices() {
+        let inlays = [
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(4),
+                label: "left:".into(),
+            },
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(11),
+                label: "right:".into(),
+            },
+        ];
+        let output = render_editable_source_wrapped(
+            "src/main.rs",
+            "sum(alpha, beta)\n",
+            1,
+            12,
+            None,
+            24,
+            &EditorDecorations {
+                marks: &[],
+                inlays: &inlays,
+                semantic: &[],
+                extra_selections: &[],
+            },
+        );
+        let text = output
+            .text
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.contains("left:"), "{text}");
+        assert!(text.contains("right:"), "{text}");
+        assert!(output.cursor.is_some(), "source cursor remains mapped");
     }
 
     #[test]

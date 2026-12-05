@@ -2379,10 +2379,8 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     {
         send_ctrl_shift_t(&mut session);
         assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-        if index > 0 {
-            let down = b"\x1b[B".repeat(index);
-            session.send(&down);
-        }
+        session.send(b"\x1b[H");
+        session.send(&b"\x1b[B".repeat(index + 1));
         session.send(b"\r\r");
         assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         session.send(tag.as_bytes());
@@ -2417,6 +2415,13 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
         let all_working = registry["threads"].as_array().is_some_and(|threads| {
+            let threads = threads
+                .iter()
+                .filter(|thread| {
+                    ["alpha", "beta", "gamma"]
+                        .contains(&thread["role"].as_str().unwrap_or_default())
+                })
+                .collect::<Vec<_>>();
             threads.len() == 3
                 && threads
                     .iter()
@@ -2427,7 +2432,14 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         }
         session.settle(Duration::from_millis(100));
     };
-    let threads = registry["threads"].as_array().unwrap();
+    let threads = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thread| {
+            ["alpha", "beta", "gamma"].contains(&thread["role"].as_str().unwrap_or_default())
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
         threads.len(),
         3,
@@ -2607,7 +2619,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     );
 
     session.buffer.clear();
-    select_project_thread(&mut session, 2, 0);
+    select_project_thread(&mut session, 3, 1);
     let alpha_view = session.visible_output();
     assert!(
         alpha_view.contains("alpha-job"),
@@ -2621,7 +2633,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         "alpha private ".len(),
     );
     session.buffer.clear();
-    select_project_thread(&mut session, 0, 1);
+    select_project_thread(&mut session, 1, 2);
     let beta_view = session.visible_output();
     assert!(
         beta_view.contains("beta-job"),
@@ -2635,7 +2647,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         "beta private ".len(),
     );
     session.buffer.clear();
-    select_project_thread(&mut session, 1, 2);
+    select_project_thread(&mut session, 2, 3);
     let gamma_view = session.visible_output();
     assert!(
         gamma_view.contains("gamma-job"),
@@ -2690,6 +2702,13 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
         let all_settled = registry["threads"].as_array().is_some_and(|threads| {
+            let threads = threads
+                .iter()
+                .filter(|thread| {
+                    ["alpha", "beta", "gamma"]
+                        .contains(&thread["role"].as_str().unwrap_or_default())
+                })
+                .collect::<Vec<_>>();
             threads.len() == 3
                 && threads
                     .iter()
@@ -2701,6 +2720,10 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         session.settle(Duration::from_millis(100));
     };
     for thread in registry["threads"].as_array().unwrap() {
+        if thread["role"] == "assistant" {
+            assert_eq!(thread["sendAttempts"].as_array().unwrap().len(), 0);
+            continue;
+        }
         assert_eq!(thread["sendAttempts"][0]["status"], "settled", "{registry}");
     }
     session.kill();
@@ -2738,7 +2761,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
             &format!("{title} {tag}"),
         );
         assert!(
-            session.wait_for("one-use confirmation required", Duration::from_secs(5)),
+            session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)),
             "task creation did not request its normal one-use confirmation\n{}",
             session.output_tail()
         );
@@ -2772,6 +2795,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     .into_iter()
     .enumerate()
     {
+        let index = index + 1;
         send_ctrl_shift_t(&mut session);
         assert!(
             session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)),
@@ -2829,14 +2853,15 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     // Verify the scheduler's assignment projection and all three durable
     // conversation records while gamma remains selected.
     session.send(b"\x1b");
-    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"view tasks\r", Duration::from_millis(20));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let visible = session.visible_output();
         let all_running = [
-            ("task-0001", "Alpha task", "agent-0001"),
-            ("task-0002", "Beta task", "agent-0002"),
-            ("task-0003", "Gamma task", "agent-0003"),
+            ("task-0001", "Alpha", "agent-0002"),
+            ("task-0002", "Beta", "agent-0003"),
+            ("task-0003", "Gamma", "agent-0004"),
         ]
         .into_iter()
         .all(|(id, title, agent)| {
@@ -2858,7 +2883,12 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     }
     let registry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
-    let threads = registry["threads"].as_array().unwrap();
+    let threads = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thread| thread["role"] == "developer")
+        .collect::<Vec<_>>();
     assert_eq!(threads.len(), 3, "one durable thread per scheduled task");
     assert!(threads.iter().all(|thread| thread["role"] == "developer"));
     let mut thread_ids = std::collections::BTreeSet::new();
@@ -2880,11 +2910,11 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     );
     send_alt_digit(&mut session, b'1');
     assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
-    let mut previous_selection = 2;
+    let mut previous_selection = 3;
     for (target, tag, draft) in [
-        (0, "alpha-job", "alpha task draft"),
-        (1, "beta-job", "beta task draft"),
-        (2, "gamma-job", "gamma task draft"),
+        (1, "alpha-job", "alpha task draft"),
+        (2, "beta-job", "beta task draft"),
+        (3, "gamma-job", "gamma task draft"),
     ] {
         select_project_thread(&mut session, previous_selection, target);
         previous_selection = target;
@@ -2941,7 +2971,8 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     session.settle(Duration::from_millis(500));
     let deadline = Instant::now() + Duration::from_secs(10);
     let settled = loop {
-        send_alt_digit(&mut session, b'5');
+        session.send(b"\x0b");
+        session.send_slowly(b"view tasks\r", Duration::from_millis(20));
         session.settle(Duration::from_millis(300));
         if session.wait_for_visible("task-0001", Duration::from_secs(2)) {
             let visible = session.visible_output();
@@ -2960,10 +2991,10 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         settled.contains("succeeded"),
         "settled-task verification should report alpha completion\n{settled}"
     );
-    assert!(settled.contains("Alpha task") && settled.contains("agent-0001"));
+    assert!(settled.contains("Alpha") && settled.contains("agent-0002"));
     for (id, title, agent) in [
-        ("task-0002", "Beta task", "agent-0002"),
-        ("task-0003", "Gamma task", "agent-0003"),
+        ("task-0002", "Beta", "agent-0003"),
+        ("task-0003", "Gamma", "agent-0004"),
     ] {
         assert!(
             settled.lines().any(|line| {
@@ -2990,9 +3021,9 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     assert!(session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)));
     let picker = session.visible_output();
     assert!(
-        picker.lines().any(|line| line.contains("▸")
-            && line.contains("task-0003")
-            && line.contains("Gamma task")),
+        picker
+            .lines()
+            .any(|line| line.contains("▸") && line.contains("task-0003") && line.contains("Gamma")),
         "gamma must stay selected after alpha completed in the background\n{picker}"
     );
     session.send(b"\x1b");
@@ -3185,7 +3216,7 @@ fn managed_worktree_task_creation_starts_core_in_the_recorded_checkout() {
         "task create-isolated TITLE PROMPT",
         "Isolated inspect the checkout",
     );
-    assert!(session.wait_for("one-use confirmation required", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)));
     session.send(b"y");
     assert!(
         session.wait_for("worktree ready", Duration::from_secs(10)),
@@ -3272,7 +3303,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
         "task create TITLE PROMPT",
         "Recovery issue64-task-recovery-prompt",
     );
-    assert!(session.wait_for("one-use confirmation required", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)));
     session.send(b"y");
     assert!(session.wait_for("glass.task.create", Duration::from_secs(8)));
     let old_turn_started = fixture_state.join("e2e-core-task-recovery-started");
@@ -3296,8 +3327,8 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let old_agent_id = initial_task["assignedAgent"].as_str().unwrap().to_owned();
     let initial_threads: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-    assert_eq!(initial_threads["threads"].as_array().unwrap().len(), 1);
-    let old_thread = &initial_threads["threads"][0];
+    assert_eq!(initial_threads["threads"].as_array().unwrap().len(), 2);
+    let old_thread = &initial_threads["threads"][1];
     let old_thread_id = old_thread["threadId"].as_str().unwrap().to_owned();
     let old_run_id = old_thread["runs"][0]["runId"].as_str().unwrap().to_owned();
     let old_core_session_id = old_thread["runs"][0]["coreSessionId"]
@@ -3316,7 +3347,8 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-    assert!(session.wait_for("task-0001 · Recovery task", Duration::from_secs(5)));
+    assert!(session.wait_for("task-0001 · Recovery", Duration::from_secs(5)));
+    session.send(b"\x1b[H\x1b[B");
     session.send(b"\r");
     assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"\x11");
@@ -3334,7 +3366,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let queued = loop {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-        let row = registry["threads"][0]["followUpQueue"][0].clone();
+        let row = registry["threads"][1]["followUpQueue"][0].clone();
         if row["text"] == "queued recovery follow-up"
             && row["targetRunId"] == old_run_id
             && row["state"] == "ready"
@@ -3347,7 +3379,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
         );
         session.settle(Duration::from_millis(100));
     };
-    let old_queue_entry_id = queued["threads"][0]["followUpQueue"][0]["entryId"]
+    let old_queue_entry_id = queued["threads"][1]["followUpQueue"][0]["entryId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -3375,8 +3407,8 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
 
     let recovered_threads: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-    assert_eq!(recovered_threads["threads"].as_array().unwrap().len(), 1);
-    let recovered_old_thread = &recovered_threads["threads"][0];
+    assert_eq!(recovered_threads["threads"].as_array().unwrap().len(), 2);
+    let recovered_old_thread = &recovered_threads["threads"][1];
     assert_eq!(recovered_old_thread["threadId"], old_thread_id);
     assert_eq!(recovered_old_thread["runs"][0]["runId"], old_run_id);
     assert_eq!(
@@ -3399,14 +3431,12 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     send_ctrl_shift_t(&mut reopened);
     assert!(reopened.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(
-        reopened.wait_for(
-            "developer · task-0001 · Recovery task",
-            Duration::from_secs(5)
-        ),
+        reopened.wait_for("developer · task-0001 · Recovery", Duration::from_secs(5)),
         "reconstructed AgentRegistry ID did not join to the recovered task assignment\n{}",
         reopened.output_tail()
     );
     assert!(reopened.wait_for("recovery pending", Duration::from_secs(5)));
+    reopened.send(b"\x1b[H\x1b[B");
     reopened.send(b"\r");
     assert!(reopened.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
@@ -3432,15 +3462,15 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let queue_before_task_resume: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["targetRunId"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["targetRunId"],
         old_run_id
     );
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["entryId"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["entryId"],
         old_queue_entry_id
     );
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["state"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["state"],
         "ready"
     );
     reopened.send(b"\x1b");
@@ -3512,13 +3542,13 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let new_task_thread = after_task_resume_threads["threads"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|thread| thread["threadId"] != old_thread_id)
+        .find(|thread| thread["role"] == "developer" && thread["threadId"] != old_thread_id)
         .unwrap();
     assert_eq!(
         new_task_thread["runs"][0]["coreSessionId"],
@@ -8359,7 +8389,9 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     // The registry is persisted before the TUI workspace snapshot has finished
     // observing the resumed Core run.
     session.settle(Duration::from_millis(750));
-    session.send(b"\x1b:agent retry\r");
+    session.send(b"\x1b[27u");
+    session.send(b"\x0b");
+    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core response did not require an explicit retry confirmation\n{}",
@@ -8374,7 +8406,9 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     );
     let requests = std::fs::read_to_string(&requests_path).unwrap();
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
-    session.send(b"\x1b:agent retry\r");
+    session.send(b"\x1b[27u");
+    session.send(b"\x0b");
+    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
     assert!(session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)));
     session.send(b"\r");
     let retry_deadline = Instant::now() + Duration::from_secs(8);
@@ -8452,13 +8486,13 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.send(b"\r");
     assert!(
         session.wait_for("ERROR", Duration::from_secs(8))
-            && session.wait_for("operation", Duration::from_secs(2)),
+            && session.wait_for("Your message is saved", Duration::from_secs(2)),
         "correlated Core error was not projected into the active conversation\n{}",
         session.output_tail()
     );
     let failed_turn_frame = session.visible_output();
     assert!(
-        failed_turn_frame.contains("Glass Agent idle"),
+        session.terminal.screen().contents().contains("CORE  Idle"),
         "failed Core turn did not report its idle lifecycle\n{failed_turn_frame}"
     );
     assert!(
@@ -8485,7 +8519,9 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.send(b"\r");
     assert!(session.wait_for("Core turn failed · inspect it", Duration::from_secs(5)));
     session.send(b"\x1b");
-    session.send(b"\x1b:agent retry\r");
+    session.send(b"\x1b[27u");
+    session.send(b"\x0b");
+    session.send_slowly(b"agent retry\r", Duration::from_millis(20));
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core attempt did not open its retry confirmation\n{}",
@@ -8816,7 +8852,8 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
         "Browser surface did not render\n{}",
         session.output_tail()
     );
-    session.send(b"v");
+    session.send(b"\x0b");
+    session.send_slowly(b"browser view\r", Duration::from_millis(20));
     assert!(
         session.wait_for("Semantic inspection", Duration::from_secs(5))
             || session.wait_for("Live view", Duration::from_secs(1))
@@ -9771,7 +9808,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
             }
             "cancelled" if mode == "secret-input" => {
                 post_secret_offset = session.buffer.len();
-                session.send(b"\x1b");
+                session.send(b"\x1b[27u");
             }
             "cancelled" => {
                 assert!(
@@ -11210,7 +11247,7 @@ fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_i
     session.send(b"\x1b");
     session.send(b"v");
     assert!(
-        session.wait_for_screen("delivery uncertain", Duration::from_secs(6)),
+        session.wait_for_screen("UNCERTAIN", Duration::from_secs(6)),
         "{}",
         session.output_tail()
     );

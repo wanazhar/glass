@@ -6315,7 +6315,7 @@ fn git_change_group(state: &DevTuiState, index: usize) -> &'static str {
     }
 }
 
-fn git_display_rows(state: &DevTuiState) -> Vec<Option<usize>> {
+fn git_display_rows_for_width(state: &DevTuiState, width: u16) -> Vec<Option<usize>> {
     let mut rows = Vec::new();
     let mut group = "";
     for index in 0..state.git_entries.len() {
@@ -6325,12 +6325,19 @@ fn git_display_rows(state: &DevTuiState) -> Vec<Option<usize>> {
             group = current;
         }
         rows.push(Some(index));
+        if width < 56 && state.git_entries[index].original_path.is_some() {
+            rows.push(Some(index));
+        }
     }
     rows
 }
 
+fn git_display_rows(state: &DevTuiState) -> Vec<Option<usize>> {
+    git_display_rows_for_width(state, u16::MAX)
+}
+
 fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
-    let rows = git_display_rows(state);
+    let rows = git_display_rows_for_width(state, panel_content_area(area).width);
     let mut items = Vec::new();
     if !state.snapshot_ready || rows.is_empty() {
         items.push(ListItem::new(Line::styled(
@@ -6359,6 +6366,21 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             };
             let entry = &state.git_entries[*index];
             let selected = *index == state.selected_git_file;
+            let continuation = row > 0 && rows[row - 1] == Some(*index);
+            if continuation && let Some(original) = &entry.original_path {
+                let mut spans = vec![Span::styled("    ← ", Style::default().fg(colors().muted))];
+                spans.extend(file_path_spans(
+                    original,
+                    panel_content_area(area).width.saturating_sub(6),
+                    false,
+                ));
+                items.push(ListItem::new(Line::from(spans)).style(if selected {
+                    Style::default().bg(colors().selection)
+                } else {
+                    Style::default()
+                }));
+                continue;
+            }
             let mixed =
                 entry.index_status != ' ' && entry.worktree_status != ' ' && !entry.untracked;
             let mut spans = vec![
@@ -6385,7 +6407,9 @@ fn render_git_file_list(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             if !badge.is_empty() {
                 spans.push(Span::styled(badge, Style::default().fg(colors().core)));
             }
-            if let Some(original) = &entry.original_path {
+            if panel_content_area(area).width >= 56
+                && let Some(original) = &entry.original_path
+            {
                 let used = Line::from(spans.clone()).width() as u16;
                 let room = panel_content_area(area).width.saturating_sub(used);
                 if room > 4 {
@@ -8212,19 +8236,14 @@ pub(super) fn git_file_hit_at(
     if !state.snapshot_ready {
         return None;
     }
-    let rows = git_display_rows(state);
+    let files = git_file_list_area(state, area);
+    let rows = git_display_rows_for_width(state, panel_content_area(files).width);
     let selected = rows
         .iter()
         .position(|row| *row == Some(state.selected_git_file))
         .unwrap_or(0);
-    indexed_list_hit(
-        git_file_list_area(state, area),
-        rows.len(),
-        selected,
-        column,
-        row,
-    )
-    .and_then(|index| rows.get(index).copied().flatten())
+    indexed_list_hit(files, rows.len(), selected, column, row)
+        .and_then(|index| rows.get(index).copied().flatten())
 }
 
 fn render_git_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
@@ -10192,6 +10211,28 @@ command: python -u tools/preview.py"
         for label in ["Unstaged · 1", "Staged · 1", "Untracked · 1"] {
             assert!(output.contains(label), "{output}");
         }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn narrow_rename_rows_keep_status_and_both_path_identities_visible() {
+        let (mut state, root) = overlay_state();
+        state.snapshot_ready = true;
+        state.surface = DevSurface::Git;
+        state.layout = TuiLayout::Auto;
+        state.git_entries = vec![crate::git::GitStatusEntry {
+            path: "src/invoice/very_long_destination_filename.rs".into(),
+            original_path: Some("src/billing/very_long_original_filename.rs".into()),
+            index_status: 'R',
+            worktree_status: ' ',
+            untracked: false,
+        }];
+        let output = rendered_lines(&state, 42, 20).join("\n");
+        assert!(output.contains('R'), "{output}");
+        assert!(output.contains("destination_filename.rs"), "{output}");
+        assert!(output.contains("original_filename.rs"), "{output}");
+        assert!(output.contains('←'), "{output}");
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

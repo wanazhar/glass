@@ -797,8 +797,17 @@ fn bounded_area(area: ratatui::layout::Rect, view: &View) -> ratatui::layout::Re
     let content = if !view.text.is_empty() {
         view.text.lines().count().min(14) + 1
     } else {
-        let mut lines = 1 + usize::from(area.width < 72) + view.rows.len().min(5);
-        if let Some(row) = view.rows.get(view.selection)
+        let indices = view.indices();
+        let mut lines = 1 + usize::from(area.width < 72);
+        let mut group = None;
+        for index in indices.iter().take(5) {
+            let row = &view.rows[*index];
+            lines += 1 + usize::from(row.group.is_some() && row.group.as_deref() != group);
+            group = row.group.as_deref();
+        }
+        if let Some(row) = indices
+            .get(view.selection)
+            .and_then(|index| view.rows.get(*index))
             && !row.detail.trim().is_empty()
         {
             lines += 1 + row.detail.lines().count().min(8);
@@ -857,7 +866,23 @@ pub(super) fn render(
             lines.push(Line::from("↑↓ select · → details"));
         }
         let indices = view.indices();
-        let visible = usize::from(inner.height / 2).max(1);
+        let selected = indices
+            .get(view.selection)
+            .and_then(|index| view.rows.get(*index));
+        let row_height = 1 + usize::from(selected.is_some_and(|row| row.group.is_some()));
+        let available = usize::from(inner.height).saturating_sub(lines.len());
+        let documentation = selected
+            .filter(|row| !row.detail.trim().is_empty())
+            .map_or(0, |row| {
+                1 + row
+                    .detail
+                    .lines()
+                    .skip(view.scroll as usize)
+                    .take(8)
+                    .count()
+            })
+            .min(available.saturating_sub(row_height));
+        let visible = (available.saturating_sub(documentation) / row_height).max(1);
         let start = view.selection.saturating_sub(visible - 1);
         let mut previous_group: Option<&str> = None;
         for (n, index) in indices.iter().enumerate().skip(start).take(visible) {
@@ -887,15 +912,15 @@ pub(super) fn render(
                 }),
             );
         }
-        if let Some(row) = indices.get(view.selection).and_then(|i| view.rows.get(*i))
-            && !row.detail.trim().is_empty()
+        if let Some(row) = selected
+            && documentation > 0
         {
             lines.push(Line::from("─ Documentation ─"));
             lines.extend(
                 row.detail
                     .lines()
                     .skip(view.scroll as usize)
-                    .take(usize::from(inner.height).max(1))
+                    .take(documentation.saturating_sub(1))
                     .map(|s| Line::from(s.to_owned())),
             );
         }

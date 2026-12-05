@@ -10462,6 +10462,52 @@ command: python -u tools/preview.py"
     }
 
     #[test]
+    fn language_results_keep_completions_and_selected_grouped_locations_visible() {
+        use super::super::code_assist::Candidate;
+        let mut state = state(TuiLayout::Desktop);
+        state.surface = DevSurface::Code;
+        state.focused_editor_path = "src/invoice.rs".into();
+        state.code_assist.open = true;
+        state.code_assist.rows = ["format", "foo(value)"]
+            .into_iter()
+            .map(|label| Candidate {
+                label: label.into(),
+                detail: String::new(),
+                item: serde_json::json!({}),
+                group: None,
+            })
+            .collect();
+        for (width, height) in [(42, 12), (42, 20), (100, 30)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("format"), "{output}");
+            assert!(output.contains("foo(value)"), "{output}");
+        }
+        state.code_assist.selection = 1;
+        state.code_assist.rows[1].detail = "Call foo with a value.".into();
+        for (width, height) in [(42, 12), (42, 20), (100, 30)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("foo(value)"), "{output}");
+            if height >= 20 {
+                assert!(output.contains("Call foo with a value."), "{output}");
+            }
+        }
+        state.code_assist.rows = (1..=8)
+            .map(|line| Candidate {
+                label: format!("{line}:4 · target_{line}"),
+                detail: "Selected source context".into(),
+                item: serde_json::json!({}),
+                group: Some("src/helper.rs".into()),
+            })
+            .collect();
+        state.code_assist.selection = 7;
+        for (width, height) in [(42, 12), (42, 20), (100, 30)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("8:4 · target_8"), "{output}");
+            assert!(output.contains("src/helper.rs"), "{output}");
+        }
+    }
+
+    #[test]
     fn language_assistance_is_bounded_and_leaves_source_context_visible() {
         let mut state = state(TuiLayout::Desktop);
         state.surface = DevSurface::Code;

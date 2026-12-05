@@ -1729,8 +1729,17 @@ fn tasks_palette_route_and_slash_refresh_use_selected_core_session() {
         session.output_tail()
     );
     assert!(
-        session.wait_for_output_after(refresh_offset, "· 1+", Duration::from_secs(5)),
-        "Tasks did not indicate additional task-graph pages\n{}",
+        session.wait_for_output_after(
+            refresh_offset,
+            "CORE · GC TASKS · 1",
+            Duration::from_secs(5)
+        ),
+        "Tasks did not show the complete one-task fixture\n{}",
+        session.output_tail()
+    );
+    assert!(
+        !session.visible_output().contains("CORE · GC TASKS · 1+"),
+        "A complete task graph must not advertise another page\n{}",
         session.output_tail()
     );
     assert!(!visible.contains("fixture prompt must not appear in the TUI"));

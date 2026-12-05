@@ -2,7 +2,7 @@ use super::{DevelopmentError, DevelopmentResult, read_bounded_utf8};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -21,6 +21,7 @@ const RENAME_INDEX_ATTEMPTS: usize = 3;
 // Some rust-analyzer versions publish an empty snapshot before their first
 // real check completes. Keep waiting within the existing bounded request
 // deadline so that the empty snapshot cannot mask a later diagnostic.
+const DIAGNOSTICS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAGNOSTICS_EMPTY_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(crate) struct LspClient {
     next_id: u64,
     documents: BTreeMap<String, OpenDocument>,
     diagnostics: VecDeque<PublishedDiagnostics>,
+    active_progress: BTreeSet<String>,
     shutdown: bool,
 }
 
@@ -144,6 +146,7 @@ impl LspClient {
             next_id: 1,
             documents: BTreeMap::new(),
             diagnostics: VecDeque::new(),
+            active_progress: BTreeSet::new(),
             shutdown: false,
         };
         client.initialize(initialization_options)?;
@@ -183,7 +186,8 @@ impl LspClient {
         &mut self,
         document: &LanguageDocument,
     ) -> DevelopmentResult<Vec<Value>> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + DIAGNOSTICS_REQUEST_TIMEOUT;
+        let mut empty_snapshot = false;
         let mut empty_published_at = None;
         // Outline, completion and other requests can receive diagnostics while
         // waiting for their own replies. Preserve those publications, and drain
@@ -200,28 +204,44 @@ impl LspClient {
             if !published.items.is_empty() {
                 return Ok(published.items.clone());
             }
-            empty_published_at = Some(published.received);
+            empty_snapshot = true;
+            if self.active_progress.is_empty() {
+                empty_published_at = Some(published.received);
+            }
         }
         while Instant::now() < deadline {
-            if empty_published_at
-                .is_some_and(|published: Instant| published.elapsed() >= DIAGNOSTICS_EMPTY_GRACE)
-            {
+            if empty_snapshot {
+                if self.active_progress.is_empty() {
+                    if empty_published_at.is_none() {
+                        empty_published_at = Some(Instant::now());
+                    }
+                } else {
+                    empty_published_at = None;
+                }
+            }
+            let empty_ready = empty_published_at
+                .is_some_and(|published: Instant| published.elapsed() >= DIAGNOSTICS_EMPTY_GRACE);
+            if empty_ready && self.active_progress.is_empty() {
                 return Ok(Vec::new());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let wait = empty_published_at
                 .map(|published: Instant| {
-                    remaining.min(
-                        (published + DIAGNOSTICS_EMPTY_GRACE)
-                            .saturating_duration_since(Instant::now()),
-                    )
+                    let until_empty_ready = (published + DIAGNOSTICS_EMPTY_GRACE)
+                        .saturating_duration_since(Instant::now());
+                    if until_empty_ready.is_zero() && !self.active_progress.is_empty() {
+                        remaining.min(Duration::from_millis(250))
+                    } else {
+                        remaining.min(until_empty_ready)
+                    }
                 })
                 .unwrap_or(remaining);
             let value = match self.output.recv_timeout(wait) {
                 Ok(value) => value,
-                Err(mpsc::RecvTimeoutError::Timeout) if empty_published_at.is_some() => {
+                Err(mpsc::RecvTimeoutError::Timeout) if empty_ready => {
                     return Ok(Vec::new());
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(error) => {
                     return Err(DevelopmentError::Process(format!(
                         "language diagnostics timed out: {error}"
@@ -249,7 +269,10 @@ impl LspClient {
                     )
                 })?;
             if diagnostics.is_empty() {
-                note_empty_diagnostics(&mut empty_published_at, Instant::now());
+                empty_snapshot = true;
+                if self.active_progress.is_empty() {
+                    note_empty_diagnostics(&mut empty_published_at, Instant::now());
+                }
                 continue;
             }
             return Ok(diagnostics.iter().take(512).cloned().collect());
@@ -972,6 +995,7 @@ impl LspClient {
                     "workspaceFolders": true,
                     "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"]}
                 },
+                "window": {"workDoneProgress": true},
                 "textDocument": {
                     "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
                     "completion": {"completionItem": {"snippetSupport": true}},
@@ -1050,6 +1074,20 @@ impl LspClient {
                 &self.root,
             )?;
             self.notify(response)?;
+        }
+        if value.get("method").and_then(Value::as_str) == Some("$/progress") {
+            let token = value
+                .pointer("/params/token")
+                .map_or_else(|| "unknown".into(), |token| token.to_string());
+            match value.pointer("/params/value/kind").and_then(Value::as_str) {
+                Some("begin") => {
+                    self.active_progress.insert(token);
+                }
+                Some("end") => {
+                    self.active_progress.remove(&token);
+                }
+                _ => {}
+            }
         }
         if value.get("method").and_then(Value::as_str) != Some("textDocument/publishDiagnostics") {
             return Ok(());

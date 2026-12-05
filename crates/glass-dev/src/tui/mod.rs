@@ -2337,7 +2337,8 @@ fn handle_code_debug_shortcut(state: &mut DevTuiState, key: KeyEvent) -> bool {
         KeyCode::Char(' ')
             if plain
                 && (!state.code_edit_mode
-                    || state.editor_engine.mode == editor::EditorMode::Normal) =>
+                    || (state.editor_engine.mode == editor::EditorMode::Normal
+                        && !state.editor_input_pending())) =>
         {
             state.code_debug.leader = true;
             state.status = "Space d · Debug actions".into();
@@ -3684,6 +3685,37 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create test workspace");
         let state = DevTuiState::open(&root, TuiLayout::Desktop).expect("open TUI state");
         (state, root)
+    }
+
+    #[test]
+    fn queued_insert_mode_keeps_spaces_in_editor_text() {
+        let (mut state, root) = overlay_test_state();
+        std::fs::write(root.join("source.txt"), "original\n").unwrap();
+        state
+            .ws_mut()
+            .unwrap()
+            .project_mut()
+            .open_buffer("source.txt", crate::development::Actor::local())
+            .unwrap();
+        state.refresh_editor_projection();
+        state.enter_code_edit();
+        state.editor_engine.mode = editor::EditorMode::Normal;
+        let handle = state.workspace.clone();
+        let guard = handle.try_lock().unwrap();
+        for character in "i// REVIEWED".chars() {
+            let key = KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE);
+            assert!(!handle_code_debug_shortcut(&mut state, key));
+            state.edit_code_key(key.code, key.modifiers);
+        }
+        assert!(!state.code_debug.leader);
+        assert!(state.editor_input_pending());
+        drop(guard);
+        assert!(state.flush_pending_editor_input());
+        assert_eq!(state.focused_editor_content, "// REVIEWEDoriginal\n");
+        assert_eq!(state.editor_engine.mode, editor::EditorMode::Insert);
+        assert!(!state.editor_input_pending());
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn test_visual_runtime(path: VisualPath) -> VisualRuntime {

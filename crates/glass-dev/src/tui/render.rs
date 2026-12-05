@@ -10132,6 +10132,8 @@ fn agent_status_line(state: &DevTuiState, width: u16) -> Line<'static> {
     let default_status = matches!(
         state.status.as_str(),
         "Glass Agent idle"
+            | "Ready · describe a coding task"
+            | "Workspace ready · type to chat · / commands · Ctrl-P files"
             | "Agent ready for a prompt"
             | "agent ready for a prompt"
             | "Glass Agent working"
@@ -10148,8 +10150,18 @@ fn agent_status_line(state: &DevTuiState, width: u16) -> Line<'static> {
     }
     .to_string();
     if !default_status && !state.status.trim().is_empty() {
+        let available = width.saturating_sub(3);
+        if !approval
+            && glass_tui::text::width(&format!("{label} · {}", state.status))
+                > usize::from(available)
+        {
+            label = presence.into();
+        }
+        let detail_width = available
+            .saturating_sub(glass_tui::text::width(&label) as u16)
+            .saturating_sub(3);
         label.push_str(" · ");
-        label.push_str(&compact_line(&state.status, width.saturating_sub(16)));
+        label.push_str(&compact_line(&state.status, detail_width));
     }
 
     Line::from(vec![
@@ -12719,6 +12731,17 @@ command: python -u tools/preview.py"
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn narrow_agent_feedback_takes_priority_over_repeated_send_hint() {
+        let mut state = state(TuiLayout::Mobile);
+        state.status = "Second thread · completed".into();
+        for (width, height) in [(42, 12), (50, 16), (80, 24)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("Second thread · completed"), "{output}");
+            assert!(output.contains("Idle"), "{output}");
+        }
     }
 
     #[test]

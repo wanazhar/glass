@@ -3510,6 +3510,9 @@ fn run_worktree_workspace(
         Ok(tree) => tree,
         Err(error) => {
             state.status = format!("Could not open worktree Glass · {error}");
+            if let Some(view) = state.git_history.worktrees.as_mut() {
+                view.notice = Some(state.status.clone());
+            }
             return;
         }
     };
@@ -3529,6 +3532,9 @@ fn run_worktree_workspace(
         Ok(status) => format!("Worktree Glass exited ({status}) · original workspace resumed"),
         Err(error) => format!("Could not open worktree Glass · {error}"),
     };
+    if let Some(view) = state.git_history.worktrees.as_mut() {
+        view.notice = Some(state.status.clone());
+    }
 }
 
 fn run_external_harness(state: &mut DevTuiState, guard: &mut TerminalGuard, name: &str) {

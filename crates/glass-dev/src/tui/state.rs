@@ -15196,7 +15196,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().save_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -15206,7 +15206,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().undo_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -15216,7 +15216,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().redo_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -25035,6 +25035,52 @@ mod tests {
         );
         assert!(state.editor_exit_prompt.is_none());
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn editor_save_undo_and_redo_retry_a_lock_taken_after_the_readiness_check() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let root = std::env::temp_dir().join(format!(
+            "glass-editor-queued-history-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "main\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        state
+            .ws_mut()
+            .unwrap()
+            .project_mut()
+            .open_buffer("src/main.rs", crate::development::Actor::local())
+            .unwrap();
+        state.refresh_editor_projection();
+        state.enter_code_edit();
+        state.paste_editor_text("prefix ");
+
+        for (key, expected) in [
+            ('s', "prefix main\n"),
+            ('z', "main\n"),
+            ('y', "prefix main\n"),
+        ] {
+            let handle = state.workspace.clone();
+            let guard = handle.try_lock().unwrap();
+            // Enter below the initial readiness probe to reproduce the
+            // background worker acquiring the lock just before the action.
+            state.edit_insert_or_chords(KeyCode::Char(key), KeyModifiers::CONTROL);
+            assert_eq!(state.pending_editor_input.len(), 1);
+            assert!(!state.status.contains("action failed"), "{}", state.status);
+            drop(guard);
+            assert!(state.flush_pending_editor_input());
+            assert!(state.pending_editor_input.is_empty());
+            assert_eq!(state.focused_editor_content, expected);
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "prefix main\n"
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

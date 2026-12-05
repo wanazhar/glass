@@ -1501,6 +1501,14 @@ fn render_send_attempt_retry_confirmation(frame: &mut Frame<'_>, state: &DevTuiS
 }
 
 fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let notice = [
+        "Cannot verify this review",
+        "That attention item",
+        "Select an attention item",
+    ]
+    .iter()
+    .any(|prefix| state.status.starts_with(prefix))
+    .then_some(state.status.as_str());
     let width = area.width.saturating_sub(4).min(96);
     let height = area.height.saturating_sub(4).clamp(7, 20).min(area.height);
     let modal = Rect {
@@ -1547,6 +1555,7 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         } else {
             "This item has been resolved or changed.".into()
         };
+        let text = notice.map_or_else(|| text.clone(), |notice| format!("{notice}\n\n{text}"));
         frame.render_widget(
             Paragraph::new(text)
                 .style(Style::default().fg(colors().text))
@@ -1575,6 +1584,13 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         inner.width,
         Style::default().fg(colors().accent_bright),
     )];
+    if let Some(notice) = notice {
+        lines.push(palette_fixed_line(
+            notice,
+            inner.width,
+            Style::default().fg(colors().warning),
+        ));
+    }
     if matches.is_empty() {
         let message = if state.attention_items.is_empty() {
             "Nothing needs review"
@@ -1587,7 +1603,7 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
             Style::default().fg(colors().muted),
         ));
     } else {
-        let visible = usize::from(inner.height.saturating_sub(2)) / 2;
+        let visible = usize::from(inner.height.saturating_sub(2 + u16::from(notice.is_some()))) / 2;
         let selected_row = matches
             .iter()
             .position(|index| *index == state.attention_selection);
@@ -12668,6 +12684,21 @@ command: python -u tools/preview.py"
                     assert!(footer.contains(expected), "{footer}");
                     assert!(!footer.contains(stale), "{footer}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn attention_inbox_keeps_busy_review_feedback_visible() {
+        let mut state = state(TuiLayout::Auto);
+        state.attention_inbox_open = true;
+        state.status = "Cannot verify this review · press Enter to retry".into();
+        for detail in [false, true] {
+            state.attention_detail_open = detail;
+            for (width, height) in [(42, 12), (80, 24)] {
+                let output = rendered_lines(&state, width, height).join("\n");
+                assert!(output.contains("Cannot verify this review"), "{output}");
+                assert!(output.contains("Enter inspect"), "{output}");
             }
         }
     }

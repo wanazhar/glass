@@ -7243,6 +7243,29 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
     );
 }
 
+fn rebase_visual_groups(
+    entries: &[crate::git::rebase_plan::RebaseEntry],
+) -> (Vec<Option<usize>>, Vec<usize>) {
+    let mut targets = vec![None; entries.len()];
+    let mut counts = vec![0; entries.len()];
+    let mut target = None;
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.action {
+            crate::git::rebase_plan::RebaseAction::Pick
+            | crate::git::rebase_plan::RebaseAction::Reword => target = Some(index),
+            crate::git::rebase_plan::RebaseAction::Squash
+            | crate::git::rebase_plan::RebaseAction::Fixup => {
+                targets[index] = target;
+                if let Some(target) = target {
+                    counts[target] += 1;
+                }
+            }
+            crate::git::rebase_plan::RebaseAction::Drop => {}
+        }
+    }
+    (targets, counts)
+}
+
 fn render_git_commit_action(
     frame: &mut Frame<'_>,
     view: &super::git_actions::ActionView,
@@ -7298,25 +7321,51 @@ fn render_git_commit_action(
         }
         let visible = usize::from(inner.height).saturating_sub(lines.len());
         let start = view.selection.saturating_sub(visible.saturating_sub(1));
+        let (targets, target_counts) = rebase_visual_groups(&plan.entries);
         for (index, entry) in plan.entries.iter().enumerate().skip(start).take(visible) {
             let selected = view.selection == index;
+            use crate::git::rebase_plan::RebaseAction;
+            let glyph = match entry.action {
+                RebaseAction::Pick => "●",
+                RebaseAction::Squash => "↧",
+                RebaseAction::Fixup => "↧",
+                RebaseAction::Reword => "✎",
+                RebaseAction::Drop => "×",
+            };
+            let mut detail = if entry.action == RebaseAction::Reword {
+                entry.message.clone()
+            } else {
+                entry.subject.clone()
+            };
+            if let Some(target) = targets[index] {
+                detail.push_str(&format!(" · into {}", &plan.entries[target].id[..8]));
+            }
+            if target_counts[index] > 0 {
+                detail.push_str(&format!(" · target +{}", target_counts[index]));
+            }
+            if entry.action == RebaseAction::Drop {
+                detail.push_str(" · removed");
+            }
             lines.push(palette_fixed_line(
                 format!(
-                    "{} {:<6} {} {}",
+                    "{} {} {:<6} {} {}",
                     if selected { "▸" } else { " " },
+                    glyph,
                     entry.action.label(),
                     &entry.id[..8],
-                    if entry.action == crate::git::rebase_plan::RebaseAction::Reword {
-                        &entry.message
-                    } else {
-                        &entry.subject
-                    }
+                    detail
                 ),
                 inner.width,
                 if selected {
                     Style::default()
                         .fg(colors().accent_bright)
                         .bg(colors().selection)
+                } else if entry.action == RebaseAction::Drop {
+                    Style::default()
+                        .fg(colors().muted)
+                        .add_modifier(Modifier::CROSSED_OUT)
+                } else if matches!(entry.action, RebaseAction::Squash | RebaseAction::Fixup) {
+                    Style::default().fg(colors().core)
                 } else {
                     Style::default().fg(colors().text)
                 },
@@ -10297,6 +10346,57 @@ command: python -u tools/preview.py"
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rebase_plan_marks_drops_and_updates_squash_targets_after_reordering() {
+        use crate::git::rebase_plan::{RebaseAction, RebaseEntry, RebasePlan};
+        let ids = [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccccccccccccccccccccccccccccccccccccccc",
+        ];
+        let entry = |index: usize, action| RebaseEntry {
+            id: ids[index].into(),
+            subject: format!("Invoice change {}", index + 1),
+            action,
+            message: format!("Invoice change {}", index + 1),
+        };
+        let plan = |entries: Vec<RebaseEntry>| RebasePlan {
+            head: ids[0].into(),
+            base: "dddddddddddddddddddddddddddddddddddddddd".into(),
+            backup: "refs/glass/undo/test".into(),
+            original: ids.iter().map(|id| (*id).to_owned()).collect(),
+            entries,
+        };
+        let mut state = state(TuiLayout::Desktop);
+        state.git_history.open = true;
+        state.git_history.actions = Some(super::super::git_actions::ActionView {
+            plan: Some(plan(vec![
+                entry(0, RebaseAction::Pick),
+                entry(1, RebaseAction::Pick),
+                entry(2, RebaseAction::Squash),
+            ])),
+            selection: 1,
+            ..Default::default()
+        });
+        let output = rendered_lines(&state, 100, 28).join("\n");
+        assert!(output.contains("● pick"), "{output}");
+        assert!(output.contains("↧ squash"), "{output}");
+        assert!(output.contains("into bbbbbbbb"), "{output}");
+        assert!(output.contains("target +1"), "{output}");
+
+        let view = state.git_history.actions.as_mut().unwrap();
+        view.plan = Some(plan(vec![
+            entry(0, RebaseAction::Pick),
+            entry(2, RebaseAction::Squash),
+            entry(1, RebaseAction::Drop),
+        ]));
+        let output = rendered_lines(&state, 100, 28).join("\n");
+        assert!(output.contains("into aaaaaaaa"), "{output}");
+        assert!(output.contains("× drop"), "{output}");
+        assert!(output.contains("removed"), "{output}");
+        drop(state);
     }
 
     #[test]

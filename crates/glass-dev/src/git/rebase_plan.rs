@@ -33,7 +33,7 @@ pub(crate) struct RebasePlan {
     pub base: String,
     pub backup: String,
     pub entries: Vec<RebaseEntry>,
-    original: Vec<String>,
+    pub(crate) original: Vec<String>,
 }
 
 fn quoted(value: &str) -> String {

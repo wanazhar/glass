@@ -2145,6 +2145,7 @@ pub struct DevTuiState {
     /// Index of the editor buffer focused by the Code surface.
     pub editor_buffer_index: usize,
     pending_editor_input: std::collections::VecDeque<PendingEditorInput>,
+    editor_projection_pending: bool,
     /// Last editor buffer projection, available while a background task owns
     /// the workspace mutex. Writes still require the live workspace.
     pub(crate) focused_editor_buffer: Option<crate::development::EditorBuffer>,
@@ -2753,6 +2754,7 @@ impl DevTuiState {
             conversation_cursor: 0,
             editor_buffer_index: 0,
             pending_editor_input: std::collections::VecDeque::new(),
+            editor_projection_pending: false,
             focused_editor_buffer: None,
             focused_editor_path: String::new(),
             focused_editor_content: String::new(),
@@ -14538,8 +14540,10 @@ impl DevTuiState {
         let Some((buffers, comments, proposals, checkpoints, diagnostics)) = projection else {
             // Keep the last complete projection while a background operation
             // owns the workspace. Input retries must never block rendering.
+            self.editor_projection_pending = true;
             return;
         };
+        self.editor_projection_pending = false;
         for attachment in &mut self.code_context_attachments {
             if let Some(buffer) = buffers.iter().find(|buffer| buffer.path == attachment.path) {
                 attachment.content.clone_from(&buffer.content);
@@ -15007,15 +15011,21 @@ impl DevTuiState {
     /// Retry queued editor input after a background operation releases the
     /// workspace. Events stay in order, including save and exit keys.
     pub fn flush_pending_editor_input(&mut self) -> bool {
+        let projection_processed = if self.editor_projection_pending {
+            self.refresh_editor_projection();
+            !self.editor_projection_pending
+        } else {
+            false
+        };
         let preview_processed = self.flush_pending_lsp_preview_result();
         let acceptance_processed = self.flush_pending_editor_acceptance();
         if self.pending_editor_input.is_empty() || self.save_actions.inflight() {
-            return preview_processed || acceptance_processed;
+            return projection_processed || preview_processed || acceptance_processed;
         }
         if self.workspace.try_lock().is_err() {
-            return preview_processed || acceptance_processed;
+            return projection_processed || preview_processed || acceptance_processed;
         }
-        let mut processed = preview_processed || acceptance_processed;
+        let mut processed = projection_processed || preview_processed || acceptance_processed;
         while !self.pending_editor_input.is_empty() && !self.save_actions.inflight() {
             processed = true;
             if !self.apply_next_queued_editor_input() {
@@ -24939,13 +24949,28 @@ mod tests {
             .expect("open editor buffer");
         state.refresh_editor_projection();
 
-        let workspace = state.ws().expect("hold workspace lock");
+        let workspace_handle = state.workspace.clone();
+        let mut workspace = workspace_handle.try_lock().expect("hold workspace lock");
         let buffer = state
             .focused_buffer()
             .expect("cached editor projection while workspace is busy");
         assert_eq!(buffer.path, "src/main.rs");
         assert_eq!(buffer.content, "fn main() {}\n");
+        workspace
+            .project_mut()
+            .edit_buffer(
+                "src/main.rs",
+                "fn updated() {}\n".into(),
+                crate::development::Actor::local(),
+            )
+            .unwrap();
+        state.refresh_editor_projection();
+        assert!(state.editor_projection_pending);
+        assert_eq!(state.focused_editor_content, "fn main() {}\n");
         drop(workspace);
+        assert!(state.flush_pending_editor_input());
+        assert_eq!(state.focused_editor_content, "fn updated() {}\n");
+        assert!(!state.editor_projection_pending);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 

@@ -728,6 +728,19 @@ fn action_label(action: &Write) -> String {
         } => format!("Submit {event} review · {} inline comments", comments.len()),
     }
 }
+fn files_page_label(page: u32, loaded: usize) -> String {
+    if loaded == 0 {
+        if page == 1 {
+            "File page 1 · EMPTY PR · 0 files changed".into()
+        } else {
+            format!("File page {page} · EMPTY — beyond the last page · p returns")
+        }
+    } else if loaded == 100 {
+        format!("File page {page} · 100 loaded · more may follow · n/p page")
+    } else {
+        format!("File page {page} · LAST PAGE · {loaded} loaded · no next page")
+    }
+}
 fn thread_triage_summary(threads: &[Thread]) -> String {
     let active = threads.iter().filter(|thread| !thread.resolved).count();
     let resolved = threads.len().saturating_sub(active);
@@ -1055,11 +1068,7 @@ pub(super) fn render(
                     scroll = v.selection;
                 }
                 Pane::Files => {
-                    body.push(format!(
-                        "File page {} · {} loaded · n/p page",
-                        d.file_page,
-                        d.files.len()
-                    ));
+                    body.push(files_page_label(d.file_page, d.files.len()));
                     for (i, file) in d.files.iter().enumerate().skip(start).take(available) {
                         body.push(format!(
                             "{} {} · {}",
@@ -1368,6 +1377,26 @@ mod tests {
         assert_eq!(check("deploy", "COMPLETED", "SKIPPED").outcome(), "SKIPPED");
         assert_eq!(check("required/test", "PENDING", "").outcome(), "PENDING");
         assert_eq!(check("lint", "COMPLETED", "SUCCESS").outcome(), "PASSED");
+    }
+
+    #[test]
+    fn file_pages_explain_last_and_empty_states() {
+        assert_eq!(
+            files_page_label(2, 17),
+            "File page 2 · LAST PAGE · 17 loaded · no next page"
+        );
+        assert_eq!(
+            files_page_label(1, 0),
+            "File page 1 · EMPTY PR · 0 files changed"
+        );
+        assert_eq!(
+            files_page_label(3, 0),
+            "File page 3 · EMPTY — beyond the last page · p returns"
+        );
+        assert_eq!(
+            files_page_label(1, 100),
+            "File page 1 · 100 loaded · more may follow · n/p page"
+        );
     }
 
     #[test]

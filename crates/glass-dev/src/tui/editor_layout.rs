@@ -38,6 +38,19 @@ pub(super) struct Document {
     column: u32,
     selection: Option<TextSelection>,
 }
+
+#[cfg(test)]
+impl Document {
+    pub(super) fn test(path: &str, dirty: bool) -> Self {
+        Self {
+            path: path.into(),
+            dirty,
+            line: 1,
+            column: 1,
+            selection: None,
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct View {
     pub split: bool,

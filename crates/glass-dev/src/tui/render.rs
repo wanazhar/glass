@@ -1964,11 +1964,61 @@ fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
     }
     render_fullscreen_editor_single(frame, state, super::editor_layout::active_area(state, area));
 }
+fn duplicate_parent_detail(path: &str, paths: &[String]) -> Option<String> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let duplicates = paths
+        .iter()
+        .filter(|other| other.rsplit('/').next() == Some(name))
+        .count()
+        > 1;
+    if !duplicates || parent.is_empty() {
+        return None;
+    }
+    let components = parent.split('/').collect::<Vec<_>>();
+    let mut detail = parent.to_string();
+    for count in 1..=components.len() {
+        let candidate = components[components.len() - count..].join("/");
+        let same = paths
+            .iter()
+            .filter(|other| {
+                let (p, n) = other.rsplit_once('/').unwrap_or(("", other));
+                n == name && (p == candidate || p.ends_with(&format!("/{candidate}")))
+            })
+            .count();
+        if same == 1 {
+            detail = candidate;
+            break;
+        }
+    }
+    Some(detail)
+}
+
+fn document_tab_label(path: &str, paths: &[String], width: usize) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(detail) = duplicate_parent_detail(path, paths) else {
+        return path_suffix(name, width);
+    };
+    if width < 8 {
+        return path_suffix(name, width);
+    }
+    let detail_width = Line::raw(detail.as_str()).width().min(width / 2);
+    let name_width = width.saturating_sub(detail_width + 3);
+    format!(
+        "{} · {}",
+        path_suffix(name, name_width),
+        path_suffix(&detail, detail_width)
+    )
+}
+
 fn editor_document_tabs(
     state: &DevTuiState,
     width: u16,
 ) -> (Line<'static>, Vec<(u16, u16, Option<usize>)>) {
     let documents = &state.editor_layout.documents;
+    let document_paths = documents
+        .iter()
+        .map(|document| document.path.clone())
+        .collect::<Vec<_>>();
     let active = documents
         .iter()
         .position(|d| d.path == state.focused_editor_path)
@@ -1995,7 +2045,6 @@ fn editor_document_tabs(
     let total_width = documents
         .iter()
         .map(|document| {
-            let name = document.path.rsplit('/').next().unwrap_or(&document.path);
             let dirty = if document.path == state.focused_editor_path {
                 state.focused_editor_dirty
             } else {
@@ -2003,7 +2052,7 @@ fn editor_document_tabs(
             };
             Line::raw(format!(
                 " {}{} ",
-                path_suffix(name, 21),
+                document_tab_label(&document.path, &document_paths, 21),
                 if dirty { " ●" } else { "" }
             ))
             .width()
@@ -2012,11 +2061,10 @@ fn editor_document_tabs(
     let first = if total_width + usize::from(used) <= usize::from(width) {
         0
     } else {
-        active.saturating_sub(1)
+        active
     };
     let mut shown = first;
     for (index, document) in documents.iter().enumerate().skip(first) {
-        let name = document.path.rsplit('/').next().unwrap_or(&document.path);
         let dirty = if document.path == state.focused_editor_path {
             state.focused_editor_dirty
         } else {
@@ -2024,7 +2072,7 @@ fn editor_document_tabs(
         };
         let label = format!(
             " {}{} ",
-            path_suffix(name, 21),
+            document_tab_label(&document.path, &document_paths, 21),
             if dirty { " ●" } else { "" }
         );
         let len = Line::raw(label.as_str()).width() as u16;
@@ -3753,28 +3801,9 @@ fn file_search_spans(
     query: &str,
 ) -> Vec<Span<'static>> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let duplicates = paths
-        .iter()
-        .filter(|other| other.rsplit('/').next() == Some(name))
-        .count()
-        > 1;
-    let mut spans = if duplicates && !parent.is_empty() && width >= 12 {
-        let components = parent.split('/').collect::<Vec<_>>();
-        let mut detail = parent.to_string();
-        for count in 1..=components.len() {
-            let candidate = components[components.len() - count..].join("/");
-            let same = paths
-                .iter()
-                .filter(|other| {
-                    let (p, n) = other.rsplit_once('/').unwrap_or(("", other));
-                    n == name && (p == candidate || p.ends_with(&format!("/{candidate}")))
-                })
-                .count();
-            if same == 1 {
-                detail = candidate;
-                break;
-            }
-        }
+    let duplicate_detail = duplicate_parent_detail(path, paths);
+    let mut spans = if duplicate_detail.is_some() && !parent.is_empty() && width >= 12 {
+        let detail = duplicate_detail.unwrap();
         let detail_width = Line::raw(detail.as_str())
             .width()
             .min(usize::from(width) / 2);
@@ -9200,6 +9229,60 @@ mod tests {
         assert!(dock.bottom() < screen.bottom());
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn document_tabs_distinguish_duplicate_parents_and_keep_unique_names_compact() {
+        let mut state = state(TuiLayout::Desktop);
+        state.editor_layout.documents = vec![
+            super::super::editor_layout::Document::test("src/payments/service.py", false),
+            super::super::editor_layout::Document::test("src/refunds/service.py", false),
+            super::super::editor_layout::Document::test("src/payments/invoice.py", false),
+        ];
+        state.focused_editor_path = "src/payments/service.py".into();
+        let (tabs, _) = editor_document_tabs(&state, 110);
+        let text = tabs
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.contains("service.py · payments"), "{text}");
+        assert!(text.contains("service.py · refunds"), "{text}");
+        assert!(text.contains("invoice.py"), "{text}");
+        assert!(!text.contains("invoice.py · payments"), "{text}");
+    }
+
+    #[test]
+    fn document_tab_overflow_includes_the_active_document() {
+        let mut state = state(TuiLayout::Desktop);
+        state.editor_layout.documents = std::iter::once(
+            super::super::editor_layout::Document::test("src/payments/service.py", false),
+        )
+        .chain((0..6).map(|index| {
+            super::super::editor_layout::Document::test(
+                &format!("src/payments/invoice_batch_{index}.py"),
+                false,
+            )
+        }))
+        .chain(std::iter::once(
+            super::super::editor_layout::Document::test("src/refunds/service.py", true),
+        ))
+        .collect();
+        let active = state.editor_layout.documents.len() - 1;
+        state.focused_editor_path = "src/refunds/service.py".into();
+        state.focused_editor_dirty = true;
+        let (tabs, targets) = editor_document_tabs(&state, 78);
+        let text = tabs
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.contains("service.py · refunds"), "{text}");
+        assert!(text.contains('●'), "{text}");
+        assert!(
+            targets.iter().any(|(_, _, index)| *index == Some(active)),
+            "active document missing from targets: {targets:?}"
+        );
     }
 
     #[test]

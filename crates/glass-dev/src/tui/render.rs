@@ -8068,20 +8068,16 @@ fn render_git_diff_panel(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect)
             );
             let inner = block.inner(area);
             let mut lines = vec![Line::from(format!(
-                "{} selected · {path}",
+                "{} selected · o old/n new · {path}",
                 view.selected.len()
             ))];
             let visible = inner.height.saturating_sub(1) as usize;
             let start = view.cursor.saturating_sub(visible.saturating_sub(1));
-            for (index, (row, text)) in view.rows.iter().enumerate().skip(start).take(visible) {
-                let label = format!(
-                    "{} [{}] {text}",
-                    if index == view.cursor { "›" } else { " " },
-                    if view.selected.contains(row) {
-                        "x"
-                    } else {
-                        " "
-                    }
+            for (index, row) in view.rows.iter().enumerate().skip(start).take(visible) {
+                let label = super::git_lines::row_label(
+                    row,
+                    index == view.cursor,
+                    view.selected.contains(&row.row),
                 );
                 lines.push(palette_fixed_line(
                     label,

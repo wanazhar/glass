@@ -2,6 +2,67 @@
 use super::{GitError, GitResult, GitService, diff_fingerprint, git_hunks};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnnotatedLine {
+    pub row: usize,
+    pub text: String,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub changed: bool,
+}
+
+fn range_start(value: &str) -> Option<usize> {
+    value.get(1..)?.split(',').next()?.parse().ok()
+}
+
+pub(crate) fn annotated_lines(hunk: &str) -> Vec<AnnotatedLine> {
+    let mut source = hunk.split_inclusive('\n');
+    let Some(header) = source.next() else {
+        return Vec::new();
+    };
+    let fields: Vec<_> = header.split_whitespace().collect();
+    let (Some(mut old_line), Some(mut new_line)) = (
+        fields.get(1).and_then(|value| range_start(value)),
+        fields.get(2).and_then(|value| range_start(value)),
+    ) else {
+        return Vec::new();
+    };
+    source
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let row = index + 1;
+            let prefix = line.as_bytes().first().copied()?;
+            let (old, new, changed) = match prefix {
+                b'-' => {
+                    let old = old_line;
+                    old_line += 1;
+                    (Some(old), None, true)
+                }
+                b'+' => {
+                    let new = new_line;
+                    new_line += 1;
+                    (None, Some(new), true)
+                }
+                b' ' => {
+                    let position = (old_line, new_line);
+                    old_line += 1;
+                    new_line += 1;
+                    (Some(position.0), Some(position.1), false)
+                }
+                b'\\' => (None, None, false),
+                _ => return None,
+            };
+            Some(AnnotatedLine {
+                row,
+                text: line.trim_end_matches('\n').to_owned(),
+                old_line: old,
+                new_line: new,
+                changed,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn changed_lines(hunk: &str) -> Vec<(usize, String)> {
     hunk.split_inclusive('\n')
         .enumerate()
@@ -137,6 +198,27 @@ mod tests {
         let service = GitService::open(&root).unwrap();
         (root, service)
     }
+    #[test]
+    fn annotated_lines_expose_context_and_duplicate_source_locations() {
+        let hunk = "@@ -1,6 +1,6 @@\n one\n-two\n+TWO\n middle\n-two\n+TWO\n end\n";
+        let rows = annotated_lines(hunk);
+        assert_eq!(rows.len(), 7);
+        assert!(!rows[0].changed);
+        assert_eq!((rows[0].old_line, rows[0].new_line), (Some(1), Some(1)));
+        let duplicates: Vec<_> = rows
+            .iter()
+            .filter(|row| row.text == "-two")
+            .map(|row| row.old_line)
+            .collect();
+        assert_eq!(duplicates, vec![Some(2), Some(4)]);
+        let additions: Vec<_> = rows
+            .iter()
+            .filter(|row| row.text == "+TWO")
+            .map(|row| row.new_line)
+            .collect();
+        assert_eq!(additions, vec![Some(2), Some(4)]);
+    }
+
     #[test]
     fn lines_stage_unstage_replacements_preserve_index_and_reject_stale() {
         let (root, git) = repo();

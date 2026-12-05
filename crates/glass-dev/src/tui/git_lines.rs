@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 pub(super) struct Selection {
-    pub rows: Vec<(usize, String)>,
+    pub rows: Vec<crate::git::lines::AnnotatedLine>,
     pub selected: BTreeSet<usize>,
     pub cursor: usize,
 }
@@ -20,16 +20,17 @@ impl super::state::DevTuiState {
             self.status = "Load a tracked text diff and choose a hunk first".into();
             return;
         };
-        let rows = crate::git::lines::changed_lines(&self.git_diff[range.clone()]);
+        let rows = crate::git::lines::annotated_lines(&self.git_diff[range.clone()]);
         if rows.is_empty() || rows.len() > 8192 {
             self.status = "Line selection supports hunks with 1–8192 changed lines".into();
             return;
         }
         self.git_hunk = Some(index);
+        let cursor = rows.iter().position(|row| row.changed).unwrap_or_default();
         self.git_lines = Some(Selection {
             rows,
             selected: BTreeSet::new(),
-            cursor: 0,
+            cursor,
         });
     }
     pub(super) fn apply_selected_git_lines(&mut self) {
@@ -70,6 +71,30 @@ impl super::state::DevTuiState {
         }
     }
 }
+pub(super) fn row_label(
+    row: &crate::git::lines::AnnotatedLine,
+    cursor: bool,
+    selected: bool,
+) -> String {
+    let location = match (row.old_line, row.new_line) {
+        (Some(old), Some(new)) => format!("o{old}/n{new}"),
+        (Some(old), None) => format!("o{old}"),
+        (None, Some(new)) => format!("n{new}"),
+        (None, None) => "··".into(),
+    };
+    if row.changed {
+        format!(
+            "{} [{}] {:>9} {}",
+            if cursor { "›" } else { " " },
+            if selected { "x" } else { " " },
+            location,
+            row.text
+        )
+    } else {
+        format!("      {:>9} {}", location, row.text)
+    }
+}
+
 pub(super) fn handle_key(state: &mut super::state::DevTuiState, key: crossterm::event::KeyCode) {
     use crossterm::event::KeyCode;
     let Some(view) = &mut state.git_lines else {
@@ -82,20 +107,41 @@ pub(super) fn handle_key(state: &mut super::state::DevTuiState, key: crossterm::
             view.cursor = (view.cursor + 1).min(view.rows.len().saturating_sub(1))
         }
         KeyCode::Char(' ') | KeyCode::Enter => {
-            if let Some((row, _)) = view.rows.get(view.cursor)
-                && !view.selected.remove(row)
+            if let Some(row) = view.rows.get(view.cursor)
+                && row.changed
+                && !view.selected.remove(&row.row)
             {
-                view.selected.insert(*row);
+                view.selected.insert(row.row);
             }
         }
         KeyCode::Char('*') => {
-            if view.selected.len() == view.rows.len() {
+            let changed = view.rows.iter().filter(|row| row.changed).count();
+            if view.selected.len() == changed {
                 view.selected.clear();
             } else {
-                view.selected.extend(view.rows.iter().map(|(row, _)| row));
+                view.selected.extend(
+                    view.rows
+                        .iter()
+                        .filter(|row| row.changed)
+                        .map(|row| row.row),
+                );
             }
         }
         KeyCode::Char('a') => state.apply_selected_git_lines(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn line_labels_distinguish_locations_and_context() {
+        let hunk = "@@ -1,4 +1,4 @@\n one\n-two\n+TWO\n end\n";
+        let rows = crate::git::lines::annotated_lines(hunk);
+        assert!(super::row_label(&rows[0], false, false).contains("o1/n1"));
+        assert!(super::row_label(&rows[1], true, true).contains("o2"));
+        assert!(super::row_label(&rows[2], true, true).contains("n2"));
+        assert!(super::row_label(&rows[1], true, true).contains("[x]"));
+        assert!(!super::row_label(&rows[0], false, false).contains("[x]"));
     }
 }

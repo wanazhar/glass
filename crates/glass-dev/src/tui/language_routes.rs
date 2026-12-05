@@ -7,8 +7,27 @@ pub(super) struct View {
     error: Option<String>,
     pub(super) diagnostics: Option<String>,
     pending: Option<Receiver<Result<String, String>>>,
+    status_at_request: Option<String>,
 }
 impl View {
+    fn finish(&mut self, result: Result<String, String>, focused_path: &str, status: &mut String) {
+        self.pending = None;
+        self.server = result
+            .as_ref()
+            .ok()
+            .filter(|name| !name.is_empty())
+            .cloned();
+        self.error = result.as_ref().err().cloned();
+        let owns_status = self.status_at_request.take().as_deref() == Some(status.as_str());
+        if self.path == focused_path && self.diagnostics.is_none() && owns_status {
+            match result {
+                Ok(name) if name.is_empty() => {}
+                Ok(name) => *status = format!("Language service · {name}"),
+                Err(error) => *status = error,
+            }
+        }
+    }
+
     pub(super) fn health_label(&self, focused_path: &str) -> Option<String> {
         if focused_path.is_empty() || self.path != focused_path {
             return None;
@@ -80,20 +99,7 @@ impl super::state::DevTuiState {
         if let Some(rx) = &view.pending {
             match rx.try_recv() {
                 Ok(result) => {
-                    view.pending = None;
-                    view.server = result
-                        .as_ref()
-                        .ok()
-                        .filter(|name| !name.is_empty())
-                        .cloned();
-                    view.error = result.as_ref().err().cloned();
-                    if view.path == self.focused_editor_path && view.diagnostics.is_none() {
-                        self.status = match result {
-                            Ok(name) if name.is_empty() => self.status.clone(),
-                            Ok(name) => format!("Language service · {name}"),
-                            Err(e) => e,
-                        };
-                    }
+                    view.finish(result, &self.focused_editor_path, &mut self.status);
                     return true;
                 }
                 Err(TryRecvError::Empty) => return false,
@@ -108,7 +114,10 @@ impl super::state::DevTuiState {
             view.server = None;
             view.error = None;
             match worker.language_route(view.path.clone()) {
-                Ok(rx) => view.pending = Some(rx),
+                Ok(rx) => {
+                    view.pending = Some(rx);
+                    view.status_at_request = Some(self.status.clone());
+                }
                 Err(e) => self.status = e,
             }
             return true;
@@ -120,6 +129,39 @@ impl super::state::DevTuiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_startup_keeps_newer_action_feedback_and_retains_health() {
+        for result in [Ok("pyright".into()), Err("server failed to start".into())] {
+            let mut view = View {
+                path: "src/service.py".into(),
+                status_at_request: Some("Opened service.py".into()),
+                ..View::default()
+            };
+            let mut status = "Applied file refactor across 3 paths".to_string();
+            let succeeded = result.is_ok();
+            view.finish(result, "src/service.py", &mut status);
+            assert_eq!(status, "Applied file refactor across 3 paths");
+            let health = view.health_label("src/service.py").unwrap();
+            assert!(health.contains(if succeeded {
+                "READY pyright"
+            } else {
+                "server failed"
+            }));
+        }
+        let mut view = View {
+            path: "src/service.py".into(),
+            status_at_request: Some("Opened service.py".into()),
+            ..View::default()
+        };
+        let mut status = "Opened service.py".to_string();
+        view.finish(
+            Err("server failed to start".into()),
+            "src/service.py",
+            &mut status,
+        );
+        assert_eq!(status, "server failed to start");
+    }
 
     #[test]
     fn language_health_survives_status_replacement() {

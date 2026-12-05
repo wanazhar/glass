@@ -7077,6 +7077,39 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     }
 }
 
+fn blame_group_key<'a>(
+    row: &'a crate::git::blame::BlameLine,
+) -> (Option<&'a str>, &'a str, &'a str) {
+    (row.commit.as_deref(), &row.author, &row.summary)
+}
+
+fn blame_group_label(row: &crate::git::blame::BlameLine, width: usize) -> String {
+    let commit = row.commit.as_deref().map_or("working", |id| &id[..8]);
+    let label = if row.summary.is_empty() {
+        format!("{commit} {}", row.author)
+    } else {
+        format!("{commit} {} · {}", row.author, row.summary)
+    };
+    compact_line(&label, width.max(1) as u16)
+}
+
+fn clip_styled_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    let mut remaining = width;
+    let mut clipped = Vec::new();
+    for span in spans {
+        if remaining == 0 {
+            break;
+        }
+        let content = glass_tui::text::clip(&span.content, remaining);
+        if content.is_empty() {
+            continue;
+        }
+        remaining = remaining.saturating_sub(glass_tui::text::width(&content));
+        clipped.push(Span::styled(content, span.style));
+    }
+    clipped
+}
+
 fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, area: Rect) {
     let block = surface_block(
         " GIT BLAME · Enter commit · o source · Esc back ",
@@ -7129,16 +7162,67 @@ fn render_git_blame(frame: &mut Frame<'_>, view: &super::git_blame::BlameView, a
     {
         let count = usize::from(inner.height).saturating_sub(lines.len());
         let start = view.selection.saturating_sub(count.saturating_sub(1));
+        let attribution_width = if inner.width >= 96 {
+            30
+        } else if inner.width >= 72 {
+            22
+        } else if inner.width >= 48 {
+            15
+        } else {
+            9
+        };
+        let mut highlighter = super::syntax::SyntaxHighlighter::for_path(&data.path);
+        for row in data.lines.iter().take(start) {
+            let _ = highlighter.highlight(&row.text, None);
+        }
+        let mut previous_group = None;
         for (index, row) in data.lines.iter().enumerate().skip(start).take(count) {
             let selected = index == view.selection;
-            let commit = row.commit.as_deref().map_or("working", |id| &id[..8]);
-            lines.push(palette_fixed_line(
-                format!(
-                    "{} {:>5} {commit} {}",
-                    if selected { "▸" } else { " " },
-                    row.line,
-                    row.text
+            let group = blame_group_key(row);
+            let group_start = previous_group != Some(group);
+            previous_group = Some(group);
+            let attribution = if group_start {
+                blame_group_label(row, attribution_width)
+            } else {
+                "│".into()
+            };
+            let prefix = format!("{} {:>5} ", if selected { "▸" } else { " " }, row.line);
+            let attribution = format!(
+                "{attribution:<attribution_width$} ",
+                attribution_width = attribution_width
+            );
+            let prefix_width = glass_tui::text::width(&(prefix.clone() + &attribution));
+            let source_width = usize::from(inner.width).saturating_sub(prefix_width);
+            let background = selected.then_some(colors().selection);
+            let mut spans = vec![
+                Span::styled(
+                    prefix,
+                    if selected {
+                        Style::default().fg(colors().accent_bright)
+                    } else {
+                        Style::default().fg(colors().muted)
+                    },
                 ),
+                Span::styled(
+                    attribution,
+                    if group_start {
+                        Style::default().fg(colors().accent)
+                    } else {
+                        Style::default().fg(colors().muted)
+                    },
+                ),
+            ];
+            let source = highlighter
+                .highlight(&row.text, background)
+                .unwrap_or_else(|| {
+                    vec![Span::styled(
+                        row.text.clone(),
+                        Style::default().fg(colors().text),
+                    )]
+                });
+            spans.extend(clip_styled_spans(source, source_width));
+            lines.push(palette_fixed_spans(
+                spans,
                 inner.width,
                 if selected {
                     Style::default()
@@ -10213,6 +10297,63 @@ command: python -u tools/preview.py"
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repeated_blame_attribution_reads_as_one_group_with_syntax_source() {
+        let mut state = state(TuiLayout::Desktop);
+        state.git_history.open = true;
+        let commit = "0123456789abcdef0123456789abcdef01234567".to_string();
+        let rows = (1..=10)
+            .map(|line| crate::git::blame::BlameLine {
+                commit: Some(commit.clone()),
+                line,
+                author: "Ada Lovelace".into(),
+                summary: "Group invoice attribution".into(),
+                text: format!("let invoice_total_{line} = calculate();"),
+            })
+            .collect();
+        state.git_history.blame = Some(super::super::git_blame::BlameView {
+            path: "src/invoice.rs".into(),
+            line: 1,
+            selection: 4,
+            from_history: false,
+            pending: None,
+            data: Some(crate::git::blame::BlameSnapshot {
+                path: "src/invoice.rs".into(),
+                fingerprint: "fixture".into(),
+                start: 1,
+                total: 10,
+                lines: rows,
+            }),
+            error: None,
+            open_source: false,
+            read_requested: false,
+        });
+
+        let output = rendered_lines(&state, 110, 30).join("\n");
+        assert_eq!(output.matches("01234567").count(), 1, "{output}");
+        assert!(output.contains('│'), "{output}");
+        assert!(output.contains("Ada Lovelace"), "{output}");
+        assert!(output.contains("let invoice_total_5"), "{output}");
+        let mut probe = super::super::syntax::SyntaxHighlighter::for_path("src/invoice.rs");
+        let highlighted = probe
+            .highlight("let invoice_total = calculate();", None)
+            .expect("Rust source highlighting");
+        if glass_tui::theme::no_color() {
+            assert!(
+                highlighted.iter().any(|span| span.content == "let"),
+                "Rust source should remain syntax-segmented without color: {highlighted:?}"
+            );
+        } else {
+            assert!(
+                highlighted
+                    .iter()
+                    .any(|span| span.content == "let" && span.style.fg != Some(colors().text)),
+                "Rust source should retain syntax color: {highlighted:?}"
+            );
+        }
+        drop(state);
     }
 
     #[test]

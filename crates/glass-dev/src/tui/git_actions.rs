@@ -169,6 +169,7 @@ impl super::state::DevTuiState {
             }
             Ok(Response::Finished { recovery, message }) => {
                 self.git_history.actions = None;
+                self.git_history.notice = Some(message.clone());
                 self.status = message;
                 if recovery {
                     self.close_git_history();

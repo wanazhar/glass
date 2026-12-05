@@ -7903,6 +7903,19 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         inner.width,
         Style::default().fg(colors().accent_bright),
     ));
+    let notice_rows = if let Some(notice) = &history.notice {
+        let rows = glass_tui::text::wrap_words(notice, usize::from(inner.width));
+        let limit = usize::from(inner.height.saturating_sub(4).clamp(1, 3));
+        let count = rows.len().min(limit);
+        lines.extend(
+            rows.into_iter()
+                .take(limit)
+                .map(|row| Line::styled(row, Style::default().fg(colors().accent_bright))),
+        );
+        count as u16
+    } else {
+        0
+    };
     let push_row = |lines: &mut Vec<Line<'static>>, row: String, selected: bool| {
         let style = if selected {
             Style::default()
@@ -7926,7 +7939,7 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     } else if history.pending.is_some() {
         lines.push(Line::from("Loading Git history…"));
     } else if let Some(data) = &history.data {
-        let visible = usize::from(inner.height.saturating_sub(2));
+        let visible = usize::from(inner.height.saturating_sub(2 + notice_rows));
         if history.branch_pane {
             let start = history.branch.saturating_sub(visible.saturating_sub(1));
             if start == 0 && visible > 0 {
@@ -12687,6 +12700,22 @@ command: python -u tools/preview.py"
                     assert!(buffer[(column, row)].symbol().trim().is_empty());
                 }
             }
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn completed_git_actions_remain_visible_inside_history() {
+        let (mut state, root) = overlay_state();
+        state.surface = DevSurface::Git;
+        state.git_history.open = true;
+        state.git_history.notice =
+            Some("Rebase completed · undo ref refs/glass/undo/123456".into());
+        for (width, height) in [(42, 12), (58, 24), (110, 34)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("Rebase completed"), "{output}");
+            assert!(output.contains("Esc back") || output.contains("GIT HISTORY"));
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();

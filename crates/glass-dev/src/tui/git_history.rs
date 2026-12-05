@@ -15,6 +15,7 @@ pub(super) struct HistoryBrowser {
     pub data: Option<GitHistory>,
     pub pending: Option<Receiver<Result<GitHistory, String>>>,
     pub error: Option<String>,
+    pub notice: Option<String>,
     pub comparison_base: Option<String>,
     pub comparison: Option<BranchReview>,
     pub stashes: Option<StashView>,

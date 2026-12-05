@@ -13576,6 +13576,7 @@ impl DevTuiState {
         history.path = path;
         history.origin = Some(self.surface);
         history.open = true;
+        history.notice = None;
         self.refresh_git_history(worker);
     }
 

@@ -794,7 +794,10 @@ impl Session {
     fn send_slowly(&mut self, keys: &[u8], interval: Duration) {
         for key in keys {
             self.send(std::slice::from_ref(key));
-            std::thread::sleep(interval);
+            // A real terminal consumes redraws while the user types. Drain
+            // this PTY too, so a long command cannot fill its output buffer
+            // and block the application's event loop before Enter arrives.
+            self.settle(interval);
         }
     }
 
@@ -10783,7 +10786,7 @@ fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_p
     session.send(b"\x0b");
     session.send_slowly(b"Pull request workbench\r", Duration::from_millis(20));
     assert!(
-        session.wait_for_screen("#7 Native review fixture", Duration::from_secs(12)),
+        session.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(12)),
         "{}",
         session.output_tail()
     );
@@ -11023,7 +11026,7 @@ fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_i
         session.send(b"\x0b");
         session.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
         assert!(
-            session.wait_for_screen("#7 Native review fixture", Duration::from_secs(15)),
+            session.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(15)),
             "{}",
             session.output_tail()
         );
@@ -11587,7 +11590,7 @@ fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges
     s.send(b"\x0b");
     s.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
     assert!(
-        s.wait_for_screen("#7 Native review fixture", Duration::from_secs(15)),
+        s.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(15)),
         "{}",
         s.output_tail()
     );
@@ -12446,7 +12449,7 @@ fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
     );
     s.send(b"h");
     assert!(
-        s.wait_for_screen("[Hunks]", Duration::from_secs(10)),
+        s.wait_for_screen("SELECTIVE STASH · HUNKS", Duration::from_secs(10)),
         "{}",
         s.output_tail()
     );
@@ -12470,7 +12473,7 @@ fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
     s.settle(Duration::from_millis(500));
     s.send(b"\t");
     assert!(
-        s.wait_for_screen("[Stashes]", Duration::from_secs(8)),
+        s.wait_for_screen("SELECTIVE STASH · STASHES", Duration::from_secs(8)),
         "{}",
         s.output_tail()
     );

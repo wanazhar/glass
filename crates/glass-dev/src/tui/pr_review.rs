@@ -919,6 +919,7 @@ pub(super) fn render(
     let mut body = Vec::new();
     let mut footer = vec!["j/k select · Enter open · n create PR · r refresh · Esc close".into()];
     let mut scroll = 0;
+    let mut focus = None;
     if let Some(d) = &v.detail {
         body.push(format!(
             "{} #{} · {}",
@@ -979,10 +980,47 @@ pub(super) fn render(
         {
             let label = v.action().as_ref().map(action_label).unwrap_or_default();
             body.push(label);
-            body.extend(draft.body.lines().map(str::to_owned));
+            if let Compose::Inline(anchor) = &draft.kind {
+                body.push(format!(
+                    "Target · {}:{} {}",
+                    anchor.path, anchor.line, anchor.side
+                ));
+                if let Some((source, _)) = v.rows.iter().find(|(_, row_anchor)| {
+                    row_anchor.as_ref().is_some_and(|row_anchor| {
+                        row_anchor.path == anchor.path
+                            && row_anchor.line == anchor.line
+                            && row_anchor.side == anchor.side
+                    })
+                }) {
+                    body.push(format!(
+                        "Source excerpt · {}",
+                        glass_tui::text::clip(
+                            &source
+                                .chars()
+                                .map(|c| if c.is_control() { ' ' } else { c })
+                                .collect::<String>(),
+                            usize::from(area.width.saturating_sub(4)).max(1)
+                        )
+                    ));
+                }
+            }
+            let mut draft_lines: Vec<String> = draft.body.lines().map(str::to_owned).collect();
+            if draft.body.is_empty() || draft.body.ends_with('\n') {
+                draft_lines.push(String::new());
+            }
+            if let Some(last) = draft_lines.last_mut() {
+                last.push('▌');
+            }
+            body.extend(draft_lines);
+            focus = body.len().checked_sub(1);
             scroll = v.review_scroll;
-            footer =
-                vec!["Enter new line · Ctrl-S review · PgUp/PgDn scroll · Esc park draft".into()];
+            footer = vec!["Enter new line · Ctrl-S review · Esc park draft".into()];
+            if let Compose::Inline(anchor) = &draft.kind {
+                footer.insert(
+                    0,
+                    format!("Target {}:{} {}", anchor.path, anchor.line, anchor.side),
+                );
+            }
         } else {
             let available = usize::from(area.height).saturating_sub(12).max(1);
             let start = v.selection.saturating_sub(available - 1);
@@ -1126,14 +1164,25 @@ pub(super) fn render(
         lines.extend(footer);
         footer = lines;
     }
-    super::repository_manager::draw(
-        frame,
-        area,
-        " PULL REQUEST WORKBENCH ",
-        body,
-        footer,
-        scroll,
-    );
+    if let Some(focus) = focus {
+        super::repository_manager::draw_focused(
+            frame,
+            area,
+            " PULL REQUEST WORKBENCH ",
+            body,
+            footer,
+            focus,
+        );
+    } else {
+        super::repository_manager::draw(
+            frame,
+            area,
+            " PULL REQUEST WORKBENCH ",
+            body,
+            footer,
+            scroll,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1257,5 +1306,82 @@ mod tests {
             outdated.contains("outdated location remains inspectable"),
             "{outdated}"
         );
+    }
+
+    #[test]
+    fn compose_keeps_long_draft_caret_and_inline_target_visible_on_phone() {
+        let root =
+            std::env::temp_dir().join(format!("glass-dev-pr-compose-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let mut state = crate::tui::state::DevTuiState::open(
+            &root,
+            glass_browser::cli::args::TuiLayout::Mobile,
+        )
+        .unwrap();
+        let anchor = Anchor {
+            path: "src/service.py".into(),
+            line: 42,
+            side: "RIGHT".into(),
+        };
+        state.pr_review.detail = Some(Arc::new(Detail {
+            repository: "owner/repo".into(),
+            pull: Pull {
+                number: 7,
+                title: "Invoice fixes".into(),
+                head_ref_oid: "a".repeat(40),
+                head_ref_name: "feature".into(),
+                base_ref_name: "main".into(),
+                base_ref_oid: "b".repeat(40),
+                url: "https://example.invalid/pr/7".into(),
+            },
+            body: String::new(),
+            files: Vec::new(),
+            file_page: 1,
+            threads: Vec::new(),
+            next_threads: None,
+            checks: Vec::new(),
+        }));
+        state.pr_review.rows = vec![
+            ("@@ -40,2 +40,2 @@".into(), None),
+            (
+                "+calculate_invoice_total_with_tax(rows)".into(),
+                Some(anchor.clone()),
+            ),
+        ];
+        state.pr_review.draft = Some(Draft {
+            kind: Compose::Inline(anchor),
+            body: (1..=12)
+                .map(|line| format!("Detailed multiline feedback sentence {line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            edit: None,
+        });
+        state.pr_review.compose_visible = true;
+        let backend = ratatui::backend::TestBackend::new(42, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, &state, ratatui::layout::Rect::new(0, 0, 42, 12)))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let output = (0..12)
+            .map(|row| {
+                (0..42)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(output.contains("src/service.py"), "{output}");
+        assert!(output.contains("42"), "{output}");
+        assert!(output.contains("RIGHT"), "{output}");
+        assert!(output.contains('▌'), "{output}");
+        assert!(output.contains("sentence 12"), "{output}");
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -4720,8 +4720,13 @@ impl DevTuiState {
             .iter()
             .enumerate()
             .filter_map(|(index, action)| {
-                let haystack =
-                    format!("{} {} {}", action.label, action.command, action.description);
+                let haystack = format!(
+                    "{} {} {} {}",
+                    action.label,
+                    action.command,
+                    action.description,
+                    command::action_aliases(action).join(" ")
+                );
                 fuzzy_contains(&haystack, query).then_some(index)
             })
             .collect::<Vec<_>>();
@@ -4849,6 +4854,12 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "source-search" => {
+                self.close_palette();
+                self.code_search.open = true;
+                self.status = "Find source · type a query · Enter search".into();
+                None
+            }
             input if input.starts_with("code-structure ") => {
                 self.close_palette();
                 self.structure_action(input.trim_start_matches("code-structure "));
@@ -20472,6 +20483,55 @@ mod tests {
         assert!(!state.conversation_view().contains("No action was run"));
         drop(state);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn palette_search_queries_prefer_the_source_search_action() {
+        let (mut state, root) = routed_state("palette-search-ranking");
+        state.surface = DevSurface::Code;
+        state.focused_editor_path = "src/service.py".into();
+
+        for query in ["search", "find"] {
+            state.command_input = query.into();
+            let first = state
+                .palette_action_indices()
+                .first()
+                .map(|index| state.surface_actions()[*index])
+                .expect("search action match");
+            assert_eq!(first.label, "Search source", "query {query}");
+            assert_eq!(first.command, "source-search");
+        }
+
+        state.command_input = "Replace selection".into();
+        let first = state
+            .palette_action_indices()
+            .first()
+            .map(|index| state.surface_actions()[*index])
+            .expect("exact action match");
+        assert_eq!(first.label, "Replace selection");
+
+        state.command_input = "search".into();
+        let selected = state.selected_palette_action();
+        assert!(matches!(
+            command::resolve_palette_submission("search", selected),
+            command::PaletteResolution::SelectedAction(action)
+                if action.command == "source-search"
+        ));
+        let typed = command::resolve_palette_submission("search invoice_total", selected);
+        assert_eq!(
+            typed,
+            command::PaletteResolution::TypedCommand("search invoice_total".into())
+        );
+
+        let action = state
+            .surface_actions()
+            .iter()
+            .copied()
+            .find(|action| action.command == "source-search")
+            .expect("source search action");
+        assert!(state.resolve_surface_action(action).is_none());
+        assert!(state.code_search.open);
+        std::fs::remove_dir_all(root).expect("remove test workspace");
     }
 
     #[test]

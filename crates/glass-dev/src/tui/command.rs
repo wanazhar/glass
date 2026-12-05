@@ -40,7 +40,7 @@ pub(super) fn action_group(action: &SurfaceAction) -> &'static str {
     } else if root.starts_with("code-assist") || root.starts_with("code-structure") || root == "lsp"
     {
         "Language"
-    } else if matches!(root, "editor" | "open" | "i" | "Ctrl-S")
+    } else if matches!(root, "editor" | "open" | "i" | "Ctrl-S" | "source-search")
         && action.command != "editor ignored-files"
     {
         "Files"
@@ -49,13 +49,64 @@ pub(super) fn action_group(action: &SurfaceAction) -> &'static str {
     }
 }
 
+pub(super) fn action_aliases(action: &SurfaceAction) -> &'static [&'static str] {
+    if action.command == "source-search" {
+        &["search", "find", "find in files"]
+    } else {
+        &[]
+    }
+}
+
+fn query_match_rank(action: &SurfaceAction, query: &str) -> u8 {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return 0;
+    }
+    let label = action.label.to_lowercase();
+    let aliases = action_aliases(action)
+        .iter()
+        .map(|alias| alias.to_lowercase())
+        .collect::<Vec<_>>();
+    if label == query {
+        return 0;
+    }
+    if aliases.iter().any(|alias| *alias == query) {
+        return 1;
+    }
+    let boundary_prefix = |text: &str| {
+        text.strip_prefix(&query)
+            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_alphanumeric()))
+    };
+    if boundary_prefix(&label) || aliases.iter().any(|alias| boundary_prefix(alias)) {
+        return 2;
+    }
+    let token_hit = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|token| token == query)
+    };
+    if token_hit(&label) || aliases.iter().any(|alias| token_hit(alias)) {
+        return 3;
+    }
+    if label.contains(&query) || aliases.iter().any(|alias| alias.contains(&query)) {
+        return 4;
+    }
+    if action.command.to_lowercase().contains(&query) {
+        return 5;
+    }
+    if action.description.to_lowercase().contains(&query) {
+        return 6;
+    }
+    7
+}
+
 pub(super) fn palette_rank(
     action: &SurfaceAction,
     surface: DevSurface,
     has_file: bool,
     query: &str,
-) -> (u8, u8, u8) {
+) -> (u8, u8, u8, u8) {
     let exact = u8::from(!action.label.eq_ignore_ascii_case(query.trim()));
+    let query_rank = query_match_rank(action, query);
     let group = action_group(action);
     let group_rank = match (surface, group) {
         (DevSurface::Agent, "Conversation") => 0,
@@ -74,7 +125,7 @@ pub(super) fn palette_rank(
     } else {
         action.command == "i" || action.command == "open"
     };
-    (exact, group_rank, u8::from(!preferred))
+    (exact, query_rank, group_rank, u8::from(!preferred))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +210,14 @@ pub fn resolve_palette_submission(
     if normalized.split_whitespace().count() > 1
         && let Some(action) = selected
         && palette_label_resolves_to_action(&normalized, action)
+    {
+        return PaletteResolution::SelectedAction(action);
+    }
+
+    if let Some(action) = selected
+        && action_aliases(&action)
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(&normalized))
     {
         return PaletteResolution::SelectedAction(action);
     }
@@ -441,6 +500,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         command: "i",
         key: ":",
         description: "open the focused buffer in the full-screen editor",
+    },
+    SurfaceAction {
+        label: "Search source",
+        command: "source-search",
+        key: ":",
+        description: "find text across project source files and preview matching lines",
     },
     SurfaceAction {
         label: "Replace selection",

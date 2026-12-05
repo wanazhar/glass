@@ -185,6 +185,27 @@ impl View {
             .find(|r| r.suite == suite && r.filter.as_deref() == Some(filter))
             .map(|r| r.state)
     }
+    fn outcome_summary(&self) -> String {
+        let mut passed = 0;
+        let mut failed = 0;
+        let mut running = 0;
+        let mut cancelled = 0;
+        let mut remaining = 0;
+        for (suite, catalog) in &self.catalogs {
+            for case in &catalog.cases {
+                match self.state(suite, &case.filter) {
+                    Some(TestRunState::Passed) => passed += 1,
+                    Some(TestRunState::Failed | TestRunState::TimedOut) => failed += 1,
+                    Some(TestRunState::Running) => running += 1,
+                    Some(TestRunState::Cancelled) => cancelled += 1,
+                    None => remaining += 1,
+                }
+            }
+        }
+        format!(
+            "{passed} passed · {failed} failed · {running} running · {remaining} not run · {cancelled} cancelled"
+        )
+    }
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         for suite in &self.suites {
@@ -601,6 +622,9 @@ pub(super) fn render(
             v.filter,
             if v.filtering { " [typing]" } else { "" }
         ));
+        if !v.catalogs.is_empty() {
+            body.push(v.outcome_summary());
+        }
         let rows = v.rows();
         let visible = usize::from(area.height).saturating_sub(10).max(1);
         let selection = v.selection.min(rows.len().saturating_sub(1));
@@ -779,5 +803,56 @@ mod tests {
         let resized = text(&state, 42, 20);
         assert!(resized.contains("test_invoice_023"), "{resized}");
         assert_eq!(state.test_explorer.selection, 2);
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+
+    fn case(filter: &str) -> Case {
+        Case {
+            label: filter.into(),
+            filter: filter.into(),
+            path: Some("tests/test_service.py".into()),
+            line: 1,
+            hash: None,
+        }
+    }
+
+    #[test]
+    fn outcome_summary_matches_visible_case_states() {
+        let mut view = View::default();
+        view.catalogs.insert(
+            "pytest".into(),
+            Catalog {
+                cases: vec![
+                    case("pass"),
+                    case("fail"),
+                    case("run"),
+                    case("wait"),
+                    case("stop"),
+                ],
+                truncated: false,
+                command: "pytest".into(),
+            },
+        );
+        for (filter, state) in [
+            ("pass", TestRunState::Passed),
+            ("fail", TestRunState::Failed),
+            ("run", TestRunState::Running),
+            ("stop", TestRunState::Cancelled),
+        ] {
+            view.runs.push(Run {
+                id: filter.into(),
+                suite: "pytest".into(),
+                filter: Some(filter.into()),
+                state,
+            });
+        }
+        assert_eq!(
+            view.outcome_summary(),
+            "1 passed · 1 failed · 1 running · 1 not run · 1 cancelled"
+        );
     }
 }

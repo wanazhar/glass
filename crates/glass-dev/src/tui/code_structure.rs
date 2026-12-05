@@ -24,6 +24,7 @@ pub(crate) struct Semantic {
 #[derive(Clone, Debug)]
 struct Symbol {
     name: String,
+    kind: &'static str,
     line: u32,
     column: u32,
     depth: usize,
@@ -214,6 +215,25 @@ fn semantic(content: &str, legend: &Value, value: &Value) -> Result<Vec<Semantic
     }
     Ok(result)
 }
+fn symbol_kind(value: &Value) -> &'static str {
+    match value.as_u64() {
+        Some(5) => "class",
+        Some(6) => "method",
+        Some(7) => "property",
+        Some(8) => "field",
+        Some(9) => "ctor",
+        Some(10) => "enum",
+        Some(11) => "interface",
+        Some(12) => "fn",
+        Some(13) => "var",
+        Some(14) => "const",
+        Some(22) => "member",
+        Some(23) => "struct",
+        Some(26) => "type",
+        _ => "symbol",
+    }
+}
+
 fn symbols(value: &Value, uri: &str, content: &str, depth: usize, result: &mut Vec<Symbol>) {
     if depth > 16 {
         return;
@@ -252,6 +272,7 @@ fn symbols(value: &Value, uri: &str, content: &str, depth: usize, result: &mut V
         };
         result.push(Symbol {
             name: name.chars().filter(|c| !c.is_control()).take(240).collect(),
+            kind: symbol_kind(&item["kind"]),
             line: line as u32 + 1,
             column: column as u32 + 1,
             depth,
@@ -589,20 +610,32 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, state: &DevTuiState, area: 
             .skip(v.selection.saturating_sub(visible.saturating_sub(1)))
             .take(visible)
         {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "{}{}{} :{}",
-                    if i == v.selection { "› " } else { "  " },
-                    "  ".repeat(symbol.depth),
-                    symbol.name,
-                    symbol.line
+            let selected = i == v.selection;
+            let colors = glass_tui::theme::workspace::colors();
+            lines.push(Line::from(vec![
+                Span::styled(
+                    if selected { "› " } else { "  " },
+                    Style::default().fg(colors.accent_bright),
                 ),
-                Style::default().fg(if i == v.selection {
-                    glass_tui::theme::workspace::colors().number
-                } else {
-                    glass_tui::theme::workspace::colors().text
-                }),
-            )));
+                Span::styled(
+                    format!("{}[{}] ", "  ".repeat(symbol.depth.min(4)), symbol.kind),
+                    Style::default()
+                        .fg(if selected {
+                            colors.number
+                        } else {
+                            colors.accent
+                        })
+                        .add_modifier(if selected {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    format!("{} :{}", symbol.name, symbol.line),
+                    Style::default().fg(if selected { colors.number } else { colors.text }),
+                ),
+            ]));
         }
         if doc.symbols.is_empty() {
             lines.push(Line::raw("No symbols reported"));
@@ -744,6 +777,40 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn document_symbols_preserve_kind_and_outline_rows_are_textually_distinct() {
+        let content = "fn calculate() {\n    let total = 1;\n}\n";
+        let mut found = Vec::new();
+        symbols(
+            &json!([
+                {"name":"calculate","kind":12,"range":{"start":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":3}},"children":[
+                    {"name":"total","kind":13,"range":{"start":{"line":1,"character":8}},"selectionRange":{"start":{"line":1,"character":8}}}
+                ]}
+            ]),
+            "file:///test.rs",
+            content,
+            0,
+            &mut found,
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].kind, "fn");
+        assert_eq!(found[1].kind, "var");
+        for symbol in &found {
+            let row = Line::from(vec![
+                Span::raw(format!(
+                    "{}[{}] ",
+                    "  ".repeat(symbol.depth.min(4)),
+                    symbol.kind
+                )),
+                Span::raw(format!("{} :{}", symbol.name, symbol.line)),
+            ]);
+            let text = row.to_string();
+            assert!(text.contains(&format!("[{}]", symbol.kind)), "{text}");
+            assert!(text.contains(&symbol.name), "{text}");
+        }
+        assert_ne!(found[0].kind, found[1].kind);
     }
 
     #[test]

@@ -87,7 +87,10 @@ impl Table {
         let n = self.headers.len();
         let available = width.saturating_sub((n - 1) * 3);
         let column = available / n;
-        (column >= 12).then(|| {
+        // Phone-width side-by-side tables give every column a nominally equal
+        // share even when short labels need little of it. Stacked labels are
+        // more legible there; wider surfaces keep the aligned grid.
+        (column >= 12 && (width >= 56 || n == 1)).then(|| {
             (0..n)
                 .map(|i| column + usize::from(i < available % n))
                 .collect()
@@ -223,14 +226,43 @@ mod tests {
     fn alignment_and_remainder_cells_are_preserved() {
         let mut table = Table::new(vec!["Name".into(), "Count".into()], "| :--- | ---: |");
         let row = table
-            .row("| sample | 42 |", 40)
+            .row("| sample | 42 |", 60)
             .unwrap()
             .remove(0)
             .to_string();
         assert!(row.starts_with("sample"));
         assert!(row.ends_with("42"));
-        assert_eq!(crate::text::width(&row), 40);
+        assert_eq!(crate::text::width(&row), 60);
     }
+    #[test]
+    fn narrow_tables_stack_short_labels_instead_of_halving_values() {
+        let mut table = Table::new(vec!["Check".into(), "Result".into()], "| --- | --- |");
+        assert!(table.columns(42).is_none());
+        let rows = table
+            .row(
+                "| API | invoice_total calculation completed successfully |",
+                42,
+            )
+            .unwrap();
+        let text: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+        assert!(text.iter().any(|row| row.trim() == "Check"), "{text:?}");
+        assert!(text.iter().any(|row| row.contains("Result")), "{text:?}");
+        assert!(
+            text.iter()
+                .any(|row| row.contains("invoice_total calculation")),
+            "{text:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| crate::text::width(&row.to_string()) <= 42)
+        );
+        assert!(
+            Table::new(vec!["Check".into(), "Result".into()], "| --- | --- |")
+                .columns(56)
+                .is_some()
+        );
+    }
+
     #[test]
     fn malformed_pipes_and_unframed_tables_fall_back_without_panicking() {
         for raw in ["|", "||", "hello | world", "| one |"] {

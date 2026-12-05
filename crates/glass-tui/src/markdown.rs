@@ -518,12 +518,20 @@ impl Presentation {
             let mut content = Vec::new();
             let mut used = 0;
             let prefix = crate::text::clip("│ ", width.saturating_sub(1));
+            let continuation = crate::text::clip("┆ ", width.saturating_sub(1));
             let limit = width.saturating_sub(crate::text::width(&prefix)).max(1);
             for (index, (cluster, style)) in chars.iter().enumerate().skip(cursor.character) {
                 let cells = crate::text::grapheme_width(cluster);
                 if used + cells > limit && used > 0 {
                     rows.push(Row {
-                        line: code_line(std::mem::take(&mut content), &prefix),
+                        line: code_line(
+                            std::mem::take(&mut content),
+                            if rows.is_empty() {
+                                &prefix
+                            } else {
+                                &continuation
+                            },
+                        ),
                         end: Cursor {
                             word: 0,
                             character: index,
@@ -537,7 +545,14 @@ impl Presentation {
                 }
             }
             rows.push(Row {
-                line: code_line(content, &prefix),
+                line: code_line(
+                    content,
+                    if rows.is_empty() {
+                        &prefix
+                    } else {
+                        &continuation
+                    },
+                ),
                 end: Cursor {
                     word: 0,
                     character: chars.len(),
@@ -1757,6 +1772,42 @@ Costs $5-$10; math $x^2$.
     fn extra_vertical_spacing_is_collapsed() {
         let rows = lines("First\n\n\n\nSecond", 40);
         assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn wrapped_code_rows_are_distinct_and_keep_wide_graphemes_whole() {
+        let rows = lines(
+            "```python
+\tquantity = 界 + invoice_total_without_spaces_1234567890
+```",
+            24,
+        );
+        let text: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+        let code: Vec<_> = text
+            .iter()
+            .filter(|row| row.starts_with('│') || row.starts_with('┆'))
+            .collect();
+        assert!(code.len() >= 2, "{text:?}");
+        assert!(code[0].starts_with('│'), "{code:?}");
+        assert!(
+            code.iter().skip(1).all(|row| row.starts_with('┆')),
+            "{code:?}"
+        );
+        assert!(code.iter().any(|row| row.contains('界')), "{code:?}");
+        assert!(
+            code.iter().all(|row| crate::text::width(row) <= 24),
+            "{code:?}"
+        );
+        assert_eq!(
+            code_blocks(
+                "```python
+\tquantity = 界 + invoice_total_without_spaces_1234567890
+```"
+            )[0]
+            .1,
+            "\tquantity = 界 + invoice_total_without_spaces_1234567890
+"
+        );
     }
 
     #[test]

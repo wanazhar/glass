@@ -26,50 +26,79 @@ struct MarbleConnectionWidget: Widget {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
             }
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Marble", systemImage: "bubble.left.and.text.bubble.right.fill")
-                        .font(.subheadline.weight(.semibold))
+                    MarbleFeltLiveAvatar(
+                        glyph: "circle",
+                        hue: 210,
+                        phase: .thinking,
+                        stale: context.isStale,
+                        size: 26
+                    )
+                    .accessibilityHidden(true)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    atExpiry(context) { disconnectButton(context, at: $0) }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     atExpiry(context) { date in
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                status(context, at: date)
-                                Spacer(minLength: 0)
-                                disconnectButton(context, at: date)
-                            }
-                            VStack(alignment: .leading, spacing: 4) {
-                                status(context, at: date)
-                                disconnectButton(context, at: date)
-                            }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Marble")
+                                .font(.subheadline.weight(.semibold))
+                            status(context, at: date)
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             } compactLeading: {
-                Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                    .accessibilityLabel("Marble")
+                MarbleFeltLiveAvatar(
+                    glyph: "circle",
+                    hue: 210,
+                    phase: .thinking,
+                    stale: context.isStale,
+                    size: 18
+                )
+                .accessibilityLabel("Marble")
             } compactTrailing: {
-                atExpiry(context) { connectionIcon(context, at: $0) }
+                atExpiry(context) { connectionDot(context, at: $0) }
             } minimal: {
-                atExpiry(context) { connectionIcon(context, at: $0) }
+                MarbleFeltLiveAvatar(
+                    glyph: "circle",
+                    hue: 210,
+                    phase: .thinking,
+                    stale: context.isStale,
+                    size: 18
+                )
+                .accessibilityLabel("Marble")
             }
+            .keylineTint(MarbleAvatarAppearance.fill(for: 210))
         }
     }
 
     private func connectionDetails(
         _ context: ActivityViewContext<MarbleConnectionActivityAttributes>, at date: Date
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Marble", systemImage: "bubble.left.and.text.bubble.right.fill")
-                .font(.subheadline.weight(.semibold))
-            Text(context.attributes.host)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            status(context, at: date)
+        HStack(spacing: 12) {
+            MarbleFeltLiveAvatar(
+                glyph: "circle",
+                hue: 210,
+                phase: .thinking,
+                stale: isExpired(context, at: date),
+                size: 32
+            )
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Marble")
+                    .font(.subheadline.weight(.semibold))
+                status(context, at: date)
+                    .foregroundStyle(.secondary)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -89,11 +118,14 @@ struct MarbleConnectionWidget: Widget {
         context.isStale || context.state.expiresAt.map { $0 <= date } == true
     }
 
-    private func connectionIcon(_ context: ActivityViewContext<MarbleConnectionActivityAttributes>, at date: Date) -> some View {
+    private func connectionDot(_ context: ActivityViewContext<MarbleConnectionActivityAttributes>, at date: Date) -> some View {
         let connected = context.state.connectedAt != nil
         let expired = isExpired(context, at: date)
-        return Image(systemName: expired ? "wifi.slash" : connected ? "wifi" : "wifi.exclamationmark")
-            .accessibilityLabel(expired ? "Marble disconnected" : connected ? "Marble connection check" : "Marble reconnecting")
+        let color: Color = expired ? .red : connected ? .green : .orange
+        return Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+            .accessibilityLabel(expired ? "Marble disconnected" : connected ? "Marble connected" : "Marble reconnecting")
     }
 
     @ViewBuilder
@@ -101,26 +133,23 @@ struct MarbleConnectionWidget: Widget {
         if !isExpired(context, at: date) {
             Button(intent: MarbleDisconnectIntent()) {
                 Text("Disconnect")
-                    .font(.footnote)
-                    .frame(minHeight: 36)
+                    .font(.footnote.weight(.medium))
+                    .frame(minHeight: 34)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .buttonBorderShape(.capsule)
         }
     }
 
     private func status(_ context: ActivityViewContext<MarbleConnectionActivityAttributes>, at date: Date) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        Group {
             if isExpired(context, at: date) {
                 Text("Disconnected")
-            } else if context.state.connectedAt != nil, let expiresAt = context.state.expiresAt {
-                // The system timer reaches zero even if ActivityKit delivers
-                // the stale state late after the application has exited.
-                Text("Check expires in")
-                Text(timerInterval: date...max(date, expiresAt), countsDown: true, showsHours: false)
-                    .monospacedDigit()
+            } else if context.state.connectedAt != nil {
+                Text("Connected")
             } else {
-                Text("Reconnecting")
+                Text("Reconnecting…")
             }
         }
         .font(.footnote)

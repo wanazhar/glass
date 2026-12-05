@@ -3,6 +3,34 @@ import XCTest
 @testable import MarbleCore
 
 final class MarbleWorkProgressTests: XCTestCase {
+    func testAggregateStartsUpdatesAsTurnsJoinAndLeaveAndEndsWhenEmpty() {
+        let first = ["marble"]
+        let both = ["marble", "engineer"]
+        let remaining = ["engineer"]
+        XCTAssertEqual(MarbleWorkActivityChange.between(nil, first), .start)
+        XCTAssertEqual(MarbleWorkActivityChange.between(first, both), .update)
+        XCTAssertEqual(MarbleWorkActivityChange.between(both, both), .unchanged)
+        XCTAssertEqual(MarbleWorkActivityChange.between(both, remaining), .update)
+        XCTAssertEqual(MarbleWorkActivityChange.between(remaining, nil), .end)
+    }
+
+    @MainActor
+    func testStopAttemptsEveryListedTurnEvenWhenATurnHasSettledOrFails() async {
+        var cancelled: [String] = []
+        do {
+            try await MarbleWorkActivityChange.stop(taskIDs: ["marble", "engineer", "marble", "designer", "lead"]) { id in
+                cancelled.append(id)
+                if id == "marble" { throw MarbleClientError.conflict("turn_settled") }
+                if id == "engineer" { throw MarbleClientError.conflict("other") }
+                if id == "designer" { throw MarbleClientError.notFound }
+            }
+            XCTFail("Expected the unexpected cancellation error")
+        } catch {
+            XCTAssertEqual(error as? MarbleClientError, .conflict("other"))
+        }
+        XCTAssertEqual(cancelled, ["marble", "engineer", "designer", "lead"])
+    }
+
     func testOverlappingToolsAndReplyingAreScopedToOneTurn() throws {
         var work = MarbleWorkProgress()
         XCTAssertTrue(work.apply(try event("tool_start", data: ["callId": "read", "name": "glass.workspace.read"])))

@@ -458,6 +458,9 @@ pub struct Conversation {
     events: EventBus,
     model: Option<String>,
     card_model: Option<String>,
+    max_tokens: Option<u32>,
+    reasoning_budget: Option<u32>,
+    image_input: bool,
     approval_timeout: Duration,
     active_conversation: String,
     active_task: String,
@@ -852,6 +855,9 @@ impl Conversation {
             events,
             model: None,
             card_model: None,
+            max_tokens: None,
+            reasoning_budget: None,
+            image_input: true,
             approval_timeout: Duration::from_secs(300),
             active_conversation: String::new(),
             active_task: String::new(),
@@ -1050,22 +1056,45 @@ impl Conversation {
         self.tool_limit = limit;
     }
 
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     pub(crate) fn set_agent_tools(&mut self, tools: Option<AgentTools>) {
         self.agent_tools = tools;
     }
 
+    pub(crate) fn set_session_limits(
+        &mut self,
+        max_tokens: Option<u32>,
+        reasoning_budget: Option<u32>,
+        image_input: Option<bool>,
+    ) {
+        self.max_tokens = max_tokens;
+        self.reasoning_budget = reasoning_budget;
+        self.image_input = image_input.unwrap_or(true);
+    }
+
     fn tool_options(&self, suppress: bool) -> SessionOptions {
-        if suppress {
-            return SessionOptions::host(self.cwd.clone(), Vec::new());
-        }
-        let mut catalog = ToolRouter::catalog();
-        if let Some(policy) = &self.agent_tools {
-            catalog.retain(|tool| policy.allows(&tool.name));
-            if !policy.native {
-                return SessionOptions::host(self.cwd.clone(), catalog);
+        let mut options = if suppress {
+            SessionOptions::host(self.cwd.clone(), Vec::new())
+        } else {
+            let mut catalog = ToolRouter::catalog();
+            if let Some(policy) = &self.agent_tools {
+                catalog.retain(|tool| policy.allows(&tool.name));
+                if !policy.native {
+                    SessionOptions::host(self.cwd.clone(), catalog)
+                } else {
+                    SessionOptions::mixed(self.cwd.clone(), catalog)
+                }
+            } else {
+                SessionOptions::mixed(self.cwd.clone(), catalog)
             }
-        }
-        SessionOptions::mixed(self.cwd.clone(), catalog)
+        };
+        options.image_input = Some(self.image_input);
+        options.max_tokens = self.max_tokens;
+        options.reasoning_budget = self.reasoning_budget;
+        options
     }
 
     pub(crate) fn tool_limit(&self) -> usize {
@@ -1348,25 +1377,33 @@ impl Conversation {
             }
             None => self.model.clone(),
         };
-        let mut engine_id = match &record {
+        let (mut engine_id, seed_context) = match &record {
             Some(record) if record.needs_engine_session => {
                 let engine_id = self.create_for_turn_using_model(chat_model.clone())?;
+                let mut seed = record.seed_context.clone();
                 if let Some(product) = &self.product {
                     let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
                     let record = state.conversation_mut(conversation_id);
+                    if seed.is_empty() && !record.seed_context.is_empty() {
+                        seed = record.seed_context.clone();
+                    }
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
                     crate::store::persist_optional(self.store.as_ref(), &state);
                 }
-                engine_id
+                (engine_id, seed)
             }
-            Some(record) if !record.engine_conversation_id.is_empty() => {
-                record.engine_conversation_id.clone()
-            }
-            _ => conversation_id.to_string(),
+            Some(record) if !record.engine_conversation_id.is_empty() => (
+                record.engine_conversation_id.clone(),
+                record.seed_context.clone(),
+            ),
+            _ => (conversation_id.to_string(), String::new()),
         };
         self.set_active(conversation_id, "");
         let mut input = input.clone();
+        if !seed_context.is_empty() {
+            input.text = format!("{seed_context}\n\n{}", input.text);
+        }
         let retrying = record.as_ref().is_some_and(|record| {
             self.product.as_ref().is_some_and(|p| {
                 p.lock()
@@ -1542,6 +1579,10 @@ impl Conversation {
             record.checkpoints.insert(task_id.clone(), checkpoint);
             if retrying {
                 record.retry_task_id.clear();
+            }
+            if !seed_context.is_empty() {
+                record.seed_context.clear();
+                crate::store::persist_optional(self.store.as_ref(), &state);
             }
         }
         self.set_active(conversation_id, &task_id);

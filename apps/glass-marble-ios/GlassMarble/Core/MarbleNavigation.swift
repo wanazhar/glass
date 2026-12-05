@@ -132,7 +132,7 @@ public struct MarbleNavigation: Sendable, Equatable {
     }
 
     mutating func openNewAgentChat(_ chat: MarbleConversation, agentId: String) {
-        guard chat.marbleId == agentId else { return }
+        guard (chat.marbleId ?? "marble") == agentId else { return }
         openNewChat(chat.id)
     }
 

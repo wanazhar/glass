@@ -22,6 +22,7 @@ MARKETING_VERSION="$(grep -m1 'MARKETING_VERSION' "$PBXPROJ" | sed -E 's/.*= *"?
 CURRENT_PROJECT_VERSION="$(grep -m1 'CURRENT_PROJECT_VERSION' "$PBXPROJ" | sed -E 's/.*= *"?([^";]+)"?;.*/\1/')"
 PRODUCT_BUNDLE_IDENTIFIER="$(grep -m1 'PRODUCT_BUNDLE_IDENTIFIER' "$PBXPROJ" | sed -E 's/.*= *"?([^";]+)"?;.*/\1/')"
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+MARBLE_SOURCE_TREE="$(git -C "$REPO_ROOT" rev-parse HEAD:crates/glass-marble)"
 SHORT_SHA="${GIT_SHA:0:12}"
 if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- apps/glass-marble-ios)" ]; then
     SHORT_SHA="$SHORT_SHA-dirty"
@@ -53,6 +54,7 @@ MARKETING_VERSION="$MARKETING_VERSION" \
 CURRENT_PROJECT_VERSION="$CURRENT_PROJECT_VERSION" \
 PRODUCT_BUNDLE_IDENTIFIER="$PRODUCT_BUNDLE_IDENTIFIER" \
 GIT_SHA="$GIT_SHA" \
+MARBLE_SOURCE_TREE="$MARBLE_SOURCE_TREE" \
 MIN_IOS="$MIN_IOS" SDK_VERSION="$SDK_VERSION" SDK_NAME="$SDK_NAME" SDK_BUILD="$SDK_BUILD" \
 python3 - "$APP_DIR/Config/Info.plist" "$APP_BUNDLE/Info.plist" <<'PYEOF'
 import os, plistlib, sys
@@ -69,6 +71,7 @@ substitutions = {
     "$(MARKETING_VERSION)": os.environ["MARKETING_VERSION"],
     "$(CURRENT_PROJECT_VERSION)": os.environ["CURRENT_PROJECT_VERSION"],
     "$(MARBLE_GIT_COMMIT)": os.environ["GIT_SHA"],
+    "$(MARBLE_SOURCE_TREE)": os.environ["MARBLE_SOURCE_TREE"],
 }
 
 def subst(value):

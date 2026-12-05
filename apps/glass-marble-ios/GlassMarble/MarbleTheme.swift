@@ -86,6 +86,59 @@ enum MarbleTheme {
     }
 }
 
+/// Shared composer geometry (A3 / R6): one circle diameter for every drawn
+/// composer button and one filled primary action.
+enum MarbleComposerMetrics {
+    static let circleDiameter: CGFloat = 36
+}
+
+/// Unified trailing value label (A12 / R8) — readable contrast everywhere,
+/// never disabled-looking `.tertiary` or dimmed opacity.
+struct MarbleTrailingValue: View {
+    let text: String
+    var showChevron = false
+
+    init(_ text: String, showChevron: Bool = false) {
+        self.text = text
+        self.showChevron = showChevron
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(MarbleFont.subheadline)
+                .foregroundStyle(MarbleTheme.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if showChevron {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.muted.opacity(0.85))
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Unified trailing value styling (A12 / R8).
+    func marbleTrailingValue() -> some View {
+        self
+            .font(MarbleFont.subheadline)
+            .foregroundStyle(MarbleTheme.muted)
+            .lineLimit(1)
+    }
+
+    /// Standard native scroll-edge navigation appearance (V items / R3):
+    /// keeps the navigation bar legible over scrolled content without custom chrome.
+    func marbleNativeScrollEdge(navigationBarVisibility: Visibility = .automatic) -> some View {
+        self
+            .scrollBounceBehavior(.basedOnSize)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackgroundVisibility(navigationBarVisibility, for: .navigationBar)
+    }
+}
+
 struct MarbleInlineButton: View {
     let title: LocalizedStringKey
     var role: ButtonRole? = nil
@@ -124,13 +177,28 @@ struct MarbleAdaptiveRow<Content: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var marbleDisclosureScroll: ScrollViewProxy? = nil
+}
+
 struct MarbleDisclosureStyle: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.marbleDisclosureScroll) private var scroll
+    let revealAnchor: String
 
     func makeBody(configuration: Configuration) -> some View {
         Group {
             Button {
-                withAnimation(reduceMotion ? nil : .default) { configuration.isExpanded.toggle() }
+                let expanding = !configuration.isExpanded
+                withAnimation(reduceMotion ? nil : .default) {
+                    configuration.isExpanded = expanding
+                } completion: {
+                    if expanding && configuration.isExpanded {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            scroll?.scrollTo(revealAnchor, anchor: .bottom)
+                        }
+                    }
+                }
             } label: {
                 HStack {
                     configuration.label
@@ -221,7 +289,7 @@ struct MarbleValueRow: View {
 
     private var valueLabel: some View {
         Text(value)
-            .font(MarbleFont.body)
+            .font(MarbleFont.subheadline)
             .foregroundStyle(MarbleTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -276,6 +344,8 @@ extension View {
 
     func marbleScrollEdges() -> some View {
         scrollEdgeEffectStyle(.soft, for: .all)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackgroundVisibility(.automatic, for: .navigationBar)
     }
 
     func marbleFormBackground() -> some View {
@@ -332,6 +402,7 @@ private struct MarbleFloatingMaterial<S: Shape>: ViewModifier {
 /// connected, and a word only when it is not.
 struct MarbleTitleView: View {
     var title: String
+    var subtitle: String? = nil
     var avatar: MarbleSpeakerStyle? = nil
     var avatarWorking = false
     @EnvironmentObject private var store: MarbleStore
@@ -348,9 +419,22 @@ struct MarbleTitleView: View {
         }
     }
 
+    private var resolvedTitles: (primary: String, secondary: String?) {
+        if let subtitle, !subtitle.isEmpty, subtitle != title {
+            let prefix = "\(title) · "
+            return (title, subtitle.hasPrefix(prefix) ? String(subtitle.dropFirst(prefix.count)) : subtitle)
+        }
+        let parts = title.components(separatedBy: " · ")
+        if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+            return (parts[0], parts[1])
+        }
+        return (title, nil)
+    }
+
     var body: some View {
         let connectionText = connectionText
-        HStack(spacing: 5) {
+        let names = resolvedTitles
+        HStack(spacing: 6) {
             if let avatar {
                 MarbleAvatar(
                     agent: MarbleAgent.resolve(name: avatar.name, glyph: avatar.glyph),
@@ -362,15 +446,28 @@ struct MarbleTitleView: View {
                 .scaleEffect(24.0 / 40.0)
                 .frame(width: 24, height: 24)
             }
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-            Circle()
-                .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
-                .frame(width: 5, height: 5)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(names.primary)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(names.secondary == nil ? 2 : 1)
+                        .minimumScaleFactor(0.85)
+                    Circle()
+                        .fill(connectionText == nil ? MarbleTheme.ready : MarbleTheme.waiting)
+                        .frame(width: 5, height: 5)
+                }
+                if let secondary = names.secondary {
+                    Text(secondary)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(connectionText ?? "Connected")")
+        .accessibilityLabel([names.primary, names.secondary, connectionText ?? "Connected"].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("chat.title")
     }

@@ -115,11 +115,12 @@ struct MarbleToolActivity: Identifiable, Equatable {
     var started: Date? = nil
 
     var isWebSearch: Bool { ["web_search", "web.search", "glass.web.search", "glass.browser.search"].contains(name) }
+    var isShell: Bool { ["bash", "shell", "exec"].contains(name) }
 
     var title: String {
         if status == .failed { return failureTitle }
         if isWebSearch { return "Searched the web" }
-        if ["bash", "shell", "exec"].contains(name) {
+        if isShell {
             let command = details?.command.isEmpty == false ? details?.command : query
             let words = command?.split(whereSeparator: \.isWhitespace) ?? []
             guard let executable = words.first else { return "Ran a shell command" }
@@ -143,7 +144,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
 
     private var failureTitle: String {
         if isWebSearch { return "Couldn’t search the web" }
-        if ["bash", "shell", "exec"].contains(name) {
+        if isShell {
             let command = details?.command.isEmpty == false ? details?.command : query
             let executable = command?.split(whereSeparator: \.isWhitespace).first
                 .map { (String($0) as NSString).lastPathComponent }

@@ -47,6 +47,21 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable("Everyone history row 59", timeout: 10)
     }
 
+    func testLatestMessageStaysAboveKeyboardOnColdOpen() {
+        openDefaultChats()
+        app.staticTexts["Fixture conversation 2"].tap()
+        let newest = app.staticTexts["Fixture message 2"]
+        assertHittable("Fixture message 2")
+        shot("long-conversation-header")
+        let field = app.textFields["composer.field"]
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        assertHittable("Fixture message 2")
+        XCTAssertLessThanOrEqual(newest.frame.maxY, field.frame.minY)
+        XCTAssertLessThanOrEqual(field.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        shot("latest-with-keyboard")
+    }
+
     func testEveryoneSavedMessageCanBeCopied() {
         openEveryoneHistory()
         let text = "Everyone history row 59"
@@ -104,6 +119,63 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertLessThan(notice.frame.maxY, field.frame.minY)
         XCTAssertLessThan(field.frame.minY - notice.frame.maxY, 45)
         shot("inline-microphone-notice")
+    }
+
+    func testSingleWorkLiveActivity() {
+        captureWorkLiveActivity("Single")
+    }
+
+    func testMultiAgentWorkLiveActivity() {
+        captureWorkLiveActivity("Multi")
+    }
+
+    func testMinimalWorkLiveActivities() throws {
+        guard let bundleID = ProcessInfo.processInfo.environment["MARBLE_ISLAND_FIXTURE_BUNDLE"] else {
+            throw XCTSkip("Requires a second Simulator app bundle to show two Live Activities")
+        }
+        let companion = XCUIApplication(bundleIdentifier: bundleID)
+        for variant in ["Single", "Multi"] {
+            let arguments = ["-MarbleUITestFixture", "-MarbleSkipLaunchIntro", "-MarbleUITest\(variant)Activity"]
+            companion.launchArguments = arguments
+            companion.launch()
+            XCTAssertTrue(companion.buttons["chats.everyone.live"].waitForExistence(timeout: 5))
+            app.terminate()
+            app.launchArguments = arguments
+            app.launch()
+            XCTAssertTrue(app.buttons["chats.everyone.live"].waitForExistence(timeout: 5))
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: 2)
+            shot("live-\(variant)-minimal")
+        }
+        companion.terminate()
+    }
+
+    private func captureWorkLiveActivity(_ variant: String) {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITest\(variant)Activity")
+        app.launch()
+        XCTAssertTrue(app.buttons["chats.everyone.live"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let island = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.035))
+        shot("live-\(variant)-compact")
+        island.press(forDuration: 1)
+        shot("live-\(variant)-expanded")
+        _ = XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        Thread.sleep(forTimeInterval: 1)
+        _ = XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        Thread.sleep(forTimeInterval: 1)
+        let allow = springboard.buttons["Allow"].firstMatch
+        let alwaysAllow = springboard.buttons["Always Allow"].firstMatch
+        if alwaysAllow.waitForExistence(timeout: 2) {
+            alwaysAllow.tap()
+        } else if allow.exists {
+            allow.tap()
+        }
+        shot("live-\(variant)-lock-screen")
+        XCUIDevice.shared.press(.home)
+        app.activate()
     }
 
     func testTypedSendBringsOutgoingMessageIntoView() {
@@ -233,6 +305,26 @@ final class GlassMarbleUITests: XCTestCase {
         shot("01-chats-list")
     }
 
+    func testChatsToolbarOpensEveryoneAndGroupCreation() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestGroupChat")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Fixture group chat"].waitForExistence(timeout: 5))
+        shot("group-chat-row")
+        app.buttons["chats.newChat"].tap()
+        XCTAssertTrue(app.navigationBars["New Chat"].exists)
+        XCTAssertTrue(app.textFields["Topic (optional)"].exists)
+        shot("new-chat-everyone")
+        app.buttons["Group"].tap()
+        XCTAssertTrue(app.textFields["Group name (optional)"].waitForExistence(timeout: 5))
+        let create = app.buttons["newChat.create"].firstMatch
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ada")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ben")).firstMatch.tap()
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shot("new-chat-group-members")
+    }
+
     func testEveryTabIsReachable() {
         for tab in ["Agents", "Chats", "Activity", "Settings"] {
             selectTab(tab)
@@ -255,6 +347,89 @@ final class GlassMarbleUITests: XCTestCase {
         shot("05-settings-about")
         app.buttons["What Marble can use"].tap()
         shot("06-settings-tools")
+    }
+
+    func testRootNavigationEdgesAfterScrolling() {
+        for tab in ["Chats", "Agents", "Activity", "Settings"] {
+            selectTab(tab)
+            app.swipeUp(velocity: .slow)
+            XCTAssertTrue(app.navigationBars[tab].exists)
+            shot("scrolled-" + tab.lowercased())
+        }
+    }
+
+    func testScheduleTrailingMenus() {
+        selectTab("Settings")
+        app.buttons["settings.scheduled"].tap()
+        app.buttons["Add schedule"].tap()
+        XCTAssertTrue(app.navigationBars["Add schedule"].exists)
+        shot("schedule-trailing-values")
+        app.buttons["Repeat"].tap()
+        app.buttons["Every day at a time"].tap()
+        XCTAssertTrue(app.staticTexts["Time"].waitForExistence(timeout: 5))
+        app.buttons["For"].tap()
+        app.buttons["Ada"].tap()
+        XCTAssertEqual(app.buttons["For"].value as? String, "Ada")
+        shot("schedule-trailing-values-changed")
+    }
+
+    func testActivityIdleAndWorkingWithoutApprovals() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestActivityNoApprovals")
+        app.launch()
+        selectTab("Activity")
+        XCTAssertTrue(app.staticTexts["Working now"].exists)
+        XCTAssertFalse(app.staticTexts["Needs you"].exists)
+        shot("activity-working-without-approvals")
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestActivityIdle")
+        app.launch()
+        selectTab("Activity")
+        XCTAssertFalse(app.staticTexts["Working now"].exists)
+        XCTAssertFalse(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.staticTexts["No agent runs yet."].isHittable)
+        shot("activity-idle")
+    }
+
+    func testMotionEvidence() {
+        app.terminate()
+        app.launchArguments += ["-MarbleDesignProof", "-MarbleUITestVoiceLevels"]
+        app.launch()
+        for _ in 0..<5 {
+            selectTab("Agents")
+            app.swipeUp(velocity: .slow)
+            app.swipeDown(velocity: .slow)
+            selectTab("Chats")
+        }
+        app.swipeUp(velocity: .slow)
+        app.swipeDown(velocity: .slow)
+        selectTab("Activity")
+        app.swipeUp(velocity: .slow)
+        app.swipeDown(velocity: .slow)
+        app.swipeDown(velocity: .slow)
+        exerciseKeyboardAndVoiceMotion()
+    }
+
+    func testKeyboardAndVoiceMotion() {
+        app.terminate()
+        app.launchArguments += ["-MarbleDesignProof", "-MarbleUITestVoiceLevels"]
+        app.launch()
+        exerciseKeyboardAndVoiceMotion()
+    }
+
+    private func exerciseKeyboardAndVoiceMotion() {
+        selectTab("Chats")
+        app.buttons["chats.everyone.live"].tap()
+        let field = app.textFields["composer.field"]
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        shot("motion-keyboard-open")
+        let transcript = app.scrollViews.firstMatch
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["Dictate"].tap()
+        XCTAssertTrue(app.buttons["Send dictation"].waitForExistence(timeout: 5))
     }
 
     func testNewAgentPreviewAndCollapsedAdvancedSettings() {
@@ -304,6 +479,42 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(limit.isHittable)
         XCTAssertTrue(app.textFields["Tool call limit"].isHittable)
         shot("ada-turn-settings")
+    }
+
+    func testProfileNavigationEdgeAfterScrolling() {
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        let turnSettings = app.buttons["Turn settings"]
+        for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
+        XCTAssertTrue(turnSettings.isHittable)
+        shot("scrolled-profile")
+    }
+
+    func testProfileDisclosureRevealsTurnSettings() {
+        selectTab("Agents")
+        app.staticTexts["Ada"].tap()
+        let header = app.buttons["Turn settings"]
+        for _ in 0..<4 where !header.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(header.isHittable)
+        header.tap()
+        let limit = app.textFields["Time limit in seconds"]
+        XCTAssertTrue(limit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("profile-auto-reveal")
+    }
+
+    func testActivityExpansionRevealsRunDetails() {
+        selectTab("Activity")
+        let run = app.buttons.containing(.staticText, identifier: "a cancelled fixture turn").firstMatch
+        for _ in 0..<4 where !run.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(run.isHittable)
+        run.tap()
+        let details = app.buttons["Open chat"].firstMatch
+        XCTAssertTrue(details.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("activity-auto-reveal")
     }
 
     func testProfileSaveOnlyEnablesForEdits() {
@@ -357,6 +568,27 @@ final class GlassMarbleUITests: XCTestCase {
         shot("phase3-approval-chat")
     }
 
+    func testActivityTabShowsApprovalAndFoldedRunTools() {
+        selectTab("Activity")
+        XCTAssertTrue(app.navigationBars["Activity"].exists)
+        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.buttons["Allow"].isHittable)
+        XCTAssertTrue(app.buttons["Deny"].isHittable)
+        shot("activity-busy-approval")
+        let toolsRun = app.buttons.containing(.staticText, identifier: "Review the workspace documentation").firstMatch
+        app.swipeUp(velocity: .slow)
+        for _ in 0..<4 where !toolsRun.isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(app.staticTexts["Today"].exists)
+        XCTAssertTrue(toolsRun.isHittable)
+        XCTAssertFalse(app.staticTexts["README.md"].isHittable)
+        shot("activity-busy-folded")
+        toolsRun.tap()
+        XCTAssertTrue(app.staticTexts["README.md"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        shot("activity-busy-expanded")
+    }
+
     func testApprovalShowsFullReplacement() {
         for tab in ["Activity", "Chats"] {
             selectTab(tab)
@@ -387,9 +619,26 @@ final class GlassMarbleUITests: XCTestCase {
     func testActivityAndScheduledScreens() {
         selectTab("Settings")
         app.buttons["settings.activity"].tap()
+        XCTAssertTrue(app.navigationBars["Approvals"].exists)
+        XCTAssertFalse(app.staticTexts["Needs you"].exists)
+        shot("approvals-policy")
+        app.buttons["settings.approvals.openActivity"].tap()
         XCTAssertTrue(app.staticTexts["Needs you"].waitForExistence(timeout: 5))
         shot("12-activity-items")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let filter = app.segmentedControls["activity.filter"]
+        for _ in 0..<3 where !filter.buttons["Denied"].isHittable {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(app.buttons["All"].exists)
+        XCTAssertTrue(app.buttons["Approvals"].exists)
+        shot("activity-segmented-filter")
+        filter.buttons["Denied"].tap()
+        XCTAssertTrue(app.staticTexts["a cancelled fixture turn"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "renaming the fixture files").count, 1)
+        selectTab("Settings")
+        if app.navigationBars["Approvals"].exists {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
         app.buttons["settings.scheduled"].tap()
         XCTAssertTrue(app.staticTexts["Morning check"].waitForExistence(timeout: 5))
         shot("13-scheduled-list")
@@ -418,6 +667,7 @@ final class GlassMarbleUITests: XCTestCase {
     func testThreadSearchOpensOnlyFromThreadOptions() {
         app.staticTexts["Thread with 2 fixture replies"].tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
+        shot("long-thread-header")
         XCTAssertFalse(app.searchFields["Search this thread"].exists)
         app.buttons["Thread options"].tap()
         app.buttons["Search thread"].tap()

@@ -3078,7 +3078,7 @@ mod tests {
             assert!(w.interrupt);
             assert_eq!(w.info.status, "parked");
             assert!(!w.info.pending_activation);
-            assert_eq!(w.info.pending_messages, [queued.clone()]);
+            assert_eq!(w.info.pending_messages, std::slice::from_ref(&queued));
             assert_eq!(w.queue.front(), Some(&queued));
             assert!(!state.agents[&sibling].interrupt);
         }

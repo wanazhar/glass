@@ -49,6 +49,27 @@ final class MarbleOutgoingTests: XCTestCase {
         XCTAssertEqual(confirmed.entries.last?.rowID, optimistic.entries.first?.rowID)
     }
 
+    func testMatchedReceiptKeepsAttachmentsUntilHistoryIncludesThem() {
+        let attachment = MarbleAttachment(id: "photo", scopeId: "chat", name: "Photo.jpg",
+                                          mediaType: "image/jpeg", sizeBytes: 10, isImage: true)
+        let send = MarbleOutgoing(target: .conversation("chat"), text: "Photo", responders: [],
+                                  entries: [], attachments: [attachment])
+        var receipt = MarbleEntry.preview(kind: "user", text: send.text)
+        receipt.serverID = "entry"
+        receipt.clientMessageID = send.id.uuidString
+        let optimistic = MarbleOutgoingPresentation(durable: [], outgoing: [send], conversationId: "chat")
+        let provisional = MarbleOutgoingPresentation(durable: [receipt], outgoing: [send], conversationId: "chat")
+        XCTAssertEqual(provisional.entries.map(\.rowID), optimistic.entries.map(\.rowID))
+        XCTAssertEqual(provisional.entries.first?.attachments, [attachment])
+
+        var savedAttachment = attachment
+        savedAttachment.workspacePath = ".marble-attachments/chat/Photo.jpg"
+        receipt.attachments = [savedAttachment]
+        let final = MarbleOutgoingPresentation(durable: [receipt], outgoing: [send], conversationId: "chat")
+        XCTAssertEqual(final.entries.first?.attachments.map(\.id), optimistic.entries.first?.attachments.map(\.id))
+        XCTAssertEqual(final.entries.first?.attachments, [savedAttachment])
+    }
+
     func testPersistedEntryEventReconcilesEvenWhenPostResponseIsLost() throws {
         var send = MarbleOutgoing(target: .everyone(thread: "thread"), text: "hello",
                                   responders: ["ada"], entries: [])

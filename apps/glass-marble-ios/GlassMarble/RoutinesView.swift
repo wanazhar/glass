@@ -185,7 +185,34 @@ struct ScheduleEditor: View {
     /// Which Marble the scheduled turn belongs to; empty is the default.
     @State private var marbleId = ""
 
-    enum Kind: String, CaseIterable { case everyMinutes, hourly, daily }
+    enum Kind: String, CaseIterable {
+        case everyMinutes, hourly, daily
+
+        var title: String {
+            switch self {
+            case .everyMinutes: "Every N minutes"
+            case .hourly: "Every N hours"
+            case .daily: "Every day at a time"
+            }
+        }
+    }
+
+    private var agentName: String {
+        store.prism.marbles.first { $0.id == marbleId }?.name ?? "Marble"
+    }
+
+    private func valueMenu<Options: View>(
+        _ title: LocalizedStringKey, value: String, @ViewBuilder options: @escaping () -> Options
+    ) -> some View {
+        MarbleAdaptiveRow {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Menu(content: options) {
+                MarbleTrailingValue(value, showChevron: true)
+            }
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(value)
+        }
+    }
 
     var body: some View {
         Form {
@@ -196,10 +223,12 @@ struct ScheduleEditor: View {
             }
             .marbleRowBackground()
             Section {
-                Picker("Repeat", selection: $kind) {
-                    Text("Every N minutes").tag(Kind.everyMinutes)
-                    Text("Every N hours").tag(Kind.hourly)
-                    Text("Every day at a time").tag(Kind.daily)
+                valueMenu("Repeat", value: kind.title) {
+                    Picker("Repeat", selection: $kind) {
+                        ForEach(Kind.allCases, id: \.self) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
                 }
                 if kind == .daily {
                     DatePicker("Time", selection: $dailyAt, displayedComponents: .hourAndMinute)
@@ -213,10 +242,12 @@ struct ScheduleEditor: View {
             }
             .marbleRowBackground()
             Section {
-                Picker("For", selection: $marbleId) {
-                    Text("Marble").tag("")
-                    ForEach(store.prism.marbles.filter { !$0.isDefault }) { marble in
-                        Text(marble.name).tag(marble.id)
+                valueMenu("For", value: agentName) {
+                    Picker("For", selection: $marbleId) {
+                        Text("Marble").tag("")
+                        ForEach(store.prism.marbles.filter { !$0.isDefault }) { marble in
+                            Text(marble.name).tag(marble.id)
+                        }
                     }
                 }
             } footer: {

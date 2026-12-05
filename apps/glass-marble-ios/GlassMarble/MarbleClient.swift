@@ -159,13 +159,85 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     func send(text: String, conversationId: String?, threadId: String? = nil,
-              clientMessageId: UUID? = nil) async throws -> MarbleAccepted {
+              clientMessageId: UUID? = nil, attachmentIds: [String]? = nil) async throws -> MarbleAccepted {
         let data = try JSONEncoder().encode(
-            MarbleTurnBody(text: text, conversationId: conversationId, threadId: threadId, clientMessageId: clientMessageId)
+            MarbleTurnBody(
+                text: text,
+                conversationId: conversationId,
+                threadId: threadId,
+                clientMessageId: clientMessageId,
+                attachmentIds: attachmentIds,
+                client: .marbleIOS
+            )
         )
         return try await fetch(
             try makeRequest(path: "/api/turns", method: "POST", body: data)
         )
+    }
+
+    func uploadAttachment(scopeId: String, name: String, mediaType: String, data: Data) async throws -> MarbleAttachment {
+        struct Body: Encodable {
+            let scopeId: String
+            let name: String
+            let mediaType: String
+            let dataBase64: String
+        }
+        struct Reply: Decodable {
+            let attachment: MarbleAttachment
+        }
+        let reply: Reply = try await postJSON(
+            "/api/attachments",
+            body: Body(
+                scopeId: scopeId,
+                name: name,
+                mediaType: mediaType,
+                dataBase64: data.base64EncodedString()
+            )
+        )
+        return reply.attachment
+    }
+
+    func deleteAttachment(scopeId: String, id: String) async throws {
+        try await post("/api/attachments/\(encoded(scopeId))/\(encoded(id))/delete")
+    }
+
+    func fetchAttachment(scopeId: String, id: String) async throws -> Data {
+        try await fetchData(makeRequest(path: "/api/attachments/\(encoded(scopeId))/\(encoded(id))"))
+    }
+
+    func fetchActivity(filter: MarbleActivityFilter = .all) async throws -> MarbleActivitySnapshot {
+        let query = [URLQueryItem(name: "filter", value: filter.rawValue)]
+        return try await fetch(try makeRequest(path: "/api/activity", query: query))
+    }
+
+    /// Queue a follow-up message that runs immediately after the active turn finishes.
+    func sendFollowUp(
+        text: String,
+        conversationId: String?,
+        marbleId: String? = nil,
+        threadId: String? = nil,
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> MarbleAccepted {
+        struct Body: Encodable {
+            var text: String
+            var conversationId: String?
+            var marbleId: String?
+            var threadId: String?
+            var clientMessageId: String?
+            var attachmentIds: [String]?
+        }
+        let data = try JSONEncoder().encode(
+            Body(
+                text: text,
+                conversationId: conversationId,
+                marbleId: marbleId,
+                threadId: threadId,
+                clientMessageId: clientMessageId?.uuidString.lowercased(),
+                attachmentIds: attachmentIds?.isEmpty == false ? attachmentIds : nil
+            )
+        )
+        return try await fetch(try makeRequest(path: "/api/turns/follow-up", method: "POST", body: data))
     }
 
     /// Correct the running turn without stopping and restarting it.
@@ -194,7 +266,7 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     func deleteConversation(id: String) async throws {
-        try await post("/api/conversations/\(encoded(id))/delete", acceptsNotFound: true)
+        try await post("/api/conversations/\(encoded(id))/delete", acceptsNotFound: false)
     }
 
     func archiveConversation(id: String, archived: Bool) async throws {
@@ -568,9 +640,19 @@ final class MarbleClient: @unchecked Sendable {
 
     /// One message on the shared plane; the marbles it names answer.
     @discardableResult
-    func sendEveryone(text: String, threadId: String? = nil, clientMessageId: UUID? = nil) async throws -> MarbleEveryoneReply {
+    func sendEveryone(
+        text: String,
+        threadId: String? = nil,
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> MarbleEveryoneReply {
         try await postJSON("/api/everyone", body: MarbleTurnBody(
-            text: text, conversationId: nil, threadId: threadId, clientMessageId: clientMessageId
+            text: text,
+            conversationId: nil,
+            threadId: threadId,
+            clientMessageId: clientMessageId,
+            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds,
+            client: .marbleIOS
         ))
     }
 
@@ -582,15 +664,26 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     /// Hand one prompt to several marbles at once. Empty `marbles` means all.
-    func dispatchSwarm(text: String, marbles: [String], clientMessageId: UUID? = nil) async throws -> DispatchReply {
+    func dispatchSwarm(
+        text: String,
+        marbles: [String],
+        clientMessageId: UUID? = nil,
+        attachmentIds: [String]? = nil
+    ) async throws -> DispatchReply {
         struct Body: Encodable {
             var text: String
             var marbles: [String]?
             var client_message_id: UUID?
+            var attachmentIds: [String]?
         }
         return try await postJSON(
             "/api/prism/dispatch",
-            body: Body(text: text, marbles: marbles.isEmpty ? nil : marbles, client_message_id: clientMessageId)
+            body: Body(
+                text: text,
+                marbles: marbles.isEmpty ? nil : marbles,
+                client_message_id: clientMessageId,
+                attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds
+            )
         )
     }
 

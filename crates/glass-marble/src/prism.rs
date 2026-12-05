@@ -17,6 +17,7 @@
 //! working is refused rather than silently queued behind an engine nobody can
 //! see, so presence never claims two things are happening in one place.
 
+use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::events::EventBus;
 use crate::live::LiveStore;
 use crate::state::{ProductState, TaskRecord, TranscriptEntry};
@@ -134,6 +135,9 @@ pub struct AgentCard {
     pub in_everyone: bool,
     pub tool_call_limit: Option<usize>,
     pub turn_timeout_secs: Option<u64>,
+    pub max_tokens: Option<u32>,
+    pub reasoning_budget: Option<u32>,
+    pub image_input: Option<bool>,
 }
 
 fn role_prompt(name: &str, focus: &str) -> String {
@@ -926,7 +930,16 @@ pub fn plan_dispatch(
     text: &str,
     requested: Option<&[String]>,
 ) -> Result<Vec<PrismMarble>, DispatchRefusal> {
-    if text.trim().is_empty() {
+    plan_dispatch_with_media(state, text, requested, &[])
+}
+
+fn plan_dispatch_with_media(
+    state: &ProductState,
+    text: &str,
+    requested: Option<&[String]>,
+    attachments: &[AttachmentRecord],
+) -> Result<Vec<PrismMarble>, DispatchRefusal> {
+    if text.trim().is_empty() && attachments.is_empty() {
         return Err(refuse(400, "empty_prompt", "a dispatch needs a prompt"));
     }
     if state.control.paused {
@@ -1199,6 +1212,7 @@ impl PrismPool {
         text: String,
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<(), (u16, &'static str)> {
         self.start_round(
             RoundScope::Group(thread),
@@ -1206,6 +1220,7 @@ impl PrismPool {
             client,
             zone,
             RoundSource::New,
+            attachments,
         )
         .map(|_| ())
     }
@@ -1216,6 +1231,7 @@ impl PrismPool {
         text: String,
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<StartedRound, (u16, &'static str)> {
         self.start_round(
             RoundScope::Everyone(thread),
@@ -1223,6 +1239,7 @@ impl PrismPool {
             client,
             zone,
             RoundSource::New,
+            attachments,
         )
     }
 
@@ -1238,6 +1255,7 @@ impl PrismPool {
             None,
             zone,
             RoundSource::Retry(Box::new(task)),
+            Vec::new(),
         )
         .map(|_| ())
     }
@@ -1249,6 +1267,7 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
         source: RoundSource<'_>,
+        attachments: Vec<AttachmentRecord>,
     ) -> Result<StartedRound, (u16, &'static str)> {
         let lane = self
             .groups
@@ -1285,6 +1304,7 @@ impl PrismPool {
                 entry.thread_id = Some(scope.thread().into());
                 entry.client_message = client.clone();
                 entry.device_time_zone = zone.clone();
+                entry.attachments = attachments;
                 state.bump();
                 let snapshot = state.clone();
                 drop(state);
@@ -1350,6 +1370,7 @@ impl PrismPool {
                 &text,
                 client,
                 routing,
+                &attachments,
             );
             state.bump();
             (state.clone(), route, answering)
@@ -1384,6 +1405,7 @@ impl PrismPool {
                 zone.as_deref(),
                 &cancel,
                 everyone_round.as_ref(),
+                &attachments,
             );
             pool.cancels.forget(&round_id);
             let mut latest = lane.latest.lock().unwrap_or_else(|e| e.into_inner());
@@ -1412,6 +1434,7 @@ impl PrismPool {
         text: &str,
         client: Option<crate::state::ClientMessage>,
         routing: Option<crate::everyone::RoutingNote>,
+        attachments: &[AttachmentRecord],
     ) {
         state.push_transcript(TranscriptEntry {
             id: entry_id,
@@ -1424,11 +1447,13 @@ impl PrismPool {
             speaker_name: "You".into(),
             at: now_millis(),
             routing,
+            attachments: attachments.to_vec(),
             ..Default::default()
         });
         state.refresh_thread(scope.thread());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_group_round(
         self: &Arc<Self>,
         scope: &RoundScope,
@@ -1437,6 +1462,7 @@ impl PrismPool {
         zone: Option<&str>,
         cancel: &Arc<AtomicBool>,
         everyone_round: Option<&EveryoneRound>,
+        attachments: &[AttachmentRecord],
     ) {
         let thread = scope.thread();
         let everyone = everyone_round.is_some();
@@ -1620,6 +1646,7 @@ impl PrismPool {
                     everyone_entry: everyone.then_some(entry_id),
                     retry_task_id: retry.map(|task| task.id.as_str()),
                 }),
+                attachments,
             ) else {
                 continue;
             };
@@ -1687,7 +1714,7 @@ impl PrismPool {
         text: &str,
         requested: Option<&[String]>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, None, None, None, None)
+        self.dispatch_inner(text, requested, None, None, None, None, None, &[])
     }
 
     pub fn dispatch_in_thread(
@@ -1696,7 +1723,7 @@ impl PrismPool {
         requested: Option<&[String]>,
         thread: Option<&str>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, thread, None, None, None)
+        self.dispatch_inner(text, requested, None, thread, None, None, None, &[])
     }
 
     pub(crate) fn dispatch_client_in_thread(
@@ -1715,17 +1742,20 @@ impl PrismPool {
             client,
             device_time_zone,
             None,
+            &[],
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch_private_chat(
         self: &Arc<Self>,
         text: &str,
         marble: &str,
-        conversation: &str,
+        conversation: Option<&str>,
         thread: Option<&str>,
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
+        attachments: &[AttachmentRecord],
     ) -> Result<PrismDispatch, DispatchRefusal> {
         self.dispatch_inner(
             text,
@@ -1734,7 +1764,8 @@ impl PrismPool {
             thread,
             client,
             device_time_zone,
-            Some(conversation),
+            conversation,
+            attachments,
         )
     }
 
@@ -1753,6 +1784,7 @@ impl PrismPool {
                 entry.client_message,
                 entry.device_time_zone,
                 RoundSource::Held(&entry.id),
+                entry.attachments,
             )
             .is_ok()
         })
@@ -1796,6 +1828,7 @@ impl PrismPool {
                 entry.client_message.clone(),
                 entry.device_time_zone.as_deref(),
                 entry.conversation_id.as_deref(),
+                &entry.attachments,
             ) {
                 Ok(_) => dispatched += 1,
                 Err(error)
@@ -1837,10 +1870,11 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
         conversation: Option<&str>,
+        attachments: &[AttachmentRecord],
     ) -> Result<PrismDispatch, DispatchRefusal> {
         let targets = {
             let state = self.lock_state();
-            let mut targets = plan_dispatch(&state, text, requested)?;
+            let mut targets = plan_dispatch_with_media(&state, text, requested, attachments)?;
             if let Some(id) = conversation.filter(|id| !crate::everyone::is_session(id)) {
                 let owner = state.conversation_agent(id).ok_or_else(|| {
                     refuse(
@@ -1954,6 +1988,7 @@ impl PrismPool {
                 identity.entry_id = format!("{}-{}", identity.entry_id, marble.id);
             }
             let turn_identity = identity.clone();
+            let attachments = attachments.to_vec();
             let device_time_zone = device_time_zone.map(str::to_owned);
             let spawned = std::thread::Builder::new()
                 .name(format!("glass-marble-prism-{marble_id}"))
@@ -1966,6 +2001,7 @@ impl PrismPool {
                         turn_identity,
                         device_time_zone,
                         None,
+                        &attachments,
                     );
                 });
             if let Err(error) = spawned {
@@ -2106,7 +2142,16 @@ impl PrismPool {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(marble.id.clone(), depth);
         }
-        self.run_marble(marble, root, text, thread_id, None, device_time_zone, None);
+        self.run_marble(
+            marble,
+            root,
+            text,
+            thread_id,
+            None,
+            device_time_zone,
+            None,
+            &[],
+        );
     }
 
     /// Runs an ask from the marble that owns `scope`.
@@ -2358,6 +2403,7 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<String>,
         group: Option<GroupTurn<'_>>,
+        attachments: &[AttachmentRecord],
     ) -> Option<crate::MarbleReply> {
         let engine = match self.engine(marble, &root) {
             Ok(engine) => engine,
@@ -2418,6 +2464,15 @@ impl PrismPool {
         conversation.set_tool_limit(tool_limit);
         conversation.set_knowledge_owner(&marble.id);
         conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
+        if let Some(card) = marble.card.as_ref() {
+            conversation.set_session_limits(
+                card.max_tokens,
+                card.reasoning_budget,
+                card.image_input,
+            );
+        } else {
+            conversation.set_session_limits(None, None, Some(true));
+        }
         let host_model = self.lock_state().model.trim().to_owned();
         conversation.set_model((!host_model.is_empty()).then_some(host_model));
         conversation.set_card_model(marble.model(""));
@@ -2450,6 +2505,31 @@ impl PrismPool {
             .and_then(|id| self.lock_state().thread_preamble(id))
         {
             input.text = format!("{context}\n\n{}", input.text);
+        }
+        if !attachments.is_empty()
+            && let Some(data_dir) = self.store.as_ref().and_then(|store| store.data_dir())
+        {
+            let allow_images = marble
+                .card
+                .as_ref()
+                .and_then(|card| card.image_input)
+                .unwrap_or(true);
+            let turn_workspace = self
+                .store
+                .as_ref()
+                .and_then(|s| {
+                    let ws_scope = crate::everyone::group_session_thread(&conversation_id)
+                        .unwrap_or(conversation_id.as_str());
+                    s.conversation_root(ws_scope).map(|r| r.join("workspace"))
+                })
+                .unwrap_or_else(|| root.clone());
+            let store = AttachmentStore::new(data_dir.to_path_buf(), Some(turn_workspace));
+            let (images, context, note) = store.project_for_turn(attachments, allow_images);
+            input.images.extend(images);
+            input.context.extend(context);
+            if let Some(note) = note {
+                input.text = format!("{note}\n\n{}", input.text);
+            }
         }
         let turn = crate::MarbleTurn {
             device_time_zone,
@@ -2520,6 +2600,7 @@ impl PrismPool {
                         text: text.to_string(),
                         task_id: task_id.to_string(),
                         at: now,
+                        attachments: attachments.to_vec(),
                         ..Default::default()
                     });
                 }
@@ -2982,7 +3063,7 @@ mod tests {
         }));
         pool.lock_state().control.paused = true;
         let hold = |text: &str| {
-            pool.start_everyone_round(thread.clone(), text.into(), None, None)
+            pool.start_everyone_round(thread.clone(), text.into(), None, None, Vec::new())
                 .unwrap()
                 .held
                 .unwrap()
@@ -2999,6 +3080,7 @@ mod tests {
             None,
             None,
             RoundSource::Held(&second),
+            Vec::new(),
         );
         if let Some(cancel) = lane.latest.lock().unwrap().as_ref() {
             cancel.store(true, Ordering::Relaxed);

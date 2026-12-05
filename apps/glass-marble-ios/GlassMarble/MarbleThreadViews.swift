@@ -340,6 +340,7 @@ private struct MarbleThreadInbox: View {
 
 private struct MarbleThreadView: View {
     @EnvironmentObject private var store: MarbleStore
+    @EnvironmentObject private var navigation: MarbleNavigationModel
     @Environment(\.dismiss) private var dismiss
     let id: String
     var initialEntryId: String?
@@ -352,6 +353,7 @@ private struct MarbleThreadView: View {
     @State private var loadFailed = false
     @State private var changeFailed = false
     @State private var confirmDelete = false
+    @State private var showingNewChat = false
     @State private var showingGroupInfo = false
     @State private var memoryConsent: MarbleMemoryConsent?
     @State private var pendingMemoryGrant: (requestId: String, factId: String)?
@@ -373,8 +375,21 @@ private struct MarbleThreadView: View {
         .navigationBarTitleDisplayMode(.inline)
         .marbleComposerInset {
             if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true {
-                ComposerBar(draft: $draft, isWorking: false, placeholder: "Reply in thread",
-                            onSend: send, onStop: {})
+                ComposerBar(
+                    draft: $draft,
+                    isWorking: false,
+                    placeholder: "Reply in thread",
+                    attachmentScopeId: page?.thread.conversationId,
+                    onSend: send,
+                    onSendWithAttachments: { text, attachments in
+                        guard let page else { return false }
+                        let target: MarbleSendTarget = page.thread.conversationId == everyoneConversationId
+                            ? .everyone(thread: page.thread.id)
+                            : .conversation(page.thread.conversationId, thread: page.thread.id)
+                        return store.send(text, to: target, entries: page.entries, attachments: attachments)
+                    },
+                    onStop: {}
+                )
             }
         }
         .toolbar {
@@ -393,13 +408,16 @@ private struct MarbleThreadView: View {
                     Menu {
                         Button("Search thread", systemImage: "magnifyingglass") { searching = true }
                         if page.thread.conversationId == everyoneConversationId {
+                            Button("New chat", systemImage: "square.and.pencil") { showingNewChat = true }
                             if !page.thread.archived {
                                 Button("Ask everyone", systemImage: "person.3") {
                                     draft = MarbleMentions.askingEveryone(in: draft)
                                 }
                             }
+                        }
+                        if page.thread.conversationId == everyoneConversationId || page.thread.group != nil {
                             Button("Archive", systemImage: "archivebox") { update("archive") }
-                            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                            Button("Delete Chat", systemImage: "trash", role: .destructive) { confirmDelete = true }
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
@@ -407,6 +425,15 @@ private struct MarbleThreadView: View {
                     .accessibilityLabel("Thread options")
                 }
             }
+        }
+        .sheet(isPresented: $showingNewChat) {
+            NewChatSheet(
+                onOpenThread: { thread in
+                    showingNewChat = false
+                    navigation.openThread(thread.id)
+                },
+                onStartAgentChat: nil
+            )
         }
         .sheet(isPresented: $searching, onDismiss: { query = "" }) {
             NavigationStack {
@@ -758,7 +785,7 @@ private struct MarbleJumpTimeline: View {
                         MarbleThinkingBubble(name: name)
                     }
                     ForEach(runningResponders) { responder in
-                        let agent = store.agentName(for: responder.id) ?? "Marble"
+                        let agent = store.agentName(for: responder) ?? "Marble"
                         MarbleThinkingBubble(name: agent, status: store.workingLines[responder.id],
                                              stopID: "thread.stopResponder.\(responder.id)") {
                             Task { await store.cancel(responder) }

@@ -118,6 +118,36 @@ fn current_datetime(now: u64, offset_minutes: i32) -> String {
     )
 }
 
+/// Build per-turn `glass-ui` reply component instructions when the sending
+/// client advertises schema v1 component rendering capabilities.
+pub(crate) fn client_render_context(client: &serde_json::Value) -> Option<String> {
+    let obj = client.as_object()?;
+    let name = obj.get("name")?.as_str()?.trim();
+    if name.is_empty() || name.len() > 32 {
+        return None;
+    }
+    let schema = obj.get("schema").and_then(serde_json::Value::as_u64)?;
+    if schema != 1 {
+        return None;
+    }
+    let components: Vec<&str> = obj
+        .get("components")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(serde_json::Value::as_str)
+        .filter(|kind| !kind.is_empty() && kind.len() <= 32)
+        .collect();
+    if components.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Glass client]\nFor this turn the user is on {name}. It can render reply components (schema v1: {}) as fenced `glass-ui` JSON blocks with a required standalone Markdown `fallback` field. Use a component only when structured data is clearer than prose; never invent live facts.",
+        components.join(", ")
+    ))
+}
+
 /// One human-or-agent message entering a Glass marble turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundMessage {

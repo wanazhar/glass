@@ -427,11 +427,486 @@ final class MarbleEvidenceTests: XCTestCase {
         shot("p0-restored")
         app.staticTexts[name].tap()
         button("Thread options").tap()
-        button("Delete").tap()
+        button("Delete Chat").tap()
         button("Delete thread").tap()
         check(newThread)
         XCTAssertFalse(app.staticTexts[name].exists)
         shot("p0-deleted")
+    }
+
+    private func openNewAgentChat(_ name: String = "Engineer") {
+        let monitor = addUIInterruptionMonitor(withDescription: "Save Password") { alert in
+            let dismiss = alert.buttons["Not Now"]
+            guard dismiss.exists else { return false }
+            dismiss.tap()
+            return true
+        }
+        defer { removeUIInterruptionMonitor(monitor) }
+        tab("Chats").tap()
+        button("New chat").tap()
+        let agents = app.staticTexts.matching(identifier: name)
+        func visibleAgent() -> XCUIElement? {
+            agents.allElementsBoundByIndex.first(where: \.isHittable)
+        }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0..<6 where visibleAgent() == nil {
+            if let notNow = [app, springboard].map({ $0.buttons["Not Now"].firstMatch })
+                .first(where: { $0.exists && $0.isHittable }) {
+                notNow.tap()
+                continue
+            }
+            app.swipeUp(velocity: .slow)
+        }
+        guard let agent = visibleAgent() else {
+            return XCTFail("Missing visible agent named \(name)")
+        }
+        agent.tap()
+        check(app.textFields["composer.field"])
+    }
+
+    private func startHostedChatEvidence() throws {
+        let address = try XCTUnwrap(
+            ProcessInfo.processInfo.environment["MARBLE_PRIVATE_CHAT_EVIDENCE_URL"],
+            "Requires a local named-chat fixture"
+        )
+        try start(address: address, expectedAgent: "Everyone")
+    }
+
+    private func sendEvidencePrompt(_ prompt: String) {
+        let composer = app.textFields["composer.field"]
+        composer.tap()
+        composer.typeText(prompt)
+        button("composer.send").tap()
+        check(app.staticTexts[prompt])
+    }
+
+    func testR9BusyQueuedFollowUp() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a real-model host")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Engineer")
+        let marker = "Lighthouse checklist finished."
+        let prompt = "Write 500 words about lighthouses. Finish with a line: \(marker)"
+        sendEvidencePrompt(prompt)
+        let composer = app.textFields["composer.field"]
+        XCTAssertTrue((composer.placeholderValue ?? "").contains("Add a follow-up"))
+        let followUp = "Reply with just FOLLOWUP-641."
+        composer.typeText(followUp)
+        button("composer.send").tap()
+        let queued = app.descendants(matching: .any)["transcript.queuedFollowUp"].firstMatch
+        check(queued, timeout: 12)
+        XCTAssertGreaterThanOrEqual(queued.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(queued.frame.maxY, composer.frame.minY)
+        let sent = app.staticTexts.matching(NSPredicate(format: "label == %@", followUp))
+        XCTAssertEqual(sent.count, 1)
+        shot("queued-with-clock-during-first-turn")
+        let firstReply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label != %@", marker, prompt))
+        check(firstReply.firstMatch, timeout: 120)
+        checkReplyAboveKeyboard(app.staticTexts["FOLLOWUP-641"].firstMatch)
+        XCTAssertFalse(queued.exists)
+        XCTAssertEqual(sent.count, 1)
+        shot("queued-follow-up-answered")
+    }
+
+    func testRealModelFirstDefaultReply() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_FIRST_URL"] else {
+            throw XCTSkip("Requires a fresh host configured for a real model")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Marble")
+        check(app.staticTexts["No messages yet"])
+        shot("default-first-empty-chat")
+        sendEvidencePrompt("Which planet has the Great Red Spot?")
+        checkReplyAboveKeyboard(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "Jupiter")).firstMatch)
+        shot("default-first-real-model-reply")
+    }
+
+    func testRealModelLongTextReplyAboveKeyboard() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_FIRST_URL"] else {
+            throw XCTSkip("Requires a host configured for a real model")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat("Marble")
+        sendEvidencePrompt("Write eight two-sentence paragraphs on lighthouse history. End with a new paragraph: End of lighthouse report.")
+        let ending = app.staticTexts["End of lighthouse report."].firstMatch
+        checkReplyAboveKeyboard(ending)
+        shot("long-text-reply-keyboard")
+    }
+
+    @MainActor
+    func testTwoRealChatsShareOneLiveActivity() async throws {
+        try await captureRealChatActivity(agents: ["marble", "engineer"])
+    }
+
+    @MainActor
+    func testSingleRealChatLiveActivity() async throws {
+        try await captureRealChatActivity(agents: ["marble"])
+    }
+
+    @MainActor
+    func testTwoRealChatsShowMinimalNextToTimer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let bundle = environment["MARBLE_OTHER_ACTIVITY_BUNDLE"] else {
+            throw XCTSkip("Requires a separate timer app")
+        }
+        let timer = XCUIApplication(bundleIdentifier: bundle)
+        timer.launch()
+        check(timer.staticTexts["Proof Timer"])
+        defer { timer.terminate() }
+        try await captureRealChatActivity(agents: ["marble", "engineer"], minimal: true)
+    }
+
+    @MainActor
+    private func captureRealChatActivity(agents: [String], minimal: Bool = false) async throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_AGGREGATE_EVIDENCE_URL"] else {
+            throw XCTSkip("Requires a host configured for concurrent real turns")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        func request(_ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: address + path)))
+            request.timeoutInterval = 8
+            request.setValue("Bearer marble-local-test", forHTTPHeaderField: "Authorization")
+            if let body {
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = try XCTUnwrap(response as? HTTPURLResponse).statusCode
+            XCTAssertTrue((200..<300).contains(status), "\(path): HTTP \(status)")
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        var chats: [String] = []
+        for agent in agents {
+            let result = try await request("/api/conversations", ["marbleId": agent])
+            chats.append(try XCTUnwrap((result["conversation"] as? [String: Any])?["id"] as? String))
+        }
+        for chat in chats {
+            _ = try await request("/api/turns", [
+                "conversationId": chat,
+                "text": "Write a detailed 2,000-word history of the many different kinds of lighthouses, with examples."
+            ])
+        }
+        var conversations: Set<String> = []
+        for _ in 0..<12 {
+            let state = try await request("/api/state?lean=1")
+            let tasks = try XCTUnwrap(state["tasks"] as? [[String: Any]])
+            let running = tasks.filter { $0["status"] as? String == "running" }
+            conversations = Set(running.compactMap { $0["conversationId"] as? String })
+            if Set(chats).isSubset(of: conversations) { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTAssertEqual(Set(chats), conversations, "Only the proof chats must be running")
+        print("Running Marble conversations: \(chats.joined(separator: ", "))")
+        try await Task.sleep(for: .seconds(2))
+
+        captureLiveActivityScreens(variant: agents.count == 1 ? "Single" : "Multi", minimal: minimal)
+        let state = try await request("/api/state?lean=1")
+        for task in state["tasks"] as? [[String: Any]] ?? []
+            where task["status"] as? String == "running" && chats.contains(task["conversationId"] as? String ?? "") {
+            if let id = task["id"] as? String {
+                _ = try? await request("/api/tasks/\(id)/cancel", [:])
+            }
+        }
+    }
+
+    private func captureLiveActivityScreens(variant: String, minimal: Bool) {
+        XCUIDevice.shared.press(.home)
+        if minimal {
+            Thread.sleep(forTimeInterval: 5)
+            shot("live-\(variant)-minimal")
+            app.activate()
+            return
+        }
+        Thread.sleep(forTimeInterval: 2)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        shot("live-\(variant)-compact")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.035)).press(forDuration: 1)
+        shot("live-\(variant)-expanded")
+        _ = XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        Thread.sleep(forTimeInterval: 1)
+        _ = XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        Thread.sleep(forTimeInterval: 1)
+        for label in ["Always Allow", "Allow"] {
+            let allow = springboard.buttons[label].firstMatch
+            if allow.exists { allow.tap() }
+        }
+        shot("live-\(variant)-lock-screen")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+    }
+
+    private func checkReplyAboveKeyboard(_ reply: XCUIElement) {
+        let deadline = Date().addingTimeInterval(90)
+        let allow = button("Allow")
+        while Date() < deadline && !reply.waitForExistence(timeout: 1) {
+            if allow.exists && allow.isHittable { allow.tap() }
+        }
+        XCTAssertTrue(reply.exists, "Missing final reply text")
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: reply)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        let keyboard = app.keyboards.firstMatch
+        let composer = app.textFields["composer.field"]
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertGreaterThanOrEqual(reply.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(reply.frame.maxY, min(composer.frame.minY, keyboard.frame.minY))
+    }
+
+    func testRealModelReadsPhotoAndPDF() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a real-model host and photo and PDF fixtures")
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let agent = environment["MARBLE_REAL_ATTACHMENTS_AGENT"] ?? "Engineer"
+        let verifyToolReads = environment["MARBLE_VERIFY_ATTACHMENT_TOOL_READS"] == "1"
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat(agent)
+        button("composer.attach").tap()
+        for label in ["Photo Library", "Camera", "Choose File", "Paste Text"] {
+            check(button(label))
+        }
+        shot("attachments-menu")
+        button("Photo Library").tap()
+        let photo = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info")).firstMatch
+        check(photo)
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        button("Add").tap()
+        let chips = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
+        check(chips.firstMatch)
+        button("composer.attach").tap()
+        button("Choose File").tap()
+        let file = app.staticTexts["Field Note"].firstMatch
+        if !file.exists {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.exists { browse.tap() }
+            let backToBrowse = app.navigationBars.buttons["Browse"].firstMatch
+            if backToBrowse.exists { backToBrowse.tap() }
+            let onMyPhone = app.staticTexts["On My iPhone"].firstMatch
+            if onMyPhone.exists { onMyPhone.tap() }
+        }
+        check(file)
+        file.tap()
+        button("Open").tap()
+        check(chips.element(boundBy: 1))
+        shot("photo-and-pdf-removable-chips")
+        let prompt = verifyToolReads
+            ? "Use view_image; read Field_Note.pdf in Python. Two short sentences: photo, crate code and time. End: Review complete."
+            : "Photo, crate code, and time? End with: Review complete."
+        sendEvidencePrompt(prompt)
+        let image = app.images["transcript.attachment-image"].firstMatch
+        check(image, timeout: 15)
+        XCTAssertGreaterThanOrEqual(image.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        check(app.staticTexts["Field_Note.pdf"])
+        shot("photo-and-pdf-sent")
+        checkReplyAboveKeyboard(app.staticTexts["Review complete."].firstMatch)
+        let photoAnswer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "deer", "elk")).firstMatch
+        check(photoAnswer, timeout: 90)
+        if verifyToolReads {
+            XCTAssertGreaterThanOrEqual(photoAnswer.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+            XCTAssertLessThanOrEqual(photoAnswer.frame.maxY, app.textFields["composer.field"].frame.minY)
+        }
+        for answer in ["AMBER-731", "06:45"] {
+            check(app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", answer)).firstMatch)
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.isHittable)
+        shot("photo-and-pdf-real-model-reply-keyboard")
+        if verifyToolReads {
+            let tools = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Used ")).firstMatch
+            check(tools)
+            for _ in 0..<4 where tools.frame.minY < app.navigationBars.firstMatch.frame.maxY || !tools.isHittable {
+                app.swipeDown(velocity: .slow)
+            }
+            tools.tap()
+            let lastTool = app.buttons.matching(identifier: "transcript.tool.shell")
+                .matching(NSPredicate(format: "label CONTAINS %@", "Done")).firstMatch
+            let composer = app.textFields["composer.field"]
+            check(lastTool)
+            if lastTool.frame.maxY > composer.frame.minY {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.47, dy: 0.47))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.47, dy: 0.36)))
+            }
+            let imageTool = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "View image")).firstMatch
+            check(imageTool)
+            for tool in [imageTool, lastTool] {
+                XCTAssertGreaterThanOrEqual(tool.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+                XCTAssertLessThanOrEqual(tool.frame.maxY, composer.frame.minY)
+            }
+            shot("photo-and-pdf-tool-rows")
+        }
+    }
+
+    func testSentPhotosFitPortraitAndLandscape() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_REAL_ATTACHMENTS_URL"] else {
+            throw XCTSkip("Requires a local host and portrait and landscape photo fixtures")
+        }
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat()
+        button("composer.attach").tap()
+        button("Photo Library").tap()
+        let photos = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info"))
+        for index in 0..<2 {
+            let photo = photos.element(boundBy: index)
+            check(photo)
+            photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        button("Add").tap()
+        let chips = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove "))
+        check(chips.element(boundBy: 1))
+        button("composer.send").tap()
+        let images = app.images.matching(identifier: "transcript.attachment-image")
+        check(images.element(boundBy: 1), timeout: 15)
+        let frames = (0..<2).map { images.element(boundBy: $0).frame }
+        let portrait = frames.min { $0.width / $0.height < $1.width / $1.height }!
+        let landscape = frames.max { $0.width / $0.height < $1.width / $1.height }!
+        XCTAssertLessThan(portrait.width, portrait.height)
+        XCTAssertGreaterThan(landscape.width, landscape.height)
+        XCTAssertEqual(portrait.maxX, landscape.maxX, accuracy: 1)
+        for frame in frames {
+            XCTAssertLessThanOrEqual(max(frame.width, frame.height), 221)
+            XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        }
+        shot("portrait-and-landscape-sent")
+    }
+
+    func testComposerCameraAndPaste() throws {
+        guard let address = ProcessInfo.processInfo.environment["MARBLE_CLIPBOARD_URL"] else {
+            throw XCTSkip("Requires a local host for testing pasted attachments")
+        }
+        app.launchArguments.append("-MarbleUITestClipboard")
+        try start(address: address, expectedAgent: "Everyone")
+        openNewAgentChat()
+        let add = button("composer.attach")
+        add.tap()
+        button("Camera").tap()
+        let notice = app.staticTexts["Camera is unavailable on this device."]
+        check(notice)
+        XCTAssertTrue(notice.isHittable)
+        shot("camera-unavailable")
+
+        let chip = button("Remove pasted-image.png")
+        func pasteImage() {
+            add.tap()
+            button("Paste Image").tap()
+            allowPasteIfPrompted()
+            check(chip)
+        }
+        pasteImage()
+        shot("paste-image-chip")
+        chip.tap()
+        XCTAssertFalse(chip.exists)
+        pasteImage()
+        let text = "Clipboard proof: Indigo Lantern"
+        add.tap()
+        button("Paste Text").tap()
+        allowPasteIfPrompted()
+        let composer = app.textFields["composer.field"]
+        XCTAssertEqual(composer.value as? String, text)
+        shot("paste-text-composer")
+        button("composer.send").tap()
+        check(app.staticTexts[text])
+        check(app.images["transcript.attachment-image"])
+        shot("pasted-image-sent")
+    }
+
+    private func allowPasteIfPrompted() {
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if prompt.waitForExistence(timeout: 3) { prompt.tap() }
+    }
+
+    func testHostedNamedChatImage() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat()
+        button("composer.attach").tap()
+        check(button("Photo Library"))
+        check(button("Choose File"))
+        check(button("Paste Text"))
+        shot("named-attachment-menu")
+        button("Photo Library").tap()
+        let photo = app.images.matching(NSPredicate(format: "identifier == %@", "PXGGridLayout-Info")).firstMatch
+        check(photo)
+        photo.tap()
+        button("Add").tap()
+        let chip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove ")).firstMatch
+        check(chip)
+        shot("named-photo-chip")
+        let prompt = "Named image proof \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(prompt)
+        let image = app.images["transcript.attachment-image"].firstMatch
+        check(image, timeout: 15)
+        shot("named-image-sent")
+        back()
+        let chat = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", prompt)).firstMatch
+        for _ in 0..<6 where !chat.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.isHittable)
+        chat.tap()
+        check(image, timeout: 15)
+        shot("named-image-reopened")
+    }
+
+    func testHostedNamedChatSwipeDeletionAndSearch() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat()
+        let prompt = "Named deletion proof \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(prompt)
+        if button("Allow").waitForExistence(timeout: 3) { button("Allow").tap() }
+        back()
+        let chat = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", prompt)).firstMatch
+        for _ in 0..<6 where !chat.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(chat.isHittable)
+        chat.swipeLeft(velocity: .slow)
+        check(button("Delete"))
+        shot("named-chat-swipe-delete")
+        button("Delete").tap()
+        let confirmation = app.alerts["Delete chat?"]
+        check(confirmation)
+        shot("named-chat-confirm-delete")
+        confirmation.buttons["Delete"].tap()
+        XCTAssertTrue(chat.waitForNonExistence(timeout: 15))
+        app.terminate()
+        app.launch()
+        check(button("Search chats"), timeout: 18)
+        button("Search chats").tap()
+        let search = app.searchFields["Search all chats"]
+        check(search)
+        search.tap()
+        search.typeText(prompt)
+        check(app.staticTexts["No messages found."])
+        shot("named-chat-deleted-search-after-relaunch")
+    }
+
+    func testHostedNewMarbleChatSeparatesArchivedHistory() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARBLE_EVIDENCE"] == "1")
+        try startHostedChatEvidence()
+        openNewAgentChat("Marble")
+        let archivePrompt = "Archived Marble history \(Int(Date().timeIntervalSince1970))"
+        sendEvidencePrompt(archivePrompt)
+        if button("Allow").waitForExistence(timeout: 3) { button("Allow").tap() }
+        button("Chat actions").tap()
+        button("Archive").tap()
+        back()
+        openNewAgentChat("Marble")
+        check(app.staticTexts["No messages yet"])
+        XCTAssertFalse(app.staticTexts[archivePrompt].exists)
+        shot("marble-new-after-archive")
+        back()
+        tab("Agents").tap()
+        let marble = app.staticTexts["Marble"].firstMatch
+        check(marble)
+        marble.press(forDuration: 1)
+        button("Open chat").tap()
+        if button("Archived").exists == false {
+            app.swipeUp(velocity: .slow)
+        }
+        check(button("Archived"))
+        button("Archived").tap()
+        let archived = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", archivePrompt)).firstMatch
+        check(archived)
+        archived.tap()
+        check(app.staticTexts[archivePrompt])
+        shot("marble-original-archived-history")
     }
 
     func testHostedPrivateChatLifecycle() throws {

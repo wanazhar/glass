@@ -239,6 +239,9 @@ pub struct QueuedTurn {
     /// schedule is paused, but this firing was asked for, so it still runs.
     #[serde(default)]
     pub routine_override: bool,
+    /// Uploaded attachments carried by this queued message (A14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
 }
 
 /// Durable control document: profile, switch, rules, grants, ledger, and queue.
@@ -494,6 +497,7 @@ impl ControlState {
             at: now_millis(),
             routine_id,
             routine_override,
+            attachments: Vec::new(),
         };
         self.queue.push(entry.clone());
         Ok(entry)

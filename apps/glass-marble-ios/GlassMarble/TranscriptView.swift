@@ -1,5 +1,7 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct TranscriptView: View {
     @EnvironmentObject private var store: MarbleStore
@@ -10,6 +12,7 @@ struct TranscriptView: View {
         let durable = store.transcript(for: conversationId)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
+        let followUps = store.followUpPresentation(entries, conversationId: conversationId)
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                     if entries.isEmpty && (!store.loaded || store.transcriptHistoryLoading(conversationId)) {
@@ -36,16 +39,28 @@ struct TranscriptView: View {
                             systemImage: "text.bubble"
                         )
                     }
-                    let transcript = MarbleReasoningAssociation(entries)
+                    let transcript = MarbleReasoningAssociation(followUps.entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id])
+                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
+                    let workingAgent = store.activeAgentName(
+                        conversationId: conversationId,
+                        taskId: store.activeTaskId,
+                        responders: presentation.responders
+                    )
                     if !store.liveReasoning.isEmpty && !entries.contains(where: {
                         $0.taskId == store.activeTaskId && ["reasoning", "assistant"].contains($0.kind)
                     }) {
-                        MarbleEntryView(entry: .preview(kind: "reasoning", text: store.liveReasoning))
+                        MarbleEntryView(entry: .preview(
+                            kind: "reasoning",
+                            text: store.liveReasoning,
+                            conversationId: conversationId ?? "live",
+                            taskId: store.activeTaskId ?? "",
+                            speakerName: workingAgent
+                        ))
                     }
                     let working = store.isWorking && !entries.contains {
                         $0.kind == "assistant" && $0.taskId == store.activeTaskId
@@ -53,12 +68,21 @@ struct TranscriptView: View {
                     let hasReservedReply = entries.contains { $0.kind == "pending" }
                     if !hasReservedReply && store.liveText.isEmpty && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
-                        MarbleThinkingBubble(status: store.activeTaskId.flatMap { store.workingLines[$0] })
+                        MarbleThinkingBubble(name: workingAgent, status: store.activeTaskId.flatMap { store.workingLines[$0] })
                     }
                     if !store.liveText.isEmpty && store.activeTaskId == nil {
-                        MarbleEntryView(entry: .preview(kind: "assistant", text: store.liveText))
+                        MarbleEntryView(entry: .preview(
+                            kind: "assistant",
+                            text: store.liveText,
+                            conversationId: conversationId ?? "live",
+                            taskId: store.activeTaskId ?? "",
+                            speakerName: workingAgent
+                        ))
                     }
                     MarbleTurnTail(task: store.latestTurn(in: conversationId), entries: entries)
+                    ForEach(followUps.unmatched) { item in
+                        MarbleQueuedFollowUpRow(item: item)
+                    }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
                     ForEach(store.state.approvals) { approval in
                         ApprovalCard(approval: approval) { allow, remember in
@@ -134,6 +158,35 @@ struct MarbleHistoryUnavailable: View {
     }
 }
 
+/// Right-aligned follow-up message queued behind an active turn.
+struct MarbleQueuedFollowUpRow: View {
+    let item: MarbleQueuedFollowUp
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(item.text)
+                .font(.body)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    MarbleTheme.tint.opacity(0.75),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+            HStack(spacing: 4) {
+                Image(systemName: "clock")
+                Text("Queued")
+            }
+            .font(.caption)
+            .foregroundStyle(MarbleTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("transcript.queuedFollowUp")
+    }
+}
+
 /// One transcript entry. The person's own messages sit in a blue bubble on
 /// the right; replies read as full-width Markdown under a clear speaker line
 /// with the marble's avatar and name in its colour.
@@ -155,6 +208,7 @@ struct MarbleEntryView: View {
     var reasoning: String? = nil
     var toolRows: [MarbleEntry] = []
     var timestamp: String? = nil
+    var queued = false
     var allowsThreads = true
     var usesThreadActionsDialog = false
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
@@ -169,6 +223,18 @@ struct MarbleEntryView: View {
         return store.state.tasks.first { $0.id == entry.taskId }
     }
 
+    private var resolvedAuthor: String {
+        if let name = speaker?.name, !name.isEmpty { return name }
+        if !entry.speakerName.isEmpty { return entry.speakerName }
+        if !entry.speaker.isEmpty,
+           let marble = store.prism.marbles.first(where: { $0.id == entry.speaker }) {
+            return marble.name
+        }
+        if let byTask = store.agentName(for: entry.taskId) { return byTask }
+        if let byConversation = store.agentName(forConversation: entry.conversationId) { return byConversation }
+        return "Marble"
+    }
+
     var body: some View {
         let failure = MarbleTurnFailure.representsFailure(entry, status: task?.status)
         VStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
@@ -181,8 +247,7 @@ struct MarbleEntryView: View {
             if entry.kind == "assistant" || entry.kind == "pending" || failure {
                 // Persisted reasoning replaces the live disclosure for this task.
                 let thought = reasoning ?? store.reasoning(for: entry.taskId)
-                let author = speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble"
-                if !thought.isEmpty { MarbleReasoningRow(text: thought, speaker: author) }
+                if !thought.isEmpty { MarbleReasoningRow(text: thought, speaker: resolvedAuthor) }
                 if entry.kind != "pending", entry.threadId == nil,
                           !store.hasTranscriptToolRows(in: entry.conversationId, taskId: entry.taskId),
                           !store.tools(for: entry.taskId).isEmpty {
@@ -316,23 +381,37 @@ struct MarbleEntryView: View {
     @ViewBuilder
     private var message: some View {
         if isUser {
-            Text(entry.text)
-                .font(.body)
-                .foregroundStyle(MarbleTheme.ink)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(
-                    MarbleTheme.wash,
-                    in: MarbleTheme.panel
-                )
-                .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: MarbleTranscriptSpacing.progress) {
+                if !entry.attachments.isEmpty {
+                    MarbleEntryAttachmentsStrip(attachments: entry.attachments)
+                }
+                if !entry.text.isEmpty {
+                    Text(entry.text)
+                        .font(.body)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(
+                            MarbleTheme.wash,
+                            in: MarbleTheme.panel
+                        )
+                        .padding(.leading, typeSize >= .xxxLarge ? 12 : 32)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if queued {
+                    Label("Queued", systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityIdentifier("transcript.queuedFollowUp")
+                }
+            }
         } else if entry.kind == "pending" {
             if !store.isRunSettled(entry.taskId) {
-                MarbleThinkingBubble(name: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble",
+                MarbleThinkingBubble(name: resolvedAuthor,
                                      retrying: store.automaticRetries.contains(entry.taskId),
                                      status: store.workingLines[entry.taskId])
             }
@@ -340,7 +419,7 @@ struct MarbleEntryView: View {
             HandoffLine(handoff: handoff)
         } else if entry.kind == "reasoning" {
             // Thinking stays tucked away — never inline with the reply.
-            MarbleReasoningRow(text: entry.text, speaker: speaker?.name ?? store.agentName(for: entry.taskId) ?? "Marble")
+            MarbleReasoningRow(text: entry.text, speaker: resolvedAuthor)
         } else if let tool = store.toolActivity(for: entry) {
             MarbleToolRow(tool: tool, sender: speaker?.name ?? tool.sender)
         } else if entry.kind == "system" || entry.kind == "tool" {
@@ -502,6 +581,7 @@ struct MarbleToolRow: View {
         .font(.footnote)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(tool.isShell ? "transcript.tool.shell" : "transcript.tool")
         .sheet(isPresented: $showsDetails) {
             NavigationStack {
                 ScrollView {
@@ -676,6 +756,14 @@ struct ComposerBar: View {
     @State private var discardingVoice = false
     @State private var pendingVoiceSend: UUID?
     @State private var submitting = false
+    @State private var pendingAttachments: [MarbleAttachment] = []
+    @State private var pendingImageData: [String: Data] = [:]
+    @State private var uploadingAttachment = false
+    @State private var attachmentError: String?
+    @State private var showingPhotoPicker = false
+    @State private var showingCameraPicker = false
+    @State private var showingFileImporter = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @Binding var draft: String
     var isWorking: Bool
     var notice: String? = nil
@@ -683,9 +771,12 @@ struct ComposerBar: View {
     /// False where the host cannot take a correction mid-turn.
     var canSteer: Bool = true
     var steerReady: Bool = true
+    var attachmentScopeId: String? = nil
     var onSend: (String) -> Bool
-    /// Correct the running turn instead of starting a new one.
+    var onSendWithAttachments: ((String, [MarbleAttachment]) -> Bool)? = nil
+    /// Correct or queue a follow-up behind the running turn.
     var onSteer: (String) async -> Bool = { _ in false }
+    var onSteerWithAttachments: ((String, [MarbleAttachment]) async -> Bool)? = nil
     var onStop: () -> Void
 
     private var action: MarbleSteer.Action {
@@ -713,6 +804,48 @@ struct ComposerBar: View {
                     .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 16)
             }
+            if let attachmentError {
+                Label(attachmentError, systemImage: "paperclip.badge.ellipsis")
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.problem)
+                    .padding(.horizontal, 16)
+            }
+            if !pendingAttachments.isEmpty || uploadingAttachment {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(pendingAttachments) { item in
+                            HStack(spacing: 6) {
+                                Image(systemName: item.isImage ? "photo" : "doc")
+                                    .font(.caption)
+                                    .foregroundStyle(MarbleTheme.tint)
+                                Text(item.name)
+                                    .font(MarbleFont.captionMedium)
+                                    .foregroundStyle(MarbleTheme.ink)
+                                    .lineLimit(1)
+                                Button {
+                                    removeAttachment(item)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(MarbleTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(item.name)")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(MarbleTheme.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+                        }
+                        if uploadingAttachment {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.horizontal, 8)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
             if action == .stopOnly {
                 Text(MarbleSteer.unsupportedNote)
                     .font(.footnote)
@@ -734,7 +867,7 @@ struct ComposerBar: View {
                 }
                 ZStack {
                     field
-                        .opacity(dictation.isRecording ? 0 : 1)
+                        .modifier(MarbleComposerFieldFade(progress: dictation.isRecording ? 1 : 0))
                         .accessibilityHidden(dictation.isRecording)
                         .allowsHitTesting(!dictation.isRecording)
                     if dictation.isRecording {
@@ -755,7 +888,33 @@ struct ComposerBar: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: dictation.isRecording)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: dictation.isRecording)
+        }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhotos, maxSelectionCount: 4, matching: .images)
+        .onChange(of: selectedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotos = []
+            Task { await handlePickedPhotos(picked) }
+        }
+        .sheet(isPresented: $showingCameraPicker) {
+            MarbleCameraPicker { image in
+                if let data = image.jpegData(compressionQuality: 0.88) {
+                    Task { await uploadData(data, name: "camera-photo.jpg", mediaType: "image/jpeg") }
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.image, .pdf, .plainText, .sourceCode, .json, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await handlePickedFiles(urls) }
+            case .failure(let error):
+                attachmentError = error.localizedDescription
+            }
         }
         .onChange(of: dictation.isRecording) { _, recording in
             if recording {
@@ -844,13 +1003,40 @@ struct ComposerBar: View {
 
     private var addMenu: some View {
         Menu {
-            Button("Paste text", systemImage: "clipboard") {
+            if attachmentScopeId != nil {
+                Button("Photo Library", systemImage: "photo.on.rectangle") {
+                    showingPhotoPicker = true
+                }
+                Button("Camera", systemImage: "camera") {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        showingCameraPicker = true
+                    } else {
+                        attachmentError = "Camera is unavailable on this device."
+                    }
+                }
+                Button("Choose File", systemImage: "doc") {
+                    showingFileImporter = true
+                }
+            }
+            if UIPasteboard.general.hasImages, attachmentScopeId != nil {
+                Button("Paste Image", systemImage: "photo.badge.plus") {
+                    if let image = UIPasteboard.general.image, let data = image.pngData() {
+                        Task { await uploadData(data, name: "pasted-image.png", mediaType: "image/png") }
+                    }
+                }
+            }
+            Button("Paste Text", systemImage: "clipboard") {
                 if let text = UIPasteboard.general.string { insert(text) }
             }
         } label: {
             composerIcon("plus")
         }
         .accessibilityLabel("Add to message")
+        .accessibilityIdentifier("composer.attach")
+    }
+
+    private var hasContent: Bool {
+        !trimmed.isEmpty || !pendingAttachments.isEmpty
     }
 
     private var dictateButton: some View {
@@ -859,25 +1045,33 @@ struct ComposerBar: View {
             focused = false
             dictation.begin()
         } label: {
-            composerIcon("mic", filled: true)
+            // A3 / R6: one filled primary action at a time (mic is filled only when idle with empty draft).
+            composerIcon("mic", filled: !hasContent && !isWorking)
         }
         .accessibilityLabel("Dictate")
     }
 
-    private func composerIcon(_ symbol: String, size: CGFloat = 34, filled: Bool = false) -> some View {
+    private func composerIcon(
+        _ symbol: String,
+        size: CGFloat = MarbleComposerMetrics.circleDiameter,
+        filled: Bool = false,
+        tint: Color = MarbleTheme.tint
+    ) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(filled ? MarbleTheme.onTint : MarbleTheme.ink)
             .frame(width: size, height: size)
-            .background(filled ? MarbleTheme.tint : Color.primary.opacity(0.09), in: Circle())
+            .background(filled ? tint : Color.primary.opacity(0.09), in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
     }
 
     private var recordingBar: some View {
             HStack(spacing: 6) {
-                Button { finishVoice(send: false) } label: { composerIcon("stop.fill", size: 40, filled: true) }
-                    .accessibilityLabel("Stop dictation")
+                Button { finishVoice(send: false) } label: {
+                    composerIcon("stop.fill", filled: true, tint: MarbleTheme.problem)
+                }
+                .accessibilityLabel("Stop dictation")
                 Button {
                     finishVoice(send: false, discard: true)
                 } label: {
@@ -904,8 +1098,10 @@ struct ComposerBar: View {
                 }
                 .frame(height: 30)
                 .accessibilityHidden(true)
-                Button { finishVoice(send: true) } label: { composerIcon("arrow.up", size: 40, filled: true) }
-                    .accessibilityLabel("Send dictation")
+                Button { finishVoice(send: true) } label: {
+                    composerIcon("arrow.up", filled: true)
+                }
+                .accessibilityLabel("Send dictation")
                     .disabled(dictation.isFinishing || store.connectionPaused || store.needsToken)
             }
             .padding(.horizontal, 4)
@@ -949,49 +1145,132 @@ struct ComposerBar: View {
     }
 
     @ViewBuilder private var sendAndStop: some View {
-        if action == .send || (action == .steer && !trimmed.isEmpty) {
+        if (action == .send || action == .steer) && hasContent {
             Button { submit() } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(MarbleTheme.onTint, trimmed.isEmpty ? MarbleTheme.muted : MarbleTheme.tint)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                composerIcon("arrow.up", filled: true)
             }
-            .disabled(trimmed.isEmpty || submitting || store.connectionPaused || store.needsToken
+            .disabled(!hasContent || submitting || uploadingAttachment || store.connectionPaused || store.needsToken
                       || (action == .steer && !steerReady))
             .accessibilityLabel(action == .steer ? "Steer" : "Send")
+            .accessibilityIdentifier("composer.send")
         }
         if isWorking {
             Button(action: onStop) {
-                Image(systemName: "stop.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(MarbleTheme.problem)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                composerIcon("stop.fill", filled: true, tint: MarbleTheme.problem)
             }
             .accessibilityLabel("Stop")
+            .accessibilityIdentifier("composer.stop")
         }
     }
 
     private func submit() {
-        guard !trimmed.isEmpty, !submitting, !store.connectionPaused, !store.needsToken else { return }
+        guard hasContent, !submitting, !uploadingAttachment, !store.connectionPaused, !store.needsToken else { return }
         let sent = draft
+        let attached = pendingAttachments
         submitting = true
         guard action == .steer else {
             defer { submitting = false }
-            if onSend(sent) { draft = "" }
+            let accepted: Bool
+            if let onSendWithAttachments {
+                for (id, data) in pendingImageData {
+                    store.cacheAttachmentImage(id: id, data: data)
+                }
+                accepted = onSendWithAttachments(sent, attached)
+            } else {
+                accepted = onSend(sent)
+            }
+            if accepted {
+                draft = ""
+                pendingAttachments = []
+                pendingImageData = [:]
+                attachmentError = nil
+            }
             return
         }
         Task {
             defer { submitting = false }
-            let accepted = await onSteer(sent)
+            let accepted: Bool
+            if let onSteerWithAttachments {
+                for (id, data) in pendingImageData {
+                    store.cacheAttachmentImage(id: id, data: data)
+                }
+                accepted = await onSteerWithAttachments(sent, attached)
+            } else {
+                accepted = await onSteer(sent)
+            }
             draft = MarbleDraft.draft(after: sent, current: draft, accepted: accepted)
+            if accepted {
+                pendingAttachments = []
+                pendingImageData = [:]
+                attachmentError = nil
+            }
+        }
+    }
+
+    private func removeAttachment(_ item: MarbleAttachment) {
+        pendingAttachments.removeAll { $0.id == item.id }
+        pendingImageData.removeValue(forKey: item.id)
+        Task { await store.deleteAttachment(scopeId: item.scopeId, id: item.id) }
+    }
+
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items.prefix(max(0, 4 - pendingAttachments.count)) {
+            do {
+                if let data = try await item.loadTransferable(type: Data.self) {
+                    let isPNG = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
+                    let ext = isPNG ? "png" : "jpg"
+                    let mime = isPNG ? "image/png" : "image/jpeg"
+                    await uploadData(data, name: "photo-\(Int(Date().timeIntervalSince1970)).\(ext)", mediaType: mime)
+                }
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handlePickedFiles(_ urls: [URL]) async {
+        for url in urls.prefix(max(0, 4 - pendingAttachments.count)) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                await uploadData(data, name: url.lastPathComponent, mediaType: mime)
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    private func uploadData(_ data: Data, name: String, mediaType: String) async {
+        guard let scopeId = attachmentScopeId else { return }
+        uploadingAttachment = true
+        attachmentError = nil
+        defer { uploadingAttachment = false }
+        do {
+            let uploaded = try await store.uploadAttachment(scopeId: scopeId, name: name, mediaType: mediaType, data: data)
+            if uploaded.isImage { pendingImageData[uploaded.id] = data }
+            pendingAttachments.append(uploaded)
+        } catch {
+            attachmentError = MarbleErrorPresenter.message(for: error)
         }
     }
 
     private var trimmed: String {
         draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private struct MarbleComposerFieldFade: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.opacity(max(0, 1 - 2 * progress))
     }
 }
 
@@ -1013,6 +1292,7 @@ private struct MarbleVoiceMorph: ViewModifier, Animatable {
                     .position(x: (width - 72) * (1 - progress) + width / 2 * progress, y: height / 2)
             }
         }
+        .opacity(max(0, 2 * progress - 1))
     }
 }
 
@@ -1021,7 +1301,7 @@ struct MarbleTranscriptEnd: View {
     var rowSpacing: CGFloat
     var bottomPadding: CGFloat
     @Environment(\.marbleComposerTop) private var composerTop
-    @Environment(\.marbleEndVisibilityChanged) private var endVisibilityChanged
+    @Environment(\.marbleEndVisibility) private var endVisibility
 
     var body: some View {
         Color.clear
@@ -1029,8 +1309,8 @@ struct MarbleTranscriptEnd: View {
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let composerTop else { return false }
                 return geometry.frame(in: .global).minY - rowSpacing <= composerTop
-            } action: { endVisibilityChanged($0) }
-            .onDisappear { endVisibilityChanged(false) }
+            } action: { endVisibility?.wrappedValue = $0 }
+            .onDisappear { endVisibility?.wrappedValue = false }
             .padding(.bottom, bottomPadding - 1)
             .accessibilityHidden(true)
             .id(Self.rowID)
@@ -1048,19 +1328,10 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
     }
 }
 
-private struct MarbleTitleEdge: PreferenceKey {
-    static let defaultValue: Anchor<CGPoint>? = nil
-
-    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
-        value = nextValue() ?? value
-    }
-}
-
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
     @Entry var marbleComposerTop: CGFloat? = nil
-    @Entry var marbleContentUnderTitle: (Bool) -> Void = { _ in }
-    @Entry var marbleEndVisibilityChanged: (Bool) -> Void = { _ in }
+    @Entry var marbleEndVisibility: Binding<Bool>? = nil
 }
 
 extension View {
@@ -1087,12 +1358,10 @@ extension View {
 private struct MarbleComposerBar<Composer: View>: ViewModifier {
     let composer: Composer
     @State private var composerTop: CGFloat?
-    @State private var contentUnderTitle = false
 
     func body(content: Content) -> some View {
         content.environment(\.marbleComposerTop, composerTop)
-            .environment(\.marbleContentUnderTitle) { contentUnderTitle = $0 }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .marbleChatBar(edge: .bottom) {
                 VStack(spacing: 0) {
                     MarbleHostNotices()
                     composer
@@ -1100,49 +1369,7 @@ private struct MarbleComposerBar<Composer: View>: ViewModifier {
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
                     composerTop = $0
                 }
-                .background {
-                    Rectangle()
-                        .fill(.regularMaterial)
-                        .overlay(MarbleTheme.paper.opacity(0.9))
-                        .ignoresSafeArea(.container, edges: .bottom)
-                        .mask {
-                            VStack(spacing: 0) {
-                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 16)
-                                Rectangle()
-                            }
-                        }
-                        .padding(.top, -16)
-                }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: 0)
-                    .anchorPreference(key: MarbleTitleEdge.self, value: .top) { $0 }
-            }
-            .overlayPreferenceValue(MarbleTitleEdge.self) { edge in
-                GeometryReader { geometry in
-                    if contentUnderTitle, let edge {
-                        Rectangle()
-                            .fill(.thickMaterial)
-                            .overlay(MarbleTheme.paper.opacity(0.98))
-                            .frame(height: 44)
-                            .mask {
-                                LinearGradient(stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: 16.0 / 44),
-                                    .init(color: .black.opacity(0.85), location: 0.52),
-                                    .init(color: .black.opacity(0.18), location: 0.86),
-                                    .init(color: .clear, location: 1)
-                                ], startPoint: .top, endPoint: .bottom)
-                            }
-                            .offset(y: geometry[edge].y)
-                    }
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-            .toolbarBackground(MarbleTheme.paper, for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .scrollContentBackground(.hidden)
             .marbleSurface()
     }
@@ -1156,7 +1383,6 @@ private struct MarbleFollowLatest: ViewModifier {
     let loadOlder: MarbleOlderHistoryLoader?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.marbleComposerTop) private var composerTop
-    @Environment(\.marbleContentUnderTitle) private var contentUnderTitle
     @State private var position: ScrollPosition
     @State private var follow = MarbleScrollFollow()
     @State private var phase: ScrollPhase = .idle
@@ -1230,10 +1456,9 @@ private struct MarbleFollowLatest: ViewModifier {
 
     private func transcript(_ content: Content, proxy: ScrollViewProxy) -> some View {
         content
-            .scrollEdgeEffectStyle(.hard, for: .top)
-            .scrollEdgeEffectHidden(true, for: .bottom)
+            .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
-            .environment(\.marbleEndVisibilityChanged) { endMarkerIsVisible = $0 }
+            .environment(\.marbleEndVisibility, $endMarkerIsVisible)
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
             .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
@@ -1266,7 +1491,7 @@ private struct MarbleFollowLatest: ViewModifier {
                     && (!viewportChanged || distance > viewportGrowth + 12)
                 updateFollow(distance: distance, userMoved: moved)
                 if hasMessages && follow.following && !viewportChanged && abs(distance) > 1 {
-                    correctBottomAfterSettling()
+                    correctBottomAfterSettling(using: proxy)
                 }
                 if hasMessages, moved, let loadOlder, layout.contentY < 180 {
                     Task {
@@ -1285,9 +1510,6 @@ private struct MarbleFollowLatest: ViewModifier {
                 Layout(geometry)
             } action: { old, new in
                 measurement.layout = new
-                if (old.contentY > 1) != (new.contentY > 1) || !positionedHistory {
-                    contentUnderTitle(new.contentY > 1)
-                }
                 let viewportChanged = !old.sharesViewport(with: new)
                 let contentResized = old.contentHeight != new.contentHeight
                 let distance = new.distanceFromBottom
@@ -1298,18 +1520,20 @@ private struct MarbleFollowLatest: ViewModifier {
                 positionedHistory = true
                 guard follow.following && !phase.isUserScrolling else { return }
                 if viewportChanged {
+                    // A2 / R2: re-pin latest message cleanly above composer/keyboard after inset changes.
                     measurement.followCorrection?.cancel()
                     measurement.followCorrection = nil
-                    measurement.settledCorrection?.cancel()
-                    measurement.settledCorrection = nil
-                } else if contentResized && old.canScroll {
-                    correctBottomAfterSettling()
+                    if searchJump == nil {
+                        correctBottomAfterSettling(using: proxy)
+                    }
+                } else if contentResized && (old.canScroll || new.canScroll) {
+                    correctBottomAfterSettling(using: proxy)
                 } else if abs(distance) > 1 && (contentResized || (initialLayout && searchJump == nil)) {
-                    correctBottomAfterLayout()
+                    correctBottomAfterLayout(using: proxy)
                 } else if new.canScroll && distance < -1 && phase == .idle {
                     // UIKit can move an idle transcript past its end without a
                     // content or viewport change. Return it to the end.
-                    correctBottomAfterSettling()
+                    correctBottomAfterSettling(using: proxy)
                 }
             }
             .onPreferenceChange(MarbleHistoryRowPositions.self) { rows in
@@ -1412,31 +1636,41 @@ private struct MarbleFollowLatest: ViewModifier {
         position.scrollTo(edge: .bottom)
     }
 
-    private func correctBottomAfterSettling() {
-        // A growing lazy row can report its new height before SwiftUI's bottom
-        // anchor is updated. Resolve the destination after the layout settles.
+    private func correctBottomAfterSettling(using proxy: ScrollViewProxy) {
+        // A growing lazy row (reply, attachment thumbnail, or keyboard resize) can report
+        // its new height before SwiftUI's bottom anchor updates. Pin immediately and verify once settled.
         measurement.settledCorrection?.cancel()
         measurement.settledCorrection = Task { @MainActor in
             defer {
                 if !Task.isCancelled { measurement.settledCorrection = nil }
             }
+            await Task.yield()
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+            if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
+                position.scrollTo(y: layout.bottomY)
+                proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            }
+
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, follow.following, !phase.isUserScrolling, let layout = measurement.layout,
-                  layout.viewport > 0, abs(layout.distanceFromBottom) > 1 else { return }
-            position.scrollTo(y: layout.bottomY)
+            guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+            if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
+                position.scrollTo(y: layout.bottomY)
+                proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            }
 
             // SwiftUI can clamp the first position write against a previous
             // lazy layout. Check the landing once and target the actual end
             // if the transcript is still short of it.
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, follow.following, phase == .idle,
-                  let landed = measurement.layout, landed.distanceFromBottom > 1,
-                  !transcriptEndIsVisible else { return }
+                  let landed = measurement.layout,
+                  (landed.distanceFromBottom > 1 || !transcriptEndIsVisible) else { return }
             scrollToEnd()
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
     }
 
-    private func correctBottomAfterLayout() {
+    private func correctBottomAfterLayout(using proxy: ScrollViewProxy) {
         guard measurement.followCorrection == nil && measurement.settledCorrection == nil else { return }
         // Writing to ScrollPosition inside the lazy stack's geometry update
         // can trigger another layout before the first transaction completes.
@@ -1446,6 +1680,7 @@ private struct MarbleFollowLatest: ViewModifier {
             measurement.followCorrection = nil
             guard follow.following && !phase.isUserScrolling else { return }
             scrollToEnd()
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
     }
 }
@@ -1537,5 +1772,136 @@ struct ApprovalCard: View {
         MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { onDecision(false, false) }
         MarbleInlineButton(title: "Always allow", expands: true) { onDecision(true, true) }
         MarbleInlineButton(title: "Allow", prominent: true, expands: true) { onDecision(true, false) }
+    }
+}
+
+/// A14: Renders image thumbnails and file chips attached to a user message.
+struct MarbleEntryAttachmentsStrip: View {
+    @EnvironmentObject private var store: MarbleStore
+    let attachments: [MarbleAttachment]
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 32)
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(attachments, id: \.id) { item in
+                    if item.isImage {
+                        MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
+                    } else {
+                        fileChip(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private func fileChip(_ item: MarbleAttachment) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: item.isImage ? "photo" : "doc.fill")
+                .font(.caption)
+                .foregroundStyle(MarbleTheme.tint)
+            Text(item.name)
+                .font(MarbleFont.captionMedium)
+                .foregroundStyle(MarbleTheme.ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(MarbleTheme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+    }
+}
+
+private struct MarbleAttachmentThumbnail<Fallback: View>: View {
+    @EnvironmentObject private var store: MarbleStore
+    @State private var image: UIImage?
+    let attachment: MarbleAttachment
+    @ViewBuilder let fallback: () -> Fallback
+
+    private func fittedSize(for size: CGSize) -> CGSize {
+        let maxWidth: CGFloat = 220
+        let maxHeight: CGFloat = 220
+        guard size.width > 0, size.height > 0 else {
+            return CGSize(width: 160, height: 120)
+        }
+        let scale = min(maxWidth / size.width, maxHeight / size.height, 1)
+        let scaledW = size.width * scale
+        let scaledH = size.height * scale
+        let minLongEdge: CGFloat = 96
+        let longEdge = max(scaledW, scaledH)
+        if longEdge < minLongEdge {
+            let up = min(minLongEdge / longEdge, maxWidth / size.width, maxHeight / size.height)
+            return CGSize(width: round(size.width * up), height: round(size.height * up))
+        }
+        return CGSize(width: round(scaledW), height: round(scaledH))
+    }
+
+    var body: some View {
+        Group {
+            if let image = image ?? store.cachedAttachmentImage(id: attachment.id) {
+                let fitted = fittedSize(for: image.size)
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: fitted.width, height: fitted.height)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(MarbleTheme.line, lineWidth: 0.5)
+                    )
+                    .accessibilityLabel(attachment.name)
+                    .accessibilityIdentifier("transcript.attachment-image")
+            } else {
+                fallback()
+            }
+        }
+        .task(id: attachment.id) {
+            if let loaded = try? await store.loadAttachmentImage(attachment), !Task.isCancelled {
+                image = loaded
+            }
+        }
+    }
+}
+
+private struct MarbleCameraPicker: UIViewControllerRepresentable {
+    var onCapture: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onCapture: (UIImage) -> Void
+        let dismiss: DismissAction
+
+        init(onCapture: @escaping (UIImage) -> Void, dismiss: DismissAction) {
+            self.onCapture = onCapture
+            self.dismiss = dismiss
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let image = info[.originalImage] as? UIImage {
+                onCapture(image)
+            }
+            dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            dismiss()
+        }
     }
 }

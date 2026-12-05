@@ -2277,6 +2277,14 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
         .padding(Padding::horizontal(1));
     let inner = block.inner(modal);
     let mut lines = Vec::new();
+    let stale_destination = state.status.starts_with("This item targets an older run");
+    if stale_destination {
+        lines.push(palette_fixed_line(
+            &state.status,
+            inner.width,
+            Style::default().fg(colors().warning),
+        ));
+    }
     if state.follow_up_queue_retry_confirmation.is_some() {
         lines.push(palette_fixed_line(
             "RETRY UNRESOLVED DELIVERY?",
@@ -2336,7 +2344,12 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                 Style::default().fg(colors().muted),
             ));
         } else {
-            let visible_entries = usize::from(inner.height.saturating_sub(2)).max(1);
+            let visible_entries = usize::from(
+                inner
+                    .height
+                    .saturating_sub(2 + u16::from(stale_destination)),
+            )
+            .max(1);
             let (start, end) = follow_up_queue_window(
                 entries.len(),
                 state.follow_up_queue_selection,
@@ -13664,6 +13677,17 @@ command: python -u tools/preview.py"
         let output = rendered(&state, 42, 12);
         assert!(output.contains("> ▌long draft"), "{output}");
         assert!(output.contains("Enter sends"));
+    }
+
+    #[test]
+    fn follow_up_queue_keeps_stale_destination_feedback_visible() {
+        let mut state = state(TuiLayout::Auto);
+        state.follow_up_queue_open = true;
+        state.status = "This item targets an older run · press t to retarget explicitly".into();
+        for (width, height) in [(42, 12), (80, 24)] {
+            let output = rendered_lines(&state, width, height).join("\n");
+            assert!(output.contains("older run"), "{output}");
+        }
     }
 
     #[test]

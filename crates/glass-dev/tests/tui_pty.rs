@@ -391,6 +391,7 @@ struct Session {
     master: std::fs::File,
     buffer: Vec<u8>,
     terminal: vt100::Parser,
+    terminated: bool,
 }
 
 struct FixtureChildGuard {
@@ -585,6 +586,7 @@ impl Session {
             master,
             buffer: Vec::new(),
             terminal: vt100::Parser::new(rows, cols, 0),
+            terminated: false,
         };
         // CI and cold release binaries can spend a few seconds discovering
         // the workspace before the first frame; do not send Ctrl+C into a
@@ -849,6 +851,17 @@ impl Session {
     }
 
     fn kill(&mut self) {
+        if self.terminated {
+            return;
+        }
+        self.terminated = true;
+        // start_with_data_home_options gives each fixture its own session and
+        // process group. Stop its runtime and helper children along with the
+        // TUI so a failed assertion cannot leave them running on the host.
+        // SAFETY: the group ID is the PID of the child session we created.
+        unsafe {
+            libc::killpg(self.child.id() as i32, libc::SIGTERM);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

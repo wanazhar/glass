@@ -2699,6 +2699,33 @@ fn render_fullscreen_editor_single(
         .as_ref()
         .and_then(|b| b.external_change.as_ref())
         .is_some();
+    let location = format!(
+        "Ln {} · Col {} · {}",
+        state.focused_editor_line,
+        state.focused_editor_column,
+        file_view::classify(&state.focused_editor_path).label(),
+    );
+    let health = state
+        .language_route
+        .health_label(&state.focused_editor_path);
+    let mut details = if area.width < 72 {
+        format!(
+            "{location}{}",
+            health.map_or(String::new(), |label| format!(" · {label}"))
+        )
+    } else {
+        format!(
+            "{}{location}",
+            health.map_or(String::new(), |label| format!("{label} · "))
+        )
+    };
+    if external {
+        details.insert_str(0, "EXTERNAL CHANGE · ");
+    }
+    details.push_str(&format!(" · {line_count} lines"));
+    if !state.editor_engine.hunks.is_empty() {
+        details.push_str(&format!(" · {} hunks", state.editor_engine.hunks.len()));
+    }
     let mut header = vec![
         Line::from(vec![
             Span::styled(
@@ -2722,26 +2749,7 @@ fn render_fullscreen_editor_single(
             ),
         ]),
         Line::from(Span::styled(
-            compact_line(
-                &format!(
-                    "{}{}Ln {} · Col {} · {} · {} lines{}",
-                    if external { "EXTERNAL CHANGE · " } else { "" },
-                    state
-                        .language_route
-                        .health_label(&state.focused_editor_path)
-                        .map_or(String::new(), |label| format!("{label} · ")),
-                    state.focused_editor_line,
-                    state.focused_editor_column,
-                    file_view::classify(&state.focused_editor_path).label(),
-                    line_count,
-                    if state.editor_engine.hunks.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {} hunks", state.editor_engine.hunks.len())
-                    },
-                ),
-                area.width.saturating_sub(2),
-            ),
+            compact_line(&details, area.width.saturating_sub(2)),
             Style::default().fg(colors().muted),
         )),
     ];

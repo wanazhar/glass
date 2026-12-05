@@ -231,6 +231,13 @@ fn gap_bar(file: &crate::coverage::File) -> String {
         "░".repeat(8usize.saturating_sub(filled))
     )
 }
+fn freshness(file: &crate::coverage::File, current: Option<&str>) -> &'static str {
+    match current {
+        Some(current) if current == file.source => "current",
+        Some(_) => "STALE — reimport",
+        None => "source unavailable",
+    }
+}
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &DevTuiState,
@@ -249,6 +256,7 @@ pub(super) fn render(
             if v.enabled { "visible" } else { "hidden" }
         ));
         body.push(aggregate(report));
+        let workspace = state.ws().ok();
         let rows = ordered_files(report);
         let visible = usize::from(area.height.saturating_sub(9)).max(1);
         for (i, (path, file)) in rows
@@ -260,11 +268,15 @@ pub(super) fn render(
             if i == v.selection {
                 focus = Some(body.len());
             }
+            let current = workspace
+                .as_ref()
+                .and_then(|workspace| workspace.project().buffer_or_file_content(path).ok());
             body.push(format!(
-                "{} {path} · {} · {}",
+                "{} {path} · {} · {} · {}",
                 if i == v.selection { "›" } else { " " },
                 file.summary(),
-                gap_bar(file)
+                gap_bar(file),
+                freshness(file, current.as_deref())
             ));
         }
     }
@@ -357,5 +369,13 @@ mod tests {
         assert_eq!(ordered_files(&report)[0].0, "large.py");
         assert!(aggregate(&report).contains("TOTAL 2/6 lines (33.3%)"));
         assert!(gap_bar(&report.files["large.py"]).contains("gap 3"));
+        assert_eq!(
+            freshness(&report.files["large.py"], Some("source")),
+            "current"
+        );
+        assert_eq!(
+            freshness(&report.files["large.py"], Some("edited")),
+            "STALE — reimport"
+        );
     }
 }

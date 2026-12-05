@@ -13,7 +13,7 @@ use std::{
 };
 
 const MAX_LSP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
-const RENAME_INDEX_WAIT: Duration = Duration::from_secs(30);
+const RENAME_INDEX_WAIT: Duration = Duration::from_secs(60);
 const RENAME_CONTENT_MODIFIED_RETRIES: usize = 3;
 /// Bounded attempts for a rename whose first answer came back empty while the
 /// language server index was still warming.
@@ -816,7 +816,9 @@ impl LspClient {
         };
         let mut attempts = 0;
         while !usable && attempts < RENAME_INDEX_ATTEMPTS {
-            if !self.wait_for_rename_references(&uri, &position) {
+            if !self.wait_for_work_done(RENAME_INDEX_WAIT)
+                || !self.wait_for_rename_references(&uri, &position)
+            {
                 break;
             }
             response = self.rename_request(params.clone());
@@ -875,6 +877,29 @@ impl LspClient {
         unreachable!("bounded rename retry loop returns or errors")
     }
 
+    fn wait_for_work_done(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.active_progress.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self
+                .output
+                .recv_timeout(remaining.min(Duration::from_millis(250)))
+            {
+                Ok(value) => {
+                    if self.handle_server_message(&value).is_err() {
+                        return false;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
     /// rust-analyzer can answer the first rename request before its initial
     /// Cargo workspace index is ready. Retry only the known empty/no-reference
     /// outcomes, and only after a bounded read-only references probe confirms
@@ -909,6 +934,10 @@ impl LspClient {
                     return true;
                 }
                 Err(error) if error.to_string().contains("timed out") => {}
+                Err(error)
+                    if error
+                        .to_string()
+                        .contains("No references found at position") => {}
                 Err(_) => return false,
                 _ => {}
             }

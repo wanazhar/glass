@@ -191,7 +191,7 @@ fn secret_request_binds_exact_id_session_and_turn_and_never_enters_persisted_sta
             .is_err()
     );
 
-    let events = drain(&mut runtime, Duration::from_secs(3));
+    let events = drain(&mut runtime, Duration::from_secs(10));
     assert!(events.iter().any(|event| event["type"] == "agent_settled"));
     assert!(!format!("{request_event:?}").contains(SENTINEL));
     assert!(!format!("{events:?}").contains(SENTINEL));

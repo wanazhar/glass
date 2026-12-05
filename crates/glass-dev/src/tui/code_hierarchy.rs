@@ -426,6 +426,26 @@ pub(super) fn handle_key(
         _ => {}
     }
 }
+fn symbol_name(label: &str) -> &str {
+    label.split(" · ").next().unwrap_or(label)
+}
+fn ancestry(view: &View, index: usize) -> String {
+    let mut chain = vec![index];
+    let mut at = view.nodes[index].parent;
+    while let Some(parent) = at {
+        chain.push(parent);
+        at = view.nodes[parent].parent;
+        if chain.len() >= 16 {
+            break;
+        }
+    }
+    chain.reverse();
+    chain
+        .into_iter()
+        .map(|i| symbol_name(&view.nodes[i].label))
+        .collect::<Vec<_>>()
+        .join(" › ")
+}
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
@@ -445,7 +465,11 @@ pub(super) fn render(
         body.push(format!(
             "{} {}{} {}",
             if row == v.selection { "›" } else { " " },
-            "  ".repeat(v.depth(*index)),
+            if v.depth(*index) == 0 {
+                String::new()
+            } else {
+                format!("{}·", v.depth(*index))
+            },
             if n.expanded {
                 "▾"
             } else if n.loaded {
@@ -459,8 +483,9 @@ pub(super) fn render(
     if visible.is_empty() {
         body.push("No hierarchy symbols in this project".into());
     }
-    if let Some(n) = visible.get(v.selection).map(|i| &v.nodes[*i]) {
-        body.extend(n.detail.lines().take(5).map(str::to_owned));
+    if let Some(index) = visible.get(v.selection).copied() {
+        body.push(format!("DEPTH {} · {}", v.depth(index), ancestry(v, index)));
+        body.extend(v.nodes[index].detail.lines().take(5).map(str::to_owned));
     }
     let mut footer=vec!["j/k select · Right/Space expand · Left collapse/parent · Enter source · Tab direction · Esc".into()];
     if v.pending.is_some() {
@@ -496,5 +521,41 @@ mod tests {
         assert_eq!(v.visible(), vec![0, 1, 2]);
         v.nodes[0].expanded = false;
         assert_eq!(v.visible(), vec![0]);
+    }
+}
+
+#[cfg(test)]
+mod narrow_identity_tests {
+    use super::*;
+
+    fn node(name: &str, parent: Option<usize>) -> Node {
+        Node {
+            label: format!("{name} · src/lib.rs:1 · snippet"),
+            item: json!({"uri":name,"selectionRange":{}}),
+            target: Value::Null,
+            parent,
+            expanded: true,
+            loaded: true,
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn depth_eight_keeps_symbol_and_ancestry_identifiable() {
+        let mut nodes = vec![node("root", None)];
+        for depth in 1..=8 {
+            let name = format!("level{depth}");
+            nodes.push(node(&name, Some(depth - 1)));
+        }
+        let view = View {
+            nodes,
+            selection: 8,
+            ..View::default()
+        };
+        assert_eq!(view.depth(8), 8);
+        assert_eq!(symbol_name(&view.nodes[8].label), "level8");
+        let ancestry = ancestry(&view, 8);
+        assert!(ancestry.contains("root"), "{ancestry}");
+        assert!(ancestry.ends_with("level8"), "{ancestry}");
     }
 }

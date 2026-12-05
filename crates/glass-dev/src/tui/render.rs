@@ -7979,16 +7979,45 @@ fn render_git_stashes(frame: &mut Frame<'_>, view: &super::git_history::StashVie
         if view.entries.is_empty() && view.pending.is_none() {
             lines.push(Line::from("No stashes"));
         }
+        if let Some(stash) = view.entries.get(view.selection) {
+            lines.push(palette_fixed_line(
+                format!(
+                    "Selected {} · {} · {}{}",
+                    stash.reference,
+                    stash.branch.as_deref().unwrap_or("detached/unknown branch"),
+                    stash.created,
+                    if stash.includes_untracked {
+                        " · includes untracked"
+                    } else {
+                        ""
+                    }
+                ),
+                inner.width,
+                Style::default().fg(colors().accent_bright),
+            ));
+            lines.push(palette_fixed_line(
+                format!("object {} · {}", stash.id, stash.change_summary),
+                inner.width,
+                Style::default().fg(colors().muted),
+            ));
+        }
         let visible = usize::from(inner.height).saturating_sub(lines.len());
         let start = view.selection.saturating_sub(visible.saturating_sub(1));
         for (index, stash) in view.entries.iter().enumerate().skip(start).take(visible) {
             let selected = index == view.selection;
             lines.push(palette_fixed_line(
                 format!(
-                    "{} {}  {}  {}",
+                    "{} {}  {}  {}  {}{}  {}",
                     if selected { "▸" } else { " " },
                     stash.reference,
-                    &stash.id[..12],
+                    stash.created,
+                    stash.branch.as_deref().unwrap_or("detached"),
+                    stash.change_summary,
+                    if stash.includes_untracked {
+                        " +untracked"
+                    } else {
+                        ""
+                    },
                     stash.subject
                 ),
                 inner.width,
@@ -10346,6 +10375,59 @@ command: python -u tools/preview.py"
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stash_rows_distinguish_branch_time_content_and_keep_exact_identity() {
+        let stash = |id: &str, reference: &str, branch: &str, created: &str, summary: &str| {
+            crate::git::GitStash {
+                id: id.into(),
+                reference: reference.into(),
+                subject: format!("On {branch}: invoice wording"),
+                branch: Some(branch.into()),
+                created: created.into(),
+                includes_untracked: reference == "stash@{1}",
+                change_summary: summary.into(),
+            }
+        };
+        let first_id = "1111111111111111111111111111111111111111";
+        let second_id = "2222222222222222222222222222222222222222";
+        let mut state = state(TuiLayout::Desktop);
+        state.git_history.open = true;
+        state.git_history.stashes = Some(super::super::git_history::StashView {
+            entries: vec![
+                stash(
+                    first_id,
+                    "stash@{0}",
+                    "feature/invoice-a",
+                    "2 hours ago",
+                    "1 file changed, 1 insertion(+)",
+                ),
+                stash(
+                    second_id,
+                    "stash@{1}",
+                    "feature/invoice-b",
+                    "3 days ago",
+                    "14 files changed, 900 insertions(+)",
+                ),
+            ],
+            selection: 1,
+            ..Default::default()
+        });
+        let output = rendered_lines(&state, 110, 28).join("\n");
+        for expected in [
+            "feature/invoice-a",
+            "feature/invoice-b",
+            "2 hours ago",
+            "3 days ago",
+            "1 file changed, 1 insertion(+)",
+            "14 files changed, 900 insertions(+)",
+            "+untracked",
+            second_id,
+        ] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
+        drop(state);
     }
 
     #[test]

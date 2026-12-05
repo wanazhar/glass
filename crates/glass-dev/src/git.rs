@@ -208,6 +208,10 @@ pub(crate) struct GitStash {
     pub id: String,
     pub reference: String,
     pub subject: String,
+    pub branch: Option<String>,
+    pub created: String,
+    pub includes_untracked: bool,
+    pub change_summary: String,
 }
 
 pub(crate) fn is_commit_id(value: &str) -> bool {
@@ -1177,7 +1181,7 @@ impl GitService {
                 "stash",
                 "list",
                 "--max-count=200",
-                "--format=%H%x00%gd%x00%s",
+                "--format=%H%x00%gd%x00%s%x00%cr%x00%P",
             ],
             "list stashes",
         )?;
@@ -1185,22 +1189,63 @@ impl GitService {
             .stdout
             .lines()
             .map(|line| {
-                let mut fields = line.splitn(3, '\0');
-                let id = fields.next().filter(|id| is_commit_id(id));
-                match (id, fields.next(), fields.next()) {
-                    (Some(id), Some(reference), Some(subject)) => Ok(GitStash {
-                        id: id.into(),
-                        reference: reference.into(),
-                        subject: subject
-                            .chars()
-                            .filter(|ch| !ch.is_control())
-                            .take(300)
-                            .collect(),
-                    }),
-                    _ => Err(GitError::InvalidInput(
-                        "unexpected stash list output".into(),
-                    )),
-                }
+                let fields: Vec<_> = line.split('\0').collect();
+                let invalid = || GitError::InvalidInput("unexpected stash list output".into());
+                let id = fields
+                    .first()
+                    .filter(|id| is_commit_id(id))
+                    .ok_or_else(invalid)?;
+                let reference = fields.get(1).ok_or_else(invalid)?;
+                let subject = fields.get(2).ok_or_else(invalid)?;
+                let created = fields.get(3).ok_or_else(invalid)?;
+                let parents = fields.get(4).ok_or_else(invalid)?;
+                let subject: String = subject
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(300)
+                    .collect();
+                let branch = subject
+                    .strip_prefix("WIP on ")
+                    .or_else(|| subject.strip_prefix("On "))
+                    .and_then(|rest| rest.split_once(':').map(|(branch, _)| branch))
+                    .map(str::trim)
+                    .filter(|branch| !branch.is_empty())
+                    .map(str::to_owned);
+                let includes_untracked = parents.split_whitespace().count() >= 3;
+                let parent = format!("{id}^");
+                let change_summary = self
+                    .run(
+                        &[
+                            "diff",
+                            "--shortstat",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            &parent,
+                            id,
+                            "--",
+                        ],
+                        "summarize stash changes",
+                    )
+                    .map(|result| result.stdout.trim().to_owned())
+                    .unwrap_or_default();
+                let change_summary = if change_summary.is_empty() {
+                    if includes_untracked {
+                        "untracked content only".into()
+                    } else {
+                        "no tracked diff".into()
+                    }
+                } else {
+                    change_summary
+                };
+                Ok(GitStash {
+                    id: (*id).into(),
+                    reference: (*reference).into(),
+                    subject,
+                    branch,
+                    created: (*created).into(),
+                    includes_untracked,
+                    change_summary,
+                })
             })
             .collect()
     }

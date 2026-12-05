@@ -6591,6 +6591,7 @@ fn git_conflict_editor_combines_regions_and_saves_a_reviewed_merge_in_real_pty()
             "{}",
             session.output_tail()
         );
+        assert!(session.wait_for_screen("No conflict regions", Duration::from_secs(8)));
         session.send(b"s");
         assert!(session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)));
         session.send(b"y");
@@ -6982,6 +6983,10 @@ fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
     let target = root.join(".glass/worktrees/review-folder");
     assert!(!target.exists());
     session.send(b"y");
+    assert!(session.wait_for_screen("Created", Duration::from_secs(10)));
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
     assert!(
         session.wait_for_screen("review-branch", Duration::from_secs(10)),
         "{}",
@@ -7020,6 +7025,9 @@ fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
         session.output_tail()
     );
     assert!(!target.exists());
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
     assert_eq!(
         git(&[
             "branch",
@@ -7041,12 +7049,22 @@ fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
         session.output_tail()
     );
     session.send(b"y");
+    assert!(session.wait_for_screen("Created", Duration::from_secs(10)));
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
     assert!(
         session.wait_for_screen("Clean", Duration::from_secs(10)),
         "{}",
         session.output_tail()
     );
-    session.send(b"j\r");
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("▸ review-branch", Duration::from_secs(8)),
+        "new checkout was not selected\n{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
     assert!(
         session.wait_for_screen_without("GIT WORKTREES", Duration::from_secs(12)),
         "{}",
@@ -10497,22 +10515,23 @@ fn code_locations_jump_and_return_to_results_in_real_pty() {
     session.send(b"\x0b");
     session.send_slowly(b"Find references\r", Duration::from_millis(20));
     assert!(
-        session.wait_for_screen("helper.rs:2:4", Duration::from_secs(8)),
+        session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(8)),
         "{}",
         session.output_tail()
     );
+    assert!(session.terminal.screen().contents().contains("helper.rs"));
     capture_pty_frame("code-locations", 100, 30, &session.buffer);
     session.send(b"\r");
     assert!(session.wait_for_screen("Source opened", Duration::from_secs(8)));
     assert!(session.wait_for_screen("Ln 2 · Col 4", Duration::from_secs(5)));
     session.send(b"\x0b");
     session.send_slowly(b"Code locations\r", Duration::from_millis(20));
-    assert!(session.wait_for_screen("helper.rs:2:4", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(5)));
     session.send(b"\x1b");
     assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
     session.send(b"\x0b");
     session.send_slowly(b"Find implementations\r", Duration::from_millis(20));
-    assert!(session.wait_for_screen("helper.rs:2:4", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(8)));
     session.send(b"\x1b");
     session.send(b"\x0b");
     session.send_slowly(b"Hover documentation\r", Duration::from_millis(20));

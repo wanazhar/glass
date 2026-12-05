@@ -73,6 +73,28 @@ fn is_panel_heading(line: &str) -> bool {
         && !line.starts_with("Keys:")
 }
 
+fn confirmation_card_area(area: Rect, summary: &str) -> Rect {
+    let width = if area.width <= 50 {
+        area.width.saturating_sub(2).max(12)
+    } else {
+        (area.width * 2 / 3).clamp(48, 76).min(area.width)
+    };
+    let maximum_height = if area.height >= 18 {
+        (area.height * 2 / 3).max(7)
+    } else {
+        area.height.saturating_sub(2).max(5)
+    }
+    .min(area.height);
+    let wanted = summary.lines().count() as u16 + 5;
+    let height = wanted.clamp(7, maximum_height.max(7)).min(area.height);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
 fn status_glyph(state: &DevTuiState) -> (&'static str, Color) {
     let status = state.status.to_ascii_lowercase();
     if status.contains("error")
@@ -9075,15 +9097,17 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .as_ref()
         .filter(|_| active == Some(ActiveOverlay::MutationConfirmation))
     {
+        let card = confirmation_card_area(area, &pending.summary);
+        frame.render_widget(Clear, card);
         frame.render_widget(
             Paragraph::new(panel_text(&format!(
-                "CONFIRM\n{}\nEnter/Y approve · Esc/N deny",
+                "DECISION\n{}\n\nEnter/Y approve · Esc/N deny",
                 pending.summary
             )))
             .style(Style::default().fg(colors().text))
             .block(
                 Block::default()
-                    .title(" CONFIRM ")
+                    .title(" REVIEW MUTATION ")
                     .title_style(
                         Style::default()
                             .fg(colors().warning)
@@ -9095,8 +9119,9 @@ fn render_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     .bg(colors().background)
                     .padding(Padding::horizontal(1)),
             )
-            .wrap(Wrap { trim: false }),
-            area,
+            .wrap(Wrap { trim: false })
+            .scroll((pending.scroll, 0)),
+            card,
         );
         return;
     }
@@ -9675,6 +9700,49 @@ mod tests {
                 "panes should use dividers: {output}"
             );
         }
+    }
+
+    #[test]
+    fn mutation_confirmation_is_a_bounded_decision_card_with_scrolling() {
+        let mut state = state(TuiLayout::Desktop);
+        let (call, context) = state
+            .tool_request(
+                "glass.process.start",
+                serde_json::json!({"name":"invoice-preview","command":["python","-u","tools/preview.py"]}),
+                true,
+            )
+            .unwrap();
+        state.pending_confirmation = Some(crate::tui::state::PendingConfirmation {
+            call,
+            context,
+            summary: "Tool: glass.process.start
+name: invoice-preview
+command: python -u tools/preview.py"
+                .into(),
+            scroll: 0,
+        });
+        let desktop = rendered_lines(&state, 110, 34);
+        let text = desktop.join("\n");
+        assert!(text.contains("REVIEW MUTATION"), "{text}");
+        assert!(text.contains("invoice-preview"), "{text}");
+        assert!(text.contains("python -u tools/preview.py"), "{text}");
+        assert_eq!(text.matches("REVIEW MUTATION").count(), 1, "{text}");
+        assert!(!desktop[0].trim().is_empty(), "{text}");
+        assert!(!desktop[33].trim().is_empty(), "{text}");
+
+        let narrow = rendered_lines(&state, 42, 20).join("\n");
+        assert!(narrow.contains("invoice-preview"), "{narrow}");
+        assert!(narrow.contains("Enter/Y approve"), "{narrow}");
+
+        let pending = state.pending_confirmation.as_mut().unwrap();
+        pending.summary = (0..30)
+            .map(|n| format!("detail {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        pending.scroll = 12;
+        let scrolled = rendered_lines(&state, 110, 34).join("\n");
+        assert!(!scrolled.contains("detail 0"), "{scrolled}");
+        assert!(scrolled.contains("detail 12"), "{scrolled}");
     }
 
     #[test]

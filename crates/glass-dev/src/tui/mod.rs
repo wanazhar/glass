@@ -1229,6 +1229,16 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             KeyCode::Esc | KeyCode::Char('n' | 'N') => {
                                 state.deny_confirmation();
                             }
+                            KeyCode::PageUp => {
+                                if let Some(pending) = state.pending_confirmation.as_mut() {
+                                    pending.scroll = pending.scroll.saturating_sub(4);
+                                }
+                            }
+                            KeyCode::PageDown => {
+                                if let Some(pending) = state.pending_confirmation.as_mut() {
+                                    pending.scroll = pending.scroll.saturating_add(4).min(512);
+                                }
+                            }
                             _ => {}
                         }
                     } else if active_overlay == Some(overlay::ActiveOverlay::FullscreenEditor) {

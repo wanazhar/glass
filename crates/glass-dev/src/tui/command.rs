@@ -3823,6 +3823,57 @@ fn fresh_tool_context(
     })
 }
 
+fn confirmation_argument(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(confirmation_argument)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => return None,
+    };
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(180)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn confirmation_summary(name: &str, arguments: &Value) -> String {
+    let mut lines = vec![format!("Tool: {name}")];
+    if let Some(object) = arguments.as_object() {
+        let priority = [
+            "name", "command", "path", "file", "session", "url", "branch", "title", "prompt",
+        ];
+        let mut shown = std::collections::BTreeSet::new();
+        for key in priority {
+            if let Some(value) = object.get(key).and_then(confirmation_argument) {
+                lines.push(format!("{key}: {value}"));
+                shown.insert(key);
+            }
+        }
+        if lines.len() == 1 {
+            for (key, value) in object.iter().take(6) {
+                if shown.contains(key.as_str()) {
+                    continue;
+                }
+                if let Some(value) = confirmation_argument(value) {
+                    lines.push(format!("{key}: {value}"));
+                } else {
+                    lines.push(format!("{key}: structured value"));
+                }
+            }
+        }
+    }
+    if lines.len() == 1 {
+        lines.push("Arguments: none".into());
+    }
+    lines.join("\n")
+}
+
 fn prepare_tool(
     state: &mut DevTuiState,
     call: ToolCall,
@@ -3831,18 +3882,12 @@ fn prepare_tool(
 ) -> Result<Value, String> {
     let name = call.name.clone();
     if mutating {
-        let summary = format!(
-            "{} · {}",
-            name,
-            call.arguments
-                .as_object()
-                .map(|object| object.keys().cloned().collect::<Vec<_>>().join(", "))
-                .unwrap_or_else(|| "no arguments".into())
-        );
+        let summary = confirmation_summary(&name, &call.arguments);
         state.pending_confirmation = Some(super::state::PendingConfirmation {
             call,
             context,
             summary: summary.clone(),
+            scroll: 0,
         });
         return Ok(json!({"confirmationRequired":true,"summary":summary}));
     }
@@ -4552,6 +4597,17 @@ mod tests {
         assert!(error.contains("Select a Glass Agent conversation"));
         assert!(state.subagents_viewer.is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn confirmation_summary_identifies_process_name_and_command() {
+        let summary = confirmation_summary(
+            "glass.process.start",
+            &serde_json::json!({"name":"invoice-preview","command":["python","-u","tools/preview.py"]}),
+        );
+        assert!(summary.contains("glass.process.start"), "{summary}");
+        assert!(summary.contains("invoice-preview"), "{summary}");
+        assert!(summary.contains("python -u tools/preview.py"), "{summary}");
     }
 
     #[test]

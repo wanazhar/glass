@@ -164,6 +164,7 @@ pub struct PendingConfirmation {
     pub call: crate::development::ToolCall,
     pub context: crate::tools::DevelopmentToolContext,
     pub summary: String,
+    pub scroll: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11216,6 +11217,7 @@ impl DevTuiState {
             call,
             context,
             summary,
+            scroll: 0,
         });
         Ok(false)
     }

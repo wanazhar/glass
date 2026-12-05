@@ -233,6 +233,7 @@ mod tests {
             call,
             context,
             summary: "Stage file".into(),
+            scroll: 0,
         });
         assert_eq!(
             active_overlay(&state),

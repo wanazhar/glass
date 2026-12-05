@@ -206,6 +206,44 @@ impl View {
             "{passed} passed · {failed} failed · {running} running · {remaining} not run · {cancelled} cancelled"
         )
     }
+    fn filter_empty_message(&self) -> Option<String> {
+        if self.suites.is_empty() {
+            return None;
+        }
+        let mut matched = false;
+        for (suite, catalog) in &self.catalogs {
+            for case in &catalog.cases {
+                if !self.filter.is_empty()
+                    && !format!("{} {}", case.label, case.path.as_deref().unwrap_or(""))
+                        .to_lowercase()
+                        .contains(&self.filter.to_lowercase())
+                {
+                    continue;
+                }
+                if self.failed_only
+                    && !matches!(
+                        self.state(suite, &case.filter),
+                        Some(TestRunState::Failed | TestRunState::TimedOut)
+                    )
+                {
+                    continue;
+                }
+                matched = true;
+            }
+        }
+        if matched {
+            None
+        } else if self.failed_only {
+            Some("No failing tests match the current collected results".into())
+        } else if !self.filter.is_empty() {
+            Some(format!(
+                "No collected tests match filter '{}' · suites remain available",
+                self.filter
+            ))
+        } else {
+            None
+        }
+    }
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         for suite in &self.suites {
@@ -673,6 +711,10 @@ pub(super) fn render(
         }
         if rows.is_empty() {
             body.push("No detected test suites".into());
+        } else if rows.iter().all(|row| matches!(row, Row::Suite(_)))
+            && let Some(message) = v.filter_empty_message()
+        {
+            body.push(message);
         }
     }
     let compact = area.width <= 48 || area.height <= 14;
@@ -854,5 +896,54 @@ mod outcome_tests {
             view.outcome_summary(),
             "1 passed · 1 failed · 1 running · 1 not run · 1 cancelled"
         );
+    }
+}
+
+#[cfg(test)]
+mod filter_empty_tests {
+    use super::*;
+
+    fn case(filter: &str) -> Case {
+        Case {
+            label: filter.into(),
+            filter: filter.into(),
+            path: Some("tests/test_service.py".into()),
+            line: 1,
+            hash: None,
+        }
+    }
+
+    #[test]
+    fn filtered_empty_states_are_explained_without_hiding_suites() {
+        let mut view = View::default();
+        view.suites.push(TestSuite {
+            id: "pytest".into(),
+            name: "pytest".into(),
+            framework: crate::testing::TestFramework::Pytest,
+            program: "pytest".into(),
+            arguments: Vec::new(),
+            source: "pytest.ini".into(),
+        });
+        view.catalogs.insert(
+            "pytest".into(),
+            Catalog {
+                cases: vec![case("alpha")],
+                truncated: false,
+                command: "pytest".into(),
+            },
+        );
+        view.failed_only = true;
+        assert_eq!(
+            view.filter_empty_message().as_deref(),
+            Some("No failing tests match the current collected results")
+        );
+        view.failed_only = false;
+        view.filter = "missing".into();
+        assert_eq!(
+            view.filter_empty_message().as_deref(),
+            Some("No collected tests match filter 'missing' · suites remain available")
+        );
+        view.filter = "alpha".into();
+        assert_eq!(view.filter_empty_message(), None);
     }
 }

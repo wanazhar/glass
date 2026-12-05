@@ -14521,9 +14521,9 @@ impl DevTuiState {
     }
 
     pub fn refresh_editor_projection(&mut self) {
-        let (buffers, comments, proposals, checkpoints, diagnostics) = self
+        let projection = self
             .workspace
-            .lock()
+            .try_lock()
             .map(|workspace| {
                 (
                     workspace.project().buffers().cloned().collect::<Vec<_>>(),
@@ -14533,7 +14533,12 @@ impl DevTuiState {
                     workspace.project().diagnostics().clone(),
                 )
             })
-            .unwrap_or_default();
+            .ok();
+        let Some((buffers, comments, proposals, checkpoints, diagnostics)) = projection else {
+            // Keep the last complete projection while a background operation
+            // owns the workspace. Input retries must never block rendering.
+            return;
+        };
         for attachment in &mut self.code_context_attachments {
             if let Some(buffer) = buffers.iter().find(|buffer| buffer.path == attachment.path) {
                 attachment.content.clone_from(&buffer.content);
@@ -15002,18 +15007,29 @@ impl DevTuiState {
             return preview_processed || acceptance_processed;
         }
         let mut processed = preview_processed || acceptance_processed;
-        while let Some(input) = self.pending_editor_input.pop_front() {
-            let remaining_before = self.pending_editor_input.len();
-            match input {
-                PendingEditorInput::Key(code, modifiers) => self.apply_editor_key(code, modifiers),
-                PendingEditorInput::Paste(text) => self.apply_editor_paste(&text),
-            }
+        while !self.pending_editor_input.is_empty() {
             processed = true;
-            if self.pending_editor_input.len() > remaining_before {
+            if !self.apply_next_queued_editor_input() {
                 break;
             }
         }
         processed
+    }
+
+    /// Keep a retry ahead of every later event if the workspace becomes busy
+    /// again after the initial flush check.
+    fn apply_next_queued_editor_input(&mut self) -> bool {
+        let mut remaining = std::mem::take(&mut self.pending_editor_input);
+        let Some(input) = remaining.pop_front() else {
+            return false;
+        };
+        match input {
+            PendingEditorInput::Key(code, modifiers) => self.apply_editor_key(code, modifiers),
+            PendingEditorInput::Paste(text) => self.apply_editor_paste(&text),
+        }
+        let applied = self.pending_editor_input.is_empty();
+        self.pending_editor_input.append(&mut remaining);
+        applied
     }
 
     pub(super) fn editor_input_pending(&self) -> bool {
@@ -24951,6 +24967,11 @@ mod tests {
         assert_eq!(state.focused_editor_content, "main\n");
         assert!(state.status.contains("3 events waiting"));
 
+        // The background worker can reacquire the workspace between the
+        // flush's readiness check and applying the first event. Its retry
+        // must remain ahead of y and the pasted text.
+        assert!(!state.apply_next_queued_editor_input());
+        assert_eq!(state.pending_editor_input.len(), 3);
         drop(workspace_guard);
         assert!(state.flush_pending_editor_input());
         assert_eq!(state.focused_editor_content, "xyz\nmain\n");

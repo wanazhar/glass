@@ -8920,10 +8920,18 @@ fn debug_source_lines(state: &DevTuiState) -> Vec<String> {
         .and_then(|path| path.to_str())
         .unwrap_or(path)
         .to_string();
-    let content = state
-        .ws()
-        .ok()
-        .and_then(|ws| ws.project().buffer_or_file_content(&relative).ok());
+    let content = if relative == state.focused_editor_path {
+        Some(state.focused_editor_content.clone())
+    } else {
+        match state.ws() {
+            Ok(ws) => ws.project().buffer_or_file_content(&relative).ok(),
+            Err(error) if error.contains("workspace busy") => {
+                lines.push("Loading source · workspace is busy".into());
+                return lines;
+            }
+            Err(_) => None,
+        }
+    };
     let Some(content) = content else {
         lines.push("Source is unavailable in the workspace".into());
         return lines;
@@ -10375,6 +10383,13 @@ mod tests {
             "one\ntwo\nthree\ntotal = sum(items)\nfive\n",
         )
         .unwrap();
+        state
+            .ws_mut()
+            .unwrap()
+            .project_mut()
+            .open_buffer("src/invoice_service.py", crate::development::Actor::local())
+            .unwrap();
+        state.refresh_editor_projection();
         state.surface = DevSurface::Debug;
         state.debug_sessions = vec![crate::tui::state::DebugSessionRow {
             name: "debugpy".into(),
@@ -10406,6 +10421,14 @@ mod tests {
         assert!(desktop.contains("sum(items)"), "{desktop}");
         assert!(desktop.contains("VARIABLES"), "{desktop}");
         assert!(desktop.contains("alpha"), "{desktop}");
+
+        let workspace_handle = state.workspace.clone();
+        let guard = workspace_handle.try_lock().unwrap();
+        let busy = rendered_lines(&state, 110, 34).join("\n");
+        assert!(busy.contains("sum(items)"), "{busy}");
+        assert!(busy.contains("alpha"), "{busy}");
+        assert!(!busy.contains("Source is unavailable"), "{busy}");
+        drop(guard);
 
         state.layout = TuiLayout::Auto;
         let narrow = rendered_lines(&state, 42, 20).join("\n");

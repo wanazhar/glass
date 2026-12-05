@@ -2163,6 +2163,12 @@ mod tests {
             .join("\n")
     }
 
+    fn has_selection_treatment(span: &Span<'static>) -> bool {
+        span.style.bg == Some(colors().selection)
+            || (colors().selection == Color::Reset
+                && span.style.add_modifier.contains(Modifier::REVERSED))
+    }
+
     #[test]
     fn classifies_common_development_files() {
         assert_eq!(classify("src/lib.rs"), FileKind::Rust);
@@ -2253,7 +2259,7 @@ mod tests {
             output.lines[1]
                 .spans
                 .iter()
-                .any(|span| span.style.bg == Some(colors().selection))
+                .any(|span| has_selection_treatment(span))
         );
     }
 
@@ -2271,11 +2277,12 @@ mod tests {
         let rendered = symbols(output.clone());
         assert!(!rendered.contains("DIAGRAM LR"));
         assert!(rendered.contains("flowchart LR"));
-        assert!(output.lines.iter().any(|line| {
-            line.spans
+        assert!(
+            output
+                .lines
                 .iter()
-                .any(|span| span.style.bg == Some(colors().selection))
-        }));
+                .any(|line| { line.spans.iter().any(|span| has_selection_treatment(span)) })
+        );
     }
 
     #[test]
@@ -2599,11 +2606,7 @@ mod tests {
             .text
             .lines
             .iter()
-            .filter(|line| {
-                line.spans
-                    .iter()
-                    .any(|span| span.style.bg == Some(colors().selection))
-            })
+            .filter(|line| line.spans.iter().any(|span| has_selection_treatment(span)))
             .count();
         assert!(selected_rows > 1);
     }

@@ -1772,6 +1772,16 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             {
                                 state.breakpoint_focused_line();
                             }
+                            (KeyCode::Char('['), _)
+                                if state.surface == DevSurface::Tasks && !state.composer_mode =>
+                            {
+                                state.move_core_task_selection(-1);
+                            }
+                            (KeyCode::Char(']'), _)
+                                if state.surface == DevSurface::Tasks && !state.composer_mode =>
+                            {
+                                state.move_core_task_selection(1);
+                            }
                             (KeyCode::Up, _) | (KeyCode::Char('k'), _)
                                 if state.surface == DevSurface::Tasks =>
                             {

@@ -546,6 +546,7 @@ pub struct CoreTaskRow {
     pub parent: Option<String>,
     pub background: bool,
     pub dependency_count: usize,
+    pub dependencies: Vec<String>,
 }
 
 fn bounded_task_label(value: &serde_json::Value, fallback: &str) -> String {
@@ -606,7 +607,28 @@ fn core_task_graph(events: &[crate::AgentEvent]) -> Option<CoreTaskGraph> {
                     .collect()
             }),
             background: task["background"].as_bool().unwrap_or(false),
-            dependency_count: task["dependencyCount"].as_u64().unwrap_or(0) as usize,
+            dependency_count: task["dependencyCount"]
+                .as_u64()
+                .map(|count| count as usize)
+                .unwrap_or_else(|| task["on"].as_array().map_or(0, std::vec::Vec::len)),
+            dependencies: task["on"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(8)
+                .filter_map(|dependency| {
+                    dependency
+                        .as_str()
+                        .or_else(|| dependency["id"].as_str())
+                        .map(|id| {
+                            id.chars()
+                                .filter(|character| !character.is_control())
+                                .take(128)
+                                .collect::<String>()
+                        })
+                })
+                .filter(|id| !id.is_empty())
+                .collect(),
         })
         .collect();
     Some(CoreTaskGraph {
@@ -2740,6 +2762,7 @@ mod tests {
         assert_eq!(graph.tasks[0].parent.as_deref(), Some("parent-1"));
         assert!(graph.tasks[0].background);
         assert_eq!(graph.tasks[0].dependency_count, 1);
+        assert!(graph.tasks[0].dependencies.is_empty());
         assert!(!format!("{graph:?}").contains("must not be projected"));
     }
 

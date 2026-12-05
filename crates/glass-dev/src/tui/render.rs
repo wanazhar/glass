@@ -6252,6 +6252,182 @@ fn render_tasks_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
     render_core_task_graph(frame, state, summary_rows[1]);
 }
 
+fn core_task_status_by_id<'a>(
+    tasks: &'a [super::snapshot::CoreTaskRow],
+    id: &str,
+) -> Option<&'a str> {
+    tasks
+        .iter()
+        .find(|task| task.id == id)
+        .map(|task| task.status.as_str())
+}
+
+fn append_core_task_tree_lines(
+    lines: &mut Vec<String>,
+    tasks: &[super::snapshot::CoreTaskRow],
+    children: &std::collections::BTreeMap<String, Vec<usize>>,
+    position: usize,
+    selected: usize,
+    prefix: &str,
+    connector: &str,
+    visiting: &mut Vec<bool>,
+) {
+    if visiting[position] {
+        return;
+    }
+    visiting[position] = true;
+    let task = &tasks[position];
+    let marker = if position == selected { "›" } else { " " };
+    let dependencies = if task.dependencies.is_empty() {
+        if task.dependency_count > 0 {
+            format!(
+                " · waiting on {} {}",
+                task.dependency_count,
+                if task.dependency_count == 1 {
+                    "dependency"
+                } else {
+                    "dependencies"
+                }
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        let labels = task
+            .dependencies
+            .iter()
+            .map(|dependency| {
+                core_task_status_by_id(tasks, dependency).map_or_else(
+                    || dependency.clone(),
+                    |status| format!("{dependency} ({status})"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let verb = if task.status.contains("blocked") {
+            "BLOCKED BY"
+        } else {
+            "waiting on"
+        };
+        format!(" · {verb} {labels}")
+    };
+    let background = if task.background {
+        " · background"
+    } else {
+        ""
+    };
+    lines.push(format!(
+        "{marker}{prefix}{connector}{} · {} · {}{background}{dependencies}",
+        task.id, task.kind, task.status
+    ));
+    let child_prefix = format!(
+        "{prefix}{}",
+        if connector == "├─" {
+            "│  "
+        } else if connector == "└─" {
+            "   "
+        } else {
+            ""
+        }
+    );
+    if let Some(child_positions) = children.get(&task.id) {
+        for (child_index, child_position) in child_positions.iter().enumerate() {
+            let child_connector = if child_index + 1 == child_positions.len() {
+                "└─"
+            } else {
+                "├─"
+            };
+            append_core_task_tree_lines(
+                lines,
+                tasks,
+                children,
+                *child_position,
+                selected,
+                &child_prefix,
+                child_connector,
+                visiting,
+            );
+        }
+    }
+}
+
+fn core_task_dependency_lines(
+    graph: &super::snapshot::CoreTaskGraph,
+    selected: usize,
+) -> Vec<String> {
+    let positions = graph
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| (task.id.clone(), position))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut children = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    let mut roots = Vec::new();
+    for (position, task) in graph.tasks.iter().enumerate() {
+        if let Some(parent) = task
+            .parent
+            .as_ref()
+            .filter(|parent| positions.contains_key(*parent))
+        {
+            children.entry(parent.clone()).or_default().push(position);
+        } else {
+            roots.push(position);
+        }
+    }
+    let mut lines = Vec::new();
+    let mut visiting = vec![false; graph.tasks.len()];
+    for position in roots {
+        append_core_task_tree_lines(
+            &mut lines,
+            &graph.tasks,
+            &children,
+            position,
+            selected,
+            "",
+            "",
+            &mut visiting,
+        );
+    }
+    for position in 0..graph.tasks.len() {
+        if !visiting[position] {
+            append_core_task_tree_lines(
+                &mut lines,
+                &graph.tasks,
+                &children,
+                position,
+                selected,
+                "",
+                "",
+                &mut visiting,
+            );
+        }
+    }
+    if let Some(task) = graph
+        .tasks
+        .get(selected.min(graph.tasks.len().saturating_sub(1)))
+    {
+        let dependencies = if task.dependencies.is_empty() {
+            if task.dependency_count > 0 {
+                format!(
+                    "{} dependency IDs not supplied by Core",
+                    task.dependency_count
+                )
+            } else {
+                "none".into()
+            }
+        } else {
+            task.dependencies.join(", ")
+        };
+        lines.push(format!(
+            "Detail selected task · id {} · parent {} · dependencies {}",
+            task.id,
+            task.parent.as_deref().unwrap_or("none"),
+            dependencies
+        ));
+    }
+    lines
+}
+
 fn render_core_task_graph(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let graph = state
         .selected_agent
@@ -6275,34 +6451,15 @@ fn render_core_task_graph(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                 graph.tasks.len(),
                 if graph.has_more { "+" } else { "" }
             );
-            let mut lines = vec![format!("sequence {sequence}")];
+            let mut lines = vec![format!("sequence {sequence} · [/] select durable task")];
             if graph.tasks.is_empty() {
                 lines.push("No live durable tasks · / Refresh GC task graph".into());
             } else {
-                for task in graph.tasks.iter().take(32) {
-                    let owner = task
-                        .parent
-                        .as_ref()
-                        .map_or_else(String::new, |owner| format!(" · parent {owner}"));
-                    let background = if task.background {
-                        " · background"
-                    } else {
-                        ""
-                    };
-                    let dependencies = if task.dependency_count > 0 {
-                        format!(" · waiting on {}", task.dependency_count)
-                    } else {
-                        String::new()
-                    };
-                    lines.push(format!(
-                        "{} · {} · {}{owner}{background}{dependencies}",
-                        task.id, task.kind, task.status
-                    ));
-                }
+                lines.extend(core_task_dependency_lines(graph, state.core_task_selection));
                 if graph.tasks.len() > 32 {
                     lines.push(format!(
-                        "… and {} more · / Refresh GC task graph",
-                        graph.tasks.len() - 32
+                        "… graph input capped at 128 rows; {} shown in this panel",
+                        graph.tasks.len().min(32)
                     ));
                 }
             }
@@ -12611,6 +12768,7 @@ command: python -u tools/preview.py"
                         parent: None,
                         background: false,
                         dependency_count: 0,
+                        dependencies: Vec::new(),
                     }],
                     has_more: true,
                     error: None,
@@ -13665,5 +13823,54 @@ mod theme_preview_render_tests {
             assert!(text.contains("+add"), "{text}");
             assert!(text.contains("agent"), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod core_task_dependency_view_tests {
+    use super::core_task_dependency_lines;
+    use crate::tui::snapshot::{CoreTaskGraph, CoreTaskRow};
+
+    fn task(id: &str, parent: Option<&str>, status: &str, dependencies: Vec<&str>) -> CoreTaskRow {
+        CoreTaskRow {
+            id: id.into(),
+            kind: "gc.worker".into(),
+            status: status.into(),
+            parent: parent.map(str::to_string),
+            background: false,
+            dependency_count: dependencies.len(),
+            dependencies: dependencies.into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    #[test]
+    fn dependency_view_groups_children_and_explains_blocking_without_id_joins() {
+        let graph = CoreTaskGraph {
+            sequence: Some(7),
+            tasks: vec![
+                task("parent-build", None, "running", vec![]),
+                task("child-test", Some("parent-build"), "running", vec![]),
+                task(
+                    "child-package",
+                    Some("parent-build"),
+                    "blocked",
+                    vec!["base-image"],
+                ),
+                task("base-image", None, "failed", vec![]),
+            ],
+            has_more: false,
+            error: None,
+        };
+        let lines = core_task_dependency_lines(&graph, 2).join("\n");
+        assert!(lines.contains("parent-build"), "{lines}");
+        assert!(lines.contains("├─child-test"), "{lines}");
+        assert!(lines.contains("└─child-package"), "{lines}");
+        assert!(lines.contains("BLOCKED BY base-image (failed)"), "{lines}");
+        assert!(
+            lines.contains(
+                "Detail selected task · id child-package · parent parent-build · dependencies base-image"
+            ),
+            "{lines}"
+        );
     }
 }

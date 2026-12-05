@@ -2011,6 +2011,7 @@ pub struct DevTuiState {
     pub(super) code_search: super::code_search::CodeSearch,
     pub(super) project_search: super::project_search::ProjectSearch,
     pub transcript_navigation_focus: bool,
+    pub core_task_selection: usize,
     pub transcript_expanded: bool,
     pub expanded_tool_call_id: Option<String>,
     pub tool_output_inspector_call_id: Option<String>,
@@ -2636,6 +2637,7 @@ impl DevTuiState {
             code_search: super::code_search::CodeSearch::default(),
             project_search: super::project_search::ProjectSearch::default(),
             transcript_navigation_focus: false,
+            core_task_selection: 0,
             transcript_expanded: false,
             expanded_tool_call_id: None,
             tool_output_inspector_call_id: None,
@@ -13077,6 +13079,27 @@ impl DevTuiState {
         Ok(relative
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/"))
+    }
+
+    pub fn move_core_task_selection(&mut self, delta: isize) {
+        let len = self
+            .selected_agent
+            .as_ref()
+            .and_then(|agent| self.agent_conversations.get(agent))
+            .and_then(|conversation| conversation.core_task_graph.as_ref())
+            .map_or(0, |graph| graph.tasks.len());
+        if len == 0 {
+            self.core_task_selection = 0;
+            self.status = "No Core durable tasks loaded".into();
+            return;
+        }
+        self.core_task_selection =
+            ((self.core_task_selection as isize + delta).rem_euclid(len as isize)) as usize;
+        self.status = format!(
+            "Core task {}/{} selected · exact dependencies in detail",
+            self.core_task_selection + 1,
+            len
+        );
     }
 
     pub fn move_todo_selection(&mut self, delta: i32) {

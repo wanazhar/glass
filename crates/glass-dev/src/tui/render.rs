@@ -1100,7 +1100,7 @@ fn gc_command_menu_block() -> Block<'static> {
 }
 
 fn gc_command_menu_row_limit(area: Rect) -> usize {
-    usize::from(area.height.saturating_sub(7).clamp(1, 8))
+    usize::from(area.height.saturating_sub(7).max(1))
 }
 
 fn gc_command_menu_content(
@@ -1143,33 +1143,51 @@ fn gc_command_menu_content(
     let mut selected_description = None::<String>;
     if state.gc_model_menu_open {
         if state.gc_settings_view {
+            let settings = state.gc_session_settings.as_ref();
+            let provider = settings
+                .and_then(|settings| settings.provider.as_deref())
+                .or(state.gc_model_provider.as_deref())
+                .unwrap_or("unknown");
+            let model = settings
+                .and_then(|settings| settings.model.as_deref())
+                .or(state.gc_model_current.as_deref())
+                .unwrap_or("unknown");
+            let mut details = vec![
+                format!("provider {provider} · model {model}"),
+                "Choose a model below".into(),
+            ];
             if let Some(settings) = state.gc_session_settings.as_ref() {
                 if let Some(error) = settings.error.as_deref() {
-                    selected_description = Some(format!("Session details unavailable: {error}"));
+                    details.push(format!("Session details unavailable: {error}"));
                 } else {
-                    selected_description = Some(format!(
-                        "{} · {} tokens · image {} · reasoning {} · {}",
-                        settings
-                            .tool_mode
-                            .as_deref()
-                            .unwrap_or("tool mode unavailable"),
+                    details.push(format!(
+                        "tool mode: {} · {} tokens",
+                        settings.tool_mode.as_deref().unwrap_or("unknown"),
                         settings
                             .max_tokens
                             .map_or_else(|| "—".into(), |value| value.to_string()),
+                    ));
+                    details.push(format!(
+                        "image {} · reasoning {}",
                         settings
                             .image_input
                             .map_or_else(|| "—".into(), |value| value.to_string()),
                         settings
                             .reasoning_budget
                             .map_or_else(|| "—".into(), |value| value.to_string()),
-                        state
-                            .gc_model_provider
-                            .as_deref()
-                            .unwrap_or("provider unknown"),
                     ));
                 }
             } else {
-                selected_description = Some("Loading session details…".into());
+                details.push("Loading session details…".into());
+            }
+            for detail in details {
+                for row in glass_tui::text::wrap_words(&detail, usize::from(row_width)) {
+                    lines.push(Line::from(Span::styled(
+                        row,
+                        Style::default().fg(colors().muted),
+                    )));
+                    command_for_line.push(None);
+                }
             }
         }
         if state.gc_command_loading {
@@ -1188,7 +1206,7 @@ fn gc_command_menu_content(
                 .unwrap_or(id);
             let selected = index == state.gc_command_selected;
             let current = state.gc_model_current.as_deref() == Some(id);
-            if selected {
+            if selected && !state.gc_settings_view && selected_description.is_none() {
                 selected_description = Some(if current {
                     format!(
                         "{} · current model for this session",
@@ -1255,7 +1273,11 @@ fn gc_command_menu_content(
     } else if total == 0 && selected_description.is_none() {
         selected_description = Some("No matches · keep typing to search all commands".into());
     }
-    let row_limit = row_limit.max(1);
+    // Settings are pinned above the choices. Reserve their physical rows
+    // before windowing models so the selected row and controls still fit.
+    let row_limit = row_limit
+        .saturating_sub(lines.len().saturating_sub(1))
+        .clamp(1, 8);
     let first_item = state
         .gc_command_selected
         .saturating_add(1)
@@ -1310,20 +1332,26 @@ fn gc_command_menu_content(
         ]));
         command_for_line.push(Some(command_index));
     }
-    let description = selected_description.unwrap_or_else(|| {
-        if state.gc_command_loading {
-            "Core commands are loading in the background".into()
+    if !state.gc_settings_view || selected_description.is_some() {
+        let description = selected_description.unwrap_or_else(|| {
+            if state.gc_command_loading {
+                "Core commands are loading in the background".into()
+            } else {
+                String::new()
+            }
+        });
+        lines.push(Line::from(Span::styled(
+            compact_line(&description, row_width),
+            Style::default().fg(colors().muted),
+        )));
+        command_for_line.push(None);
+    }
+    lines.push(Line::from(Span::styled(
+        if row_width < 48 {
+            "↑↓ move · Enter run · Esc close"
         } else {
-            String::new()
-        }
-    });
-    lines.push(Line::from(Span::styled(
-        compact_line(&description, row_width),
-        Style::default().fg(colors().muted),
-    )));
-    command_for_line.push(None);
-    lines.push(Line::from(Span::styled(
-        "↑↓ move · Enter run · Tab complete · Esc close",
+            "↑↓ move · Enter run · Tab complete · Esc close"
+        },
         Style::default().fg(colors().muted),
     )));
     command_for_line.push(None);
@@ -11527,6 +11555,68 @@ command: python -u tools/preview.py"
                 .iter()
                 .any(|action| action.command == "view More")
         );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn core_settings_keep_session_details_and_model_hit_targets_visible() {
+        let (mut state, root) = overlay_state();
+        state.composer_mode = true;
+        state.gc_command_menu_open = true;
+        state.gc_model_menu_open = true;
+        state.gc_settings_view = true;
+        state.gc_model_provider = Some("anthropic".into());
+        state.gc_model_current = Some("claude-opus-4".into());
+        state.gc_model_items = (0..20)
+            .map(|index| serde_json::json!({"id":format!("model-{index}"), "label":format!("Model {index}")}))
+            .collect();
+        state.gc_command_selected = 19;
+        state.gc_session_settings = Some(super::super::snapshot::CoreSessionSettings {
+            provider: Some("anthropic".into()),
+            model: Some("claude-opus-4".into()),
+            tool_mode: Some("mixed".into()),
+            max_tokens: Some(8192),
+            image_input: Some(true),
+            reasoning_budget: Some(2048),
+            error: None,
+        });
+
+        for (width, height) in [(42, 12), (42, 20), (58, 24), (80, 24), (120, 36)] {
+            state.terminal_width = width;
+            state.terminal_height = height;
+            let output = rendered(&state, width, height);
+            for detail in [
+                "provider anthropic",
+                "claude-opus-4",
+                "Choose a model below",
+                "tool mode: mixed",
+                "8192 tokens",
+                "Model 19",
+                "Esc close",
+            ] {
+                assert!(
+                    output.contains(detail),
+                    "{width}x{height}: {detail}\n{output}"
+                );
+            }
+            let geometry = gc_command_menu_geometry_for_screen(&state);
+            let selected_row = geometry
+                .command_for_line
+                .iter()
+                .position(|item| *item == Some(19))
+                .expect("selected model has a row");
+            assert!(selected_row < usize::from(geometry.inner.height));
+            assert_eq!(
+                gc_command_menu_hit_index(
+                    &state,
+                    geometry.inner.x,
+                    geometry.inner.y + selected_row as u16,
+                ),
+                Some(19),
+                "header rows must not shift model selection"
+            );
+        }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

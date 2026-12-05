@@ -12,6 +12,40 @@ pub(crate) struct Pull {
     #[serde(default)]
     pub base_ref_oid: String,
     pub url: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    #[serde(default)]
+    pub status_check_rollup: Vec<Value>,
+}
+impl Pull {
+    pub(crate) fn readiness(&self) -> &'static str {
+        if self.is_draft {
+            return "DRAFT";
+        }
+        let mut pending = false;
+        for check in &self.status_check_rollup {
+            let conclusion = check["conclusion"].as_str().unwrap_or_default();
+            let state = check["state"].as_str().unwrap_or_default();
+            let status = check["status"].as_str().unwrap_or_default();
+            if matches!(
+                conclusion,
+                "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+            ) || matches!(state, "ERROR" | "FAILURE")
+            {
+                return "FAIL";
+            }
+            if conclusion.is_empty()
+                || matches!(
+                    state,
+                    "EXPECTED" | "PENDING" | "QUEUED" | "IN_PROGRESS" | "WAITING"
+                )
+                || (!status.is_empty() && status != "COMPLETED")
+            {
+                pending = true;
+            }
+        }
+        if pending { "RUNNING" } else { "READY" }
+    }
 }
 #[derive(Clone, Debug)]
 pub(crate) struct File {
@@ -144,7 +178,8 @@ pub(crate) fn list(root: &Path) -> DevelopmentResult<(String, Vec<Pull>)> {
             "--limit".into(),
             "50".into(),
             "--json".into(),
-            "number,title,headRefOid,headRefName,baseRefName,baseRefOid,url".into(),
+            "number,title,headRefOid,headRefName,baseRefName,baseRefOid,url,isDraft,statusCheckRollup"
+                .into(),
         ],
     )?;
     Ok((repo, serde_json::from_value(value)?))

@@ -1135,9 +1135,10 @@ pub(super) fn render(
         let start = v.pull_selection.saturating_sub(available - 1);
         for (i, p) in v.pulls.iter().enumerate().skip(start).take(available) {
             body.push(format!(
-                "{} #{} {}",
+                "{} #{} [{}] {}",
                 if i == v.pull_selection { "›" } else { " " },
                 p.number,
+                p.readiness(),
                 p.title
             ));
         }
@@ -1309,6 +1310,43 @@ mod tests {
     }
 
     #[test]
+    fn pull_readiness_is_explicit_before_opening_details() {
+        let json = |draft: bool, checks: serde_json::Value| {
+            serde_json::json!({
+                "number": 9,
+                "title": "Fix invoices",
+                "headRefOid": "a".repeat(40),
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "baseRefOid": "b".repeat(40),
+                "url": "https://example.invalid/pr/9",
+                "isDraft": draft,
+                "statusCheckRollup": checks,
+            })
+        };
+        let draft: Pull = serde_json::from_value(json(true, serde_json::json!([]))).unwrap();
+        assert_eq!(draft.readiness(), "DRAFT");
+        let ready: Pull = serde_json::from_value(json(
+            false,
+            serde_json::json!([{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]),
+        ))
+        .unwrap();
+        assert_eq!(ready.readiness(), "READY");
+        let failing: Pull = serde_json::from_value(json(
+            false,
+            serde_json::json!([{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}]),
+        ))
+        .unwrap();
+        assert_eq!(failing.readiness(), "FAIL");
+        let running: Pull = serde_json::from_value(json(
+            false,
+            serde_json::json!([{"context":"test","state":"PENDING"}]),
+        ))
+        .unwrap();
+        assert_eq!(running.readiness(), "RUNNING");
+    }
+
+    #[test]
     fn compose_keeps_long_draft_caret_and_inline_target_visible_on_phone() {
         let root =
             std::env::temp_dir().join(format!("glass-dev-pr-compose-{}", std::process::id()));
@@ -1338,6 +1376,8 @@ mod tests {
                 base_ref_name: "main".into(),
                 base_ref_oid: "b".repeat(40),
                 url: "https://example.invalid/pr/7".into(),
+                is_draft: false,
+                status_check_rollup: Vec::new(),
             },
             body: String::new(),
             files: Vec::new(),

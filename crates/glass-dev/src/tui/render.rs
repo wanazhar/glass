@@ -1667,8 +1667,15 @@ fn palette_fixed_spans(spans: Vec<Span<'static>>, width: u16, style: Style) -> L
 
 fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let search = &state.code_search;
-    let width = area.width.saturating_sub(4).min(96);
-    let height = area.height.saturating_sub(4).min(20);
+    let desktop = area.width >= 72;
+    let width = area
+        .width
+        .saturating_sub(4)
+        .min(if desktop { 110 } else { 96 });
+    let height = area
+        .height
+        .saturating_sub(4)
+        .min(if desktop { 28 } else { 20 });
     let modal = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -1844,7 +1851,15 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         Style::default().fg(colors().muted),
     ));
     if let Some(results) = &search.results {
-        let visible = usize::from(inner.height).saturating_sub(lines.len()) / 2;
+        let available_rows = usize::from(inner.height).saturating_sub(lines.len());
+        let context_rows = if desktop {
+            (available_rows / 3).min(8)
+        } else {
+            0
+        };
+        let result_rows =
+            available_rows.saturating_sub(context_rows + usize::from(context_rows > 0));
+        let visible = (result_rows / 2).max(1);
         let start = search.selection.saturating_sub(visible.saturating_sub(1));
         for (index, hit) in results.matches.iter().enumerate().skip(start).take(visible) {
             let selected = index == search.selection;
@@ -1868,6 +1883,66 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 inner.width,
                 style,
             ));
+        }
+        if context_rows > 0
+            && let Some(hit) = results.matches.get(search.selection)
+        {
+            lines.push(palette_fixed_line(
+                format!("Context · {}:{} · Enter opens", hit.path, hit.line),
+                inner.width,
+                Style::default().fg(colors().accent_bright),
+            ));
+            let first_before = hit.line as usize + 1 - hit.context_before.len();
+            let mut context_lines = hit
+                .context_before
+                .iter()
+                .enumerate()
+                .map(|(offset, text)| {
+                    (
+                        format!(" {:>4} ", first_before + offset),
+                        text.clone(),
+                        false,
+                    )
+                })
+                .collect::<Vec<_>>();
+            context_lines.push((format!("›{:>4} ", hit.line), hit.text.clone(), true));
+            context_lines.extend(hit.context_after.iter().enumerate().map(|(offset, text)| {
+                (
+                    format!(" {:>4} ", hit.line as usize + offset + 1),
+                    text.clone(),
+                    false,
+                )
+            }));
+            for (number, text, target) in context_lines.into_iter().take(context_rows) {
+                lines.push(
+                    Line::from(vec![
+                        Span::styled(
+                            number,
+                            Style::default().fg(if target {
+                                colors().accent_bright
+                            } else {
+                                colors().muted
+                            }),
+                        ),
+                        Span::styled(
+                            glass_tui::text::clip(
+                                &text,
+                                usize::from(inner.width).saturating_sub(7),
+                            ),
+                            Style::default().fg(if target {
+                                colors().text
+                            } else {
+                                colors().muted
+                            }),
+                        ),
+                    ])
+                    .style(if target {
+                        Style::default().bg(colors().selection)
+                    } else {
+                        Style::default()
+                    }),
+                );
+            }
         }
     }
     frame.render_widget(Clear, modal);
@@ -12253,6 +12328,8 @@ mod tests {
             line: 9,
             column: 101,
             text: line[preview_start..].to_string(),
+            context_before: Vec::new(),
+            context_after: Vec::new(),
             line_fingerprint: "test".into(),
         };
         for width in [42u16, 110u16] {
@@ -12273,6 +12350,34 @@ mod tests {
                 "match span is distinct at width {width}: {spans:?}"
             );
         }
+    }
+
+    #[test]
+    fn source_search_context_preview_is_available_on_desktop_and_compact_stays_navigable() {
+        let mut state = state(TuiLayout::Desktop);
+        state.code_search.open = true;
+        state.code_search.query = "invoice_total".into();
+        state.code_search.results = Some(super::super::code_search::SearchResults {
+            matches: vec![super::super::code_search::SourceMatch {
+                path: "src/billing.rs".into(),
+                line: 12,
+                column: 8,
+                text: "let invoice_total = subtotal + tax;".into(),
+                context_before: vec!["fn totals() {".into(), "    let tax = 2;".into()],
+                context_after: vec!["    invoice_total".into(), "}".into()],
+                line_fingerprint: "test".into(),
+            }],
+            truncated: false,
+            files_skipped: 0,
+        });
+        let desktop = rendered(&state, 110, 30);
+        assert!(desktop.contains("Context · src/billing.rs:12"), "{desktop}");
+        assert!(desktop.contains("fn totals()"), "{desktop}");
+        assert!(desktop.contains("invoice_total"), "{desktop}");
+        let compact = rendered(&state, 42, 12);
+        assert!(compact.contains("invoice_total"), "{compact}");
+        assert!(compact.contains("src/billing.rs:12:8"), "{compact}");
+        assert!(compact.contains("Enter opens"), "{compact}");
     }
 
     #[test]

@@ -1548,6 +1548,7 @@ fn worker_loop(
                         "path":scope,
                         "regex":regex,
                         "ignoreCase":true,
+                        "context":3,
                         "limit":100
                     }),
                 };

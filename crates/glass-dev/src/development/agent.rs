@@ -1157,11 +1157,15 @@ pub(crate) fn grep_tool_files(
                         }
                     })
                     .collect::<String>();
+                let context_start = index.saturating_sub(context);
+                let context_end = (index + context + 1).min(lines.len());
                 matches.push(serde_json::json!({
                     "path": entry.path,
                     "line": index + 1,
                     "column": column,
                     "text": preview,
+                    "contextBefore": lines[context_start..index],
+                    "contextAfter": lines[index + 1..context_end],
                     "lineFingerprint": source_line_fingerprint(line),
                 }));
             } else if needle.as_ref().map_or_else(

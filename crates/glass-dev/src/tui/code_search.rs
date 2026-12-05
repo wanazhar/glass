@@ -58,6 +58,10 @@ pub(super) struct SourceMatch {
     pub line: u32,
     pub column: u32,
     pub text: String,
+    #[serde(default)]
+    pub context_before: Vec<String>,
+    #[serde(default)]
+    pub context_after: Vec<String>,
     pub line_fingerprint: String,
 }
 

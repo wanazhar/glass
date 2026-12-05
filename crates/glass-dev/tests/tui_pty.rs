@@ -885,6 +885,19 @@ fn fake_core_binary_with_mode(mode: &str) -> std::path::PathBuf {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("Final terminal frame:\n{}", self.output_tail());
+            if let Some(directory) = std::env::var_os("GLASS_PTY_CAPTURE_DIR") {
+                let (rows, cols) = self.terminal.screen().size();
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .replace(['/', ':'], "_");
+                let path = std::path::PathBuf::from(directory)
+                    .join(format!("failure-{name}-{cols}x{rows}.ansi"));
+                let _ = std::fs::write(path, &self.buffer);
+            }
+        }
         self.kill();
     }
 }
@@ -1090,7 +1103,7 @@ fn select_project_thread(session: &mut Session, current: usize, target: usize) {
         session.send(&b"\x1b[B".repeat(target - current));
     }
     session.send(b"\r");
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 }
 
 fn wait_for_saved_thread_draft(
@@ -1376,7 +1389,7 @@ fn app_target_picker_failure_keeps_tui_recoverable() {
     session.wait_for_agent_surface();
     send_alt_digit(&mut session, b'3');
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "App surface never rendered"
     );
     session.send(b"T");
@@ -1537,7 +1550,7 @@ fn workspace_navigation_keeps_agent_focus_and_opens_gc_slash_commands() {
     session.clear_output();
     session.send(b"\x1b[49;3u"); // Alt-1: return to Agent.
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "Agent composer was not immediately available\n{}",
         session.output_tail()
     );
@@ -1565,7 +1578,7 @@ fn workspace_navigation_keeps_agent_focus_and_opens_gc_slash_commands() {
     );
     session.send(b"\x1b[51;3u"); // Alt-3: App while the Agent composer is open.
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "App surface was not reachable after closing the composer\n{}",
         session.output_tail()
     );
@@ -1760,7 +1773,7 @@ fn fresh_start_first_composer_send_works_without_implicit_file_context() {
     session.clear_output();
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for("Core available", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(5)),
         "Agent surface did not render on return\n{}",
         session.output_tail()
     );
@@ -2166,7 +2179,7 @@ fn spawned_resident_agent_dispatches_an_offline_prompt_from_the_composer() {
         session.output_tail()
     );
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send_slowly(b"offline prompt round trip", Duration::from_millis(5));
     assert!(
@@ -2262,9 +2275,9 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     session.wait_for_agent_surface();
 
     for (role, task, expected_id) in [
-        ("alpha", "alpha task", "agent-0001"),
-        ("beta", "beta task", "agent-0002"),
-        ("gamma", "gamma task", "agent-0003"),
+        ("alpha", "alpha task", "agent-0002"),
+        ("beta", "beta task", "agent-0003"),
+        ("gamma", "gamma task", "agent-0004"),
     ] {
         start_core_conversation(&mut session, role, task);
         assert!(
@@ -2305,7 +2318,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
             session.send(&down);
         }
         session.send(b"\r\r");
-        assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         session.send(tag.as_bytes());
         session.send(b"\r");
         let started = fixture_state.join(format!("e2e-core-started-{tag}"));
@@ -2683,7 +2696,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
 
     let registry_path = fixture_state.join("threads/registry.json");
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     let mut last_selected = 0;
     for (index, (task_id, title, tag, draft)) in [
         ("task-0001", "Alpha", "alpha-job", "alpha task draft"),
@@ -2711,7 +2724,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
             "project thread picker must show task identity {label}\n{picker}"
         );
         session.send(b"\r");
-        assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         last_selected = index;
         let conversation = session.visible_output();
         assert!(
@@ -2800,7 +2813,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         "task assignments use distinct durable threads"
     );
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     let mut previous_selection = 2;
     for (target, tag, draft) in [
         (0, "alpha-job", "alpha task draft"),
@@ -2901,7 +2914,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     }
 
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     assert!(
         session.visible_output().contains("gamma-job"),
         "gamma should remain the selected conversation while task snapshots refresh\n{}",
@@ -2975,7 +2988,7 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
 
     start_core_conversation(&mut session, "queue-owner", "queue persistence");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "queue-owner agent did not spawn\n{}",
         session.output_tail()
     );
@@ -2983,7 +2996,7 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("queue-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     session.send(b"\x11"); // Ctrl-Q opens this thread's follow-up queue.
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
@@ -3230,12 +3243,12 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
 
     // Persist a real queue row through the selected task thread's queue UI.
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("task-0001 · Recovery task", Duration::from_secs(5)));
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"\x11");
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
     assert!(session.wait_for("No queued follow-ups", Duration::from_secs(5)));
@@ -3325,7 +3338,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     );
     assert!(reopened.wait_for("recovery pending", Duration::from_secs(5)));
     reopened.send(b"\r");
-    assert!(reopened.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(reopened.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     // Keep the interrupted conversation queue pinned to its original RunId.
     // Task resume below must not implicitly retarget or dispatch it.
@@ -3577,7 +3590,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
 
     start_core_conversation(&mut session, "assistant", "live provider smoke");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(8)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(8)),
         "resident agent did not start before the live prompt; visible status class={}",
         if session
             .visible_output()
@@ -3610,7 +3623,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(
-        session.wait_for("agent-0001", Duration::from_secs(8)),
+        session.wait_for_screen("agent-0002", Duration::from_secs(8)),
         "spawned live-provider thread did not appear in the picker"
     );
     assert!(
@@ -3622,7 +3635,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
         return;
     }
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send(b"\r");
     assert!(
@@ -4291,7 +4304,7 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
         // query filters the complete catalogue, including non-primary rows.
         session.send(b"/");
         assert!(
-            session.wait_for("COMMANDS", Duration::from_secs(8)),
+            session.wait_for_screen("/command-00", Duration::from_secs(8)),
             "catalogue did not load at {width}x{height}\n{}",
             session.output_tail()
         );
@@ -4319,7 +4332,7 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
         session.clear_output();
         session.send(b"/");
         assert!(
-            session.wait_for("COMMANDS", Duration::from_secs(5)),
+            session.wait_for_screen("/command-00", Duration::from_secs(5)),
             "cached catalogue did not reopen at {width}x{height}\n{}",
             session.output_tail()
         );
@@ -4425,7 +4438,7 @@ fn live_core_greeting_settles_without_glass_approval_notice() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 118, 32, Some(&wrapper));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(15)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(15)),
         "real launcher did not report Core availability\n{}",
         session.visible_output()
     );
@@ -4599,7 +4612,7 @@ fn live_core_browser_task_uses_native_glass_host_integration_on_local_fixture() 
     );
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(20)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(20)),
         "configured Core did not become available; no provider retry was attempted"
     );
 
@@ -4744,7 +4757,7 @@ fn fake_core_browser_flow_uses_real_host_router_for_recovery_and_action() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 118, 32, Some(&fake_core));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(12)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(12)),
         "fake Core did not become ready\n{}",
         session.output_tail()
     );
@@ -4863,7 +4876,7 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
         session.output_tail()
     );
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"active-run-queue-target");
     session.send(b"\r");
     let started = fixture_state.join("e2e-core-active-steer-started");
@@ -4897,7 +4910,7 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
     assert!(session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("queue-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"\x11");
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
     session.send(b"s");
@@ -5113,7 +5126,7 @@ fn ctrl_x_waits_for_core_cancel_settlement_and_keeps_exact_attempt_terminal() {
 
     start_core_conversation(&mut session, "cancel-owner", "cancel-gated-target");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "cancel target did not spawn\n{}",
         session.output_tail()
     );
@@ -5121,7 +5134,7 @@ fn ctrl_x_waits_for_core_cancel_settlement_and_keeps_exact_attempt_terminal() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("idle", Duration::from_secs(12)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"cancel-gated-turn");
     session.send(b"\r");
 
@@ -5203,7 +5216,7 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
 
     start_core_conversation(&mut session, "queue-owner", "retarget-and-review");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "queue owner did not spawn\n{}",
         session.output_tail()
     );
@@ -5220,7 +5233,7 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
         session.output_tail()
     );
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     let registry_path = fixture_state.join("threads/registry.json");
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -7022,7 +7035,11 @@ fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
         "{}",
         session.output_tail()
     );
-    assert!(session.wait_for_screen("GLASS", Duration::from_secs(12)));
+    assert!(
+        session.wait_for_screen("review-folder · review-branch", Duration::from_secs(12)),
+        "worktree child did not become ready\n{}",
+        session.output_tail()
+    );
     assert!(target.join(".glass/tasks/scheduler.json").is_file());
     session.send(b"\x03");
     assert!(
@@ -7801,7 +7818,7 @@ fn live_core_response_crash_reopens_as_uncertain_without_replay() {
 
     start_core_conversation(&mut session, "crash-owner", "recovery check");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "resident agent did not spawn\n{}",
         session.output_tail()
     );
@@ -7809,7 +7826,7 @@ fn live_core_response_crash_reopens_as_uncertain_without_replay() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("crash-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(prompt.as_bytes());
     session.send(b"\r");
 
@@ -8214,7 +8231,7 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
 
     session.send(b"\x1b:agent resume\r");
-    assert!(session.wait_for("CONFIRMATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("REVIEW MUTATION", Duration::from_secs(5)));
     session.send(b"\r");
     let resume_deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -8314,13 +8331,13 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.wait_for_agent_surface();
 
     start_core_conversation(&mut session, "assistant", "report a safe test failure");
-    assert!(session.wait_for("Spawned agent-0001", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("Spawned agent-0002", Duration::from_secs(8)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-    assert!(session.wait_for("agent-0001", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("agent-0002", Duration::from_secs(8)));
     assert!(session.wait_for("idle", Duration::from_secs(8)));
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send(b"\r");
     assert!(session.wait_for("▌", Duration::from_secs(5)));
@@ -8560,7 +8577,7 @@ fn arrows_remain_composer_input_and_alt_switch_preserves_draft() {
     session.clear_output();
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "Alt-1 did not return to Agent\n{}",
         session.output_tail()
     );
@@ -8690,7 +8707,7 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
 
     send_alt_digit(&mut session, b'3');
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "Browser surface did not render\n{}",
         session.output_tail()
     );
@@ -8739,7 +8756,7 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
     // slash catalogue rather than an obsolete task-only command menu.
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "return to the Agent workspace failed\n{}",
         session.output_tail()
     );
@@ -8859,12 +8876,12 @@ fn core_settings_palette_stays_in_glass_and_reads_session_details() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake_core));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     session.wait_for_agent_surface();
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     start_core_conversation(&mut session, "assistant", "settings panel fixture");
 
     let palette_offset = session.buffer.len();
     session.send(b"/");
-    assert!(session.wait_for_output_after(palette_offset, "COMMANDS", Duration::from_secs(5)));
+    assert!(session.wait_for_output_after(palette_offset, "/compact", Duration::from_secs(5)));
     session.send_slowly(b"agent settings", Duration::from_millis(20));
     assert!(session.wait_for("Core settings · provider and model", Duration::from_secs(5)));
     let completion_offset = session.buffer.len();
@@ -8876,7 +8893,7 @@ fn core_settings_palette_stays_in_glass_and_reads_session_details() {
     ));
     session.send(b"\r");
     assert!(
-        session.wait_for("CORE settings", Duration::from_secs(8)),
+        session.wait_for_screen("Choose a model below", Duration::from_secs(8)),
         "settings action did not open in Glass\n{}",
         session.output_tail()
     );
@@ -9063,11 +9080,7 @@ fn lsp_workspace_rename_reviews_and_applies_all_files_in_pty() {
         Duration::from_millis(10),
     );
     assert!(
-        session.wait_for_output_after(
-            rename_offset,
-            "LSP rename preview · 2 files",
-            Duration::from_secs(8),
-        ),
+        session.wait_for_output_after(rename_offset, "RENAME PREVIEW", Duration::from_secs(8),),
         "LSP WorkspaceEdit was not previewed in Code\n{}",
         session.output_tail()
     );
@@ -9623,7 +9636,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
             session.output_tail()
         );
         session.send(b"\r");
-        assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         session.clear_output();
         session.send_slowly(b"request a fixture secret", Duration::from_millis(10));
         assert!(session.wait_for_composer_text("request a fixture secret", Duration::from_secs(5)));

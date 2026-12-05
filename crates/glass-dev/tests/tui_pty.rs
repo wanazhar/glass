@@ -2758,6 +2758,14 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         return;
     }
     let root = workspace_root();
+    // The task's default verification runs Cargo. Give it an actual target
+    // so completion tests the scheduler rather than a missing-target failure.
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn fixture_ready() -> bool { true }\n",
+    )
+    .unwrap();
     let fixture_state = root.join(".glass");
     std::fs::create_dir_all(&fixture_state).unwrap();
     std::fs::write(fixture_state.join("e2e-core-request-log"), "enabled").unwrap();

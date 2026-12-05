@@ -166,7 +166,7 @@ pub(super) fn key(
                 if let Some((path, file)) = v
                     .report
                     .as_ref()
-                    .and_then(|r| r.files.iter().nth(v.selection))
+                    .and_then(|r| ordered_files(r).into_iter().nth(v.selection))
                 {
                     let line = file
                         .lines
@@ -194,6 +194,43 @@ pub(super) fn paste(state: &mut DevTuiState, text: &str) {
         input.push_str(text);
     }
 }
+fn uncovered(file: &crate::coverage::File) -> usize {
+    file.lines.values().filter(|hits| **hits == 0).count()
+}
+fn ordered_files<'a>(
+    report: &'a crate::coverage::Report,
+) -> Vec<(&'a String, &'a crate::coverage::File)> {
+    let mut rows: Vec<_> = report.files.iter().collect();
+    rows.sort_by(|(path_a, a), (path_b, b)| {
+        uncovered(b)
+            .cmp(&uncovered(a))
+            .then_with(|| path_a.cmp(path_b))
+    });
+    rows
+}
+fn aggregate(report: &crate::coverage::Report) -> String {
+    let total: usize = report.files.values().map(|f| f.lines.len()).sum();
+    let hit: usize = report
+        .files
+        .values()
+        .map(|f| f.lines.values().filter(|hits| **hits > 0).count())
+        .sum();
+    let uncovered = total.saturating_sub(hit);
+    format!(
+        "TOTAL {hit}/{total} lines ({:.1}%) · {uncovered} uncovered",
+        100.0 * hit as f64 / total.max(1) as f64
+    )
+}
+fn gap_bar(file: &crate::coverage::File) -> String {
+    let uncovered = uncovered(file);
+    let total = file.lines.len().max(1);
+    let filled = (uncovered * 8 + total - 1) / total;
+    format!(
+        "gap {uncovered} {}{}",
+        "█".repeat(filled.min(8)),
+        "░".repeat(8usize.saturating_sub(filled))
+    )
+}
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &DevTuiState,
@@ -211,9 +248,10 @@ pub(super) fn render(
             report.path,
             if v.enabled { "visible" } else { "hidden" }
         ));
+        body.push(aggregate(report));
+        let rows = ordered_files(report);
         let visible = usize::from(area.height.saturating_sub(9)).max(1);
-        for (i, (path, file)) in report
-            .files
+        for (i, (path, file)) in rows
             .iter()
             .enumerate()
             .skip(v.selection.saturating_sub(visible - 1))
@@ -223,9 +261,10 @@ pub(super) fn render(
                 focus = Some(body.len());
             }
             body.push(format!(
-                "{} {path} · {}",
+                "{} {path} · {} · {}",
                 if i == v.selection { "›" } else { " " },
-                file.summary()
+                file.summary(),
+                gap_bar(file)
             ));
         }
     }
@@ -291,5 +330,32 @@ pub(super) fn highlight(state: &DevTuiState, text: &mut ratatui::text::Text<'sta
                 .style
                 .fg(glass_tui::theme::workspace::colors().warning);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn file(lines: &[(u32, u64)]) -> crate::coverage::File {
+        crate::coverage::File {
+            source: "source".into(),
+            lines: lines.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn coverage_overview_orders_largest_uncovered_gaps_first() {
+        let mut files = BTreeMap::new();
+        files.insert("small.py".into(), file(&[(1, 1), (2, 0)]));
+        files.insert("large.py".into(), file(&[(1, 0), (2, 0), (3, 0), (4, 1)]));
+        let report = crate::coverage::Report {
+            files,
+            path: "coverage/lcov.info".into(),
+        };
+        assert_eq!(ordered_files(&report)[0].0, "large.py");
+        assert!(aggregate(&report).contains("TOTAL 2/6 lines (33.3%)"));
+        assert!(gap_bar(&report.files["large.py"]).contains("gap 3"));
     }
 }

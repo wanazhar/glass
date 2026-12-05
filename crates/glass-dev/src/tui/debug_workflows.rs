@@ -13,7 +13,14 @@ use std::{
 pub(super) struct Process {
     pid: u32,
     name: String,
+    detail: String,
     stamp: String,
+}
+fn process_label(process: &Process) -> String {
+    format!(
+        "PID {} · {} · {} · start {}",
+        process.pid, process.name, process.detail, process.stamp
+    )
 }
 fn process(pid: u32) -> Result<Process, String> {
     #[cfg(target_os = "linux")]
@@ -34,9 +41,31 @@ fn process(pid: u32) -> Result<Process, String> {
             .filter(|c| !c.is_control())
             .take(128)
             .collect();
+        let detail = std::fs::read(path.join("cmdline"))
+            .ok()
+            .map(|bytes| {
+                bytes
+                    .split(|b| *b == 0)
+                    .filter(|part| !part.is_empty())
+                    .map(|part| String::from_utf8_lossy(part).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|cmdline| !cmdline.trim().is_empty())
+            .or_else(|| {
+                std::fs::read_link(path.join("exe"))
+                    .ok()
+                    .map(|exe| exe.display().to_string())
+            })
+            .unwrap_or_else(|| "command identity unavailable".into())
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(240)
+            .collect();
         Ok(Process {
             pid,
             name,
+            detail,
             stamp: start.into(),
         })
     }
@@ -459,7 +488,7 @@ pub(super) fn render(
         body.push(match plan {
             Plan::Attach {
                 profile, process, ..
-            } => format!("Attach {profile} to PID {} · {}", process.pid, process.name),
+            } => format!("Attach {profile} to {}", process_label(process)),
             Plan::Restart { session, .. } => format!("Restart debug session {session}"),
             Plan::Run { path, line, .. } => format!("Run to {path}:{line}"),
         });
@@ -485,10 +514,9 @@ pub(super) fn render(
             .take(visible)
         {
             body.push(format!(
-                "{} PID {} · {}",
+                "{} {}",
                 if i == v.selection { "›" } else { " " },
-                p.pid,
-                p.name
+                process_label(p)
             ));
         }
     }
@@ -509,4 +537,23 @@ pub(super) fn render(
         ],
         0,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_labels_expose_command_identity_and_start_stamp() {
+        let process = Process {
+            pid: 4242,
+            name: "python".into(),
+            detail: "python /srv/api.py --port 8000".into(),
+            stamp: "99120".into(),
+        };
+        let label = process_label(&process);
+        assert!(label.contains("python /srv/api.py"), "{label}");
+        assert!(label.contains("start 99120"), "{label}");
+        assert!(label.contains("PID 4242"), "{label}");
+    }
 }

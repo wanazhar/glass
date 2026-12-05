@@ -728,6 +728,40 @@ fn action_label(action: &Write) -> String {
         } => format!("Submit {event} review · {} inline comments", comments.len()),
     }
 }
+fn thread_triage_summary(threads: &[Thread]) -> String {
+    let active = threads.iter().filter(|thread| !thread.resolved).count();
+    let resolved = threads.len().saturating_sub(active);
+    let outdated = threads.iter().filter(|thread| thread.outdated).count();
+    format!("{active} unresolved · {resolved} resolved · {outdated} outdated")
+}
+
+fn thread_row(thread: &Thread) -> String {
+    let state = if thread.resolved {
+        "✓ RESOLVED"
+    } else {
+        "! ACTIVE"
+    };
+    format!(
+        "{state} · {}:{} {} · {}{}",
+        thread.path,
+        thread
+            .line
+            .map(|line| line.to_string())
+            .unwrap_or_else(|| "old".into()),
+        thread.side,
+        if thread.resolved {
+            "closed"
+        } else {
+            "needs reply"
+        },
+        if thread.outdated {
+            " · outdated location remains inspectable"
+        } else {
+            ""
+        }
+    )
+}
+
 fn prose_lines(text: &str, width: u16) -> Vec<String> {
     glass_tui::markdown::lines(text, usize::from(width).max(1))
         .into_iter()
@@ -1008,7 +1042,8 @@ pub(super) fn render(
                 }
                 Pane::Threads => {
                     body.push(format!(
-                        "{} threads on this page · n/p page · m more comments",
+                        "{} · {} threads on this page · n/p page · m more comments",
+                        thread_triage_summary(&d.threads),
                         d.threads.len()
                     ));
                     for (i, t) in d
@@ -1019,15 +1054,9 @@ pub(super) fn render(
                         .take(available / 2 + 1)
                     {
                         body.push(format!(
-                            "{} {}:{} {} · {}{}",
+                            "{} {}",
                             if i == v.selection { "›" } else { " " },
-                            t.path,
-                            t.line
-                                .map(|l| l.to_string())
-                                .unwrap_or_else(|| "old".into()),
-                            t.side,
-                            if t.resolved { "resolved" } else { "open" },
-                            if t.outdated { " · outdated" } else { "" }
+                            thread_row(t)
                         ));
                         if let Some(c) = t.comments.first() {
                             body.push(format!(
@@ -1183,5 +1212,50 @@ mod tests {
                 "{width}: {output}"
             );
         }
+    }
+
+    #[test]
+    fn thread_triage_surfaces_unresolved_and_outdated_feedback() {
+        let comment = |body: &str| crate::github::pr_workbench::Comment {
+            id: 1,
+            author: "reviewer".into(),
+            body: body.into(),
+            hunk: String::new(),
+        };
+        let threads = vec![
+            crate::github::pr_workbench::Thread {
+                id: "t1".into(),
+                path: "src/service.py".into(),
+                line: Some(42),
+                side: "RIGHT".into(),
+                resolved: false,
+                outdated: false,
+                comments: vec![comment("Please handle the missing tax case")],
+                more_comments: None,
+            },
+            crate::github::pr_workbench::Thread {
+                id: "t2".into(),
+                path: "src/old.py".into(),
+                line: None,
+                side: "LEFT".into(),
+                resolved: true,
+                outdated: true,
+                comments: vec![comment("Moved but still worth inspecting")],
+                more_comments: None,
+            },
+        ];
+        assert_eq!(
+            thread_triage_summary(&threads),
+            "1 unresolved · 1 resolved · 1 outdated"
+        );
+        let active = thread_row(&threads[0]);
+        let outdated = thread_row(&threads[1]);
+        assert!(active.starts_with("! ACTIVE"), "{active}");
+        assert!(active.contains("needs reply"), "{active}");
+        assert!(outdated.starts_with("✓ RESOLVED"), "{outdated}");
+        assert!(
+            outdated.contains("outdated location remains inspectable"),
+            "{outdated}"
+        );
     }
 }

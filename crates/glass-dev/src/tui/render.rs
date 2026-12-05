@@ -1491,7 +1491,11 @@ fn render_send_attempt_retry_confirmation(frame: &mut Frame<'_>, state: &DevTuiS
         ),
         palette_fixed_line(&preview, inner.width, Style::default().fg(colors().muted)),
         palette_fixed_line(
-            "Enter or y retry · Esc or n keep it for review",
+            if state.send_attempt_retry_pending {
+                "Checking conversation… · Esc or n cancels"
+            } else {
+                "Enter or y retry · Esc or n keep it for review"
+            },
             inner.width,
             Style::default().fg(colors().muted),
         ),

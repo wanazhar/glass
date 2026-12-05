@@ -2063,6 +2063,7 @@ pub struct DevTuiState {
     pub(super) attention_detail_scroll: u16,
     send_attempt_retry_candidate: Option<SendAttemptRetryTarget>,
     pub(super) send_attempt_retry_confirmation: Option<SendAttemptRetryTarget>,
+    pub(super) send_attempt_retry_pending: bool,
     pub follow_up_queue_open: bool,
     pub follow_up_queue_selection: usize,
     pub follow_up_queue_edit_text: String,
@@ -2689,6 +2690,7 @@ impl DevTuiState {
             attention_detail_scroll: 0,
             send_attempt_retry_candidate: None,
             send_attempt_retry_confirmation: None,
+            send_attempt_retry_pending: false,
             follow_up_queue_open: false,
             follow_up_queue_selection: 0,
             follow_up_queue_edit_text: String::new(),
@@ -7899,6 +7901,7 @@ impl DevTuiState {
     }
 
     pub fn request_uncertain_send_retry(&mut self) {
+        self.send_attempt_retry_pending = false;
         let Some(target) = self.send_attempt_retry_candidate.clone() else {
             self.status = "Select a failed or uncertain message from Attention Inbox first".into();
             return;
@@ -7973,9 +7976,23 @@ impl DevTuiState {
 
     pub fn cancel_uncertain_send_retry(&mut self) {
         self.send_attempt_retry_confirmation = None;
+        self.send_attempt_retry_pending = false;
+        self.status = "Retry cancelled · saved message kept for review".into();
+    }
+
+    pub(super) fn poll_confirmed_send_retry(
+        &mut self,
+        worker: &mut super::snapshot::SnapshotWorker,
+    ) -> bool {
+        if !self.send_attempt_retry_pending {
+            return false;
+        }
+        self.confirm_uncertain_send_retry(worker);
+        !self.send_attempt_retry_pending
     }
 
     pub fn confirm_uncertain_send_retry(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.send_attempt_retry_pending = false;
         let Some(target) = self.send_attempt_retry_confirmation.take() else {
             return;
         };
@@ -7990,9 +8007,19 @@ impl DevTuiState {
                 .follow_up_queue_target(&target.agent_id)?;
             Ok((thread_id, run_id, status))
         });
-        let Ok((thread_id, run_id, agent_status)) = current else {
-            self.status = "Could not verify the current conversation · retry was not sent".into();
-            return;
+        let (thread_id, run_id, agent_status) = match current {
+            Ok(current) => current,
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.send_attempt_retry_confirmation = Some(target);
+                self.send_attempt_retry_pending = true;
+                self.status = "Checking the current conversation before retry · Esc cancels".into();
+                return;
+            }
+            Err(_) => {
+                self.status =
+                    "Could not verify the current conversation · retry was not sent".into();
+                return;
+            }
         };
         let Some(snapshot) = self.follow_up_queue_snapshots.get_mut(&target.agent_id) else {
             self.status = "Conversation review is stale · reopen Attention before retrying".into();
@@ -25942,10 +25969,22 @@ mod tests {
         assert!(state.send_attempt_retry_confirmation.is_some());
         assert!(state.pending_chat_messages.is_empty());
         state.confirm_uncertain_send_retry(&mut worker);
+        assert!(state.send_attempt_retry_pending);
+        assert!(state.send_attempt_retry_confirmation.is_some());
+        assert!(state.pending_chat_messages.is_empty());
+        assert!(state.agent_send_job.is_none());
+        state.cancel_uncertain_send_retry();
+        assert!(!state.poll_confirmed_send_retry(&mut worker));
+        state.request_uncertain_send_retry();
+        state.confirm_uncertain_send_retry(&mut worker);
+        assert!(state.send_attempt_retry_pending);
+        drop(guard);
+        assert!(state.poll_confirmed_send_retry(&mut worker));
+        assert!(!state.send_attempt_retry_pending);
+        assert!(state.send_attempt_retry_confirmation.is_none());
         assert!(state.status.contains("retry was not sent"));
         assert!(state.pending_chat_messages.is_empty());
         assert!(state.agent_send_job.is_none());
-        drop(guard);
         // A cached idle status must not conceal an authoritative missing agent.
         state.request_uncertain_send_retry();
         assert!(state.send_attempt_retry_confirmation.is_none());

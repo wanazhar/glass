@@ -2051,6 +2051,7 @@ pub(crate) fn run_with_browser_policy_and_resume(
             render_requested |= state.poll_composer_draft_io();
         }
         render_requested |= state.poll_follow_up_queue_io(&mut worker);
+        render_requested |= state.poll_confirmed_send_retry(&mut worker);
         render_requested |= state.poll_thread_git_review();
         render_requested |= state.poll_git_history(&worker);
         render_requested |= state.poll_commit_actions(&worker);

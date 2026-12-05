@@ -7932,13 +7932,21 @@ impl DevTuiState {
             self.refresh_attention_items();
             return;
         }
-        let Some(agent_status) = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|mut workspace| workspace.agents().snapshot(&target.agent_id).ok())
-            .map(|snapshot| snapshot.status)
-        else {
+        let agent_status = match self.workspace.try_lock() {
+            Ok(mut workspace) => workspace
+                .agents()
+                .snapshot(&target.agent_id)
+                .ok()
+                .map(|snapshot| snapshot.status),
+            // Opening a review does not dispatch anything. The last complete
+            // status can describe it while a refresh owns the workspace;
+            // confirmation still checks the live run and status below.
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.agent_status_by_id.get(&target.agent_id).copied()
+            }
+            Err(_) => None,
+        };
+        let Some(agent_status) = agent_status else {
             self.status =
                 "Could not verify the current conversation · resume it before retrying".into();
             return;
@@ -7976,12 +7984,13 @@ impl DevTuiState {
             return;
         }
         let current = self.workspace.try_lock().and_then(|mut workspace| {
-            workspace
+            let status = workspace.agents().snapshot(&target.agent_id)?.status;
+            let (_, thread_id, run_id) = workspace
                 .agents()
-                .follow_up_queue_target(&target.agent_id)
-                .map(|(_, thread_id, run_id)| (thread_id, run_id))
+                .follow_up_queue_target(&target.agent_id)?;
+            Ok((thread_id, run_id, status))
         });
-        let Ok((thread_id, run_id)) = current else {
+        let Ok((thread_id, run_id, agent_status)) = current else {
             self.status = "Could not verify the current conversation · retry was not sent".into();
             return;
         };
@@ -8013,16 +8022,6 @@ impl DevTuiState {
             self.send_attempt_retry_candidate = None;
             self.status = "This delivery changed before retry · inbox refreshed".into();
             self.refresh_attention_items();
-            return;
-        };
-        let Some(agent_status) = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|mut workspace| workspace.agents().snapshot(&target.agent_id).ok())
-            .map(|snapshot| snapshot.status)
-        else {
-            self.status = "Could not verify the current conversation · retry was not sent".into();
             return;
         };
         if !matches!(
@@ -25897,6 +25896,62 @@ mod tests {
             7
         ));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn retry_review_remains_available_while_confirmation_requires_the_live_workspace() {
+        let (mut state, root) = routed_state("retry-review-refresh");
+        let agent = crate::AgentId::parse("agent-0001").unwrap();
+        let attempt = crate::thread_store::SendAttemptRecord {
+            attempt_id: "attempt-1".into(),
+            client_message_id: "message-1".into(),
+            target_run_id: "run-1".into(),
+            mode: crate::thread_store::SendAttemptMode::Prompt,
+            text: "Review the failed response".into(),
+            status: crate::thread_store::SendAttemptStatus::Failed,
+            engine_request_id: Some("request-1".into()),
+            created_at_ms: 1,
+        };
+        state.selected_agent = Some(agent.clone());
+        state
+            .agent_status_by_id
+            .insert(agent.clone(), crate::AgentStatus::Idle);
+        state.follow_up_queue_snapshots.insert(
+            agent.clone(),
+            FollowUpQueueSnapshot {
+                thread_id: "thread-1".into(),
+                current_run_id: "run-1".into(),
+                send_attempts: vec![attempt.clone()],
+                ..Default::default()
+            },
+        );
+        state.send_attempt_retry_candidate = Some(SendAttemptRetryTarget {
+            agent_id: agent,
+            thread_id: "thread-1".into(),
+            attempt_id: attempt.attempt_id,
+            status: attempt.status,
+            client_message_id: attempt.client_message_id,
+            mode: attempt.mode,
+            text: attempt.text.clone(),
+            preview: attempt.text,
+        });
+        let mut worker = super::super::snapshot::SnapshotWorker::spawn(&state);
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.request_uncertain_send_retry();
+        assert!(state.send_attempt_retry_confirmation.is_some());
+        assert!(state.pending_chat_messages.is_empty());
+        state.confirm_uncertain_send_retry(&mut worker);
+        assert!(state.status.contains("retry was not sent"));
+        assert!(state.pending_chat_messages.is_empty());
+        assert!(state.agent_send_job.is_none());
+        drop(guard);
+        // A cached idle status must not conceal an authoritative missing agent.
+        state.request_uncertain_send_retry();
+        assert!(state.send_attempt_retry_confirmation.is_none());
+        drop(worker);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

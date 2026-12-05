@@ -1492,6 +1492,179 @@ fn render_attention_inbox(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), modal);
 }
 
+fn byte_index_for_char(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len())
+}
+
+fn source_hit_match_range(
+    hit: &super::code_search::SourceMatch,
+    query: &str,
+    regex_enabled: bool,
+) -> (usize, usize) {
+    let zero_based_column = (hit.column as usize).saturating_sub(1);
+    let preview_skip = (hit.column as usize).saturating_sub(17);
+    let expected_char = zero_based_column.saturating_sub(preview_skip);
+    let expected = byte_index_for_char(&hit.text, expected_char);
+    if regex_enabled {
+        if let Ok(expression) = regex::Regex::new(query) {
+            return expression
+                .find_iter(&hit.text)
+                .min_by_key(|matched| matched.start().abs_diff(expected))
+                .map(|matched| (matched.start(), matched.end()))
+                .unwrap_or((expected, expected));
+        }
+        return (expected, expected);
+    }
+    if query.is_empty() {
+        return (expected, expected);
+    }
+    let query_chars = query.chars().count();
+    let direct_end = byte_index_for_char(&hit.text, expected_char + query_chars);
+    if hit
+        .text
+        .get(expected..direct_end)
+        .is_some_and(|text| text.to_lowercase() == query.to_lowercase())
+    {
+        return (expected, direct_end);
+    }
+    let lowercase = hit.text.to_lowercase();
+    let query_lower = query.to_lowercase();
+    lowercase
+        .match_indices(&query_lower)
+        .min_by_key(|(start, _)| start.abs_diff(expected))
+        .map(|(start, matched)| (start, start + matched.len()))
+        .unwrap_or((expected, direct_end))
+}
+
+fn clip_text_around_range(
+    text: &str,
+    match_start: usize,
+    match_end: usize,
+    width: usize,
+) -> (String, usize, usize) {
+    if width == 0 {
+        return (String::new(), 0, 0);
+    }
+    if glass_tui::text::width(text) <= width {
+        return (text.to_string(), match_start, match_end);
+    }
+    let parts = glass_tui::text::grapheme_indices(text).collect::<Vec<_>>();
+    if parts.is_empty() {
+        return (String::new(), 0, 0);
+    }
+    let mut start_part = 0usize;
+    let mut end_part = parts.len();
+    for (index, (byte, cluster)) in parts.iter().enumerate() {
+        if *byte <= match_start {
+            start_part = index;
+        }
+        if *byte < match_end {
+            end_part = index + 1;
+        }
+        if *byte >= match_end && index >= end_part {
+            break;
+        }
+        let _ = cluster;
+    }
+    end_part = end_part.max(start_part + 1).min(parts.len());
+    let mut used = parts[start_part..end_part]
+        .iter()
+        .map(|(_, cluster)| glass_tui::text::grapheme_width(cluster))
+        .sum::<usize>();
+    if used > width {
+        let byte_start = parts[start_part].0;
+        let clipped = glass_tui::text::clip(&text[byte_start..], width);
+        return (
+            clipped,
+            match_start.saturating_sub(byte_start),
+            match_end.saturating_sub(byte_start),
+        );
+    }
+    let mut left = start_part;
+    let mut right = end_part;
+    let mut left_budget = (width - used) / 2;
+    while left > 0 && left_budget > 0 {
+        let cells = glass_tui::text::grapheme_width(parts[left - 1].1);
+        if used + cells > width || cells > left_budget {
+            break;
+        }
+        left -= 1;
+        used += cells;
+        left_budget = left_budget.saturating_sub(cells);
+    }
+    while right < parts.len() {
+        let cells = glass_tui::text::grapheme_width(parts[right].1);
+        if used + cells > width {
+            break;
+        }
+        used += cells;
+        right += 1;
+    }
+    while left > 0 {
+        let cells = glass_tui::text::grapheme_width(parts[left - 1].1);
+        if used + cells > width {
+            break;
+        }
+        left -= 1;
+        used += cells;
+    }
+    let byte_start = parts[left].0;
+    let byte_end = parts
+        .get(right)
+        .map(|(byte, _)| *byte)
+        .unwrap_or(text.len());
+    (
+        text[byte_start..byte_end].to_string(),
+        match_start.saturating_sub(byte_start),
+        match_end
+            .saturating_sub(byte_start)
+            .min(byte_end - byte_start),
+    )
+}
+
+fn source_hit_snippet_spans(
+    hit: &super::code_search::SourceMatch,
+    query: &str,
+    regex_enabled: bool,
+    width: u16,
+    selected: bool,
+) -> Vec<Span<'static>> {
+    let (start, end) = source_hit_match_range(hit, query, regex_enabled);
+    let (text, start, end) =
+        clip_text_around_range(&hit.text, start, end, usize::from(width).max(1));
+    let muted = Style::default().fg(colors().muted);
+    let mut matched = Style::default()
+        .fg(colors().accent_bright)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    if selected {
+        matched = matched.bg(colors().selection);
+    }
+    let mut spans = vec![Span::styled("  ", muted)];
+    if start > 0 {
+        spans.push(Span::styled(text[..start].to_string(), muted));
+    }
+    if end > start {
+        spans.push(Span::styled(text[start..end].to_string(), matched));
+    }
+    if end < text.len() {
+        spans.push(Span::styled(text[end..].to_string(), muted));
+    }
+    spans
+}
+
+fn palette_fixed_spans(spans: Vec<Span<'static>>, width: u16, style: Style) -> Line<'static> {
+    let used = Line::from(spans.clone()).width();
+    let mut spans = spans;
+    let padding = usize::from(width).saturating_sub(used);
+    if padding > 0 {
+        spans.push(Span::styled(" ".repeat(padding), style));
+    }
+    Line::from(spans).style(style)
+}
+
 fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let search = &state.code_search;
     let width = area.width.saturating_sub(4).min(96);
@@ -1690,10 +1863,10 @@ fn render_code_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                 inner.width,
                 style,
             ));
-            lines.push(palette_fixed_line(
-                &hit.text,
+            lines.push(palette_fixed_spans(
+                source_hit_snippet_spans(hit, &search.query, search.regex, inner.width, selected),
                 inner.width,
-                Style::default().fg(colors().muted),
+                style,
             ));
         }
     }
@@ -12069,6 +12242,37 @@ mod tests {
         assert_eq!(line.spans[0].content.as_ref(), " × ");
         assert!(line.width() <= 39);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_search_snippet_keeps_late_match_visible_and_distinct() {
+        let line = format!("{}invoice_total{}", "x".repeat(100), "y".repeat(100));
+        let preview_start = 101usize.saturating_sub(17);
+        let hit = super::super::code_search::SourceMatch {
+            path: "src/billing.rs".into(),
+            line: 9,
+            column: 101,
+            text: line[preview_start..].to_string(),
+            line_fingerprint: "test".into(),
+        };
+        for width in [42u16, 110u16] {
+            let spans = source_hit_snippet_spans(&hit, "invoice_total", false, width, true);
+            let line = Line::from(spans.clone());
+            assert!(line.width() <= usize::from(width) + 2);
+            let text = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+            assert!(text.contains("invoice_total"), "width {width}: {text}");
+            let matched = spans
+                .iter()
+                .find(|span| span.content.as_ref() == "invoice_total");
+            assert!(
+                matched.is_some_and(|span| span.style.add_modifier.contains(Modifier::UNDERLINED)),
+                "match span is distinct at width {width}: {spans:?}"
+            );
+        }
     }
 
     #[test]

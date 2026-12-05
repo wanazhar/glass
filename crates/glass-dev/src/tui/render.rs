@@ -8115,15 +8115,35 @@ fn render_git_branch_comparison(
                 ));
             }
             let rows: Vec<String> = match review.pane {
-                Files => std::iter::once("All files · cumulative diff from merge base".into())
-                    .chain(result.files.iter().map(|file| {
-                        if let Some(old) = &file.old_path {
-                            format!("{}  {old} → {}", file.status, file.path)
-                        } else {
-                            format!("{}  {}", file.status, file.path)
-                        }
-                    }))
-                    .collect(),
+                Files => {
+                    let paths = result
+                        .files
+                        .iter()
+                        .map(|file| file.path.clone())
+                        .collect::<Vec<_>>();
+                    std::iter::once("All files · cumulative diff from merge base".into())
+                        .chain(result.files.iter().map(|file| {
+                            let magnitude = match (file.added, file.deleted) {
+                                (Some(added), Some(deleted)) => format!("+{added}/-{deleted}"),
+                                _ => "binary".into(),
+                            };
+                            let fixed = file.status.len() + magnitude.len() + 8;
+                            let label_width = usize::from(inner.width).saturating_sub(fixed);
+                            let path = document_tab_label(&file.path, &paths, label_width.max(8));
+                            if let Some(old) = &file.old_path {
+                                format!(
+                                    "{}  {}  {} ← {}",
+                                    file.status,
+                                    magnitude,
+                                    path,
+                                    path_suffix(old, label_width.max(8) / 2)
+                                )
+                            } else {
+                                format!("{}  {}  {}", file.status, magnitude, path)
+                            }
+                        }))
+                        .collect()
+                }
                 pane => (if pane == Target {
                     &result.target_commits
                 } else {
@@ -10375,6 +10395,51 @@ command: python -u tools/preview.py"
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn narrow_branch_comparison_files_show_magnitude_status_and_directory_identity() {
+        let commit = |id: char| crate::git::GitHistoryCommit {
+            id: id.to_string().repeat(40),
+            graph: Vec::new(),
+            subject: "fixture".into(),
+        };
+        let file = |path: &str, added, deleted| crate::git::GitBranchChange {
+            status: "M".into(),
+            path: path.into(),
+            old_path: None,
+            added,
+            deleted,
+        };
+        let mut state = state(TuiLayout::Mobile);
+        state.git_history.open = true;
+        state.git_history.comparison = Some(super::super::git_history::BranchReview {
+            base_label: "main".into(),
+            target_label: "feature".into(),
+            target: "b".repeat(40),
+            pane: super::super::git_history::ComparisonPane::Files,
+            selection: 1,
+            pending: None,
+            result: Some(Ok(crate::git::GitBranchComparison {
+                merge_base: "c".repeat(40),
+                base_count: 0,
+                target_count: 2,
+                base_commits: Vec::new(),
+                target_commits: vec![commit('a'), commit('b')],
+                files: vec![
+                    file("src/billing/service.py", Some(1), Some(0)),
+                    file("src/customer/service.py", Some(240), Some(180)),
+                ],
+                files_truncated: false,
+            })),
+            source: None,
+            open_checkout: None,
+        });
+        let output = rendered_lines(&state, 42, 20).join("\n");
+        for expected in ["+1/-0", "+240/-180", "M", "billing", "customer"] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
+        drop(state);
     }
 
     #[test]

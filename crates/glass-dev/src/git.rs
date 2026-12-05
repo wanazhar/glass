@@ -202,6 +202,8 @@ pub(crate) struct GitBranchChange {
     pub status: String,
     pub path: String,
     pub old_path: Option<String>,
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
 }
 
 pub(crate) struct GitStash {
@@ -833,6 +835,40 @@ impl GitService {
             ],
             "list changed branch files",
         )?;
+        let stats = self.run(
+            &[
+                "diff",
+                "--numstat",
+                "-z",
+                "--find-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_base,
+                target,
+                "--",
+            ],
+            "measure changed branch files",
+        )?;
+        let mut magnitudes = std::collections::HashMap::new();
+        let mut stat_entries = stats.stdout.split_terminator('\0');
+        while let Some(record) = stat_entries.next() {
+            let mut fields = record.split('\t');
+            let parse_count = |value: Option<&str>| {
+                value.and_then(|value| (value != "-").then(|| value.parse().ok()).flatten())
+            };
+            let added = parse_count(fields.next());
+            let deleted = parse_count(fields.next());
+            let first = fields.next().unwrap_or_default();
+            let path = if first.is_empty() {
+                let _old = stat_entries.next();
+                stat_entries.next()
+            } else {
+                Some(first)
+            };
+            if let Some(path) = path {
+                magnitudes.insert(path.to_owned(), (added, deleted));
+            }
+        }
         let mut entries = files.stdout.split_terminator('\0');
         let mut changes = Vec::new();
         const MAX_COMPARISON_FILES: usize = 500;
@@ -844,10 +880,13 @@ impl GitService {
             } else {
                 first
             };
+            let (added, deleted) = magnitudes.get(path).copied().unwrap_or((None, None));
             changes.push(GitBranchChange {
                 status: status.into(),
                 path: path.into(),
                 old_path: renamed.then(|| first.to_owned()),
+                added,
+                deleted,
             });
             if changes.len() == MAX_COMPARISON_FILES {
                 break;

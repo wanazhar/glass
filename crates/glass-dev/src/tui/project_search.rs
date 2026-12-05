@@ -113,10 +113,5 @@ pub(super) fn message_hits(
     entries: &[ConversationEntry],
     query: &str,
 ) -> impl Iterator<Item = TranscriptHit> {
-    transcript_hits(entries, query).into_iter().filter(|hit| {
-        matches!(
-            entries[hit.entry].kind,
-            ConversationKind::User | ConversationKind::Assistant
-        )
-    })
+    transcript_hits(entries, query).into_iter()
 }

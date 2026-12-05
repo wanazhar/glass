@@ -2103,14 +2103,19 @@ fn render_transcript_search(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
                 style,
             ));
             lines.push(palette_fixed_line(
-                &row.hit.preview,
+                format!("[{}] {}", row.hit.speaker, row.hit.preview),
                 inner.width,
                 Style::default().fg(colors().muted),
             ));
         } else {
             let hit = &state.transcript_search.hits[index];
             lines.push(palette_fixed_line(
-                format!("{marker}{} · {}", hit.entry + 1, hit.preview),
+                format!(
+                    "{marker}{} · [{}] {}",
+                    hit.entry + 1,
+                    hit.speaker,
+                    hit.preview
+                ),
                 inner.width,
                 style,
             ));

@@ -17,6 +17,7 @@ pub(super) struct TranscriptSearch {
 pub(super) struct TranscriptHit {
     pub(super) entry: usize,
     pub(super) preview: String,
+    pub(super) speaker: String,
     identity: Option<String>,
 }
 
@@ -63,9 +64,20 @@ pub(super) fn transcript_hits(entries: &[ConversationEntry], query: &str) -> Vec
                     excerpt
                 })
             })?;
+            let speaker = entry.tool_name.as_ref().map_or_else(
+                || match entry.kind {
+                    super::projection::ConversationKind::User => "USER".into(),
+                    super::projection::ConversationKind::Assistant => "ASSISTANT".into(),
+                    super::projection::ConversationKind::System => "SYSTEM".into(),
+                    super::projection::ConversationKind::Alert => "ALERT".into(),
+                    super::projection::ConversationKind::Error => "ERROR".into(),
+                },
+                |tool| format!("TOOL {tool}"),
+            );
             Some(TranscriptHit {
                 entry: index,
                 preview,
+                speaker,
                 identity: entry
                     .entry_id
                     .clone()
@@ -569,5 +581,25 @@ mod tests {
         assert_eq!(outcome, glass_tui::Edit::Continue);
         assert_eq!(text, "axbc");
         assert_eq!(cursor, 2);
+    }
+}
+
+#[cfg(test)]
+mod transcript_hit_speaker_tests {
+    use super::*;
+    use crate::tui::projection::ConversationEntry;
+
+    #[test]
+    fn transcript_hits_identify_user_assistant_and_tool_output() {
+        let entries = vec![
+            ConversationEntry::user("deploy failed", None, None),
+            ConversationEntry::assistant("deploy failed because migrations stopped", false, None),
+            ConversationEntry::error("deploy failed in cargo test", Some("shell".into())),
+        ];
+        let hits = transcript_hits(&entries, "deploy failed");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].speaker, "USER");
+        assert_eq!(hits[1].speaker, "ASSISTANT");
+        assert_eq!(hits[2].speaker, "TOOL shell");
     }
 }

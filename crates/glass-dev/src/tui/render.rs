@@ -7504,6 +7504,31 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             if indices.is_empty() {
                 lines.push(Line::from("No matching commits"));
             }
+            let narrow = inner.width < 56;
+            let detail_rows = if narrow
+                && let Some(commit) = indices
+                    .get(history.selection)
+                    .and_then(|index| data.commits.get(*index))
+            {
+                let mut added = 0;
+                for row in glass_tui::text::wrap(
+                    &commit.subject,
+                    usize::from(inner.width).saturating_sub(2),
+                )
+                .into_iter()
+                .take(3)
+                {
+                    lines.push(Line::styled(
+                        format!("  {row}"),
+                        Style::default().fg(colors().accent_bright),
+                    ));
+                    added += 1;
+                }
+                added
+            } else {
+                0
+            };
+            let visible = visible.saturating_sub(detail_rows);
             let show_graph = history.filter.is_empty();
             let mut rows = Vec::new();
             let mut selected_row = 0;
@@ -7530,8 +7555,14 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
                     selected_row = rows.len();
                 }
                 let selected = history.selection == row;
+                let graph = if narrow {
+                    compact_line(graph, 4)
+                } else {
+                    graph.to_string()
+                };
                 let prefix = format!("{} {graph} ", if selected { "▸" } else { " " });
-                let hash = format!("{} ", &commit.id[..commit.id.len().min(8)]);
+                let hash_length = if narrow { 5 } else { 8 };
+                let hash = format!("{} ", &commit.id[..commit.id.len().min(hash_length)]);
                 let subject = format!(
                     "{}{}",
                     commit.subject,
@@ -9768,6 +9799,38 @@ mod tests {
                 "panes should use dividers: {output}"
             );
         }
+    }
+
+    #[test]
+    fn phone_git_history_prioritizes_and_reveals_the_selected_subject() {
+        let mut state = state(TuiLayout::Mobile);
+        state.git_history.open = true;
+        let subject = "Fix invoice tax exemption rules";
+        state.git_history.data = Some(crate::git::GitHistory {
+            branches: Vec::new(),
+            head: None,
+            branch: None,
+            commits: vec![
+                crate::git::GitHistoryCommit {
+                    id: "abcdef1234567890abcdef1234567890abcdef12".into(),
+                    graph: vec!["*".into()],
+                    subject: "unselected baseline".into(),
+                },
+                crate::git::GitHistoryCommit {
+                    id: "1234567890abcdef1234567890abcdef12345678".into(),
+                    graph: vec!["*".into()],
+                    subject: subject.into(),
+                },
+            ],
+            truncated: false,
+        });
+        state.git_history.selection = 1;
+        let output = rendered_lines(&state, 42, 20).join("\n");
+        let compact: String = output.chars().filter(|c| !c.is_whitespace()).collect();
+        let wanted: String = subject.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains(&wanted), "{output}");
+        assert!(output.contains("12345"), "{output}");
+        assert_eq!(state.git_history.selection, 1);
     }
 
     #[test]

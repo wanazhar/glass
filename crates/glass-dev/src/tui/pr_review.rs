@@ -883,6 +883,21 @@ fn render_pr_diff(
         Line::from("L/R anchors identify comment targets; wrapped rows repeat their anchor")
             .style(Style::default().fg(colors.muted)),
     ];
+    if let Some(detail) = &view.detail {
+        lines.insert(
+            0,
+            Line::from(format!(
+                "{} #{} · head {}",
+                detail.repository,
+                detail.pull.number,
+                &detail.pull.head_ref_oid[..detail.pull.head_ref_oid.len().min(12)]
+            ))
+            .style(Style::default().fg(colors.accent_bright)),
+        );
+    }
+    if view.pending.is_some() {
+        lines.push(Line::from("Loading GitHub data…").style(Style::default().fg(colors.muted)));
+    }
     if let Some(notice) = &view.notice {
         lines.extend(
             glass_tui::text::wrap_words(notice, usize::from(inner.width))
@@ -1519,6 +1534,23 @@ mod tests {
             .join("\n");
         assert!(output.contains("Comment queued locally"), "{output}");
         assert!(output.contains("1 pending"), "{output}");
+        assert!(output.contains("R42"), "{output}");
+        assert!(output.contains("head aaaaaaaaaaaa"), "{output}");
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        state.pr_review.pending = Some(receiver);
+        terminal
+            .draw(|frame| render(frame, &state, ratatui::layout::Rect::new(0, 0, 42, 12)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let output = (0..12)
+            .map(|row| {
+                (0..42)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(output.contains("Loading GitHub data"), "{output}");
         assert!(output.contains("R42"), "{output}");
         drop(state);
         std::fs::remove_dir_all(root).unwrap();

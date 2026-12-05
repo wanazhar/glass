@@ -1211,7 +1211,23 @@ pub(super) fn render(
         ));
     }
     if let Some(notice) = &v.notice {
-        let mut lines: Vec<_> = notice.lines().take(2).map(str::to_owned).collect();
+        let notice = notice
+            .strip_prefix("development process error: ")
+            .unwrap_or(notice);
+        let notice = notice
+            .strip_prefix("Review was not sent: development conflict: ")
+            .map(|reason| format!("Review not sent · {reason}"))
+            .unwrap_or_else(|| notice.to_owned());
+        let width = if focus.is_some() && area.height >= 16 {
+            area.width.saturating_sub(4).clamp(1, 84)
+        } else {
+            area.width
+        };
+        let mut lines: Vec<_> =
+            glass_tui::text::wrap_words(&notice, usize::from(width.saturating_sub(2).max(1)))
+                .into_iter()
+                .take(2)
+                .collect();
         lines.extend(footer);
         footer = lines;
     }
@@ -1505,6 +1521,31 @@ mod tests {
         assert!(output.contains("RIGHT"), "{output}");
         assert!(output.contains('▌'), "{output}");
         assert!(output.contains("sentence 12"), "{output}");
+
+        state.pr_review.notice = Some(
+            "development process error: Review was not sent: development conflict: PR head or state changed · refresh before publishing".into(),
+        );
+        terminal
+            .draw(|frame| render(frame, &state, ratatui::layout::Rect::new(0, 0, 42, 12)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let output = (0..12)
+            .map(|row| {
+                (0..42)
+                    .map(|column| buffer[(column, row)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(output.contains("Review not sent"), "{output}");
+        assert!(
+            output.contains("PR head") && output.contains("changed"),
+            "{output}"
+        );
+        assert!(
+            output.contains("sentence 12") && output.contains('▌'),
+            "{output}"
+        );
 
         state.pr_review.compose_visible = false;
         state.pr_review.draft = None;

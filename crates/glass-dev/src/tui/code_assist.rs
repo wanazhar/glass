@@ -38,6 +38,8 @@ pub(super) struct Candidate {
     pub label: String,
     pub detail: String,
     pub item: Value,
+    /// Optional stable grouping key rendered as a section header in the picker.
+    pub group: Option<String>,
 }
 pub(super) enum Request {
     Query(Kind, Capture),
@@ -347,6 +349,7 @@ pub(super) fn execute(
                             documentation(&item["documentation"])
                         ),
                         item: item.clone(),
+                        group: None,
                     })
                 })
                 .collect();
@@ -785,7 +788,7 @@ pub(super) fn render(
     area: ratatui::layout::Rect,
 ) {
     use ratatui::{
-        style::Style,
+        style::{Modifier, Style},
         text::Line,
         widgets::{Clear, Paragraph, Wrap},
     };
@@ -820,8 +823,21 @@ pub(super) fn render(
         let indices = view.indices();
         let visible = usize::from(inner.height / 2).max(1);
         let start = view.selection.saturating_sub(visible - 1);
+        let mut previous_group: Option<&str> = None;
         for (n, index) in indices.iter().enumerate().skip(start).take(visible) {
             let row = &view.rows[*index];
+            if row.group.as_deref() != previous_group {
+                if let Some(group) = row.group.as_deref() {
+                    lines.push(
+                        Line::from(format!("▾ {group}")).style(
+                            Style::default()
+                                .fg(glass_tui::theme::workspace::colors().accent)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    );
+                }
+                previous_group = row.group.as_deref();
+            }
             lines.push(
                 Line::from(format!(
                     "{} {}",

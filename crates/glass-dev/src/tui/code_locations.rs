@@ -74,15 +74,28 @@ pub(super) fn rows(project: &ProjectWorkspace, value: &Value) -> Vec<Candidate> 
             .enumerate()
             .skip(position.line.saturating_sub(3) as usize)
             .take(6)
-            .map(|(n, s)| format!("{} {s}", n + 1))
+            .map(|(n, s)| {
+                if n as u32 + 1 == position.line {
+                    format!("›{}:{}{s}", n + 1, position.column)
+                } else {
+                    format!(" {} ·  {s}", n + 1)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n")
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')
             .take(4096)
             .collect::<String>();
-        rows.push(Candidate{label:format!("{path}:{}:{} · {line}",position.line,position.column),detail,item:json!({"path":path,"line":position.line,"column":position.column,"contentHash":crate::git::diff_fingerprint(&content),"diskHash":crate::git::diff_fingerprint(&disk)})});
+        rows.push(Candidate{label:format!("{}:{} · {}",position.line,position.column,line),detail,item:json!({"path":path,"line":position.line,"column":position.column,"contentHash":crate::git::diff_fingerprint(&content),"diskHash":crate::git::diff_fingerprint(&disk)}),group:Some(path.clone())});
     }
+    rows.sort_by_key(|row| {
+        (
+            row.group.clone().unwrap_or_default(),
+            row.item["line"].as_u64().unwrap_or(0),
+            row.item["column"].as_u64().unwrap_or(0),
+        )
+    });
     rows
 }
 pub(super) fn jump(
@@ -128,6 +141,44 @@ pub(super) fn jump(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_named_locations_group_by_file_and_preview_marks_target() {
+        let root =
+            std::env::temp_dir().join(crate::thread_store::random_id("grouped-locations").unwrap());
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/service.py"), "one\ntarget_a()\nthree\n").unwrap();
+        std::fs::write(root.join("b/service.py"), "one\ntarget_b()\nthree\n").unwrap();
+        let ws = crate::workspace::DevelopmentWorkspace::open(&root).unwrap();
+        let mut values = Vec::new();
+        for index in 0..10 {
+            let dir = if index % 2 == 0 { "b" } else { "a" };
+            let uri = url::Url::from_file_path(root.join(dir).join("service.py"))
+                .unwrap()
+                .to_string();
+            values.push(json!({"uri":uri,"range":{"start":{"line":1,"character":index % 10}}}));
+        }
+        let items = rows(ws.project(), &json!(values));
+        assert_eq!(items.len(), 10);
+        assert!(
+            items[..5]
+                .iter()
+                .all(|row| row.group.as_deref() == Some("a/service.py"))
+        );
+        assert!(
+            items[5..]
+                .iter()
+                .all(|row| row.group.as_deref() == Some("b/service.py"))
+        );
+        assert!(
+            items[0].detail.lines().any(|line| line.starts_with("›2:")),
+            "{}",
+            items[0].detail
+        );
+        assert!(items[0].label.contains("target_a"), "{}", items[0].label);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn locations_convert_utf16_keep_dirty_buffers_and_refuse_stale_targets() {
         let root = std::env::temp_dir().join(crate::thread_store::random_id("locations").unwrap());

@@ -103,7 +103,7 @@ pub(super) fn read(root: &Path, capture: &Capture, all: bool) -> Result<Vec<Cand
             return Err(format!("Snippet {name} exceeds name/body limits"));
         }
         let description = item["description"].as_str().unwrap_or("Project snippet");
-        rows.push(Candidate{label:format!("{} · {name}",prefixes[0]),detail:super::code_assist::documentation(&json!(format!("{description}\n\n{body}"))),item:json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true})});
+        rows.push(Candidate{label:format!("{} · {name}",prefixes[0]),detail:super::code_assist::documentation(&json!(format!("{description}\n\n{body}"))),item:json!({"label":prefixes[0],"insertText":body,"insertTextFormat":2,"documentation":description,"__glassProjectSnippet":true}),group:None});
     }
     Ok(rows)
 }

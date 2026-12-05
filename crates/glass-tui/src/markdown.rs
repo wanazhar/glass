@@ -526,7 +526,7 @@ impl Presentation {
                     rows.push(Row {
                         line: code_line(
                             std::mem::take(&mut content),
-                            if rows.is_empty() {
+                            if rows.is_empty() && cursor.character == 0 {
                                 &prefix
                             } else {
                                 &continuation
@@ -547,7 +547,7 @@ impl Presentation {
             rows.push(Row {
                 line: code_line(
                     content,
-                    if rows.is_empty() {
+                    if rows.is_empty() && cursor.character == 0 {
                         &prefix
                     } else {
                         &continuation

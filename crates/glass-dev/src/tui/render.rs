@@ -2298,8 +2298,7 @@ fn render_follow_up_queue(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect
                 state.follow_up_queue_selection,
                 visible_entries,
             );
-            for index in start..end {
-                let entry = &entries[index];
+            for (index, entry) in entries.iter().enumerate().skip(start).take(end - start) {
                 let mode = match entry.mode {
                     crate::thread_store::FollowUpQueueMode::Steer => "STEER",
                     crate::thread_store::FollowUpQueueMode::FollowUp => "FOLLOW-UP",
@@ -4301,30 +4300,30 @@ fn file_search_spans(
 ) -> Vec<Span<'static>> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     let duplicate_detail = duplicate_parent_detail(path, paths);
-    let mut spans = if duplicate_detail.is_some() && !parent.is_empty() && width >= 12 {
-        let detail = duplicate_detail.unwrap();
-        let detail_width = Line::raw(detail.as_str())
-            .width()
-            .min(usize::from(width) / 2);
-        vec![
-            Span::styled(
-                path_suffix(name, usize::from(width).saturating_sub(detail_width + 2)),
-                Style::default()
-                    .fg(colors().text)
-                    .add_modifier(if selected {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            ),
-            Span::styled(
-                format!("  {}", path_suffix(&detail, detail_width)),
-                Style::default().fg(colors().muted),
-            ),
-        ]
-    } else {
-        file_path_spans(path, width, selected)
-    };
+    let mut spans =
+        if let Some(detail) = duplicate_detail.filter(|_| !parent.is_empty() && width >= 12) {
+            let detail_width = Line::raw(detail.as_str())
+                .width()
+                .min(usize::from(width) / 2);
+            vec![
+                Span::styled(
+                    path_suffix(name, usize::from(width).saturating_sub(detail_width + 2)),
+                    Style::default()
+                        .fg(colors().text)
+                        .add_modifier(if selected {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    format!("  {}", path_suffix(&detail, detail_width)),
+                    Style::default().fg(colors().muted),
+                ),
+            ]
+        } else {
+            file_path_spans(path, width, selected)
+        };
     let query = query.trim().rsplit('/').next().unwrap_or("").to_lowercase();
     if !query.is_empty() {
         spans = spans
@@ -6262,12 +6261,16 @@ fn core_task_status_by_id<'a>(
         .map(|task| task.status.as_str())
 }
 
+struct CoreTaskTree<'a> {
+    tasks: &'a [super::snapshot::CoreTaskRow],
+    children: &'a std::collections::BTreeMap<String, Vec<usize>>,
+    selected: usize,
+}
+
 fn append_core_task_tree_lines(
     lines: &mut Vec<String>,
-    tasks: &[super::snapshot::CoreTaskRow],
-    children: &std::collections::BTreeMap<String, Vec<usize>>,
+    tree: &CoreTaskTree<'_>,
     position: usize,
-    selected: usize,
     prefix: &str,
     connector: &str,
     visiting: &mut Vec<bool>,
@@ -6276,8 +6279,12 @@ fn append_core_task_tree_lines(
         return;
     }
     visiting[position] = true;
-    let task = &tasks[position];
-    let marker = if position == selected { "›" } else { " " };
+    let task = &tree.tasks[position];
+    let marker = if position == tree.selected {
+        "›"
+    } else {
+        " "
+    };
     let dependencies = if task.dependencies.is_empty() {
         if task.dependency_count > 0 {
             format!(
@@ -6297,7 +6304,7 @@ fn append_core_task_tree_lines(
             .dependencies
             .iter()
             .map(|dependency| {
-                core_task_status_by_id(tasks, dependency).map_or_else(
+                core_task_status_by_id(tree.tasks, dependency).map_or_else(
                     || dependency.clone(),
                     |status| format!("{dependency} ({status})"),
                 )
@@ -6330,7 +6337,7 @@ fn append_core_task_tree_lines(
             ""
         }
     );
-    if let Some(child_positions) = children.get(&task.id) {
+    if let Some(child_positions) = tree.children.get(&task.id) {
         for (child_index, child_position) in child_positions.iter().enumerate() {
             let child_connector = if child_index + 1 == child_positions.len() {
                 "└─"
@@ -6339,10 +6346,8 @@ fn append_core_task_tree_lines(
             };
             append_core_task_tree_lines(
                 lines,
-                tasks,
-                children,
+                tree,
                 *child_position,
-                selected,
                 &child_prefix,
                 child_connector,
                 visiting,
@@ -6376,30 +6381,17 @@ fn core_task_dependency_lines(
     }
     let mut lines = Vec::new();
     let mut visiting = vec![false; graph.tasks.len()];
+    let tree = CoreTaskTree {
+        tasks: &graph.tasks,
+        children: &children,
+        selected,
+    };
     for position in roots {
-        append_core_task_tree_lines(
-            &mut lines,
-            &graph.tasks,
-            &children,
-            position,
-            selected,
-            "",
-            "",
-            &mut visiting,
-        );
+        append_core_task_tree_lines(&mut lines, &tree, position, "", "", &mut visiting);
     }
     for position in 0..graph.tasks.len() {
         if !visiting[position] {
-            append_core_task_tree_lines(
-                &mut lines,
-                &graph.tasks,
-                &children,
-                position,
-                selected,
-                "",
-                "",
-                &mut visiting,
-            );
+            append_core_task_tree_lines(&mut lines, &tree, position, "", "", &mut visiting);
         }
     }
     if let Some(task) = graph
@@ -6602,6 +6594,7 @@ fn git_display_rows_for_width(state: &DevTuiState, width: u16) -> Vec<Option<usi
     rows
 }
 
+#[cfg(test)]
 fn git_display_rows(state: &DevTuiState) -> Vec<Option<usize>> {
     git_display_rows_for_width(state, u16::MAX)
 }
@@ -7362,9 +7355,7 @@ fn render_git_recovery(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     }
 }
 
-fn blame_group_key<'a>(
-    row: &'a crate::git::blame::BlameLine,
-) -> (Option<&'a str>, &'a str, &'a str) {
+fn blame_group_key(row: &crate::git::blame::BlameLine) -> (Option<&str>, &str, &str) {
     (row.commit.as_deref(), &row.author, &row.summary)
 }
 
@@ -9986,12 +9977,11 @@ fn status_style(state: &DevTuiState) -> Style {
         || status.contains("sending")
         || status.contains("opening")
         || status.contains("pending")
+        || matches!(
+            overlay::active_overlay(state),
+            Some(ActiveOverlay::Composer | ActiveOverlay::CommandPalette)
+        )
     {
-        Style::default().fg(colors().accent_bright)
-    } else if matches!(
-        overlay::active_overlay(state),
-        Some(ActiveOverlay::Composer | ActiveOverlay::CommandPalette)
-    ) {
         Style::default().fg(colors().accent_bright)
     } else {
         Style::default().fg(colors().muted)
@@ -11326,7 +11316,9 @@ command: python -u tools/preview.py"
             if height >= 32 {
                 assert!(output.contains("Output truncated in the event"));
             }
-            assert!(output.contains("↑/↓ or PgUp/PgDn scroll · Esc close"));
+            assert!(
+                output.contains("↑/↓ or PgUp/PgDn scroll · / find · y copy original · Esc close")
+            );
             if let Some(directory) = std::env::var_os("GLASS_TUI_SNAPSHOT_DIR") {
                 let directory = std::path::PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).expect("create snapshot output directory");

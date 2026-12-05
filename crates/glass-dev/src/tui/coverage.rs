@@ -197,9 +197,7 @@ pub(super) fn paste(state: &mut DevTuiState, text: &str) {
 fn uncovered(file: &crate::coverage::File) -> usize {
     file.lines.values().filter(|hits| **hits == 0).count()
 }
-fn ordered_files<'a>(
-    report: &'a crate::coverage::Report,
-) -> Vec<(&'a String, &'a crate::coverage::File)> {
+fn ordered_files(report: &crate::coverage::Report) -> Vec<(&String, &crate::coverage::File)> {
     let mut rows: Vec<_> = report.files.iter().collect();
     rows.sort_by(|(path_a, a), (path_b, b)| {
         uncovered(b)
@@ -224,7 +222,7 @@ fn aggregate(report: &crate::coverage::Report) -> String {
 fn gap_bar(file: &crate::coverage::File) -> String {
     let uncovered = uncovered(file);
     let total = file.lines.len().max(1);
-    let filled = (uncovered * 8 + total - 1) / total;
+    let filled = (uncovered * 8).div_ceil(total);
     format!(
         "gap {uncovered} {}{}",
         "█".repeat(filled.min(8)),

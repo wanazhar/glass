@@ -124,8 +124,8 @@ pub(super) enum Request {
     Apply(Plan),
 }
 pub(super) enum Response {
-    Loaded(Vec<String>, Vec<Process>),
-    Prepared(Plan),
+    Loaded(Box<(Vec<String>, Vec<Process>)>),
+    Prepared(Box<Plan>),
     Applied(String),
 }
 fn checked<'a>(
@@ -146,10 +146,10 @@ pub(super) fn execute(
     request: Request,
 ) -> Result<Response, String> {
     match request {
-        Request::Load => Ok(Response::Loaded(
+        Request::Load => Ok(Response::Loaded(Box::new((
             ws.customization().config().dap.keys().cloned().collect(),
             processes(),
-        )),
+        )))),
         Request::AttachPid(profile, pid) => execute(ws, Request::Attach(profile, process(pid)?)),
         Request::Attach(profile, target) => {
             if process(target.pid)?.stamp != target.stamp {
@@ -162,11 +162,11 @@ pub(super) fn execute(
                 .get(&profile)
                 .cloned()
                 .ok_or("DAP profile unavailable")?;
-            Ok(Response::Prepared(Plan::Attach {
+            Ok(Response::Prepared(Box::new(Plan::Attach {
                 profile,
                 config,
                 process: target,
-            }))
+            })))
         }
         Request::Restart(session, pid) => {
             let d = ws.debugger_mut(&session).map_err(|e| e.to_string())?;
@@ -175,11 +175,11 @@ pub(super) fn execute(
             {
                 return Err("Selected adapter changed or does not support restart".into());
             }
-            Ok(Response::Prepared(Plan::Restart {
+            Ok(Response::Prepared(Box::new(Plan::Restart {
                 session,
                 pid,
                 stop: d.profile_stop(),
-            }))
+            })))
         }
         Request::Run(stop, path, line) => {
             checked(ws, &stop.session, stop.pid, Some(stop.event))?;
@@ -191,12 +191,12 @@ pub(super) fn execute(
             {
                 return Err("Run to cursor requires a saved source line".into());
             }
-            Ok(Response::Prepared(Plan::Run {
+            Ok(Response::Prepared(Box::new(Plan::Run {
                 stop,
                 path,
                 source,
                 line,
-            }))
+            })))
         }
         Request::Apply(plan) => match plan {
             Plan::Attach {
@@ -353,12 +353,13 @@ impl DevTuiState {
             };
             v.pending = None;
             match response {
-                Ok(Response::Loaded(profiles, processes)) => {
+                Ok(Response::Loaded(loaded)) => {
+                    let (profiles, processes) = *loaded;
                     v.profiles = profiles;
                     v.processes = processes;
                     v.selection = 0;
                 }
-                Ok(Response::Prepared(plan)) => v.plan = Some(plan),
+                Ok(Response::Prepared(plan)) => v.plan = Some(*plan),
                 Ok(Response::Applied(message)) => {
                     v.plan = None;
                     v.open = false;

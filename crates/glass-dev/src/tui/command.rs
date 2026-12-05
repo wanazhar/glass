@@ -70,7 +70,7 @@ fn query_match_rank(action: &SurfaceAction, query: &str) -> u8 {
     if label == query {
         return 0;
     }
-    if aliases.iter().any(|alias| *alias == query) {
+    if aliases.contains(&query) {
         return 1;
     }
     let boundary_prefix = |text: &str| {

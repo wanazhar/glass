@@ -2255,12 +2255,7 @@ mod tests {
             "○ src/main.rs · cursor 1:8 · actor local · 1 lines\n▶  1 │ fn main() { true }",
             Some(&selection),
         );
-        assert!(
-            output.lines[1]
-                .spans
-                .iter()
-                .any(|span| has_selection_treatment(span))
-        );
+        assert!(output.lines[1].spans.iter().any(has_selection_treatment));
     }
 
     #[test]
@@ -2281,7 +2276,7 @@ mod tests {
             output
                 .lines
                 .iter()
-                .any(|line| { line.spans.iter().any(|span| has_selection_treatment(span)) })
+                .any(|line| { line.spans.iter().any(has_selection_treatment) })
         );
     }
 
@@ -2606,7 +2601,7 @@ mod tests {
             .text
             .lines
             .iter()
-            .filter(|line| line.spans.iter().any(|span| has_selection_treatment(span)))
+            .filter(|line| line.spans.iter().any(has_selection_treatment))
             .count();
         assert!(selected_rows > 1);
     }

@@ -2649,7 +2649,7 @@ fn handle_code_search_key(
                     .map_or(0, |file| {
                         file.diff
                             .lines()
-                            .map(|line| glass_tui::text::width(line))
+                            .map(glass_tui::text::width)
                             .max()
                             .unwrap_or(0)
                     });

@@ -10805,7 +10805,7 @@ impl DevTuiState {
             OpenFileOutcome::Pending { path: pending } => {
                 self.pending_open_file_edit = true;
                 let message = format!(
-                    "Opening {} in background · workspace busy",
+                    "Opening {} in background · workspace busy · will open when the workspace is free",
                     open_file_label(&pending)
                 );
                 self.status = message.clone();
@@ -12447,8 +12447,7 @@ impl DevTuiState {
             visible
                 .iter()
                 .copied()
-                .filter(|index| *index < current)
-                .last()
+                .rfind(|index| *index < current)
                 .unwrap_or(visible[0])
         } else {
             visible
@@ -13301,7 +13300,7 @@ impl DevTuiState {
                 }
             }
             OpenFileOutcome::Pending { path } => format!(
-                "Opening {} in background · workspace busy",
+                "Opening {} in background · workspace busy · will open when the workspace is free",
                 open_file_label(path)
             ),
             OpenFileOutcome::Failed {

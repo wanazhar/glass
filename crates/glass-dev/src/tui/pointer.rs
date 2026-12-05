@@ -485,10 +485,25 @@ mod tests {
                 content.height > 0,
                 "file list should have visible rows for {layout:?}"
             );
-            let first_visible = 7usize
+            let tree_rows = super::super::file_browser::file_tree_rows(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            );
+            let selected_tree_row = tree_rows
+                .iter()
+                .position(|row| {
+                    matches!(
+                        row,
+                        super::super::file_browser::FileTreeRow::File { index, .. } if *index == 7
+                    )
+                })
+                .expect("selected file is visible in the tree");
+            let first_visible = selected_tree_row
                 .saturating_add(1)
                 .saturating_sub(usize::from(content.height));
-            let selected_row = content.y + u16::try_from(7 - first_visible).unwrap();
+            let selected_row =
+                content.y + u16::try_from(selected_tree_row - first_visible).unwrap();
             assert_eq!(
                 hit_test(&state, content.x, selected_row),
                 HitRegion::File(7),
@@ -517,8 +532,14 @@ mod tests {
             state.files.truncate(1);
             state.selected_file = 0;
             let content = super::super::render::panel_content_area(files);
-            if content.height > 1 {
-                assert_eq!(hit_test(&state, content.x, content.y + 1), HitRegion::Other);
+            let tree_rows = super::super::file_browser::file_tree_rows(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            );
+            let unused_row = content.y + u16::try_from(tree_rows.len()).unwrap_or(0);
+            if unused_row < content.bottom() {
+                assert_eq!(hit_test(&state, content.x, unused_row), HitRegion::Other);
             }
             state.files.clear();
             assert_eq!(hit_test(&state, content.x, content.y), HitRegion::Other);

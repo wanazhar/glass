@@ -539,15 +539,24 @@ fn draw_at(
     };
     let block = glass_tui::theme::workspace::pane(title.to_owned());
     let inner = block.inner(area);
+    let compact = area.width <= 48 || area.height <= 14;
+    let footer_width = usize::from(inner.width.max(1));
     let footer: Vec<_> = footer
         .into_iter()
         .filter(|line| !line.trim().is_empty())
-        .map(clean)
+        .take(if compact { 2 } else { usize::MAX })
+        .map(|line| {
+            if compact {
+                clean(glass_tui::text::clip(&line, footer_width))
+            } else {
+                clean(line)
+            }
+        })
         .collect();
     let height = Paragraph::new(footer.clone())
         .wrap(Wrap { trim: false })
         .line_count(inner.width)
-        .clamp(1, 5)
+        .clamp(1, if compact { 2 } else { 5 })
         .min(usize::from(inner.height.saturating_sub(3).max(1))) as u16;
     let content = Rect {
         height: inner.height.saturating_sub(height),
@@ -717,6 +726,53 @@ mod viewport_tests {
             assert!(text.contains("Enter review"), "{width}x{height}\n{text}");
         }
     }
+    #[test]
+    fn short_workbench_footers_are_limited_to_two_rows() {
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+        let mut terminal = Terminal::new(TestBackend::new(42, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    Rect::new(0, 0, 42, 12),
+                    "Workbench",
+                    vec!["ACTIVE BODY MARKER".into()],
+                    vec![
+                        "FOOTER_ONE transient collection progress with extra detail".into(),
+                        "PRIMARY_HELP r run selection".into(),
+                        "THIRD_SHOULD_NOT_FIT complete command catalogue".into(),
+                    ],
+                    0,
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = (0..12)
+            .map(|y| (0..42).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        let text = rows.join(
+            "
+",
+        );
+        assert!(text.contains("ACTIVE BODY MARKER"), "{text}");
+        assert!(text.contains("FOOTER_ONE"), "{text}");
+        assert!(text.contains("PRIMARY_HELP"), "{text}");
+        assert!(!text.contains("THIRD_SHOULD_NOT_FIT"), "{text}");
+        let first = rows
+            .iter()
+            .position(|row| row.contains("FOOTER_ONE"))
+            .unwrap();
+        let help = rows
+            .iter()
+            .position(|row| row.contains("PRIMARY_HELP"))
+            .unwrap();
+        assert!(
+            help - first <= 1,
+            "footer rows {first}/{help}
+{text}"
+        );
+    }
+
     #[test]
     fn wrapped_lists_keep_the_selected_item_visible_on_short_terminals() {
         use ratatui::{Terminal, backend::TestBackend, layout::Rect};

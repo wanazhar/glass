@@ -538,20 +538,101 @@ pub(super) fn render(
         );
         body.push(format!("> {}", clean(&v.input, 4096)));
     }
+    let compact = area.width <= 48 || area.height <= 14;
     let help = if let Some(edit) = &v.edit {
         if edit.preview {
-            "y apply this value · Esc edit"
+            "y apply · Esc edit"
+        } else if compact {
+            "Enter review · Esc cancel"
         } else {
             "Enter review · Ctrl-U clear · Esc cancel"
         }
     } else if v.locals_focus {
-        "j/k select · Enter children · e edit · o result children · [/] frame · r reload · Backspace parent · Esc"
+        if compact {
+            "Enter expand · e edit · Ctrl-K all"
+        } else {
+            "j/k select · Enter children · e edit · o result children · [/] frame · r reload · Backspace parent · Esc"
+        }
+    } else if compact {
+        "Enter eval · Tab locals · Ctrl-K all"
     } else {
         "Enter evaluate · Up/Down history · Ctrl-U clear · PgUp/PgDn output · Tab locals · Esc"
     };
-    let mut footer = vec![v.notice.clone(), help.into()];
-    if v.pending.is_some() {
-        footer.insert(0, "Debugger request in progress…".into());
-    }
+    let footer = if compact {
+        let mut rows = Vec::new();
+        if v.pending.is_some() {
+            rows.push("Debugger request…".to_string());
+        } else if !v.notice.trim().is_empty() {
+            rows.push(v.notice.clone());
+        }
+        rows.push(help.into());
+        rows
+    } else {
+        let mut rows = vec![v.notice.clone(), help.into()];
+        if v.pending.is_some() {
+            rows.insert(0, "Debugger request in progress…".into());
+        }
+        rows
+    };
     super::repository_manager::draw(frame, area, " DEBUG CONSOLE ", body, footer, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glass_browser::cli::args::TuiLayout;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+    fn state() -> DevTuiState {
+        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "glass-debug-console-test-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        DevTuiState::open(&root, TuiLayout::Mobile).unwrap()
+    }
+
+    fn text(state: &DevTuiState, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render(frame, state, Rect::new(0, 0, width, height)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn short_console_preserves_expression_progress_and_primary_action() {
+        let mut state = state();
+        state.debug_console.input = "invoice.total * tax".into();
+        state.debug_console.notice = "Stopped in invoice worker".into();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.debug_console.pending = Some(rx);
+
+        let short = text(&state, 42, 12);
+        assert!(short.contains("invoice.total * tax"), "{short}");
+        assert!(short.contains("Debugger request"), "{short}");
+        assert!(short.contains("Enter eval"), "{short}");
+        assert!(!short.contains("PgUp/PgDn output"), "{short}");
+
+        let resized = text(&state, 42, 20);
+        assert!(resized.contains("invoice.total * tax"), "{resized}");
+        assert!(resized.contains("Enter eval"), "{resized}");
+    }
 }

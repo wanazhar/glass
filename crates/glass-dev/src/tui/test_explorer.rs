@@ -651,17 +651,37 @@ pub(super) fn render(
             body.push("No detected test suites".into());
         }
     }
-    let mut footer = if v.output.is_some() {
-        vec!["j/k or PgUp/PgDn scroll · Esc returns to test tree".into()]
+    let compact = area.width <= 48 || area.height <= 14;
+    let help = if v.output.is_some() {
+        if compact {
+            "PgUp/PgDn scroll · Esc tree"
+        } else {
+            "j/k or PgUp/PgDn scroll · Esc returns to test tree"
+        }
+    } else if compact {
+        "r run · Enter open · Ctrl-K all"
     } else {
-        vec!["c coverage · / filter · Enter expand/source · d collect · r run selection · f rerun failures · o output · x cancel · Tab failed · Esc".into()]
+        "c coverage · / filter · Enter expand/source · d collect · r run selection · f rerun failures · o output · x cancel · Tab failed · Esc"
     };
-    if let Some(message) = &v.notice {
-        footer.insert(0, message.clone());
-    }
-    if v.pending.is_some() {
-        footer.insert(0, "Refreshing test status…".into());
-    }
+    let footer = if compact {
+        let mut rows = Vec::new();
+        if v.pending.is_some() {
+            rows.push("Refreshing tests…".to_string());
+        } else if let Some(message) = &v.notice {
+            rows.push(message.clone());
+        }
+        rows.push(help.to_string());
+        rows
+    } else {
+        let mut rows = vec![help.to_string()];
+        if let Some(message) = &v.notice {
+            rows.insert(0, message.clone());
+        }
+        if v.pending.is_some() {
+            rows.insert(0, "Refreshing test status…".into());
+        }
+        rows
+    };
     super::repository_manager::draw(
         frame,
         area,
@@ -670,4 +690,94 @@ pub(super) fn render(
         footer,
         if v.output.is_some() { v.scroll } else { 0 },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestFramework;
+    use crate::tui::DevTuiState;
+    use glass_browser::cli::args::TuiLayout;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+    fn state() -> DevTuiState {
+        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "glass-test-explorer-test-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        DevTuiState::open(&root, TuiLayout::Mobile).unwrap()
+    }
+
+    fn text(state: &DevTuiState, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render(frame, state, Rect::new(0, 0, width, height)))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn short_explorer_preserves_selected_test_progress_and_run_action() {
+        let mut state = state();
+        let suite = TestSuite {
+            id: "unit".into(),
+            name: "unit".into(),
+            framework: TestFramework::Pytest,
+            program: "pytest".into(),
+            arguments: Vec::new(),
+            source: "pytest.ini".into(),
+        };
+        state.test_explorer.suites = vec![suite];
+        state.test_explorer.expanded.insert("unit".into());
+        state
+            .test_explorer
+            .expanded
+            .insert("unit:tests/test_invoice.py".into());
+        state.test_explorer.catalogs.insert(
+            "unit".into(),
+            Catalog {
+                cases: vec![Case {
+                    label: "test_invoice_023_settles".into(),
+                    filter: "tests/test_invoice.py::test_invoice_023_settles".into(),
+                    path: Some("tests/test_invoice.py".into()),
+                    line: 23,
+                    hash: None,
+                }],
+                truncated: false,
+                command: "pytest".into(),
+            },
+        );
+        state.test_explorer.selection = 2;
+        state.test_explorer.notice = Some("Collected 1 test".into());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.test_explorer.pending = Some(rx);
+
+        let short = text(&state, 42, 12);
+        assert!(short.contains("test_invoice_023"), "{short}");
+        assert!(short.contains("Refreshing tests"), "{short}");
+        assert!(short.contains("r run"), "{short}");
+        assert!(!short.contains("rerun failures"), "{short}");
+
+        let resized = text(&state, 42, 20);
+        assert!(resized.contains("test_invoice_023"), "{resized}");
+        assert_eq!(state.test_explorer.selection, 2);
+    }
 }

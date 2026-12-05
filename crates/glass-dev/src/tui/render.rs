@@ -740,7 +740,6 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
                 | ActiveOverlay::AttentionInbox
                 | ActiveOverlay::TranscriptSearch
                 | ActiveOverlay::CodeSearch
-                | ActiveOverlay::CodeAssist
                 | ActiveOverlay::GitHistory
                 | ActiveOverlay::GitSigning
                 | ActiveOverlay::SelectiveStash
@@ -9676,6 +9675,46 @@ mod tests {
                 "panes should use dividers: {output}"
             );
         }
+    }
+
+    #[test]
+    fn language_assistance_is_bounded_and_leaves_source_context_visible() {
+        let mut state = state(TuiLayout::Desktop);
+        state.surface = DevSurface::Code;
+        state.focused_editor_path = "src/invoice.rs".into();
+        state.focused_editor_content = "fn invoice_total() {\n    subtotal()\n}\n".into();
+        state.code_assist.open = true;
+        state.code_assist.rows = vec![crate::tui::code_assist::Candidate {
+            label: "sum".into(),
+            detail: String::new(),
+            item: serde_json::json!({}),
+            group: None,
+        }];
+        let desktop = rendered_lines(&state, 110, 34);
+        let desktop_text = desktop.join("\n");
+        assert!(desktop_text.contains("sum"), "{desktop_text}");
+        assert!(!desktop_text.contains("Documentation"), "{desktop_text}");
+        assert!(
+            !desktop[0].trim().is_empty(),
+            "top context missing: {desktop_text}"
+        );
+        assert!(
+            !desktop[33].trim().is_empty(),
+            "bottom context missing: {desktop_text}"
+        );
+
+        let narrow = rendered_lines(&state, 42, 20).join("\n");
+        assert!(narrow.contains("LANGUAGE"), "{narrow}");
+        assert!(narrow.contains("Esc"), "{narrow}");
+        assert!(narrow.contains("sum"), "{narrow}");
+
+        state.code_assist.rows[0].detail = (0..30)
+            .map(|n| format!("documentation line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let bounded = rendered_lines(&state, 110, 34).join("\n");
+        assert!(bounded.contains("documentation line 0"), "{bounded}");
+        assert!(!bounded.contains("documentation line 29"), "{bounded}");
     }
 
     fn state(layout: TuiLayout) -> DevTuiState {

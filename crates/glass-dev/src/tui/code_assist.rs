@@ -782,6 +782,41 @@ pub(super) fn handle_key(
         _ => {}
     }
 }
+fn bounded_area(area: ratatui::layout::Rect, view: &View) -> ratatui::layout::Rect {
+    let width = if area.width <= 48 {
+        area.width.saturating_sub(2).max(8)
+    } else {
+        (area.width * 3 / 4).clamp(48, 96).min(area.width)
+    };
+    let maximum_height = if area.height >= 24 {
+        (area.height * 2 / 3).max(8)
+    } else {
+        area.height.saturating_sub(2).max(4)
+    }
+    .min(area.height);
+    let content = if !view.text.is_empty() {
+        view.text.lines().count().min(14) + 1
+    } else {
+        let mut lines = 1 + usize::from(area.width < 72) + view.rows.len().min(5);
+        if let Some(row) = view.rows.get(view.selection)
+            && !row.detail.trim().is_empty()
+        {
+            lines += 1 + row.detail.lines().count().min(8);
+        }
+        lines
+    } as u16;
+    let height = content
+        .saturating_add(2)
+        .clamp(5, maximum_height.max(5))
+        .min(area.height);
+    ratatui::layout::Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
@@ -793,6 +828,7 @@ pub(super) fn render(
         widgets::{Clear, Paragraph, Wrap},
     };
     let view = &state.code_assist;
+    let area = bounded_area(area, view);
     let block = glass_tui::theme::workspace::floating(if !view.text.is_empty() {
         " LANGUAGE · PgUp/PgDn · Esc "
     } else if area.width < 72 {
@@ -851,13 +887,15 @@ pub(super) fn render(
                 }),
             );
         }
-        if let Some(row) = indices.get(view.selection).and_then(|i| view.rows.get(*i)) {
+        if let Some(row) = indices.get(view.selection).and_then(|i| view.rows.get(*i))
+            && !row.detail.trim().is_empty()
+        {
             lines.push(Line::from("─ Documentation ─"));
             lines.extend(
                 row.detail
                     .lines()
                     .skip(view.scroll as usize)
-                    .take(20)
+                    .take(usize::from(inner.height).max(1))
                     .map(|s| Line::from(s.to_owned())),
             );
         }

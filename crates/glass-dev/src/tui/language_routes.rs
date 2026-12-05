@@ -18,7 +18,8 @@ impl View {
             .filter(|name| !name.is_empty())
             .cloned();
         self.error = result.as_ref().err().cloned();
-        let owns_status = self.status_at_request.take().as_deref() == Some(status.as_str());
+        let owns_status = self.status_at_request.take().as_deref() == Some(status.as_str())
+            && (status.starts_with("Opened ") || status.starts_with("Language service ·"));
         if self.path == focused_path && self.diagnostics.is_none() && owns_status {
             match result {
                 Ok(name) if name.is_empty() => {}
@@ -161,6 +162,28 @@ mod tests {
             &mut status,
         );
         assert_eq!(status, "server failed to start");
+    }
+
+    #[test]
+    fn language_startup_keeps_action_feedback_already_present_when_requested() {
+        for message in [
+            "Applied file refactor across 3 paths",
+            "Source opened · helper.rs:2:4",
+            "Saved src/service.py",
+        ] {
+            let mut view = View {
+                path: "src/service.py".into(),
+                status_at_request: Some(message.into()),
+                ..View::default()
+            };
+            let mut status = message.to_string();
+            view.finish(Ok("pyright".into()), "src/service.py", &mut status);
+            assert_eq!(status, message);
+            assert_eq!(
+                view.health_label("src/service.py").as_deref(),
+                Some("LSP READY pyright")
+            );
+        }
     }
 
     #[test]

@@ -8462,7 +8462,7 @@ fn desktop_surface_tabs_render_every_workbench() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -8499,7 +8499,7 @@ fn phone_surface_tabs_keep_the_compact_workbench_reachable() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -8573,7 +8573,7 @@ fn compact_surface_tabs_keep_primary_workbenches_reachable() {
     session.wait_for_agent_surface();
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -8610,7 +8610,7 @@ fn launcher_routes_and_surface_actions_remain_interactive() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {

@@ -14692,6 +14692,14 @@ impl DevTuiState {
     }
 
     pub fn handle_editor_escape(&mut self) {
+        if !self.pending_editor_input.is_empty() || self.workspace_is_temporarily_busy() {
+            self.queue_editor_input(PendingEditorInput::Key(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::empty(),
+            ));
+            return;
+        }
+        self.refresh_editor_projection();
         if self.editor_engine.overlay.take().is_some()
             || !self.editor_engine.symbols.is_empty()
             || self.editor_engine.ghost.take().is_some()
@@ -15008,7 +15016,7 @@ impl DevTuiState {
             return preview_processed || acceptance_processed;
         }
         let mut processed = preview_processed || acceptance_processed;
-        while !self.pending_editor_input.is_empty() {
+        while !self.pending_editor_input.is_empty() && !self.save_actions.inflight() {
             processed = true;
             if !self.apply_next_queued_editor_input() {
                 break;
@@ -15056,6 +15064,10 @@ impl DevTuiState {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) {
+        if code == crossterm::event::KeyCode::Esc {
+            self.handle_editor_escape();
+            return;
+        }
         if code == crossterm::event::KeyCode::Char('s')
             && modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
             && self.request_save_actions(false)
@@ -24973,6 +24985,13 @@ mod tests {
         // must remain ahead of y and the pasted text.
         assert!(!state.apply_next_queued_editor_input());
         assert_eq!(state.pending_editor_input.len(), 3);
+        state.handle_editor_escape();
+        state.edit_code_key(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        state.handle_editor_escape();
+        assert_eq!(state.pending_editor_input.len(), 6);
         drop(workspace_guard);
         assert!(state.flush_pending_editor_input());
         assert_eq!(state.focused_editor_content, "xyz\nmain\n");
@@ -24981,6 +25000,15 @@ mod tests {
             state.focused_buffer().expect("updated buffer").content,
             "xyz\nmain\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "xyz\nmain\n"
+        );
+        assert!(
+            !state.code_edit_mode,
+            "exit follows typing and the completed save"
+        );
+        assert!(state.editor_exit_prompt.is_none());
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 

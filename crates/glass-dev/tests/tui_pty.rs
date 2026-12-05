@@ -6969,6 +6969,7 @@ fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
         "{}",
         session.output_tail()
     );
+    assert!(session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(8)));
     session.send_slowly(
         b"nreview-folder\treview-branch\r",
         Duration::from_millis(40),

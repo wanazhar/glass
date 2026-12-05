@@ -2556,7 +2556,22 @@ fn render_quit_confirmation(frame: &mut Frame<'_>, state: &DevTuiState, area: Re
 fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let matches = state.file_picker_matches();
     let width = area.width.saturating_sub(4).min(104);
-    let height = (matches.len() + 4)
+    let selected_path = state
+        .file_picker_matches()
+        .get(state.file_picker_selection)
+        .and_then(|index| state.files.get(*index))
+        .cloned();
+    let detail_rows = if state.file_picker_details {
+        selected_path.as_deref().map_or(1, |path| {
+            glass_tui::text::wrap(path, usize::from(width.saturating_sub(5)).max(1))
+                .len()
+                .max(1)
+                + 1
+        })
+    } else {
+        1
+    };
+    let height = (matches.len() + 3 + detail_rows)
         .max(5)
         .min(usize::from(area.height.saturating_sub(4).max(1))) as u16;
     let modal = Rect {
@@ -2569,9 +2584,9 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
         .title(if state.file_picker_buffers {
             " OPEN FILES · Enter · Esc "
         } else if area.width < 72 {
-            " OPEN FILE · Enter · Esc "
+            " OPEN FILE · Enter · ^Y path · Esc "
         } else {
-            " OPEN FILE · type to filter · Enter open · Esc close "
+            " OPEN FILE · type to filter · Enter open · Ctrl-Y full path · Esc close "
         })
         .title_style(
             Style::default()
@@ -2611,7 +2626,10 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             Style::default().fg(colors().muted),
         ));
     } else {
-        let visible = inner.height.saturating_sub(2) as usize;
+        let visible = inner
+            .height
+            .saturating_sub((detail_rows + 1).min(u16::MAX as usize) as u16)
+            as usize;
         let start = state
             .file_picker_selection
             .saturating_sub(visible.saturating_sub(1));
@@ -2638,16 +2656,32 @@ fn render_file_picker(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             lines.push(Line::from(spans).style(style));
         }
     }
-    if let Some(path) = state
-        .file_picker_matches()
-        .get(state.file_picker_selection)
-        .and_then(|index| state.files.get(*index))
-    {
-        lines.push(palette_fixed_line(
-            path_suffix(path, usize::from(inner.width)),
-            inner.width,
-            Style::default().fg(colors().muted),
-        ));
+    if let Some(path) = selected_path.as_deref() {
+        if state.file_picker_details {
+            lines.push(palette_fixed_line(
+                "Full path · Ctrl-Y compact",
+                inner.width,
+                Style::default().fg(colors().accent_bright),
+            ));
+            for row in
+                glass_tui::text::wrap(path, usize::from(inner.width.saturating_sub(1)).max(1))
+            {
+                lines.push(palette_fixed_line(
+                    row,
+                    inner.width,
+                    Style::default().fg(colors().muted),
+                ));
+            }
+        } else {
+            lines.push(palette_fixed_line(
+                format!(
+                    "{} · Ctrl-Y full path",
+                    path_suffix(path, usize::from(inner.width).saturating_sub(18))
+                ),
+                inner.width,
+                Style::default().fg(colors().muted),
+            ));
+        }
     }
     frame.render_widget(Clear, modal);
     frame.render_widget(
@@ -7111,6 +7145,20 @@ fn render_git_history(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     );
 }
 
+fn checkout_path_label(root: &str, path: &std::path::Path) -> String {
+    let root_path = std::path::Path::new(root);
+    if let Ok(relative) = path.strip_prefix(root_path) {
+        let relative = relative.display().to_string();
+        if !relative.is_empty() {
+            return relative;
+        }
+    }
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 fn render_git_worktrees(
     frame: &mut Frame<'_>,
     view: &super::git_worktrees::WorktreeView,
@@ -7176,7 +7224,20 @@ fn render_git_worktrees(
         if data.truncated {
             lines.push(Line::from("Showing first 64 worktrees"));
         }
-        let visible = usize::from(inner.height).saturating_sub(lines.len()) / 3;
+        let selected_detail_rows = data
+            .rows
+            .get(view.selection)
+            .map(|row| {
+                glass_tui::text::wrap(
+                    &row.tree.path.display().to_string(),
+                    usize::from(inner.width.saturating_sub(1)).max(1),
+                )
+                .len()
+                .max(1)
+            })
+            .unwrap_or(1);
+        let row_height = 3 + selected_detail_rows;
+        let visible = (usize::from(inner.height).saturating_sub(lines.len()) / row_height).max(1);
         let start = view.selection.saturating_sub(visible.saturating_sub(1));
         for (index, row) in data.rows.iter().enumerate().skip(start).take(visible) {
             let selected = view.selection == index;
@@ -7212,11 +7273,29 @@ fn render_git_worktrees(
                 .chars()
                 .map(|ch| if ch.is_control() { ' ' } else { ch })
                 .collect();
-            lines.push(palette_fixed_line(
-                path,
-                inner.width,
-                Style::default().fg(colors().muted),
-            ));
+            let label = checkout_path_label(root, &row.tree.path);
+            if selected {
+                lines.push(palette_fixed_line(
+                    format!("path · {label}"),
+                    inner.width,
+                    Style::default().fg(colors().muted),
+                ));
+                for part in
+                    glass_tui::text::wrap(&path, usize::from(inner.width.saturating_sub(1)).max(1))
+                {
+                    lines.push(palette_fixed_line(
+                        part,
+                        inner.width,
+                        Style::default().fg(colors().muted),
+                    ));
+                }
+            } else {
+                lines.push(palette_fixed_line(
+                    format!("{label} · {path}"),
+                    inner.width,
+                    Style::default().fg(colors().muted),
+                ));
+            }
             lines.push(palette_fixed_line(
                 &row.status,
                 inner.width,
@@ -10450,6 +10529,82 @@ mod tests {
         assert!(!help.contains("Alt-←/→"));
         assert!(!help.contains("[native GC UI]"));
         assert!(help.lines().count() < 18);
+    }
+
+    fn condensed_ascii(screen: &str) -> String {
+        screen
+            .chars()
+            .filter(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '/' | '_' | '.' | '-')
+            })
+            .collect()
+    }
+
+    #[test]
+    fn file_picker_full_path_details_survive_narrow_wrapping() {
+        let mut state = state(TuiLayout::Mobile);
+        let path = "src/billing/invoice_pipeline/customer_invoice_reconciliation/invoice_023.rs";
+        state.files = vec![path.into(), "src/other.rs".into()];
+        state.open_file_picker();
+        state.toggle_file_picker_details();
+        assert!(state.file_picker_open);
+        assert!(state.file_picker_details);
+
+        let screen = rendered(&state, 42, 20);
+        let condensed = condensed_ascii(&screen);
+        assert!(screen.contains("Full path"), "{screen}");
+        assert!(
+            condensed.contains(path),
+            "{condensed}
+{screen}"
+        );
+        assert!(state.focused_editor_path.is_empty());
+    }
+
+    #[test]
+    fn worktree_rows_show_distinct_labels_and_selected_full_path() {
+        let mut state = state(TuiLayout::Mobile);
+        let parent = "/tmp/very_long_shared_checkout_parent_for_glass";
+        let first = format!("{parent}/feature-invoice-023");
+        let second = format!("{parent}/feature-refund-024");
+        let tree = |path: &str, branch: &str| crate::git::GitWorktree {
+            path: path.into(),
+            head: Some("0123456789abcdef".into()),
+            branch: Some(branch.into()),
+            bare: false,
+            detached: false,
+            locked: false,
+            prunable: false,
+        };
+        state.git_history.open = true;
+        state.git_history.worktrees = Some(super::super::git_worktrees::WorktreeView {
+            data: Some(super::super::git_worktrees::WorktreeList {
+                rows: vec![
+                    super::super::git_worktrees::WorktreeRow {
+                        tree: tree(&first, "invoice-023"),
+                        status: "Clean".into(),
+                    },
+                    super::super::git_worktrees::WorktreeRow {
+                        tree: tree(&second, "refund-024"),
+                        status: "Clean".into(),
+                    },
+                ],
+                truncated: false,
+                head: None,
+            }),
+            selection: 0,
+            ..Default::default()
+        });
+
+        let screen = rendered(&state, 42, 20);
+        let condensed = condensed_ascii(&screen);
+        assert!(screen.contains("feature-invoice-023"), "{screen}");
+        assert!(screen.contains("feature-refund-024"), "{screen}");
+        assert!(
+            condensed.contains(&first),
+            "{condensed}
+{screen}"
+        );
     }
 
     #[test]

@@ -3227,6 +3227,9 @@ fn handle_file_picker_key(state: &mut DevTuiState, code: KeyCode, modifiers: Key
             state.close_file_picker();
         }
         (KeyCode::Enter, _) => state.submit_file_picker(),
+        (KeyCode::Char('y'), value) if value.contains(KeyModifiers::CONTROL) => {
+            state.toggle_file_picker_details();
+        }
         (KeyCode::Backspace, _) => state.file_picker_backspace(),
         (KeyCode::Char('u'), value) if value.contains(KeyModifiers::CONTROL) => {
             state.file_picker_query.clear();

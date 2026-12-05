@@ -1984,6 +1984,7 @@ pub struct DevTuiState {
     pub file_picker_query: String,
     pub file_picker_cursor: usize,
     pub file_picker_selection: usize,
+    pub file_picker_details: bool,
     pub(super) file_picker_buffers: bool,
     pub transcript_selection: usize,
     pub(super) transcript_search: super::core_conversation::TranscriptSearch,
@@ -2605,6 +2606,7 @@ impl DevTuiState {
             file_picker_query: String::new(),
             file_picker_cursor: 0,
             file_picker_selection: 0,
+            file_picker_details: false,
             file_picker_buffers: false,
             transcript_selection: 0,
             transcript_search: super::core_conversation::TranscriptSearch::default(),
@@ -10456,6 +10458,7 @@ impl DevTuiState {
         self.file_picker_query.clear();
         self.file_picker_cursor = 0;
         self.file_picker_selection = 0;
+        self.file_picker_details = false;
         self.status = if self.files.is_empty() {
             "Open file · no files yet · wait for refresh or Esc close".into()
         } else {
@@ -10474,7 +10477,28 @@ impl DevTuiState {
         self.file_picker_query.clear();
         self.file_picker_cursor = 0;
         self.file_picker_selection = 0;
+        self.file_picker_details = false;
         self.status = "File picker closed · Ctrl-P to reopen".into();
+    }
+
+    pub fn selected_file_picker_path(&self) -> Option<&str> {
+        self.file_picker_matches()
+            .get(self.file_picker_selection)
+            .and_then(|index| self.files.get(*index))
+            .map(String::as_str)
+    }
+
+    pub fn toggle_file_picker_details(&mut self) {
+        let Some(path) = self.selected_file_picker_path().map(str::to_owned) else {
+            self.status = "No selected file path to inspect".into();
+            return;
+        };
+        self.file_picker_details = !self.file_picker_details;
+        self.status = if self.file_picker_details {
+            format!("Full path · {path} · Ctrl-Y compact")
+        } else {
+            "Compact path · Ctrl-Y full path".into()
+        };
     }
 
     pub fn file_picker_matches(&self) -> Vec<usize> {

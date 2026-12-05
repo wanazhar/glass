@@ -10146,7 +10146,7 @@ impl DevTuiState {
                 .filter(|action| seen.insert(action.command))
                 .collect()
         });
-        all_actions
+        let mut actions = all_actions
             .iter()
             .copied()
             .filter(|action| {
@@ -10173,7 +10173,18 @@ impl DevTuiState {
                         .all(|term| searchable.contains(term))
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            actions.sort_by_key(|action| {
+                command::palette_rank(
+                    action,
+                    self.surface,
+                    !self.focused_editor_path.is_empty(),
+                    query,
+                )
+            });
+        }
+        actions
     }
 
     /// Keep the empty-query palette focused on common controls. Typing a query
@@ -20967,6 +20978,28 @@ mod tests {
         assert_eq!(searched.len(), 1);
         assert_eq!(searched[0]["name"], "reconcile");
         std::fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
+    fn slash_palette_prefers_exact_glass_action_names() {
+        let (mut state, root) = routed_state("slash-action-rank");
+        for (query, command) in [
+            ("glass create task", "task create TITLE PROMPT"),
+            (
+                "glass create isolated task",
+                "task create-isolated TITLE PROMPT",
+            ),
+            ("glass Start Core conversation", "agent spawn ROLE TASK"),
+        ] {
+            state.gc_command_query = query.into();
+            let actions = state.gc_command_glass_actions();
+            assert_eq!(
+                actions.first().map(|action| action.command),
+                Some(command),
+                "{query}: {actions:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

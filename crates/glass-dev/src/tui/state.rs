@@ -744,6 +744,8 @@ pub struct SessionPickerItem {
     pub label: String,
     pub origin: String,
     pub session_id: Option<String>,
+    pub recency: String,
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7544,7 +7546,13 @@ impl DevTuiState {
                 .session_picker_items
                 .iter()
                 .enumerate()
-                .filter_map(|(index, item)| matches(&item.label, &item.origin).then_some(index))
+                .filter_map(|(index, item)| {
+                    matches(
+                        &item.label,
+                        &format!("{} {} {}", item.origin, item.recency, item.preview),
+                    )
+                    .then_some(index)
+                })
                 .collect(),
         }
     }
@@ -19390,6 +19398,79 @@ fn parse_debug_frames(value: &serde_json::Value) -> Vec<DebugFrameRow> {
         .collect()
 }
 
+fn session_text(item: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| {
+            let value = item.get(key)?;
+            value.as_str().map(str::to_owned).or_else(|| {
+                value
+                    .get("text")
+                    .or_else(|| value.get("content"))
+                    .or_else(|| value.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+        })
+        .map(|text| {
+            text.chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect::<String>()
+        })
+        .filter(|text| !text.trim().is_empty())
+}
+fn session_recency(item: &serde_json::Value, path: &str) -> String {
+    if let Some(ms) = ["updatedAtMs", "lastActiveAtMs", "modifiedAtMs"]
+        .iter()
+        .find_map(|key| item.get(key).and_then(serde_json::Value::as_u64))
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis() as u64);
+        let elapsed = now.saturating_sub(ms) / 1000;
+        return if elapsed < 90 {
+            format!("{elapsed}s ago")
+        } else if elapsed < 90 * 60 {
+            format!("{}m ago", elapsed / 60)
+        } else if elapsed < 36 * 3600 {
+            format!("{}h ago", elapsed / 3600)
+        } else {
+            format!("{}d ago", elapsed / 86400)
+        };
+    }
+    if let Some(text) = session_text(item, &["updatedAt", "lastActiveAt", "modifiedAt"]) {
+        return text.chars().take(24).collect();
+    }
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .map_or("time unknown".into(), |elapsed| {
+            let seconds = elapsed.as_secs();
+            if seconds < 90 {
+                format!("{seconds}s ago")
+            } else if seconds < 90 * 60 {
+                format!("{}m ago", seconds / 60)
+            } else if seconds < 36 * 3600 {
+                format!("{}h ago", seconds / 3600)
+            } else {
+                format!("{}d ago", seconds / 86400)
+            }
+        })
+}
+fn session_preview(item: &serde_json::Value) -> String {
+    session_text(
+        item,
+        &[
+            "lastMessagePreview",
+            "lastMessage",
+            "preview",
+            "summary",
+            "lastEntry",
+        ],
+    )
+    .unwrap_or_else(|| "no message preview".into())
+}
 fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerItem> {
     let items = value
         .as_array()
@@ -19413,6 +19494,8 @@ fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerIte
                     path: path.to_string(),
                     origin: "Unknown origin".into(),
                     session_id: None,
+                    recency: session_recency(&serde_json::Value::Null, path),
+                    preview: "no message preview".into(),
                 });
             }
             let path = item
@@ -19457,6 +19540,8 @@ fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerIte
                             })
                     })
                     .unwrap_or_else(|| "Unknown origin".into()),
+                recency: session_recency(&item, path),
+                preview: session_preview(&item),
             })
         })
         .collect()
@@ -19724,8 +19809,8 @@ mod tests {
     #[test]
     fn session_picker_keeps_distinct_sources_and_origin_without_showing_paths() {
         let rows = parse_session_picker_items(&serde_json::json!({"sessions": [
-            {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"Parser", "origin":"gc", "originLabel":"Created in GC"},
-            {"sessionId":"same", "sourceRef":"/glass/one.jsonl", "name":"Parser", "origin":"glass", "originLabel":"Created in Glass"},
+            {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"Parser", "origin":"gc", "originLabel":"Created in GC", "updatedAt":"2026-12-04T18:00Z", "lastMessagePreview":"GC parser failure"},
+            {"sessionId":"same", "sourceRef":"/glass/one.jsonl", "name":"Parser", "origin":"glass", "originLabel":"Created in Glass", "updatedAt":"2026-12-05T01:00Z", "lastMessagePreview":"Glass parser fixed"},
             {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"duplicate"}
         ]}));
         assert_eq!(rows.len(), 2);
@@ -19733,6 +19818,9 @@ mod tests {
         assert_eq!(rows[0].origin, "Created in GC");
         assert_eq!(rows[1].origin, "Created in Glass");
         assert_eq!(rows[0].path, "/gc/one.jsonl");
+        assert_eq!(rows[0].recency, "2026-12-04T18:00Z");
+        assert_eq!(rows[0].preview, "GC parser failure");
+        assert_eq!(rows[1].preview, "Glass parser fixed");
     }
 
     #[test]

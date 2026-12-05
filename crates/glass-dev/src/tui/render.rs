@@ -3150,11 +3150,14 @@ fn render_conversation_picker(
             let (label, detail) = match picker {
                 ConversationPicker::ProjectThreads => {
                     let item = &state.thread_picker_items[index];
-                    (&item.title, &item.status)
+                    (item.title.clone(), item.status.clone())
                 }
                 ConversationPicker::SavedSessions => {
                     let item = &state.session_picker_items[index];
-                    (&item.label, &item.origin)
+                    (
+                        item.label.clone(),
+                        format!("{} · {} · {}", item.recency, item.preview, item.origin),
+                    )
                 }
             };
             let (marker, style) = if index == selected {

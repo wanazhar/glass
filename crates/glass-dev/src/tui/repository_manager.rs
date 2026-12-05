@@ -219,7 +219,26 @@ impl View {
             Pane::Branches => s
                 .branches
                 .iter()
-                .map(|(name, id)| format!("{name}  {}", &id[..id.len().min(12)]))
+                .enumerate()
+                .map(|(index, branch)| {
+                    let state = if branch.current {
+                        "[current]"
+                    } else if branch.worktree.is_some() {
+                        "[other worktree]"
+                    } else {
+                        ""
+                    };
+                    let selected = if index == self.selection {
+                        " [selected]"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{}  {} {state}{selected}",
+                        branch.name,
+                        &branch.id[..branch.id.len().min(12)]
+                    )
+                })
                 .collect(),
             Pane::Tags => s
                 .tags
@@ -233,7 +252,10 @@ impl View {
     fn selected(&self) -> Option<String> {
         let s = self.snapshot.as_ref()?;
         match self.pane {
-            Pane::Branches => s.branches.get(self.selection).map(|r| r.0.clone()),
+            Pane::Branches => s
+                .branches
+                .get(self.selection)
+                .map(|branch| branch.name.clone()),
             Pane::Tags => s.tags.get(self.selection).map(|r| r.0.clone()),
             Pane::Remotes => s.remotes.get(self.selection).cloned(),
             Pane::Bisect => None,
@@ -892,7 +914,12 @@ mod tests {
         let (mut state, root) = fixture_state();
         state.repository_manager.open = true;
         state.repository_manager.snapshot = Some(crate::git::repository_admin::Snapshot {
-            branches: vec![("main".into(), "a".repeat(40))],
+            branches: vec![crate::git::repository_admin::RepositoryBranch {
+                name: "main".into(),
+                id: "a".repeat(40),
+                current: true,
+                worktree: Some(root.display().to_string()),
+            }],
             tags: vec![("v1".into(), "b".repeat(40))],
             remotes: vec!["origin https://example.invalid/repo.git".into()],
             bisect: "not running".into(),
@@ -914,8 +941,18 @@ mod tests {
         let mut view = View {
             snapshot: Some(crate::git::repository_admin::Snapshot {
                 branches: vec![
-                    ("alpha".into(), "a".repeat(40)),
-                    ("beta".into(), "b".repeat(40)),
+                    crate::git::repository_admin::RepositoryBranch {
+                        name: "alpha".into(),
+                        id: "a".repeat(40),
+                        current: false,
+                        worktree: Some("/tmp/alpha-worktree".into()),
+                    },
+                    crate::git::repository_admin::RepositoryBranch {
+                        name: "beta".into(),
+                        id: "b".repeat(40),
+                        current: true,
+                        worktree: Some("/tmp/current-worktree".into()),
+                    },
                 ],
                 tags: vec![("v1".into(), "c".repeat(40)), ("v2".into(), "d".repeat(40))],
                 remotes: vec!["origin".into()],
@@ -933,5 +970,38 @@ mod tests {
         view.cycle_pane();
         assert_eq!(view.pane.index(), Pane::Branches.index());
         assert_eq!(view.selection, 1);
+    }
+
+    #[test]
+    fn repository_branch_rows_identify_current_selected_and_other_worktree() {
+        let view = View {
+            snapshot: Some(crate::git::repository_admin::Snapshot {
+                branches: vec![
+                    crate::git::repository_admin::RepositoryBranch {
+                        name: "alpha".into(),
+                        id: "a".repeat(40),
+                        current: false,
+                        worktree: Some("/tmp/alpha-worktree".into()),
+                    },
+                    crate::git::repository_admin::RepositoryBranch {
+                        name: "beta".into(),
+                        id: "b".repeat(40),
+                        current: true,
+                        worktree: Some("/tmp/current-worktree".into()),
+                    },
+                ],
+                tags: Vec::new(),
+                remotes: Vec::new(),
+                bisect: String::new(),
+                stamp: "stamp".into(),
+            }),
+            selection: 1,
+            ..Default::default()
+        };
+        let rows = view.rows();
+        assert!(rows[0].contains("[other worktree]"), "{rows:?}");
+        assert!(!rows[0].contains("[selected]"), "{rows:?}");
+        assert!(rows[1].contains("[current]"), "{rows:?}");
+        assert!(rows[1].contains("[selected]"), "{rows:?}");
     }
 }

@@ -15,8 +15,16 @@ pub(crate) enum Action {
     BisectReset,
 }
 #[derive(Clone)]
+pub(crate) struct RepositoryBranch {
+    pub name: String,
+    pub id: String,
+    pub current: bool,
+    pub worktree: Option<String>,
+}
+
+#[derive(Clone)]
 pub(crate) struct Snapshot {
-    pub branches: Vec<(String, String)>,
+    pub branches: Vec<RepositoryBranch>,
     pub tags: Vec<(String, String)>,
     pub remotes: Vec<String>,
     pub bisect: String,
@@ -75,18 +83,34 @@ impl GitService {
                 .collect()
         }
         let stamp = self.admin_stamp()?;
-        let branches = refs(
-            &self
-                .run(
-                    &[
-                        "for-each-ref",
-                        "--format=%(refname:strip=2)%09%(objectname)",
-                        "refs/heads/",
-                    ],
-                    "list local branches",
-                )?
-                .stdout,
-        );
+        let branches = self
+            .run(
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:strip=2)%09%(objectname)%09%(HEAD)%09%(worktreepath)",
+                    "refs/heads/",
+                ],
+                "list local branches",
+            )?
+            .stdout
+            .lines()
+            .take(256)
+            .filter_map(|line| {
+                let fields: Vec<_> = line.split('\t').collect();
+                let (name, id, head, worktree) = (
+                    fields.first()?,
+                    fields.get(1)?,
+                    fields.get(2)?,
+                    fields.get(3)?,
+                );
+                Some(RepositoryBranch {
+                    name: (*name).into(),
+                    id: (*id).into(),
+                    current: *head == "*",
+                    worktree: (!worktree.is_empty()).then(|| (*worktree).into()),
+                })
+            })
+            .collect();
         let tags = refs(
             &self
                 .run(
@@ -149,7 +173,7 @@ impl GitService {
             ));
         }
         let error = |s: &str| GitError::InvalidInput(s.into());
-        let branch = |name: &str| snapshot.branches.iter().any(|(n, _)| n == name);
+        let branch = |name: &str| snapshot.branches.iter().any(|branch| branch.name == name);
         let tag = |name: &str| snapshot.tags.iter().any(|(n, _)| n == name);
         let remote = |name: &str| snapshot.remotes.iter().any(|n| n == name);
         let valid_name = |name: &str| -> GitResult<()> {

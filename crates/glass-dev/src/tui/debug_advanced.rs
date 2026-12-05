@@ -557,6 +557,65 @@ pub(super) fn paste(state: &mut super::state::DevTuiState, text: &str) {
         }
     }
 }
+fn capability_note(pane: Pane, capabilities: &Value, stopped: bool) -> String {
+    match pane {
+        Pane::Log => {
+            if stopped && capabilities["supportsLogPoints"] == false {
+                "Adapter limitation: logpoints are not supported by this adapter".into()
+            } else if stopped {
+                "Logpoint messages are emitted without stopping execution".into()
+            } else {
+                "No stopped adapter · logpoint text is saved for the next launch".into()
+            }
+        }
+        Pane::Functions => {
+            if stopped && capabilities["supportsFunctionBreakpoints"] == false {
+                "Adapter limitation: function breakpoints are not supported".into()
+            } else {
+                "Function breakpoints pause when a named function is entered".into()
+            }
+        }
+        Pane::Exceptions => {
+            if !stopped {
+                "Exception filters require a stopped adapter".into()
+            } else if capabilities["exceptionBreakpointFilters"]
+                .as_array()
+                .is_none_or(|f| f.is_empty())
+            {
+                "Adapter limitation: it exposes no exception filters".into()
+            } else {
+                "Enabled exception filters pause when matching exceptions are raised".into()
+            }
+        }
+        Pane::Data => {
+            if !stopped {
+                "Data breakpoints require a stopped adapter".into()
+            } else if capabilities["supportsDataBreakpoints"] != true {
+                "Adapter limitation: data breakpoints are not supported".into()
+            } else {
+                "Data breakpoints pause when the selected value is read or written".into()
+            }
+        }
+    }
+}
+fn empty_note(pane: Pane, capabilities: &Value, stopped: bool) -> String {
+    match pane {
+        Pane::Log => "No logpoint message at the current source line".into(),
+        Pane::Functions if stopped && capabilities["supportsFunctionBreakpoints"] == false => {
+            "No function breakpoints: this adapter does not support them".into()
+        }
+        Pane::Functions => "No function breakpoints configured".into(),
+        Pane::Exceptions if !stopped => {
+            "No exception filters: attach and stop before choosing them".into()
+        }
+        Pane::Exceptions => "No exception filters exposed by this adapter".into(),
+        Pane::Data if !stopped => "No data breakpoints: stop the program first".into(),
+        Pane::Data if capabilities["supportsDataBreakpoints"] != true => {
+            "No data breakpoints: this adapter does not support them".into()
+        }
+        Pane::Data => "No live data breakpoints configured".into(),
+    }
+}
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
@@ -578,6 +637,13 @@ pub(super) fn render(
             },
         ),
     ];
+    body.push(capability_note(
+        v.pane,
+        &v.snapshot
+            .as_ref()
+            .map_or(Value::Null, |s| s.capabilities.clone()),
+        v.stop.is_some(),
+    ));
     let mut footer=vec!["Tab section · n add/edit · d remove · Enter toggle exception · j/k select · r reload · Esc".into()];
     if let Some(plan) = &v.plan {
         body.extend(plan.description.lines().map(str::to_owned));
@@ -610,7 +676,7 @@ pub(super) fn render(
                 .flatten()
                 .map(|r| {
                     format!(
-                        "[{}] {}",
+                        "[{}] {}{}{}",
                         if s.options.exceptions.as_ref().is_some_and(|filters| filters
                             .iter()
                             .any(|f| Some(f.as_str()) == r["filter"].as_str()))
@@ -619,7 +685,19 @@ pub(super) fn render(
                         } else {
                             " "
                         },
-                        r["label"].as_str().unwrap_or_default()
+                        r["label"].as_str().unwrap_or_default(),
+                        r["description"].as_str().map_or_else(String::new, |d| {
+                            if d.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {d}")
+                            }
+                        }),
+                        if r["default"].as_bool() == Some(true) {
+                            " · adapter default"
+                        } else {
+                            ""
+                        }
                     )
                 })
                 .collect(),
@@ -642,7 +720,7 @@ pub(super) fn render(
             ));
         }
         if rows.is_empty() {
-            body.push("No entries; adapter capabilities determine available operations".into());
+            body.push(empty_note(v.pane, &s.capabilities, v.stop.is_some()));
         }
     }
     if v.pending.is_some() {
@@ -652,4 +730,25 @@ pub(super) fn render(
         footer.insert(0, e.clone());
     }
     super::repository_manager::draw(frame, area, " ADVANCED BREAKPOINTS ", body, footer, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_notes_explain_unsupported_operations_directly() {
+        let capabilities = serde_json::json!({
+            "supportsDataBreakpoints": false,
+            "supportsFunctionBreakpoints": false,
+            "exceptionBreakpointFilters": []
+        });
+        assert!(capability_note(Pane::Data, &capabilities, true).contains("not supported"));
+        assert!(empty_note(Pane::Data, &capabilities, true).contains("does not support"));
+        assert!(
+            capability_note(Pane::Exceptions, &capabilities, true).contains("no exception filters")
+        );
+        let supported = serde_json::json!({"supportsDataBreakpoints": true});
+        assert!(capability_note(Pane::Data, &supported, true).contains("read or written"));
+    }
 }

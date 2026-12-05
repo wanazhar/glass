@@ -2248,12 +2248,43 @@ fn short_run_id(run_id: &str) -> &str {
         .get(..8)
         .unwrap_or(run_id)
 }
+fn editor_footer_height(state: &DevTuiState, area: Rect) -> u16 {
+    if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
+        footer_height(state, area)
+    } else {
+        3
+    }
+}
+
+fn split_editor_outer_rows(state: &DevTuiState, area: Rect) -> [Rect; 2] {
+    Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(5),
+            Constraint::Length(editor_footer_height(state, area)),
+        ])
+        .split(area)
+        .as_ref()
+        .try_into()
+        .expect("two editor outer rows")
+}
+
 fn render_fullscreen_editor(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     let panes = super::editor_layout::areas(&state.editor_layout, area);
-    if !panes[1].is_empty() {
-        super::editor_layout::render_inactive(frame, state, panes[1 - state.editor_layout.active]);
+    if panes[1].is_empty() {
+        render_fullscreen_editor_single(
+            frame,
+            state,
+            super::editor_layout::active_area(state, area),
+            true,
+        );
+        return;
     }
-    render_fullscreen_editor_single(frame, state, super::editor_layout::active_area(state, area));
+    let outer = split_editor_outer_rows(state, area);
+    let panes = super::editor_layout::areas(&state.editor_layout, outer[0]);
+    super::editor_layout::render_inactive(frame, state, panes[1 - state.editor_layout.active]);
+    render_fullscreen_editor_single(frame, state, panes[state.editor_layout.active], false);
+    render_editor_footer(frame, state, area, outer[1]);
 }
 fn duplicate_parent_detail(path: &str, paths: &[String]) -> Option<String> {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -2415,12 +2446,95 @@ pub(super) fn editor_document_at(
         .map(|(_, _, index)| index)
 }
 
-fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+fn render_editor_footer(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect, footer_area: Rect) {
+    if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
+        render_status(frame, state, footer_area);
+        return;
+    }
+    let insert = matches!(
+        state.editor_engine.mode,
+        EditorMode::Insert | EditorMode::Select
+    );
+    let (editor_help, exit_help) = if area.width < 40 {
+        (
+            "i edit · Ctrl-S save",
+            if insert {
+                "Esc normal"
+            } else {
+                "Esc back · Ctrl-C quit"
+            },
+        )
+    } else if insert {
+        ("Type to edit · Ctrl-S save · Alt-A ask", "Esc normal")
+    } else if area.width < 70 {
+        ("hjkl move · i edit · Ctrl-S save", "Esc back · Ctrl-C quit")
+    } else {
+        (
+            "Arrows/hjkl move · i edit · Ctrl-S save · Alt-A ask",
+            "Esc back · unsaved changes ask first",
+        )
+    };
+    let exit_help = if state.editor_engine.mode == EditorMode::Normal {
+        if state.code_debug_stop().is_some() {
+            "Paused · Space d Debug actions"
+        } else {
+            "Space d Debug actions · Esc back"
+        }
+    } else {
+        exit_help
+    };
+    if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
+        render_status(frame, state, footer_area);
+    } else {
+        let mut footer = vec![
+            Line::from(Span::styled(
+                compact_line(&state.status, area.width.saturating_sub(2)),
+                status_style(state),
+            )),
+            Line::from(Span::styled(
+                editor_help,
+                Style::default().fg(colors().muted),
+            )),
+            Line::from(Span::styled(
+                exit_help,
+                Style::default()
+                    .fg(colors().accent_bright)
+                    .add_modifier(Modifier::BOLD),
+            )),
+        ];
+        if footer_area.height < 4 {
+            let redundant = state.status.starts_with("NORMAL ·")
+                || state.status.starts_with("INSERT ·")
+                || state.status.starts_with("Language service ·")
+                || state.status.starts_with("Command palette closed");
+            footer.remove(if redundant { 0 } else { 1 });
+        }
+        frame.render_widget(
+            Paragraph::new(footer)
+                .style(Style::default().bg(colors().background))
+                .block(
+                    Block::default()
+                        .borders(Borders::TOP)
+                        .border_style(Style::default().fg(colors().border))
+                        .padding(Padding::horizontal(1)),
+                )
+                .wrap(Wrap { trim: true }),
+            footer_area,
+        );
+    }
+}
+
+fn render_fullscreen_editor_single(
+    frame: &mut Frame<'_>,
+    state: &DevTuiState,
+    area: Rect,
+    inline_footer: bool,
+) {
     let (area, outline) = super::code_structure::areas(state, area);
     if !outline.is_empty() {
         super::code_structure::render(frame, state, outline);
     }
-    let rows = fullscreen_editor_rows_single(state, area);
+    let rows = fullscreen_editor_rows_single(state, area, inline_footer);
     let content = state.focused_editor_content.as_str();
     let line_count = content.split('\n').count().max(1);
     let dirty = if state.focused_editor_dirty {
@@ -2584,76 +2698,8 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
         None
     };
 
-    let insert = matches!(
-        state.editor_engine.mode,
-        EditorMode::Insert | EditorMode::Select
-    );
-    let (editor_help, exit_help) = if area.width < 40 {
-        (
-            "i edit · Ctrl-S save",
-            if insert {
-                "Esc normal"
-            } else {
-                "Esc back · Ctrl-C quit"
-            },
-        )
-    } else if insert {
-        ("Type to edit · Ctrl-S save · Alt-A ask", "Esc normal")
-    } else if area.width < 70 {
-        ("hjkl move · i edit · Ctrl-S save", "Esc back · Ctrl-C quit")
-    } else {
-        (
-            "Arrows/hjkl move · i edit · Ctrl-S save · Alt-A ask",
-            "Esc back · unsaved changes ask first",
-        )
-    };
-    let exit_help = if state.editor_engine.mode == EditorMode::Normal {
-        if state.code_debug_stop().is_some() {
-            "Paused · Space d Debug actions"
-        } else {
-            "Space d Debug actions · Esc back"
-        }
-    } else {
-        exit_help
-    };
-    if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
-        render_status(frame, state, rows[2]);
-    } else {
-        let mut footer = vec![
-            Line::from(Span::styled(
-                compact_line(&state.status, area.width.saturating_sub(2)),
-                status_style(state),
-            )),
-            Line::from(Span::styled(
-                editor_help,
-                Style::default().fg(colors().muted),
-            )),
-            Line::from(Span::styled(
-                exit_help,
-                Style::default()
-                    .fg(colors().accent_bright)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        ];
-        if rows[2].height < 4 {
-            let redundant = state.status.starts_with("NORMAL ·")
-                || state.status.starts_with("INSERT ·")
-                || state.status.starts_with("Language service ·")
-                || state.status.starts_with("Command palette closed");
-            footer.remove(if redundant { 0 } else { 1 });
-        }
-        frame.render_widget(
-            Paragraph::new(footer)
-                .style(Style::default().bg(colors().background))
-                .block(
-                    Block::default()
-                        .borders(Borders::TOP)
-                        .border_style(Style::default().fg(colors().border))
-                        .padding(Padding::horizontal(1)),
-                )
-                .wrap(Wrap { trim: true }),
-            rows[2],
-        );
+    if inline_footer {
+        render_editor_footer(frame, state, area, rows[2]);
     }
 
     if let Some(prompt) = state.editor_exit_prompt {
@@ -2713,12 +2759,25 @@ fn render_fullscreen_editor_single(frame: &mut Frame<'_>, state: &DevTuiState, a
 }
 
 pub(super) fn fullscreen_editor_rows(state: &DevTuiState, area: Rect) -> [Rect; 3] {
+    if !super::editor_layout::areas(&state.editor_layout, area)[1].is_empty() {
+        let outer = split_editor_outer_rows(state, area);
+        let panes = super::editor_layout::areas(&state.editor_layout, outer[0]);
+        let active = super::code_structure::areas(state, panes[state.editor_layout.active]).0;
+        let mut rows = fullscreen_editor_rows_single(state, active, false);
+        rows[2] = outer[1];
+        return rows;
+    }
     fullscreen_editor_rows_single(
         state,
         super::code_structure::areas(state, super::editor_layout::active_area(state, area)).0,
+        true,
     )
 }
-fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
+fn fullscreen_editor_rows_single(
+    state: &DevTuiState,
+    area: Rect,
+    inline_footer: bool,
+) -> [Rect; 3] {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -2730,13 +2789,11 @@ fn fullscreen_editor_rows_single(state: &DevTuiState, area: Rect) -> [Rect; 3] {
                 2
             }),
             Constraint::Min(4),
-            Constraint::Length(
-                if overlay::active_overlay(state) == Some(ActiveOverlay::Composer) {
-                    footer_height(state, area)
-                } else {
-                    3
-                },
-            ),
+            Constraint::Length(if inline_footer {
+                editor_footer_height(state, area)
+            } else {
+                0
+            }),
         ])
         .split(area);
     [rows[0], rows[1], rows[2]]
@@ -9605,7 +9662,7 @@ mod tests {
         state.focused_editor_dirty = true;
         state.editor_engine.mode = EditorMode::Insert;
         for (width, height) in [(42, 12), (42, 20), (80, 24), (110, 34)] {
-            let rows = fullscreen_editor_rows_single(&state, Rect::new(0, 0, width, height));
+            let rows = fullscreen_editor_rows_single(&state, Rect::new(0, 0, width, height), true);
             let output = rendered_lines(&state, width, height).join("\n");
             assert!(output.contains("batch_07.py"), "{output}");
             assert!(output.contains("UNSAVED"), "{output}");
@@ -9848,6 +9905,39 @@ mod tests {
         let output = rendered(&state, 80, 24);
         for label in ["Unstaged · 1", "Staged · 1", "Untracked · 1"] {
             assert!(output.contains(label), "{output}");
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn split_panes_keep_inactive_editor_structure_and_shared_footer_at_edge() {
+        let root =
+            std::env::temp_dir().join(format!("glass-dev-split-render-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("a.rs"), "alpha\nbeta\ngamma\n").unwrap();
+        std::fs::write(root.join("b.rs"), "one\ntwo\nthree\n").unwrap();
+        let mut state = DevTuiState::open(root.clone(), TuiLayout::Desktop).unwrap();
+        state.open_path("a.rs").unwrap();
+        state.editor_layout_action("split").unwrap();
+        state.open_path("b.rs").unwrap();
+        for (width, height) in [(124, 36), (80, 24)] {
+            let lines = rendered_lines(&state, width, height);
+            let output = lines.join("\n");
+            assert!(output.contains("INACTIVE"), "{output}");
+            assert!(output.contains("a.rs"), "{output}");
+            assert!(output.contains("b.rs"), "{output}");
+            assert!(output.contains("1 │ "), "{output}");
+            assert!(
+                lines[usize::from(height) - 1].contains("Esc back")
+                    || lines[usize::from(height) - 2].contains("Esc back"),
+                "shared footer remains at screen edge: {lines:?}"
+            );
         }
         drop(state);
         std::fs::remove_dir_all(root).unwrap();

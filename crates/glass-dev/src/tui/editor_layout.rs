@@ -67,7 +67,7 @@ pub(super) struct View {
 }
 pub(super) fn areas(view: &View, area: ratatui::layout::Rect) -> [ratatui::layout::Rect; 2] {
     use ratatui::layout::{Constraint, Direction, Layout};
-    if !view.split || area.width < 60 || area.height < 22 {
+    if !view.split || area.width < 60 || area.height < 12 {
         return [area, ratatui::layout::Rect::default()];
     }
     let direction = if area.width >= 110 {
@@ -633,13 +633,37 @@ pub(super) fn render_inactive(
 ) {
     use ratatui::{style::Style, widgets::Paragraph};
     let slot = &state.editor_layout.slots[1 - state.editor_layout.active];
-    let Some(buffer) = &state.editor_layout.inactive else {
-        return;
+    let fallback;
+    let buffer = if let Some(buffer) = &state.editor_layout.inactive {
+        buffer
+    } else {
+        fallback = state
+            .workspace
+            .try_lock()
+            .ok()
+            .and_then(|workspace| workspace.project().buffer(&slot.position.path).cloned());
+        let Some(buffer) = &fallback else {
+            return;
+        };
+        buffer
     };
-    let text =
-        super::file_view::render_editor(&buffer.path, &buffer.content, slot.selection.as_ref());
+    let decorations = super::file_view::EditorDecorations {
+        semantic: &[],
+        marks: &[],
+        inlays: &[],
+        extra_selections: &[],
+    };
+    let mut text = super::file_view::render_editable_source(
+        &buffer.path,
+        &buffer.content,
+        0,
+        0,
+        slot.selection.as_ref(),
+        &decorations,
+    );
+    super::file_view::expand_source_tabs(&mut text);
     let title = format!(
-        " PANE {} · {} · Ln {} Col {}{} ",
+        " PANE {} · INACTIVE · {} · Ln {} Col {}{} ",
         2 - state.editor_layout.active,
         buffer.path,
         slot.position.line,

@@ -5893,6 +5893,22 @@ pub(super) fn process_hit_at(
     )
 }
 
+fn watch_value_label(
+    value: Option<&super::code_debug::WatchValue>,
+    evaluating: bool,
+    stopped: bool,
+) -> (&'static str, String) {
+    match value {
+        Some(value) => match &value.value {
+            Ok(value) => ("OK", value.clone()),
+            Err(error) => ("ERR", format!("Error: {error}")),
+        },
+        None if !stopped => ("UNAVAIL", "no stopped frame".into()),
+        None if evaluating => ("EVAL", "evaluating…".into()),
+        None => ("UNAVAIL", "no value for this frame".into()),
+    }
+}
+
 fn render_terminal_surface(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
     if state.snapshot_ready && state.process_entries.is_empty() {
         render_empty_surface(
@@ -6560,18 +6576,17 @@ fn render_code_debug(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
             .skip(start)
             .take(visible)
         {
-            let value = debug
-                .watch_values
-                .iter()
-                .find(|value| &value.expression == expression)
-                .map(|value| match &value.value {
-                    Ok(value) => value.clone(),
-                    Err(error) => format!("Error: {error}"),
-                })
-                .unwrap_or_else(|| "awaiting stopped frame".into());
+            let (state_label, value) = watch_value_label(
+                debug
+                    .watch_values
+                    .iter()
+                    .find(|value| &value.expression == expression),
+                debug.request.is_some(),
+                state.code_debug_stop().is_some(),
+            );
             lines.push(palette_fixed_line(
                 format!(
-                    "{} {expression} = {value}",
+                    "{} [{state_label}] {expression} = {value}",
                     if index == debug.watch_selection {
                         "›"
                     } else {
@@ -13518,5 +13533,20 @@ command: python -u tools/preview.py"
         assert_eq!(state.composer_input, "UNSENT_MAIN_DRAFT");
         assert_eq!(state.composer_cursor, "UNSENT_MAIN_DRAFT".len());
         assert!(state.composer_mode);
+    }
+    #[test]
+    fn watch_value_state_labels_do_not_depend_on_color() {
+        let ok = crate::tui::code_debug::WatchValue {
+            expression: "x".into(),
+            value: Ok("2".into()),
+        };
+        let err = crate::tui::code_debug::WatchValue {
+            expression: "missing".into(),
+            value: Err("NameError".into()),
+        };
+        assert_eq!(watch_value_label(Some(&ok), false, true).0, "OK");
+        assert_eq!(watch_value_label(Some(&err), false, true).0, "ERR");
+        assert_eq!(watch_value_label(None, true, true).0, "EVAL");
+        assert_eq!(watch_value_label(None, false, false).0, "UNAVAIL");
     }
 }

@@ -6623,12 +6623,13 @@ impl DevTuiState {
         let debug = &mut self.code_debug;
         let stop_changed = debug.inspected.as_ref() != Some(&stop);
         if stop_changed || debug.frame_changed {
-            if debug
-                .request
-                .as_ref()
-                .is_some_and(|request| matches!(request.try_recv(), Err(TryRecvError::Empty)))
-            {
-                return false;
+            if let Some(request) = &debug.request {
+                match request.try_recv() {
+                    Err(TryRecvError::Empty) => return false,
+                    // A response for the prior stop/frame is stale. Discard it and
+                    // issue a fresh inspection for the current frame below.
+                    Ok(_) | Err(TryRecvError::Disconnected) => debug.request = None,
+                }
             }
             if stop_changed {
                 debug.frames.clear();

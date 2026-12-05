@@ -809,7 +809,10 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         }
                     } else if matches!(
                         active_overlay,
-                        None | Some(overlay::ActiveOverlay::Composer)
+                        None | Some(
+                            overlay::ActiveOverlay::Composer
+                                | overlay::ActiveOverlay::FullscreenEditor
+                        )
                     ) && key.code == KeyCode::Tab
                         && key
                             .modifiers
@@ -818,14 +821,20 @@ pub(crate) fn run_with_browser_policy_and_resume(
                         state.previous_surface();
                     } else if matches!(
                         active_overlay,
-                        None | Some(overlay::ActiveOverlay::Composer)
+                        None | Some(
+                            overlay::ActiveOverlay::Composer
+                                | overlay::ActiveOverlay::FullscreenEditor
+                        )
                     ) && key.code == KeyCode::Tab
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                     {
                         state.next_surface();
                     } else if matches!(
                         active_overlay,
-                        None | Some(overlay::ActiveOverlay::Composer)
+                        None | Some(
+                            overlay::ActiveOverlay::Composer
+                                | overlay::ActiveOverlay::FullscreenEditor
+                        )
                     ) && key.modifiers.contains(KeyModifiers::ALT)
                         && let KeyCode::Char(digit @ '1'..='8') = key.code
                     {

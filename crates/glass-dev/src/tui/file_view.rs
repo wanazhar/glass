@@ -760,6 +760,17 @@ fn continuation_prefix(width: usize) -> String {
 
 /// Wrap a diff in visual rows without letting continuations escape its gutter.
 pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text<'static> {
+    render_diff_wrapped_mapped(path, content, width).0
+}
+
+/// Width-wrap a diff while retaining the original logical diff row for every
+/// visual row. Review surfaces use the mapping to keep anchors and selection
+/// attached to wrapped source text rather than to whichever fragment is first.
+pub(crate) fn render_diff_wrapped_mapped(
+    path: &str,
+    content: &str,
+    width: u16,
+) -> (Text<'static>, Vec<usize>) {
     let mut text = render_diff(path, content);
     let width = usize::from(width.max(1));
     let compact = width < 64;
@@ -774,7 +785,9 @@ pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text
         .unwrap_or(2)
         .max(2);
     let mut rows = Vec::new();
-    for line in text.lines {
+    let mut logical_rows = Vec::new();
+    let source_lines = std::mem::take(&mut text.lines);
+    for (source_index, line) in source_lines.into_iter().enumerate() {
         let body_line =
             line.spans.len() >= 2 && matches!(line.spans[1].content.as_ref(), "+" | "-" | " ");
         let mut spans = line.spans;
@@ -823,10 +836,11 @@ pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text
                 row = row.style(Style::default().bg(bg));
             }
             rows.push(row);
+            logical_rows.push(source_index);
         }
     }
     text.lines = rows;
-    text
+    (text, logical_rows)
 }
 
 fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {

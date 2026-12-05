@@ -269,19 +269,11 @@ pub(super) fn render(
         ));
         let visible = usize::from(inner.height).saturating_sub(lines.len() + 2);
         lines.extend(
-            review
-                .patch
-                .lines()
+            super::file_view::render_diff_wrapped("Reset patch", &review.patch, inner.width)
+                .lines
+                .into_iter()
                 .skip(view.scroll as usize)
-                .take(visible)
-                .map(|s| {
-                    Line::from(
-                        s.chars()
-                            .map(|c| if c.is_control() { ' ' } else { c })
-                            .take(4096)
-                            .collect::<String>(),
-                    )
-                }),
+                .take(visible),
         );
     } else if view.input.is_none() {
         lines.push(Line::from(

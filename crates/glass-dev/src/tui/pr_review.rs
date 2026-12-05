@@ -728,6 +728,129 @@ fn action_label(action: &Write) -> String {
         } => format!("Submit {event} review · {} inline comments", comments.len()),
     }
 }
+fn fit_label(text: String, width: usize) -> String {
+    let mut label = glass_tui::text::clip(&text, width);
+    let used = glass_tui::text::width(&label);
+    if used < width {
+        label.push_str(&" ".repeat(width - used));
+    }
+    label
+}
+
+fn styled_pr_diff_rows(
+    rows: &[(String, Option<Anchor>)],
+    width: u16,
+) -> (Vec<ratatui::text::Line<'static>>, Vec<usize>) {
+    let path = rows
+        .iter()
+        .find_map(|(_, anchor)| anchor.as_ref().map(|anchor| anchor.path.clone()))
+        .unwrap_or_else(|| "PR diff".into());
+    let compact = width < 64;
+    let anchor_width = if compact { 6 } else { 9 };
+    let patch = rows
+        .iter()
+        .map(|(row, _)| row.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (text, logical) = super::file_view::render_diff_wrapped_mapped(
+        &path,
+        &patch,
+        width.saturating_sub(anchor_width as u16).max(8),
+    );
+    let mut lines = Vec::new();
+    for (visual, mut line) in text.lines.into_iter().enumerate() {
+        let logical_row = logical[visual];
+        let continued = visual > 0 && logical[visual - 1] == logical_row;
+        let label = rows
+            .get(logical_row)
+            .and_then(|(_, anchor)| anchor.as_ref())
+            .map(|anchor| {
+                let initial = if anchor.side == "LEFT" { 'L' } else { 'R' };
+                if compact {
+                    format!(
+                        "{}{}{} ",
+                        if continued { "↪" } else { "" },
+                        initial,
+                        anchor.line
+                    )
+                } else {
+                    format!(
+                        "{}{}:{} ",
+                        if continued { "↪" } else { "" },
+                        anchor.side,
+                        anchor.line
+                    )
+                }
+            })
+            .unwrap_or_default();
+        let commentable = rows
+            .get(logical_row)
+            .is_some_and(|(_, anchor)| anchor.is_some());
+        line.spans.insert(
+            0,
+            ratatui::text::Span::styled(
+                fit_label(label, anchor_width),
+                ratatui::style::Style::default().fg(if commentable {
+                    glass_tui::theme::workspace::colors().core
+                } else {
+                    glass_tui::theme::workspace::colors().muted
+                }),
+            ),
+        );
+        lines.push(line);
+    }
+    (lines, logical)
+}
+
+fn render_pr_diff(
+    frame: &mut ratatui::Frame<'_>,
+    state: &super::state::DevTuiState,
+    area: ratatui::layout::Rect,
+) {
+    use ratatui::{
+        style::Style,
+        text::Line,
+        widgets::{Clear, Paragraph},
+    };
+    let view = &state.pr_review;
+    let colors = glass_tui::theme::workspace::colors();
+    let block = glass_tui::theme::workspace::pane(
+        " PR DIFF · j/k line · c inline comment · t threads · Esc back ".to_owned(),
+    );
+    let inner = block.inner(area);
+    let (diff_lines, logical) = styled_pr_diff_rows(&view.rows, inner.width);
+    let mut lines = vec![
+        Line::from(view.diff_title.clone()).style(Style::default().fg(colors.accent_bright)),
+        Line::from("L/R anchors identify comment targets; wrapped rows repeat their anchor")
+            .style(Style::default().fg(colors.muted)),
+    ];
+    let capacity = usize::from(inner.height).saturating_sub(lines.len());
+    let selected_visual = logical
+        .iter()
+        .position(|row| *row == view.selection)
+        .unwrap_or(0);
+    let start = selected_visual.saturating_sub(capacity.saturating_sub(1));
+    for (visual, line) in diff_lines
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .take(capacity)
+    {
+        let selected = logical.get(visual) == Some(&view.selection);
+        lines.push(if selected {
+            line.style(Style::default().bg(colors.selection))
+        } else {
+            line
+        });
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(colors.background)),
+        inner,
+    );
+}
+
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &super::state::DevTuiState,
@@ -736,6 +859,15 @@ pub(super) fn render(
     let v = &state.pr_review;
     if v.lifecycle.open {
         lifecycle::render(frame, state, area);
+        return;
+    }
+    if v.detail.is_some()
+        && v.pane == Pane::Diff
+        && v.confirmation.is_none()
+        && !v.compose_visible
+        && v.deletion.is_none()
+    {
+        render_pr_diff(frame, state, area);
         return;
     }
     let mut body = Vec::new();
@@ -961,4 +1093,60 @@ pub(super) fn render(
         footer,
         scroll,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_diff_rows_keep_roles_and_repeat_anchors_when_wrapped() {
+        let patch = "@@ -3,2 +3,2 @@\n-old invoice total\n+new invoice total with a very long expression that must wrap at phone width\n context invoice row";
+        let rows = service::anchors("src/service.py", patch);
+        let (lines, logical) = styled_pr_diff_rows(&rows, 42);
+        assert!(lines.len() > rows.len(), "long addition should wrap");
+        let added = 2;
+        let visual: Vec<_> = logical
+            .iter()
+            .enumerate()
+            .filter_map(|(visual, row)| (*row == added).then_some(visual))
+            .collect();
+        assert!(visual.len() > 1, "addition should have continuation rows");
+        let text = |line: &ratatui::text::Line<'_>| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(
+            text(&lines[visual[0]]).contains('R'),
+            "{:?}",
+            text(&lines[visual[0]])
+        );
+        assert!(
+            text(&lines[visual[1]]).contains("↪R"),
+            "{:?}",
+            text(&lines[visual[1]])
+        );
+        let deleted = logical.iter().position(|row| *row == 1).unwrap();
+        assert!(
+            text(&lines[deleted]).contains('L'),
+            "{:?}",
+            text(&lines[deleted])
+        );
+        assert!(text(&lines[0]).contains("@@"), "{:?}", text(&lines[0]));
+        if !glass_tui::theme::no_color() {
+            let colors = glass_tui::theme::workspace::colors();
+            assert_eq!(
+                lines[visual[0]].spans[1].style.bg,
+                Some(colors.diff_add),
+                "addition keeps regular diff background"
+            );
+            assert_eq!(
+                lines[deleted].spans[1].style.bg,
+                Some(colors.diff_remove),
+                "deletion keeps regular diff background"
+            );
+        }
+    }
 }

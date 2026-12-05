@@ -224,10 +224,16 @@ pub(super) fn key(
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 v.selection = v.selection.saturating_sub(1);
+                if v.pane == Pane::Hunks {
+                    v.scroll = 0;
+                }
                 None
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 v.selection = (v.selection + 1).min(count.saturating_sub(1));
+                if v.pane == Pane::Hunks {
+                    v.scroll = 0;
+                }
                 None
             }
             KeyCode::Char(' ') => {
@@ -244,6 +250,14 @@ pub(super) fn key(
                     }
                     _ => {}
                 }
+                None
+            }
+            KeyCode::PageDown if v.pane == Pane::Hunks => {
+                v.scroll = v.scroll.saturating_add(5);
+                None
+            }
+            KeyCode::PageUp if v.pane == Pane::Hunks => {
+                v.scroll = v.scroll.saturating_sub(5);
                 None
             }
             KeyCode::Char('K') if v.pane == Pane::Files => {
@@ -310,12 +324,104 @@ pub(super) fn paste(state: &mut DevTuiState, text: &str) {
         v.message.push_str(text);
     }
 }
+fn render_hunks(frame: &mut ratatui::Frame<'_>, v: &View, area: ratatui::layout::Rect) {
+    use ratatui::{
+        layout::{Constraint, Direction, Layout},
+        style::Style,
+        text::Line,
+        widgets::{Clear, Paragraph},
+    };
+    let colors = glass_tui::theme::workspace::colors();
+    let block = glass_tui::theme::workspace::pane(" SELECTIVE STASH · HUNKS ");
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let list_height = (inner.height / 3).clamp(2, 6);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Length(list_height),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+    let ranges = crate::git::git_hunks(&v.diff);
+    let header = vec![
+        Line::from(format!(
+            "{} · chosen {}/{} · keep {}",
+            v.path,
+            v.hunks.len(),
+            ranges.len(),
+            if v.keep { "on" } else { "off" }
+        ))
+        .style(Style::default().fg(colors.accent_bright)),
+        Line::from("Space choose · full selected hunk below · PgUp/PgDn read")
+            .style(Style::default().fg(colors.muted)),
+    ];
+    frame.render_widget(Paragraph::new(header), rows[0]);
+    let visible = usize::from(rows[1].height).max(1);
+    let start = v.selection.saturating_sub(visible.saturating_sub(1));
+    let mut list = Vec::new();
+    for (index, range) in ranges.iter().enumerate().skip(start).take(visible) {
+        let first = v.diff[range.clone()].lines().next().unwrap_or("hunk");
+        list.push(
+            Line::from(format!(
+                "{} [{}] {}",
+                if index == v.selection { "›" } else { " " },
+                if v.hunks.contains(&index) { "x" } else { " " },
+                first
+            ))
+            .style(if index == v.selection {
+                Style::default()
+                    .fg(colors.accent_bright)
+                    .bg(colors.selection)
+            } else {
+                Style::default().fg(colors.text)
+            }),
+        );
+    }
+    frame.render_widget(Paragraph::new(list), rows[1]);
+    let detail = ranges.get(v.selection).map_or_else(
+        || "No hunk selected".into(),
+        |range| v.diff[range.clone()].to_owned(),
+    );
+    let text = super::file_view::render_diff_wrapped(&v.path, &detail, rows[2].width);
+    let mut detail_lines = vec![
+        Line::from(format!(
+            "FULL HUNK {}/{} · scroll {}",
+            v.selection + 1,
+            ranges.len(),
+            v.scroll
+        ))
+        .style(Style::default().fg(colors.core)),
+    ];
+    detail_lines.extend(text.lines);
+    frame.render_widget(
+        Paragraph::new(detail_lines).scroll((v.scroll.min(u16::MAX as usize) as u16, 0)),
+        rows[2],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(if v.pending.is_some() {
+            "Working…"
+        } else {
+            "Enter review stash · m message · Tab stashes · Esc"
+        }))
+        .style(Style::default().fg(colors.muted)),
+        rows[3],
+    );
+}
+
 pub(super) fn render(
     frame: &mut ratatui::Frame<'_>,
     state: &DevTuiState,
     area: ratatui::layout::Rect,
 ) {
     let v = &state.selective_stash;
+    if v.plan.is_none() && v.pane == Pane::Hunks {
+        render_hunks(frame, v, area);
+        return;
+    }
     let mut body = Vec::new();
     let mut focus = None;
     if let Some(plan) = &v.plan {
@@ -410,4 +516,65 @@ pub(super) fn render(
             focus.unwrap_or(0)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn long_diff() -> String {
+        let mut diff = String::from(
+            "diff --git a/src/service.py b/src/service.py\nindex 1111111..2222222 100644\n--- a/src/service.py\n+++ b/src/service.py\n@@ -1,30 +1,30 @@\n",
+        );
+        for line in 1..=30 {
+            diff.push_str(&format!("+changed invoice line {line}\n"));
+        }
+        diff
+    }
+
+    #[test]
+    fn selective_stash_hunk_detail_scrolls_through_a_thirty_line_hunk() {
+        let root =
+            std::env::temp_dir().join(format!("glass-dev-selective-stash-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='x'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let mut state =
+            DevTuiState::open(&root, glass_browser::cli::args::TuiLayout::Mobile).unwrap();
+        state.selective_stash.pane = Pane::Hunks;
+        state.selective_stash.path = "src/service.py".into();
+        state.selective_stash.diff = long_diff();
+        state.selective_stash.keep = true;
+        state.selective_stash.hunks.insert(0);
+        let render = |state: &DevTuiState| {
+            let backend = TestBackend::new(42, 20);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| render(frame, state, ratatui::layout::Rect::new(0, 0, 42, 20)))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..20)
+                .map(|row| {
+                    (0..42)
+                        .map(|column| buffer[(column, row)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let initial = render(&state);
+        assert!(initial.contains("chosen 1/1"), "{initial}");
+        assert!(initial.contains("keep on"), "{initial}");
+        assert!(initial.contains("FULL HUNK 1/1"), "{initial}");
+        assert!(initial.contains("changed invoice line 1"), "{initial}");
+        state.selective_stash.scroll = 25;
+        let scrolled = render(&state);
+        assert!(scrolled.contains("changed invoice line 30"), "{scrolled}");
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

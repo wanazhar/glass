@@ -101,16 +101,16 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/profile-ergonomics.md` | 122 | pending | — |
 | `docs/protocol.md` | 85 | pending | — |
 | `docs/release-checklist.md` | 248 | pending | — |
-| `docs/releases/0.3.10.md` | 75 | pending | — |
-| `docs/releases/0.3.11.md` | 75 | pending | — |
-| `docs/releases/0.3.12.md` | 86 | pending | — |
-| `docs/releases/0.3.13.md` | 123 | pending | — |
-| `docs/releases/0.3.14.md` | 127 | pending | — |
-| `docs/releases/0.3.5.md` | 54 | pending | — |
-| `docs/releases/0.3.6.md` | 65 | pending | — |
-| `docs/releases/0.3.7.md` | 66 | pending | — |
-| `docs/releases/0.3.8.md` | 65 | pending | — |
-| `docs/releases/0.3.9.md` | 64 | pending | — |
+| `docs/releases/0.3.10.md` | 75 | updated | Read all 75 lines. Verified failed-candidate status, feature/breaking/security claims in their historical scope, current 0.3.14 install pointers, known limitations, and evidence anchor. Corrected the internally false validation wording: ordered crates.io publication and clean registry installs did not occur because the candidate failed before registry publication.|
+| `docs/releases/0.3.11.md` | 75 | verified-accurate | Read all 75 lines. Verified post-0.3.9 hardening framing, action-menu/BrowserWorkspace/background/projection/mobile claims in release scope, no intentional removals, safety contracts, exact 0.3.11 install/dependency text, repository-client limitation, and evidence link/anchor. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.12.md` | 86 | verified-accurate | Read all 86 lines. Verified immutable status/date, Pi onboarding/runtime pin and responsive TUI claims in release scope, package boundary, trust/revision security claims, exact install/migration links, known limitations, release-procedure link, and evidence anchor. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.13.md` | 123 | verified-accurate | Read all 123 lines. Verified release date/status, syntax/editor/Agent/live-browser/Pi 0.84.3 features in release scope, presentational breaking-change framing, security bounds, one-owner install instructions, known limitations, required-record link, and evidence anchor. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.14.md` | 127 | verified-accurate | Read all 127 lines. Verified release date/status, composer/editor/Git/crew/Pi/semantic-browser feature claims in release scope, proposal-oriented workflow change, security/install/package-owner instructions, Firefox/Safari experimental limitation, and evidence/required-record links. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.5.md` | 54 | updated | Read all 54 lines. Verified workspace-trust, Pi task/runtime, package split, shell-tool authority, kernel provenance, installation, platform-certification, and validation claims in historical scope. Added the missing top-level `# Glass 0.3.5` heading; no behavioral claim was rewritten.|
+| `docs/releases/0.3.6.md` | 65 | updated | Read all 65 lines. Verified historical BrowserWorkspace/Agent/daemon/verification features, failed-registry status, security and migration pointers, known limitations, and evidence anchor. Corrected validation wording that implied a published 0.3.5-to-0.3.6 registry upgrade even though 0.3.6 was never published.|
+| `docs/releases/0.3.7.md` | 66 | verified-accurate | Read all 66 lines. Verified failed-candidate cause/status, canonical BrowserWorkspace/Agent/daemon/task features, compatibility/security claims, current 0.3.14 install pointers, unpublished-tag limitations, validation evidence, and evidence anchor. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.8.md` | 65 | verified-accurate | Read all 65 lines. Verified failed-candidate cause/status, canonical BrowserWorkspace/Agent/daemon/task features, compatibility/security claims, current 0.3.14 install pointers, unpublished-tag limitations, validation evidence, and evidence anchor. Historical record; no current-code rewrite applied.|
+| `docs/releases/0.3.9.md` | 64 | verified-accurate | Read all 64 lines. Verified superseded-candidates framing, BrowserWorkspace/Agent/daemon/task features, compatibility/security claims, exact 0.3.9 install/dependency/migration links, unpublished-tag limitations, validation evidence, and evidence anchor. Historical record; no current-code rewrite applied.|
 | `docs/reliability-metrics.md` | 77 | pending | — |
 | `docs/reliability-real-site.md` | 175 | pending | — |
 | `docs/reliability.md` | 155 | pending | — |

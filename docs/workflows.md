@@ -1,7 +1,7 @@
 # Workflow definitions
 
-The 0.2.0 checkout supports validated workflow definitions and a linear
-workflow runner. The checkout also supports bounded retries, traces,
+The current checkout supports validated workflow definitions and a linear
+workflow runner, including bounded retries, traces,
 checkpoints, resume reconciliation, and offline authoring.
 
 ## Definition
@@ -88,7 +88,8 @@ A step may declare `when`. Glass evaluates the condition before dispatch. A
 false condition records `skipped`. A predicate error fails before dispatch.
 
 A step may declare `repeat` from 1 through 8. Repeated steps count toward
-`maxSteps` and must use a retry-safe transaction class.
+`maxSteps`, must use a retry-safe transaction class, and cannot also declare
+`when`.
 
 ## Retry safety
 
@@ -175,7 +176,7 @@ diagnostics, semantic recording, preview, and diff behavior.
 Run the local workflow scorecard:
 
 ```console
-GLASS_WORKFLOW_SCORECARD_ITERATIONS=10 cargo run --release --example workflow_scorecard
+GLASS_WORKFLOW_SCORECARD_ITERATIONS=10 cargo run -p glass-browser --release --example workflow_scorecard
 ```
 
 The scorecard uses `crates/glass-browser/benchmarks/scenarios/workflow-v1.json` and the local

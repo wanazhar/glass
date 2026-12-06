@@ -70,9 +70,13 @@ which is performance-oriented (`opt-level = 3`, no LTO). Use
 faster local compiles, install `mold` and `sccache` and see
 `scripts/cargo-config.local.toml.example` and `scripts/ci-local.sh`.
 
-The fastest way to get the official size-optimized binaries is
-[cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which
-downloads the GitHub Release archive for your target:
+No published Glass release currently has binary archives; `v0.3.14` is
+source-only, so `cargo binstall` cannot install Glass yet. Compile the current
+release from crates.io with `cargo install` as above.
+
+Starting with the first tagged release built by the Release binaries workflow,
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) will be the
+fastest way to get the official size-optimized binaries:
 
 ```console
 cargo binstall glass-dev
@@ -86,9 +90,6 @@ same as with `cargo install`. Archives are named
 `glass-<target>.tar.gz` (`.zip` on Windows) and include a matching
 `.sha256` file plus a combined `SHA256SUMS` on the Release. Verify a
 manual download with `sha256sum -c glass-x86_64-unknown-linux-gnu.tar.gz.sha256`.
-Prebuilt archives are attached starting with the first tagged release
-after the Release binaries workflow lands; `v0.3.14` remains source-only.
-To compile from source, use `cargo install` as above.
 
 Official GNU Linux prebuilt archives require **glibc 2.34 or newer**.
 Check your host with `ldd --version` before installing an archive. Older

@@ -2,7 +2,7 @@
 
 [Documentation index](../INDEX.md) · [Workflow guide](../workflows.md)
 
-The core exposes read, edit, write, bash, and state. Additional workspace workflows use the CLI bridge. Local inspection makes no model request. Optional integrations start only when enabled. Use `gc help commands` for the command catalogue.
+The core exposes read, edit, write, display_image, view_image, bash, state, web_search, and web_fetch. Additional workspace workflows use the CLI bridge. Local inspection makes no model request. Optional integrations start only when enabled. Use `gc help commands` for the command catalogue.
 
 ## Review changes
 
@@ -22,7 +22,7 @@ gc workspace task finish 1 main 'cargo test parser: passed'
 gc workspace --json
 ```
 
-Claims use a lock and atomic replacement. Dependencies must refer to existing earlier tasks. Claims wait for unfinished dependencies; overlapping owned files/directories block a different owner. Canonical paths prevent ordinary symlink aliases from bypassing ownership checks. Attribution and locks coordinate cooperating agents; they are not user isolation or proof that a reported check passed. An agent can inspect relevant task entries through the shell instead of receiving the entire board in every prompt.
+Claims use a lock and atomic replacement. Dependencies must refer to existing earlier tasks. Claims are refused while dependencies are unfinished; overlapping owned files/directories block a different owner. Canonical paths prevent ordinary symlink aliases from bypassing ownership checks. Attribution and locks coordinate cooperating agents; they are not user isolation or proof that a reported check passed. An agent can inspect relevant task entries through the shell instead of receiving the entire board in every prompt.
 
 ```sh
 gc workspace debug add 'The parser drops a trailing delimiter'

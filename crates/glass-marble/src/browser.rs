@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type BrowserClientKey = (PathBuf, Vec<String>);
 type BrowserClients = HashMap<BrowserClientKey, Arc<Mutex<Client>>>;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_RESULT_BYTES: usize = 60_000;
+const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserTool {
@@ -26,6 +27,7 @@ pub struct BrowserPool {
     binary: PathBuf,
     tools: Vec<BrowserTool>,
     clients: Mutex<BrowserClients>,
+    last_used: Mutex<HashMap<BrowserClientKey, Instant>>,
     snapshots: Mutex<HashMap<PathBuf, String>>,
     origins: Mutex<HashMap<PathBuf, String>>,
 }
@@ -54,6 +56,7 @@ impl BrowserPool {
             binary,
             tools,
             clients: Mutex::new(HashMap::new()),
+            last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
         })
@@ -119,15 +122,23 @@ impl BrowserPool {
             .as_deref()
             .unwrap_or("current browser page")
             .to_owned();
-        match self.call(workspace, &raw_name, arguments, allowed_hosts) {
+        let login_action = arguments["action"].as_str().map(str::to_owned);
+        match self.call(workspace, &raw_name, arguments.clone(), allowed_hosts) {
             Ok(result) => {
-                if let Ok(workspace) = workspace.canonicalize()
-                    && let Some(origin) = origin_url
-                {
-                    self.origins
+                let mut origin = origin;
+                if let Ok(workspace) = workspace.canonicalize() {
+                    let current = origin_from_result(&result)
+                        .or_else(|| self.current_origin(workspace.as_path(), allowed_hosts));
+                    let mut origins = self
+                        .origins
                         .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .insert(workspace.clone(), origin);
+                        .unwrap_or_else(|error| error.into_inner());
+                    if let Some(current) = current {
+                        origin.clone_from(&current);
+                        origins.insert(workspace.clone(), current);
+                    } else {
+                        origins.remove(&workspace);
+                    }
                 }
                 let mut parts = Vec::new();
                 if raw_name.ends_with("_snapshot") {
@@ -169,9 +180,9 @@ impl BrowserPool {
                         }
                     }
                 }
-                if raw_name == "browser_logins" && result["isError"] != true {
+                if raw_name == "browser_logins" {
                     parts.clear();
-                    parts.push("Signed in.".into());
+                    parts.push(sanitize_login_response(&result, login_action.as_deref()));
                     images.clear();
                 }
                 let text = parts.join("\n");
@@ -201,6 +212,7 @@ impl BrowserPool {
         let workspace = workspace
             .canonicalize()
             .map_err(|error| format!("browser workspace is unavailable: {error}"))?;
+        self.evict_idle(Instant::now());
         let key = (workspace.clone(), allowed_hosts.to_vec());
         let client = {
             let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,6 +230,10 @@ impl BrowserPool {
                 client
             }
         };
+        self.last_used
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key.clone(), Instant::now());
         let result = client
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -237,6 +253,15 @@ impl BrowserPool {
             {
                 clients.remove(&key);
             }
+            self.last_used
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&key);
+        } else {
+            self.last_used
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(key.clone(), Instant::now());
         }
         result.map(|mut result| {
             cap_result(&mut result, MAX_RESULT_BYTES);
@@ -246,19 +271,27 @@ impl BrowserPool {
 
     pub fn release(&self, workspace: &Path) {
         if let Ok(workspace) = workspace.canonicalize() {
-            self.clients
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|(root, _), _| root != &workspace);
-            self.snapshots
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&workspace);
-            self.origins
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&workspace);
+            self.release_canonical(&workspace);
         }
+    }
+
+    pub(crate) fn release_canonical(&self, workspace: &Path) {
+        self.clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(root, _), _| root != workspace);
+        self.last_used
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(root, _), _| root != workspace);
+        self.snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(workspace);
+        self.origins
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(workspace);
     }
 
     pub fn last_snapshot(&self, workspace: &Path) -> Option<String> {
@@ -279,10 +312,32 @@ impl BrowserPool {
             .cloned()
     }
 
+    pub(crate) fn workflow_risk(
+        &self,
+        workspace: &Path,
+        arguments: &Value,
+        snapshot: Option<&str>,
+    ) -> Option<crate::control::BrowserActionRisk> {
+        if arguments["action"] != "run" {
+            return None;
+        }
+        let name = arguments["name"].as_str().unwrap_or_default();
+        let steps = browser_workflow_path(workspace, name)
+            .and_then(|path| std::fs::read_to_string(path).map_err(|error| error.to_string()))
+            .and_then(|contents| {
+                serde_json::from_str::<Value>(&contents).map_err(|error| error.to_string())
+            });
+        workflow_risk_from_steps(steps, &self.tools, snapshot)
+    }
+
     pub fn release_all(&self) {
         self.clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.last_used
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .clear();
         self.snapshots
             .lock()
@@ -301,6 +356,200 @@ impl BrowserPool {
             .unwrap_or_else(|error| error.into_inner())
             .len()
     }
+
+    fn evict_idle(&self, now: Instant) {
+        let expired = {
+            let mut last_used = self
+                .last_used
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let expired = last_used
+                .iter()
+                .filter(|(_, at)| now.duration_since(**at) >= CLIENT_IDLE_LIMIT)
+                .map(|(key, _)| key.clone())
+                .collect::<std::collections::HashSet<_>>();
+            last_used.retain(|key, _| !expired.contains(key));
+            expired
+        };
+        if !expired.is_empty() {
+            let inactive_workspaces = {
+                let mut clients = self
+                    .clients
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                clients.retain(|key, _| !expired.contains(key));
+                expired
+                    .iter()
+                    .map(|(workspace, _)| workspace.clone())
+                    .filter(|workspace| !clients.keys().any(|(root, _)| root == workspace))
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            self.snapshots
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|workspace, _| !inactive_workspaces.contains(workspace));
+            self.origins
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|workspace, _| !inactive_workspaces.contains(workspace));
+        }
+    }
+
+    fn current_origin(&self, workspace: &Path, allowed_hosts: &[String]) -> Option<String> {
+        self.tools
+            .iter()
+            .any(|tool| tool.name == "browser_tabs")
+            .then(|| {
+                self.call(workspace, "browser_tabs", json!({}), allowed_hosts)
+                    .ok()
+            })
+            .flatten()
+            .and_then(|result| origin_from_result(&result))
+    }
+}
+
+fn origin_from_result(result: &Value) -> Option<String> {
+    fn find_url(value: &Value, keys: &[&str]) -> Option<String> {
+        keys.iter()
+            .filter_map(|key| value.get(*key).and_then(Value::as_str))
+            .find_map(browser_origin)
+    }
+
+    fn find(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(object) => {
+                if let Some(tabs) = object.get("tabs").and_then(Value::as_array) {
+                    let active = tabs
+                        .iter()
+                        .find(|tab| {
+                            ["active", "selected", "isActive", "is_active"]
+                                .iter()
+                                .any(|key| tab[*key] == true)
+                        })
+                        .or_else(|| (tabs.len() == 1).then(|| &tabs[0]));
+                    return active.and_then(|tab| {
+                        find_url(
+                            tab,
+                            &[
+                                "finalUrl",
+                                "final_url",
+                                "currentUrl",
+                                "current_url",
+                                "url",
+                                "href",
+                            ],
+                        )
+                    });
+                }
+                if let Some(origin) = find_url(
+                    value,
+                    &[
+                        "finalUrl",
+                        "final_url",
+                        "currentUrl",
+                        "current_url",
+                        "activeUrl",
+                        "active_url",
+                        "url",
+                        "href",
+                    ],
+                ) {
+                    return Some(origin);
+                }
+                object.values().find_map(find)
+            }
+            Value::Array(values) => values.iter().find_map(find),
+            Value::String(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|value| find(&value))
+                .or_else(|| {
+                    text.split_whitespace().find_map(|word| {
+                        browser_origin(word.trim_matches(|ch: char| {
+                            matches!(ch, '"' | '\'' | ')' | ']' | ',' | '.')
+                        }))
+                    })
+                }),
+            _ => None,
+        }
+    }
+    find(result)
+}
+
+fn sanitize_login_response(result: &Value, action: Option<&str>) -> String {
+    if result["isError"] != true && action == Some("load") {
+        return "Signed in.".into();
+    }
+    match (result["isError"] == true, action) {
+        (true, Some(action)) => {
+            format!("Browser login {action} failed; credential details are hidden.")
+        }
+        (true, None) => "Browser login action failed; credential details are hidden.".into(),
+        (false, Some("save")) => "Login saved.".into(),
+        (false, Some("delete")) => "Login removed.".into(),
+        (false, Some("list")) => "Saved login names are hidden.".into(),
+        (false, Some("check")) => "Login status checked; credential details are hidden.".into(),
+        (false, Some(action)) => {
+            format!("Browser login {action} completed; credential details are hidden.")
+        }
+        (false, None) => "Browser login action completed; credential details are hidden.".into(),
+    }
+}
+
+fn browser_workflow_path(workspace: &Path, name: &str) -> Result<PathBuf, String> {
+    let valid = (1..=64).contains(&name.len())
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+        && !name.starts_with('.');
+    if !valid {
+        return Err("invalid browser workflow name".into());
+    }
+    Ok(workspace
+        .join(".gc-browser")
+        .join("config")
+        .join("glass")
+        .join("workflows")
+        .join(format!("{name}.json")))
+}
+
+fn workflow_risk_from_steps(
+    steps: Result<Value, String>,
+    tools: &[BrowserTool],
+    snapshot: Option<&str>,
+) -> Option<crate::control::BrowserActionRisk> {
+    let fail_closed = || crate::control::BrowserActionRisk {
+        category: "irreversible".into(),
+        detail: "Saved workflow could not be inspected; approve before replay.".into(),
+    };
+    let Ok(workflow) = steps else {
+        return Some(fail_closed());
+    };
+    let Some(steps) = workflow["steps"]
+        .as_array()
+        .filter(|steps| !steps.is_empty())
+    else {
+        return Some(fail_closed());
+    };
+    for step in steps {
+        let Some(tool) = step["tool"].as_str() else {
+            return Some(fail_closed());
+        };
+        let Some(arguments) = step["arguments"].as_object() else {
+            return Some(fail_closed());
+        };
+        if !tools.iter().any(|candidate| candidate.name == tool) {
+            return Some(fail_closed());
+        }
+        let tool = format!("glass.{}", tool.replace("browser_", "browser."));
+        if let Some(risk) = crate::control::classify_browser_action(
+            &tool,
+            &Value::Object(arguments.clone()),
+            snapshot,
+        ) {
+            return Some(risk);
+        }
+    }
+    None
 }
 
 fn save_image(workspace: &Path, bytes: &[u8], mime: Option<&str>) -> Result<String, String> {
@@ -616,6 +865,143 @@ mod tests {
         assert!(result.contains("page text"));
     }
 
+    #[test]
+    fn browser_origin_prefers_final_url_and_active_tab() {
+        assert_eq!(
+            origin_from_result(&json!({
+                "url":"https://requested.example/path",
+                "finalUrl":"https://redirected.example/page"
+            }))
+            .as_deref(),
+            Some("https://redirected.example")
+        );
+        assert_eq!(
+            origin_from_result(&json!({
+                "tabs":[
+                    {"url":"https://background.example","active":false},
+                    {"url":"https://active.example","active":true}
+                ]
+            }))
+            .as_deref(),
+            Some("https://active.example")
+        );
+        assert_eq!(origin_from_result(&json!({"url":"not a url"})), None);
+    }
+
+    #[test]
+    fn browser_login_responses_are_action_specific_and_never_include_credentials() {
+        let result = json!({
+            "isError":false,
+            "content":[{"type":"text","text":"alice / password=secret / token=one-time"}]
+        });
+        assert_eq!(sanitize_login_response(&result, Some("load")), "Signed in.");
+        for (action, expected) in [
+            ("save", "Login saved."),
+            ("delete", "Login removed."),
+            ("list", "Saved login names are hidden."),
+        ] {
+            let response = sanitize_login_response(&result, Some(action));
+            assert_eq!(response, expected);
+            assert!(!response.contains("alice"));
+            assert!(!response.contains("secret"));
+            assert!(!response.contains("token"));
+        }
+        let failed = json!({"isError":true,"content":[{"text":"password=secret"}]});
+        let response = sanitize_login_response(&failed, Some("load"));
+        assert!(response.contains("failed"));
+        assert!(!response.contains("Signed in"));
+        assert!(!response.contains("secret"));
+    }
+
+    #[test]
+    fn workflow_review_classifies_every_step_and_fails_closed_when_unreadable() {
+        let tools = ["browser_navigate", "browser_snapshot", "browser_click"]
+            .into_iter()
+            .map(|name| BrowserTool {
+                name: name.into(),
+                description: String::new(),
+                input_schema: json!({}),
+            })
+            .collect::<Vec<_>>();
+        let safe = json!({"steps":[
+            {"tool":"browser_navigate","arguments":{"url":"https://example.com"}},
+            {"tool":"browser_snapshot","arguments":{}}
+        ]});
+        assert_eq!(workflow_risk_from_steps(Ok(safe), &tools, None), None);
+        let risky = json!({"steps":[
+            {"tool":"browser_navigate","arguments":{"url":"https://example.com"}},
+            {"tool":"browser_click","arguments":{"target":"Pay now"}}
+        ]});
+        assert_eq!(
+            workflow_risk_from_steps(Ok(risky), &tools, None).map(|risk| risk.category),
+            Some("payment".into())
+        );
+        assert_eq!(
+            workflow_risk_from_steps(Err("unreadable".into()), &tools, None)
+                .map(|risk| risk.category),
+            Some("irreversible".into())
+        );
+        assert_eq!(
+            workflow_risk_from_steps(
+                serde_json::from_str::<Value>("{").map_err(|error| error.to_string()),
+                &tools,
+                None,
+            )
+            .map(|risk| risk.category),
+            Some("irreversible".into())
+        );
+    }
+
+    #[test]
+    fn workflow_preflight_reads_the_browser_child_workspace_config() {
+        let workspace = std::env::temp_dir().join(format!(
+            "marble-browser-workflow-{}",
+            crate::next_request_id()
+        ));
+        let path = browser_workflow_path(&workspace, "safe").unwrap();
+        assert_eq!(
+            path,
+            workspace.join(".gc-browser/config/glass/workflows/safe.json")
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"steps":[{"tool":"browser_navigate","arguments":{"url":"https://example.com"}},{"tool":"browser_snapshot","arguments":{}}]}"#,
+        )
+        .unwrap();
+        let pool = BrowserPool {
+            binary: PathBuf::new(),
+            tools: ["browser_navigate", "browser_snapshot", "browser_click"]
+                .into_iter()
+                .map(|name| BrowserTool {
+                    name: name.into(),
+                    description: String::new(),
+                    input_schema: json!({}),
+                })
+                .collect(),
+            clients: Mutex::new(HashMap::new()),
+            last_used: Mutex::new(HashMap::new()),
+            snapshots: Mutex::new(HashMap::new()),
+            origins: Mutex::new(HashMap::new()),
+        };
+        assert_eq!(
+            pool.workflow_risk(&workspace, &json!({"action":"run","name":"safe"}), None),
+            None
+        );
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(
+            pool.workflow_risk(&workspace, &json!({"action":"run","name":"safe"}), None)
+                .map(|risk| risk.category),
+            Some("irreversible".into())
+        );
+        assert_eq!(
+            pool.workflow_risk(&workspace, &json!({"action":"run","name":"missing"}), None)
+                .map(|risk| risk.category),
+            Some("irreversible".into())
+        );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
     #[cfg(unix)]
     #[test]
     fn browser_artifacts_cannot_escape_the_workspace_through_symlinks() {
@@ -710,6 +1096,13 @@ for line in sys.stdin:
         assert_eq!(pool.client_count(), 1);
         pool.call(&other_workspace, "browser_snapshot", json!({}), &[])
             .unwrap();
+        assert_eq!(pool.client_count(), 2);
+        let expired_key = (workspace.canonicalize().unwrap(), Vec::new());
+        pool.last_used.lock().unwrap().insert(
+            expired_key,
+            Instant::now() - CLIENT_IDLE_LIMIT - Duration::from_secs(1),
+        );
+        pool.evict_idle(Instant::now());
         assert_eq!(pool.client_count(), 2);
         pool.release(&workspace);
         assert_eq!(pool.client_count(), 1);

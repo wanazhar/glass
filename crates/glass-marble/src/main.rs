@@ -563,6 +563,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         events.clone(),
         turn_tx.clone(),
         TICK,
+        browser.clone(),
     );
     notify::spawn_event_watcher(events.clone(), Arc::clone(&state));
     // The workspace's own crates, read once at startup: which crate owns a

@@ -1343,6 +1343,15 @@ impl Conversation {
     /// Give the conversation the product document whose control layer decides
     /// what governed tools may run. Without it the host policy answers alone.
     pub fn with_product(mut self, product: Arc<Mutex<ProductState>>) -> Self {
+        let (restricted, allowed_hosts) = product
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .control
+            .browser_policy();
+        self.router = self
+            .router
+            .clone()
+            .with_browser_policy(restricted, allowed_hosts);
         self.product = Some(product);
         self
     }
@@ -3033,13 +3042,45 @@ impl Conversation {
         scope: &ToolScope,
         cancel: Option<CancelToken<'_>>,
     ) -> (Approval, String) {
-        let path = call_path(call, self.router.last_browser_origin().as_deref());
-        let risk = crate::control::classify_browser_action(
-            &call.name,
-            &call.arguments,
-            self.router.last_browser_snapshot().as_deref(),
-        );
-        let verdict = self.verdict(&call.name, &path, &call.arguments, risk.as_ref());
+        let mut path = call_path(call, self.router.last_browser_origin().as_deref());
+        let desktop_app = if matches!(
+            call.name.as_str(),
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) {
+            self.router.focused_desktop_app()
+        } else {
+            None
+        };
+        if matches!(
+            call.name.as_str(),
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) {
+            path = desktop_app.clone().unwrap_or_default();
+        }
+        let snapshot = self.router.last_browser_snapshot();
+        let risk = self
+            .router
+            .browser_workflow_risk(&call.arguments)
+            .or_else(|| {
+                crate::control::classify_browser_action(
+                    &call.name,
+                    &call.arguments,
+                    snapshot.as_deref(),
+                )
+            });
+        let desktop_requires_approval = matches!(
+            call.name.as_str(),
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) && (desktop_app.is_none()
+            || self.product.as_ref().is_some_and(|product| {
+                let state = product.lock().unwrap_or_else(|error| error.into_inner());
+                desktop_scope_requires_approval(&state.control, &call.name, desktop_app.as_deref())
+            }));
+        let verdict = if desktop_requires_approval {
+            Verdict::Ask
+        } else {
+            self.verdict(&call.name, &path, &call.arguments, risk.as_ref())
+        };
         let (approval, decision, reason) = match verdict {
             Verdict::Allow { reason } => {
                 self.record(&call.name, &path, "allowed", &reason);
@@ -3080,7 +3121,7 @@ impl Conversation {
                             "requestId": key,
                             "callId": call.call_id,
                             "tool": call.name,
-                            "arguments": call.arguments,
+                            "arguments": self.approval_event_arguments(&call.name, &call.arguments),
                             "category": risk.as_ref().map(|risk| risk.category.as_str()),
                             "detail": risk.as_ref().map(|risk| risk.detail.as_str()),
                             "conflict": conflict_note.clone(),
@@ -3173,7 +3214,27 @@ impl Conversation {
         if risk.is_some_and(|risk| autonomy.asks_for(&risk.category)) {
             return Verdict::Ask;
         }
+        if let Some(product) = &self.product {
+            let state = product.lock().unwrap_or_else(|error| error.into_inner());
+            if safe_browser_default_allowed(
+                tool,
+                risk,
+                state.control.profile,
+                state.control.browser_restricted,
+                autonomy.ask_before_everything,
+            ) {
+                return Verdict::Allow {
+                    reason: "no-risk browser actions in the Workspace profile do not need approval"
+                        .into(),
+                };
+            }
+        }
         verdict
+    }
+
+    fn approval_event_arguments(&self, tool: &str, arguments: &Value) -> Value {
+        let snapshot = self.router.last_browser_snapshot();
+        approval_event_arguments(tool, arguments, snapshot.as_deref())
     }
 
     fn record(&self, tool: &str, path: &str, decision: &str, reason: &str) {
@@ -3317,8 +3378,150 @@ impl Conversation {
     }
 }
 
+fn safe_browser_default_allowed(
+    tool: &str,
+    risk: Option<&crate::control::BrowserActionRisk>,
+    profile: crate::control::ControlProfile,
+    restricted: bool,
+    ask_before_everything: bool,
+) -> bool {
+    tool.starts_with("glass.browser.")
+        && risk.is_none()
+        && profile == crate::control::ControlProfile::Workspace
+        && !restricted
+        && !ask_before_everything
+}
+
+fn desktop_scope_requires_approval(
+    control: &crate::control::ControlState,
+    tool: &str,
+    focused_app: Option<&str>,
+) -> bool {
+    let Some(focused_app) = focused_app else {
+        return true;
+    };
+    let grants = control
+        .grants
+        .iter()
+        .filter(|grant| {
+            grant.tool == tool && grant.scope_kind == crate::control::GrantScopeKind::App
+        })
+        .collect::<Vec<_>>();
+    !grants.is_empty()
+        && !grants
+            .iter()
+            .any(|grant| grant.scope_value.eq_ignore_ascii_case(focused_app))
+}
+
+fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str>) -> Value {
+    if matches!(
+        tool,
+        "glass.browser.type" | "glass.browser.fill_form" | "glass.browser.logins"
+    ) || crate::control::browser_secret_entry(tool, arguments, snapshot)
+    {
+        value!({"redacted": true})
+    } else {
+        arguments.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_workspace_allows_no_risk_browser_calls_but_strict_settings_ask() {
+        for tool in ["glass.browser.navigate", "glass.browser.snapshot"] {
+            assert!(super::safe_browser_default_allowed(
+                tool,
+                None,
+                crate::control::ControlProfile::Workspace,
+                false,
+                false
+            ));
+            assert!(!super::safe_browser_default_allowed(
+                tool,
+                None,
+                crate::control::ControlProfile::Workspace,
+                false,
+                true
+            ));
+            assert!(!super::safe_browser_default_allowed(
+                tool,
+                None,
+                crate::control::ControlProfile::Workspace,
+                true,
+                false
+            ));
+            assert!(!super::safe_browser_default_allowed(
+                tool,
+                None,
+                crate::control::ControlProfile::Observe,
+                false,
+                false
+            ));
+        }
+        let risk = crate::control::BrowserActionRisk {
+            category: "payment".into(),
+            detail: "Ask before paying.".into(),
+        };
+        assert!(!super::safe_browser_default_allowed(
+            "glass.browser.click",
+            Some(&risk),
+            crate::control::ControlProfile::Workspace,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn desktop_act_and_input_ask_on_unknown_or_mismatched_app_grants() {
+        let mut control = crate::control::ControlState::default();
+        for tool in [crate::desktop::DESKTOP_ACT, crate::desktop::DESKTOP_INPUT] {
+            assert!(super::desktop_scope_requires_approval(&control, tool, None));
+            control.grants.push(crate::control::ControlGrant {
+                id: tool.into(),
+                tool: tool.into(),
+                path_prefix: String::new(),
+                scope_kind: crate::control::GrantScopeKind::App,
+                scope_value: "Terminal".into(),
+                created_at: 0,
+                uses: 0,
+            });
+            assert!(!super::desktop_scope_requires_approval(
+                &control,
+                tool,
+                Some("terminal")
+            ));
+            assert!(super::desktop_scope_requires_approval(
+                &control,
+                tool,
+                Some("Safari")
+            ));
+        }
+    }
+
+    #[test]
+    fn approval_events_redact_browser_input_arguments_and_secret_entries() {
+        let typed = serde_json::json!({"target":"name=Search","text":"typed secret text"});
+        let fill =
+            serde_json::json!({"fields":[{"target":"name=Email","value":"alice@example.com"}]});
+        let login = serde_json::json!({"action":"load","name":"personal","password":"secret"});
+        for (tool, arguments) in [
+            ("glass.browser.type", &typed),
+            ("glass.browser.fill_form", &fill),
+            ("glass.browser.logins", &login),
+        ] {
+            assert_eq!(
+                super::approval_event_arguments(tool, arguments, None),
+                serde_json::json!({"redacted":true})
+            );
+        }
+        let secret = serde_json::json!({"target":"name=Password","text":"secret text"});
+        assert_eq!(
+            super::approval_event_arguments("glass.browser.click", &secret, None),
+            secret
+        );
+    }
+
     #[test]
     fn browser_and_desktop_tool_results_are_redacted_from_events() {
         for (tool, expected) in [

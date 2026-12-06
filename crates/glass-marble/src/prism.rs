@@ -237,6 +237,28 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 /// Build 20 replaced all-or-nothing native access and fixed 8 tool / 120 s
 /// budgets; this brings saved built-in cards to the new role access.
 const TOOLS_VERSION: u8 = 22;
+const CUSTOM_TOOLS_VERSION: u8 = 20;
+
+pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {
+    const RETIRED_CORE_DESKTOP_TOOLS: &[&str] = &[
+        "desktop_status",
+        "desktop_screenshot",
+        "desktop_observe",
+        "desktop_act",
+        "desktop_input",
+        "desktop_launch_app",
+        "desktop_clipboard",
+        "desktop_windows",
+        "desktop_files",
+        "desktop_wait",
+        "desktop_record",
+    ];
+    let before = card.tools.native.len();
+    card.tools
+        .native
+        .retain(|tool| !RETIRED_CORE_DESKTOP_TOOLS.contains(&tool.as_str()));
+    before != card.tools.native.len()
+}
 
 impl AgentCard {
     pub(crate) fn validate(&mut self) -> Result<(), String> {
@@ -395,28 +417,55 @@ impl PrismState {
     /// Bring saved cards to build 20 access: built-in roles get their role
     /// tools, every Marble can ask, and the old fixed budgets are dropped.
     fn upgrade_tools(&mut self) -> bool {
-        if self.tools_version >= TOOLS_VERSION {
-            return false;
-        }
+        let custom_lists = self.tools_version >= CUSTOM_TOOLS_VERSION;
+        let migrating = self.tools_version < TOOLS_VERSION;
         let upgrade = |id: &str, card: &mut AgentCard| {
+            let mut changed = retire_core_desktop_tools(card);
             if let Some((native, allowed)) = role_tools(id) {
-                card.tools.native = native;
-                card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+                if custom_lists {
+                    for tool in native.iter().filter(|tool| {
+                        tool.starts_with("browser_")
+                            || tool.as_str() == crate::tools::DESKTOP_CONTROL
+                    }) {
+                        if !card.tools.native.contains(tool) {
+                            card.tools.native.push(tool.clone());
+                            changed = true;
+                        }
+                    }
+                    for tool in allowed.iter().filter(|tool| {
+                        tool.starts_with("glass.browser.") || tool.starts_with("glass.desktop.")
+                    }) {
+                        if !card.tools.allowed.iter().any(|existing| existing == tool) {
+                            card.tools.allowed.push((*tool).into());
+                            changed = true;
+                        }
+                    }
+                } else {
+                    card.tools.native = native;
+                    card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+                    changed = true;
+                }
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
+                changed = true;
             }
             let _ = card.tools.validate();
+            changed
         };
+        let mut changed = false;
         for agent in &mut self.marbles {
             if let Some(card) = agent.card.as_mut() {
-                upgrade(&agent.id, card);
+                changed |= upgrade(&agent.id, card);
             }
         }
         if let Some(card) = self.default_card.as_mut() {
-            upgrade("marble", card);
+            changed |= upgrade("marble", card);
         }
-        self.tools_version = TOOLS_VERSION;
-        true
+        if migrating {
+            self.tools_version = TOOLS_VERSION;
+            changed = true;
+        }
+        changed
     }
 
     pub fn install_template(&mut self) -> bool {
@@ -2595,10 +2644,8 @@ impl PrismPool {
                 .collect();
             conversation.set_roster(roster, marble.id == "lead");
             conversation.set_read_only_posture(!state.control.profile.allows_writes());
-            conversation.set_browser_policy(
-                state.control.browser_restricted,
-                state.control.restricted_browser_hosts().unwrap_or_default(),
-            );
+            let (restricted, allowed_hosts) = state.control.browser_policy();
+            conversation.set_browser_policy(restricted, allowed_hosts);
         }
         if let Some(card) = marble.card.as_ref() {
             conversation.set_session_limits(
@@ -3364,6 +3411,92 @@ mod tests {
         assert!(lead.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
         let (engineer, _) = role_tools("engineer").unwrap();
         assert!(!engineer.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
+    }
+
+    #[test]
+    fn retired_core_desktop_tools_are_removed_without_losing_host_desktop_access() {
+        let mut card = AgentCard::default();
+        card.tools.native = vec![
+            "web_search".into(),
+            "desktop_status".into(),
+            "desktop_control".into(),
+            "desktop_act".into(),
+        ];
+        assert!(retire_core_desktop_tools(&mut card));
+        assert_eq!(
+            card.tools.native,
+            [
+                "web_search".to_string(),
+                crate::tools::DESKTOP_CONTROL.into()
+            ]
+        );
+        assert!(!retire_core_desktop_tools(&mut card));
+    }
+
+    #[test]
+    fn v20_upgrade_preserves_customized_lead_lists_and_pre20_still_migrates() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        state.tools_version = CUSTOM_TOOLS_VERSION;
+        let lead = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        lead.tools.native = vec!["web_search".into(), "desktop_status".into()];
+        lead.tools.allowed = vec![crate::tools::WORKSPACE_READ.into()];
+        assert!(state.upgrade_tools());
+        let lead = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            lead.tools.native,
+            [
+                crate::tools::DESKTOP_CONTROL.to_string(),
+                "web_search".to_string()
+            ]
+        );
+        assert_eq!(
+            lead.tools.allowed,
+            vec![crate::tools::WORKSPACE_READ.to_string()]
+        );
+
+        let mut legacy = PrismState::default();
+        assert!(legacy.install_template());
+        legacy.tools_version = CUSTOM_TOOLS_VERSION - 1;
+        let lead = legacy
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        lead.tools.native = vec!["custom_native".into()];
+        lead.tools.allowed = vec![crate::tools::WORKSPACE_READ.into()];
+        assert!(legacy.upgrade_tools());
+        let lead = legacy
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!lead.tools.native.iter().any(|tool| tool == "custom_native"));
+        assert!(
+            lead.tools
+                .native
+                .contains(&crate::tools::DESKTOP_CONTROL.into())
+        );
     }
 
     #[test]

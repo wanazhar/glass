@@ -382,6 +382,45 @@ fn query_component(value: &str) -> String {
     output
 }
 
+fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
+    let request_id = event
+        .data
+        .get("requestId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let tool = event
+        .data
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("a governed tool");
+    let detail = event
+        .data
+        .get("detail")
+        .and_then(Value::as_str)
+        .filter(|detail| !detail.is_empty());
+    let category = event
+        .data
+        .get("category")
+        .and_then(Value::as_str)
+        .filter(|category| !category.is_empty());
+    let body = match (category, detail) {
+        (Some(category), Some(detail)) => {
+            format!("{tool} needs your approval ({category}): {detail}")
+        }
+        (_, Some(detail)) => format!("{tool} needs your approval: {detail}"),
+        (Some(category), None) => format!("{tool} needs your approval ({category})."),
+        (None, None) => format!("{tool} is waiting for your decision."),
+    };
+    Notification::new(
+        "approval",
+        "Marble needs your approval",
+        body,
+        &event.conversation_id,
+        &event.task_id,
+    )
+    .with_card(request_id)
+}
+
 /// Outcome of one delivery attempt, useful for logs and the test route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
@@ -636,27 +675,8 @@ pub fn spawn_event_watcher(events: EventBus, state: Arc<Mutex<ProductState>>) {
                             }
                             (guard.notifications.clone(), guard.devices.clone())
                         };
-                        let request_id = event
-                            .data
-                            .get("requestId")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        let tool = event
-                            .data
-                            .get("tool")
-                            .and_then(Value::as_str)
-                            .unwrap_or("a governed tool");
-                        let arguments =
-                            event.data.get("arguments").cloned().unwrap_or(Value::Null);
-                        let notification = Notification::new(
-                            "approval",
-                            "Marble needs your approval",
-                            format!("{tool} is waiting for your decision: {arguments}"),
-                            &event.conversation_id,
-                            &event.task_id,
-                        )
-                        .with_card(request_id.clone());
+                        let notification = approval_notification(&event);
+                        let request_id = notification.card_id.clone().unwrap_or_default();
                         if !request_id.is_empty() {
                             outstanding.insert(
                                 request_id,
@@ -1168,6 +1188,34 @@ mod tests {
         assert_eq!(apns["marble"]["taskId"], json!("t1"));
         assert_eq!(apns["marble"]["cardId"], json!("approval/1"));
         assert_eq!(apns["marble"]["deepLink"], webhook["deepLink"]);
+    }
+
+    #[test]
+    fn approval_notification_never_serializes_typed_arguments() {
+        let event = crate::events::TurnEvent {
+            sequence: 1,
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "approval_pending".into(),
+            data: json!({
+                "requestId": "approval-1",
+                "tool": "glass.browser.type",
+                "category": "sign_in",
+                "detail": "Sign in to example.com.",
+                "arguments": {"text": "typed-secret"}
+            }),
+        };
+        let notification = approval_notification(&event);
+        let payload = notification.webhook_payload();
+        assert!(!payload.to_string().contains("typed-secret"));
+        assert_eq!(
+            payload["deepLink"],
+            json!("glassmarble://needs-you?conversation=chat&card=approval-1")
+        );
+        assert_eq!(
+            payload["body"],
+            json!("glass.browser.type needs your approval (sign_in): Sign in to example.com.")
+        );
     }
 
     #[test]

@@ -230,6 +230,15 @@ pub struct DesktopProxy {
 }
 
 impl DesktopProxy {
+    pub(crate) fn focused_app(&self) -> Option<String> {
+        let status = self.call("status", json!({})).ok()?;
+        if let Some(app) = focused_app_from_status(&status) {
+            return Some(app);
+        }
+        let windows = self.call("windows", json!({"action":"list"})).ok()?;
+        focused_app_from_status(&windows)
+    }
+
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket,
@@ -471,6 +480,33 @@ impl DesktopProxy {
         }
         Err("desktop did not change before the wait timed out".into())
     }
+}
+
+fn focused_app_from_status(value: &Value) -> Option<String> {
+    for key in [
+        "focusedApp",
+        "frontApp",
+        "activeApp",
+        "activeApplication",
+        "app",
+    ] {
+        if let Some(app) = value.get(key).and_then(Value::as_str) {
+            let app = app.trim();
+            if !app.is_empty() {
+                return Some(app.to_owned());
+            }
+        }
+    }
+    value["windows"]
+        .as_array()?
+        .iter()
+        .find(|window| window["focused"] == true || window["isFocused"] == true)
+        .and_then(|window| {
+            ["app", "application", "processName", "owner"]
+                .iter()
+                .find_map(|key| window.get(*key).and_then(Value::as_str))
+                .map(str::to_owned)
+        })
 }
 
 fn save_screenshot(workspace: &Path, bytes: &[u8]) -> Result<PathBuf, String> {

@@ -908,6 +908,20 @@ impl ToolRouter {
             .and_then(|browser| browser.last_origin(&self.root))
     }
 
+    pub(crate) fn browser_workflow_risk(
+        &self,
+        arguments: &Value,
+    ) -> Option<crate::control::BrowserActionRisk> {
+        let snapshot = self.last_browser_snapshot();
+        self.browser
+            .as_ref()?
+            .workflow_risk(&self.root, arguments, snapshot.as_deref())
+    }
+
+    pub(crate) fn focused_desktop_app(&self) -> Option<String> {
+        self.desktop.as_ref()?.focused_app()
+    }
+
     pub(crate) fn in_workspace(&self, root: &Path) -> Result<Self, MarbleError> {
         let mut router = Self::new(root)?;
         router.ask = self.ask.clone();

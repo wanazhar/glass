@@ -536,6 +536,7 @@ fn parse_agent_card(parsed: &Value) -> Result<Option<crate::prism::AgentCard>, R
     };
     let mut card: crate::prism::AgentCard =
         serde_json::from_value(value.clone()).map_err(|error| invalid(error.to_string()))?;
+    crate::prism::retire_core_desktop_tools(&mut card);
     card.validate().map_err(invalid)?;
     Ok(Some(card))
 }
@@ -3396,10 +3397,11 @@ impl MarbleServer {
     }
 
     fn release_browser_chat(&self, id: &str) {
+        let workspace_id = crate::everyone::group_session_thread(id).unwrap_or(id);
         let Some(workspace) = self
             .store
             .as_ref()
-            .and_then(|store| store.conversation_root(id))
+            .and_then(|store| store.conversation_root(workspace_id))
             .map(|root| root.join("workspace"))
         else {
             return;
@@ -3520,6 +3522,7 @@ impl MarbleServer {
     }
 
     fn remove_conversation_files(&self, state: &ProductState, id: &str) -> Result<(), String> {
+        self.release_browser_chat(id);
         if let Some(root) = self
             .store
             .as_ref()
@@ -3741,6 +3744,7 @@ impl MarbleServer {
         deleted.thread_events = Default::default();
         deleted.retain_deleted_chat(id, records, Some(id));
         for record in records {
+            self.release_browser_chat(record);
             if deleted.delete_conversation(record).is_err() {
                 return Response::error(409, "conversation_busy");
             }
@@ -7238,6 +7242,32 @@ mod tests {
             cancels: crate::worker::CancelRegistry::default(),
         })
         .with_desktop(desktop)
+    }
+
+    #[test]
+    fn imported_agent_cards_drop_retired_core_desktop_tools_but_keep_host_access() {
+        let parsed = json!({
+            "card": {
+                "tools": {
+                    "native": ["web_search", "desktop_status", "desktop_control"],
+                    "allowed": []
+                }
+            }
+        });
+        let card = parse_agent_card(&parsed).unwrap().unwrap();
+        assert!(card.tools.native.contains(&"web_search".into()));
+        assert!(
+            card.tools
+                .native
+                .contains(&crate::tools::DESKTOP_CONTROL.into())
+        );
+        assert!(
+            !card
+                .tools
+                .native
+                .iter()
+                .any(|tool| tool == "desktop_status")
+        );
     }
 
     #[cfg(target_os = "linux")]

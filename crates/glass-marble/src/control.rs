@@ -284,6 +284,7 @@ pub enum Verdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutonomySettings {
     pub sign_in: bool,
     pub payment: bool,
@@ -296,11 +297,14 @@ pub struct AutonomySettings {
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct AutonomySettingsInput {
+    #[serde(alias = "sign_in")]
     sign_in: bool,
     payment: bool,
+    #[serde(alias = "send_as_user")]
     send_as_user: bool,
     delete: bool,
     irreversible: bool,
+    #[serde(alias = "ask_before_everything")]
     ask_before_everything: bool,
 }
 
@@ -443,21 +447,151 @@ pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str
     ) {
         return false;
     }
-    let arguments = serde_json::to_string(arguments).unwrap_or_default();
-    let sensitive = [
-        "password",
-        "passcode",
-        "one-time code",
-        "verification code",
-        "2fa",
-        "two-factor",
-        "security code",
-    ];
-    let arguments = arguments.to_ascii_lowercase();
-    let metadata = browser_action_metadata(snapshot.unwrap_or_default()).to_ascii_lowercase();
-    sensitive
+    let Some(snapshot) = snapshot else {
+        return true;
+    };
+    let fields = browser_form_fields(snapshot);
+    let page_has_credential_field = fields.iter().any(credential_field);
+    let targets = if tool.ends_with(".fill_form") {
+        arguments["fields"]
+            .as_array()
+            .map(|fields| fields.iter().map(form_target).collect::<Vec<_>>())
+            .unwrap_or_default()
+    } else {
+        vec![form_target(arguments)]
+    };
+    targets.into_iter().any(|target| match target {
+        Some(target) => match fields
+            .iter()
+            .find(|field| form_target_matches(field, &target))
+        {
+            Some(field) => credential_field(field),
+            None => page_has_credential_field,
+        },
+        None => page_has_credential_field,
+    })
+}
+
+fn browser_form_fields(snapshot: &str) -> Vec<Value> {
+    fn collect(value: &Value, fields: &mut Vec<Value>) {
+        match value {
+            Value::Object(object) => {
+                let role = object
+                    .get("role")
+                    .or_else(|| object.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if ["textbox", "input", "password", "searchbox"]
+                    .iter()
+                    .any(|kind| role.contains(kind))
+                    || ["inputType", "input_type", "autocomplete", "placeholder"]
+                        .iter()
+                        .any(|key| object.contains_key(*key))
+                {
+                    fields.push(value.clone());
+                }
+                for child in object.values() {
+                    collect(child, fields);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, fields);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Ok(value) = serde_json::from_str::<Value>(snapshot) {
+        let mut fields = Vec::new();
+        collect(&value, &mut fields);
+        return fields;
+    }
+    Vec::new()
+}
+
+fn form_target(value: &Value) -> Option<String> {
+    ["target", "selector", "ref", "name", "label"]
         .iter()
-        .any(|label| arguments.contains(label) || metadata.contains(label))
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .map(str::to_ascii_lowercase)
+}
+
+fn form_target_matches(field: &Value, target: &str) -> bool {
+    let selectors = target
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    !selectors.is_empty()
+        && selectors.iter().all(|selector| {
+            let (key, value) = selector
+                .split_once('=')
+                .map_or(("", *selector), |(key, value)| (key.trim(), value.trim()));
+            let values = match key.to_ascii_lowercase().as_str() {
+                "role" => vec!["role", "type"],
+                "name" => vec!["name", "label", "placeholder", "ariaLabel", "aria_label"],
+                "id" | "selector" | "ref" => vec!["id", "selector", "ref"],
+                _ => vec![
+                    "role",
+                    "type",
+                    "inputType",
+                    "input_type",
+                    "autocomplete",
+                    "name",
+                    "label",
+                    "placeholder",
+                    "ariaLabel",
+                    "aria_label",
+                    "id",
+                    "selector",
+                    "ref",
+                ],
+            };
+            values
+                .iter()
+                .filter_map(|field_key| field.get(*field_key).and_then(Value::as_str))
+                .any(|field_value| {
+                    field_value
+                        .to_ascii_lowercase()
+                        .contains(&value.trim_start_matches('#').to_ascii_lowercase())
+                })
+        })
+}
+
+fn credential_field(field: &Value) -> bool {
+    let value = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|key| field.get(*key).and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    let input_type = value(&["inputType", "input_type", "type"]);
+    let autocomplete = value(&["autocomplete"]);
+    let label = value(&[
+        "name",
+        "label",
+        "placeholder",
+        "ariaLabel",
+        "aria_label",
+        "title",
+    ]);
+    input_type == "password"
+        || autocomplete
+            .split_whitespace()
+            .any(|token| matches!(token, "current-password" | "new-password" | "one-time-code"))
+        || [
+            "password",
+            "passcode",
+            "one-time code",
+            "verification code",
+            "security code",
+        ]
+        .iter()
+        .any(|word| label.contains(word))
 }
 
 fn browser_action_metadata(snapshot: &str) -> String {
@@ -679,6 +813,13 @@ impl Default for ControlState {
 }
 
 impl ControlState {
+    pub fn browser_policy(&self) -> (bool, Vec<String>) {
+        (
+            self.browser_restricted,
+            self.restricted_browser_hosts().unwrap_or_default(),
+        )
+    }
+
     pub fn restricted_browser_hosts(&self) -> Option<Vec<String>> {
         self.browser_restricted.then(|| {
             self.grants
@@ -1155,6 +1296,47 @@ mod tests {
     }
 
     #[test]
+    fn browser_secret_entry_checks_only_the_resolved_target_field() {
+        let snapshot = r#"{
+            "fields": [
+                {"role":"textbox","name":"Search","type":"search"},
+                {"role":"textbox","name":"Password","type":"password"},
+                {"role":"textbox","name":"Code","autocomplete":"section-login one-time-code"}
+            ]
+        }"#;
+        assert!(!browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"role=textbox;name=Search","text":"reset password"}),
+            Some(snapshot),
+        ));
+        assert!(!browser_secret_entry(
+            "glass.browser.fill_form",
+            &serde_json::json!({"fields":[{"target":"name=Search","value":"reset password"}]}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"name=Password","text":"sensitive"}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.fill_form",
+            &serde_json::json!({"fields":[{"target":"name=Unknown","value":"x"}]}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"name=Code","text":"123456"}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"name=Search","text":"x"}),
+            None,
+        ));
+    }
+
+    #[test]
     fn autonomy_decode_always_requires_sign_in_and_payment_approval() {
         let autonomy: AutonomySettings = serde_json::from_value(serde_json::json!({
             "signIn": false,
@@ -1171,6 +1353,97 @@ mod tests {
         assert!(!autonomy.delete);
         assert!(autonomy.irreversible);
         assert!(autonomy.ask_before_everything);
+    }
+
+    #[test]
+    fn autonomy_settings_round_trip_as_camel_case_and_accept_snake_case() {
+        let autonomy = AutonomySettings {
+            sign_in: true,
+            payment: true,
+            send_as_user: false,
+            delete: false,
+            irreversible: false,
+            ask_before_everything: true,
+        };
+        let card = crate::prism::AgentCard {
+            autonomy: Some(autonomy.clone()),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&card).unwrap();
+        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
+        assert!(encoded["autonomy"]["send_as_user"].is_null());
+        let decoded: crate::prism::AgentCard = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.autonomy, Some(autonomy));
+
+        let snake: AutonomySettings = serde_json::from_value(serde_json::json!({
+            "sign_in": false,
+            "payment": false,
+            "send_as_user": false,
+            "delete": false,
+            "irreversible": false,
+            "ask_before_everything": true
+        }))
+        .unwrap();
+        assert!(snake.sign_in && snake.payment);
+        assert!(!snake.send_as_user && !snake.delete && !snake.irreversible);
+        assert!(snake.ask_before_everything);
+    }
+
+    #[test]
+    fn host_autonomy_settings_round_trip_and_accept_snake_case() {
+        let mut state = ControlState::default();
+        state.autonomy = AutonomySettings {
+            sign_in: true,
+            payment: true,
+            send_as_user: false,
+            delete: true,
+            irreversible: false,
+            ask_before_everything: true,
+        };
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
+        assert!(encoded["autonomy"]["send_as_user"].is_null());
+        let decoded: ControlState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.autonomy, state.autonomy);
+
+        let snake: ControlState = serde_json::from_value(serde_json::json!({
+            "autonomy": {
+                "sign_in": false,
+                "payment": false,
+                "send_as_user": false,
+                "delete": false,
+                "irreversible": false,
+                "ask_before_everything": true
+            }
+        }))
+        .unwrap();
+        assert!(snake.autonomy.sign_in);
+        assert!(snake.autonomy.payment);
+        assert!(!snake.autonomy.send_as_user);
+        assert!(!snake.autonomy.delete);
+        assert!(!snake.autonomy.irreversible);
+        assert!(snake.autonomy.ask_before_everything);
+    }
+
+    #[test]
+    fn shared_browser_policy_returns_the_restricted_origin_grants() {
+        let mut state = ControlState::default();
+        state.browser_restricted = true;
+        state.grants.push(ControlGrant {
+            id: "grant".into(),
+            tool: "glass.browser.navigate".into(),
+            path_prefix: String::new(),
+            scope_kind: GrantScopeKind::Origin,
+            scope_value: "https://Example.com/path".into(),
+            created_at: 0,
+            uses: 0,
+        });
+        assert_eq!(
+            state.browser_policy(),
+            (true, vec!["example.com".to_string()])
+        );
     }
 
     #[test]

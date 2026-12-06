@@ -29,7 +29,7 @@ Glass previously ran the resident model loop through a third-party SDK in a Node
 `glass-core` runtime uses one session-record format and accepts Glass's tool
 catalog directly.
 
-The engine owns exactly four things:
+The ownership split is:
 
 | Concern | Owner |
 |---|---|
@@ -40,8 +40,8 @@ The engine owns exactly four things:
 | Browser, Git, project/workspace integrations and their schemas | Glass |
 | Integration execution, evidence, workspace revisions and leases | Glass (Core owns call authorization) |
 
-Glass negotiates runtime protocol v2 and requires the `mixedTools`
-capability. The session uses `toolMode: "mixed"`: Core keeps its native
+Glass negotiates runtime protocol v2 and requires the `mixedTools` and
+`maskedSecretInput` capabilities. The session uses `toolMode: "mixed"`: Core keeps its native
 coding tools and Glass registers only its namespaced `glass.*` integrations.
 Core executes its own coding tools; Glass registers browser and Git tools,
 workspace/project inspection, read-only editor and language-server context,
@@ -147,8 +147,8 @@ commands.
 
 ## Session lifecycle
 
-1. `initialize` — protocol version `2`, required capability `mixedTools`, and
-   an absolute session storage directory. Glass rejects an engine that does
+1. `initialize` — protocol version `2`, required capabilities `mixedTools`
+   and `maskedSecretInput`, and an absolute session storage directory. Glass rejects an engine that does
    not advertise the negotiated contract.
 2. `session/new` — the canonical workspace root, `toolMode: "mixed"`, only the
    Glass integration catalog, and the Glass collaboration brief. With `resume`, Glass lists
@@ -193,12 +193,13 @@ error rather than silently ignoring it:
 |---|---|
 | `SetThinking` | Reasoning budget comes from the session model; use `session/configure` or the engine's model selection. |
 | `Rewind`/`Fork` by entry id | Glass Core identifies turns by number, not journal entry id. |
-| Slash commands | Runtime sessions expose no slash-command surface; use Glass actions. |
 
-Everything else — prompt, steer, follow-up, abort, models, sessions, entries,
-tree, stats, naming, compact, fork, resume, and isolated completion — maps onto
-the runtime methods directly. Core provider credentials and configuration stay
-in Core; Glass forwards no credential material.
+Other controls — prompt, steer, follow-up, abort, models, sessions, entries,
+tree, stats, naming, compact, fork, resume, isolated completion, and the
+discovered Core command surface — map onto runtime methods directly. Glass may
+present or reject those commands in its own UI; it does not hand them to a
+second UI. Core provider credentials and configuration stay in Core; Glass
+forwards no credential material.
 
 ## Verification
 

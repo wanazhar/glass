@@ -186,7 +186,7 @@ acknowledgement, or when the event has no usable block ID, Marble ignores the
 boundary event. Core's `text_block_start` notifications do not pass through to
 Marble clients as `text_block_start` events.
 
-The current host does not stream visible answer text incrementally. It
+Marble does not stream visible answer text incrementally. It
 accumulates visible text during a turn. At a block or tool boundary it moves the
 preceding commentary into the live `reasoning` stream, separating blocks with
 `\n\n`, and starts a new visible block. Reasoning and tool events are published

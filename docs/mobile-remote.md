@@ -219,7 +219,7 @@ implemented surface contract is documented in
 - Use a UTF-8 locale because the TUI uses Unicode state markers but does not
   rely on color alone.
 
-## Browser view from a phone
+## Open the full application from a phone
 
 The implemented web view is scoped to the current browser session. Use the
 Browser actions for Open/Status/Close SSH browser view and connect only through

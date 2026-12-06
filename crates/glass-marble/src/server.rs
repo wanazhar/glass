@@ -747,6 +747,9 @@ impl MarbleServer {
         let device_time_zone = head
             .header("x-marble-time-zone")
             .filter(|zone| valid_device_time_zone(zone));
+        if head.method == "GET" && path == "/api/link-preview" {
+            return self.link_preview_response(head);
+        }
         if head.method == "GET" && path == "/api/state" {
             let lean = head.query_param("lean").as_deref() == Some("1")
                 || head.query_param("transcript").as_deref() == Some("0");
@@ -2254,6 +2257,27 @@ impl MarbleServer {
             );
             if let Some(Value::Array(conversations)) = map.get_mut("conversations") {
                 conversations.retain(|chat| chat["id"] != crate::threads::GROUP_CONVERSATION);
+                for chat in conversations {
+                    if chat["id"] == crate::everyone::EVERYONE_CONVERSATION {
+                        chat["groupId"] = json!("everyone");
+                        chat["groupName"] = json!("Everyone");
+                    }
+                }
+            }
+            if let Some(Value::Array(threads)) = map.get_mut("threads") {
+                for thread in threads {
+                    if thread["conversationId"] == crate::everyone::EVERYONE_CONVERSATION
+                        || thread["conversation_id"] == crate::everyone::EVERYONE_CONVERSATION
+                        || thread["group"].is_object()
+                    {
+                        thread["groupId"] = thread["id"].clone();
+                        thread["groupName"] = thread["title"]
+                            .as_str()
+                            .filter(|title| !title.trim().is_empty())
+                            .map(|title| json!(title))
+                            .unwrap_or_else(|| json!("Everyone"));
+                    }
+                }
             }
             map.insert("transcriptCount".into(), json!(transcript_count));
             if lean {
@@ -2468,6 +2492,61 @@ impl MarbleServer {
                 "url": format!("/api/attachments/{}/{}", record.scope_id, record.id),
             }),
         )
+    }
+
+    fn link_preview_response(&self, head: &RequestHead) -> Response {
+        let Some(url) = head.query_param("url").filter(|url| url.len() <= 4096) else {
+            return Response::error(400, "invalid_preview_url");
+        };
+        if let Some(cached) = crate::link_preview::cached(&url) {
+            return Response::json(200, cached);
+        }
+        let preview = match crate::link_preview::fetch(&url) {
+            Ok(preview) => preview,
+            Err(reason) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_preview_url","message":reason}),
+                );
+            }
+        };
+        let image_attachment_id = preview.image_url.as_deref().and_then(|image_url| {
+            let (media_type, bytes) = crate::link_preview::fetch_image(image_url).ok()?;
+            let name = url::Url::parse(image_url)
+                .ok()
+                .and_then(|url| url.path_segments()?.next_back().map(str::to_owned))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "preview-image".into());
+            let store = self.attachment_store_for(Some(crate::link_preview::ATTACHMENT_SCOPE))?;
+            let record = store
+                .save(
+                    crate::link_preview::ATTACHMENT_SCOPE,
+                    &name,
+                    Some(&media_type),
+                    &bytes,
+                    now_millis(),
+                )
+                .ok()?;
+            let id = record.id.clone();
+            let mut state = self.lock_state();
+            state.attachments.push(record);
+            state.bump();
+            drop(state);
+            self.save_state();
+            Some(id)
+        });
+        let mut value = json!({"url": url});
+        if let Some(title) = preview.title {
+            value["title"] = json!(title);
+        }
+        if let Some(site_name) = preview.site_name {
+            value["siteName"] = json!(site_name);
+        }
+        if let Some(id) = image_attachment_id {
+            value["imageAttachmentId"] = json!(id);
+        }
+        crate::link_preview::cache(url, value.clone());
+        Response::json(200, value)
     }
 
     fn get_attachment(&self, scope: &str, id: &str) -> Response {

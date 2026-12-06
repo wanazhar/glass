@@ -90,6 +90,14 @@ pub struct ConversationRecord {
     pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marble_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
     #[serde(default)]
     pub task_ids: Vec<String>,
     /// Unix milliseconds of the last update; zero for records without one.
@@ -462,6 +470,12 @@ pub struct ToolDetails {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub batch_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worker_task_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_id: String,
     /// Marble id of the asker, or `"marble"` for the default assistant.
     #[serde(default)]
     pub from: String,
@@ -814,6 +828,10 @@ impl ProductState {
         }
         self.conversations.push(ConversationRecord {
             id: id.to_string(),
+            group_id: (id == crate::everyone::EVERYONE_CONVERSATION)
+                .then(|| "everyone".to_string()),
+            group_name: (id == crate::everyone::EVERYONE_CONVERSATION)
+                .then(|| "Everyone".to_string()),
             chat_model: Some(self.model.trim().to_owned()),
             lane: ConversationRecord::UNASSIGNED_LANE,
             ..ConversationRecord::default()

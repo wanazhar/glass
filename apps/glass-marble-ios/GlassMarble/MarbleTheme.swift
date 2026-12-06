@@ -554,6 +554,8 @@ struct MarbleThinkingBubble: View {
     var name: String = "Marble"
     var retrying = false
     var status: String? = nil
+    var collaborationStatus: String? = nil
+    var onCollaborationStatus: (() -> Void)? = nil
     var stopID: String? = nil
     var onStop: (() -> Void)? = nil
 
@@ -564,8 +566,19 @@ struct MarbleThinkingBubble: View {
             MarbleWorkingDots()
                 .scaleEffect(0.65)
         } content: {
-            Text(title)
-                .accessibilityIdentifier("\(name) is working")
+            if let collaborationStatus, let onCollaborationStatus {
+                Button(action: onCollaborationStatus) {
+                    Text(collaborationStatus)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(collaborationStatus)
+                .accessibilityIdentifier("transcript.collaborationStatus")
+            } else {
+                Text(title)
+                    .accessibilityIdentifier("\(name) is working")
+            }
             if let onStop {
                 Spacer(minLength: 4)
                 Button("Stop", role: .destructive, action: onStop)

@@ -217,6 +217,13 @@ final class MarbleClient: @unchecked Sendable {
         try await fetchData(makeRequest(path: "/api/attachments/\(encoded(scopeId))/\(encoded(id))"))
     }
 
+    func linkPreview(url: String) async throws -> MarbleLinkPreview {
+        try await fetch(makeRequest(
+            path: "/api/link-preview",
+            query: [URLQueryItem(name: "url", value: url)]
+        ))
+    }
+
     func fetchActivity(filter: MarbleActivityFilter = .all) async throws -> MarbleActivitySnapshot {
         let query = [URLQueryItem(name: "filter", value: filter.rawValue)]
         return try await fetch(try makeRequest(path: "/api/activity", query: query))

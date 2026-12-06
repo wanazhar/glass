@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Native rendering of a reply's Markdown: quotes, lists, tables, code, and
 /// links. Parsing lives in `MarbleMarkdown`; this view only draws its blocks,
@@ -49,10 +50,15 @@ private struct MarbleMarkdownBlocks: View {
     private func view(for block: MarbleMarkdownBlock) -> some View {
         switch block {
         case .paragraph(let value):
-            Text(MarbleMarkdownView.inline(value))
-                .font(font)
-                .foregroundStyle(color)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(MarbleMarkdownView.inline(value))
+                    .font(font)
+                    .foregroundStyle(color)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(MarbleOutputPresentation.links(in: value).prefix(2).enumerated()), id: \.offset) { _, link in
+                    MarbleLinkPreviewCard(link: link)
+                }
+            }
         case .heading(let level, let value):
             Text(MarbleMarkdownView.inline(value))
                 .font(level == 1 ? MarbleFont.headline : MarbleFont.subheadlineSemibold)
@@ -142,7 +148,7 @@ private struct MarbleCodeBlock: View {
             .padding(.leading, 12)
             Divider()
             ScrollView(.horizontal) {
-                Text(code)
+                Text(highlightedCode)
                     .font(.system(.footnote, design: .monospaced))
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)
@@ -159,6 +165,110 @@ private struct MarbleCodeBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MarbleTheme.card, in: MarbleTheme.panel)
         .clipShape(MarbleTheme.panel)
+    }
+
+    private var highlightedCode: AttributedString {
+        var result = AttributedString()
+        for token in MarbleCodeHighlight.tokens(in: code) {
+            var part = AttributedString(token.text)
+            switch token.kind {
+            case .plain: part.foregroundColor = MarbleTheme.ink
+            case .keyword: part.foregroundColor = MarbleTheme.tint
+            case .string: part.foregroundColor = MarbleTheme.marble(hue: 146, brightness: 0.48)
+            case .comment: part.foregroundColor = MarbleTheme.muted
+            case .number: part.foregroundColor = MarbleTheme.marble(hue: 28, brightness: 0.52)
+            }
+            result += part
+        }
+        return result
+    }
+}
+
+private struct MarbleLinkPreviewCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.openURL) private var openURL
+    @State private var metadata: MarbleLinkPreview?
+    @State private var image: UIImage?
+    let link: MarbleDetectedLink
+
+    private var url: URL? { URL(string: link.url) }
+
+    var body: some View {
+        Button {
+            if let url { openURL(url) }
+        } label: {
+            HStack(spacing: 10) {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 52, height: 52)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else {
+                    Image(systemName: "link")
+                        .font(.title3)
+                        .foregroundStyle(MarbleTheme.tint)
+                        .frame(width: 52, height: 52)
+                        .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 9))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(metadata?.title ?? link.title ?? url?.host ?? link.url)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(2)
+                    Text(metadata?.siteName ?? url?.host ?? link.url)
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.muted)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open link preview for \(link.title ?? url?.host ?? link.url)")
+        .task(id: link.url) { await loadMetadata() }
+    }
+
+    private func loadMetadata() async {
+        guard let url else { return }
+        do {
+            let result = try await store.loadLinkPreview(url: link.url)
+            guard !Task.isCancelled else { return }
+            metadata = result
+            if let id = result.imageAttachmentId {
+                image = try? await store.loadLinkPreviewImage(id: id)
+            }
+        } catch {
+            metadata = nil
+        }
+    }
+}
+
+struct MarbleCappedOutput: View {
+    @State private var expanded = false
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView {
+                MarbleMarkdownView(text: expanded ? text : MarbleOutputPresentation.preview(text))
+                    .equatable()
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: expanded ? 520 : 260)
+            Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(MarbleTheme.tint)
+                .buttonStyle(.plain)
+        }
     }
 }
 

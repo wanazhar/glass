@@ -23,6 +23,8 @@ struct OptionItem {
     label: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    recommended: bool,
 }
 fn parse(value: &Value) -> Result<Request, String> {
     let request: Request = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
@@ -52,7 +54,7 @@ fn parse(value: &Value) -> Result<Request, String> {
     Ok(request)
 }
 pub fn schema() -> (String, String, String) {
-    ("ask_user_question".into(),"Pause the turn to ask 1–4 questions when a user decision materially affects the task. Choices and free text are supported. Call this tool alone; the host defers other calls until you process the answer. Never use this to grant tool permissions; use permission=require_escalated on the actual operation. Cancellation is not consent.".into(),json!({"type":"object","additionalProperties":false,"required":["questions"],"properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"header":{"type":"string","maxLength":80},"multiSelect":{"type":"boolean"},"options":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1,"maxLength":160},"description":{"type":"string","maxLength":1024}}}}}}}}}).to_string())
+    ("ask_user_question".into(),"Pause the turn to ask 1–4 questions when a user decision materially affects the task. Choices and free text are supported. Call this tool alone; the host defers other calls until you process the answer. Never use this to grant tool permissions; use permission=require_escalated on the actual operation. Cancellation is not consent.".into(),json!({"type":"object","additionalProperties":false,"required":["questions"],"properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"header":{"type":"string","maxLength":80},"multiSelect":{"type":"boolean"},"options":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1,"maxLength":160},"description":{"type":"string","maxLength":1024},"recommended":{"type":"boolean"}}}}}}}}}).to_string())
 }
 pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Value, String> {
     let request = parse(value)?;
@@ -75,13 +77,14 @@ pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Valu
                 .iter()
                 .map(|o| {
                     format!(
-                        "{}{}{}",
+                        "{}{}{}{}",
                         if selected.contains(&o.label) {
                             "✓ "
                         } else {
                             ""
                         },
                         o.label,
+                        if o.recommended { " · recommended" } else { "" },
                         if o.description.is_empty() {
                             String::new()
                         } else {
@@ -178,6 +181,8 @@ mod tests {
             run(&json!({"questions":[{"question":"Choose"}]}), None).unwrap()["status"],
             "unavailable"
         );
+        assert!(parse(&json!({"questions":[{"question":"Choose","options":[{"label":"A","recommended":true}]}]})).is_ok());
+        assert!(schema().2.contains(r#""recommended":{"type":"boolean"}"#));
     }
 }
 #[cfg(test)]

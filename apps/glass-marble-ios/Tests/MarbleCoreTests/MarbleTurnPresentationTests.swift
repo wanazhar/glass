@@ -502,6 +502,20 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertEqual(topAnchor.id, "first")
     }
 
+    func testPrependAnchorStopsAfterThreeIncreasingRowMeasurements() throws {
+        var anchor = try XCTUnwrap(MarblePrependAnchor.capture(
+            rowPositions: ["long-reply": 10],
+            contentY: 100
+        ))
+
+        for rowY in [20.0, 30.0, 40.0] {
+            anchor = try XCTUnwrap(anchor.restoredOffset(for: rowY)).next
+        }
+
+        XCTAssertEqual(anchor.passes, 3)
+        XCTAssertNil(anchor.restoredOffset(for: 50))
+    }
+
     func testStreamPacerAdaptsToBacklogWithoutBurstsAndSnapsToWords() {
         var pacer = MarbleStreamPacer()
         let burst = String(repeating: "steady streaming output ", count: 40) // 960 bytes

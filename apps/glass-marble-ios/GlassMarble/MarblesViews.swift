@@ -627,6 +627,7 @@ private struct MarbleAgentCardFields: View {
                         } else {
                             card.tools.native.removeAll { $0 == tool }
                         }
+                        card.tools.nativeConfigured = true
                     }
                 ))
             }
@@ -637,6 +638,20 @@ private struct MarbleAgentCardFields: View {
                 ), in: 1...MarbleAgentCard.Tools.maxPebbles) {
                     Text("Pebbles at once: \(card.tools.pebbles ?? MarbleAgentCard.Tools.defaultPebbles)")
                 }
+            }
+            ForEach(MarbleAgentTools.accessGroups) { group in
+                Toggle(group.title, isOn: Binding(
+                    get: {
+                        MarbleAgentTools.accessGroupEnabled(group, native: card.tools.native)
+                    },
+                    set: { enabled in
+                        card.tools.native = MarbleAgentTools.nativeTools(
+                            card.tools.native, group: group, enabled: enabled
+                        )
+                        card.tools.nativeConfigured = true
+                    }
+                ))
+                .accessibilityIdentifier("agent.allowed.\(group.id)")
             }
             ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                 Toggle(label, isOn: Binding(
@@ -923,7 +938,12 @@ struct MarbleInfoView: View {
                         MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
-                        NavigationLink("Tools") { ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools) }
+                        NavigationLink("Tools") {
+                            ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools)
+                        }
+                        NavigationLink("What this Marble can do on its own") {
+                            MarbleAutonomySettingsView(marbleId: marble.id)
+                        }
                             .id("workspace-abilities-end")
                     }
                     .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "workspace-abilities-end"))
@@ -994,6 +1014,12 @@ struct MarbleInfoView: View {
             name = marble.name
             role = marble.role
             card = marble.card ?? .init()
+            if !card.tools.nativeConfigured {
+                card.tools.native = MarbleAgentTools.nativeWithDefaults(
+                    card.tools.native, configured: false, marbleId: marble.id
+                )
+                card.tools.nativeConfigured = true
+            }
             let style = store.rosterStyle(for: marble)
             glyph = style.glyph
             hue = style.hue ?? marble.hue

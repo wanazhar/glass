@@ -32,6 +32,7 @@ pub fn spawn_scheduler(
     events: EventBus,
     turn_tx: TurnSender,
     tick: Duration,
+    browser: Option<Arc<crate::browser::BrowserPool>>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("glass-marble-routines".into())
@@ -40,13 +41,14 @@ pub fn spawn_scheduler(
             loop {
                 std::thread::sleep(tick);
                 ticks = ticks.wrapping_add(1);
-                run_tick(
+                run_tick_with_browser(
                     &state,
                     store.as_deref(),
                     &events,
                     &turn_tx,
                     now_millis(),
                     ticks.is_multiple_of(HEARTBEAT_TICKS),
+                    browser.as_deref(),
                 );
             }
         });
@@ -65,9 +67,21 @@ pub fn run_tick(
     now: u64,
     persist_heartbeat: bool,
 ) -> usize {
+    run_tick_with_browser(state, store, events, turn_tx, now, persist_heartbeat, None)
+}
+
+fn run_tick_with_browser(
+    state: &Arc<Mutex<ProductState>>,
+    store: Option<&StateStore>,
+    events: &EventBus,
+    turn_tx: &TurnSender,
+    now: u64,
+    persist_heartbeat: bool,
+    browser: Option<&crate::browser::BrowserPool>,
+) -> usize {
     let mut fired = 0usize;
     let mut notifications = Vec::new();
-    let snapshot = {
+    let (snapshot, removed_workspaces) = {
         let mut guard = lock(state);
         guard.presence.beat();
         // A quiet window belongs to the schedule, not to notifications: a routine
@@ -80,6 +94,21 @@ pub fn run_tick(
         };
         // The heartbeat tick is where a months-long instance folds its document
         // back inside the retention bounds.
+        let before = if persist_heartbeat && browser.is_some() {
+            guard
+                .conversations
+                .iter()
+                .map(|record| {
+                    let workspace = store
+                        .and_then(|store| store.conversation_root(&record.id))
+                        .map(|root| root.join("workspace"))
+                        .and_then(|path| path.canonicalize().ok());
+                    (record.id.clone(), workspace)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let pruned = if persist_heartbeat {
             guard.prune(now)
         } else {
@@ -101,6 +130,11 @@ pub fn run_tick(
                 }),
             );
         }
+        let removed_workspaces = before
+            .into_iter()
+            .filter(|(id, _)| !guard.conversations.iter().any(|record| &record.id == id))
+            .filter_map(|(_, workspace)| workspace)
+            .collect::<Vec<_>>();
         for routine in due {
             if guard.control.paused {
                 match guard.control.enqueue_routine(
@@ -207,8 +241,13 @@ pub fn run_tick(
             }
         }
         guard.bump();
-        guard.clone()
+        (guard.clone(), removed_workspaces)
     };
+    if let Some(browser) = browser {
+        for workspace in removed_workspaces {
+            browser.release_canonical(&workspace);
+        }
+    }
     if let Some(store) = store {
         store::persist(store, &snapshot);
         if persist_heartbeat && let Some(path) = store.write_daily_backup(&snapshot, now) {

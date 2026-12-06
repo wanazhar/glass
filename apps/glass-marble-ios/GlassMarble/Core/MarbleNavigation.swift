@@ -38,6 +38,44 @@ public enum ChatRoute: Hashable, Sendable {
     case marbleInfo(String)
 }
 
+public struct MarbleNeedsYouTarget: Equatable, Sendable {
+    public var conversationId: String
+    public var approvalId: String
+
+    public init(conversationId: String, approvalId: String) {
+        self.conversationId = conversationId
+        self.approvalId = approvalId
+    }
+}
+
+public enum MarbleNeedsYouLink {
+    public static let scheme = "glassmarble"
+
+    public static func url(conversationId: String, approvalId: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "needs-you"
+        components.queryItems = [
+            URLQueryItem(name: "conversation", value: conversationId),
+            URLQueryItem(name: "card", value: approvalId),
+        ]
+        return components.url
+    }
+
+    public static func target(from url: URL) -> MarbleNeedsYouTarget? {
+        guard url.scheme == scheme, url.host == "needs-you",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let queryItems = components.queryItems ?? []
+        guard let conversationId = queryItems.first(where: { $0.name == "conversation" })?.value
+                ?? queryItems.first(where: { $0.name == "conversationId" })?.value,
+              !conversationId.isEmpty,
+              let approvalId = queryItems.first(where: { $0.name == "card" })?.value
+                ?? queryItems.first(where: { $0.name == "approvalId" })?.value,
+              !approvalId.isEmpty else { return nil }
+        return MarbleNeedsYouTarget(conversationId: conversationId, approvalId: approvalId)
+    }
+}
+
 public struct MarbleNavigation: Sendable, Equatable {
     public private(set) var tab: MarbleTab = .everyone
     /// The Agents stack's path; empty means the agent configuration list is on top.
@@ -95,6 +133,7 @@ public struct MarbleNavigation: Sendable, Equatable {
     /// Set by the scene when a notification launch arrives before the view
     /// exists; the Chats tab drains it on first appearance.
     public private(set) var pendingOpen: String?
+    public private(set) var pendingNeedsYou: MarbleNeedsYouTarget?
 
     /// Cold start lands on Chats.
     public mutating func launch() {
@@ -203,6 +242,7 @@ public struct MarbleNavigation: Sendable, Equatable {
             everyonePath.removeSubrange(index...)
         }
         if pendingOpen == id { pendingOpen = nil }
+        if pendingNeedsYou?.conversationId == id { pendingNeedsYou = nil }
     }
 
     /// A notification tap takes the person straight to that chat in Chats.
@@ -213,6 +253,15 @@ public struct MarbleNavigation: Sendable, Equatable {
             return
         }
         everyonePath = [.conversation(id)]
+    }
+
+    public mutating func openNeedsYou(_ target: MarbleNeedsYouTarget) {
+        notificationTapped(target.conversationId)
+        pendingNeedsYou = target
+    }
+
+    public mutating func clearPendingNeedsYou() {
+        pendingNeedsYou = nil
     }
 
     /// A launch-time notification target, queued until the view exists.
@@ -234,6 +283,7 @@ public struct MarbleNavigation: Sendable, Equatable {
         chatPath = []
         everyonePath = []
         pendingOpen = nil
+        pendingNeedsYou = nil
     }
 }
 
@@ -280,11 +330,13 @@ public struct MarblePrependAnchor: Sendable, Equatable {
     public let id: String
     public let rowY: Double
     public let offset: Double
+    public let passes: Int
 
-    public init(id: String, rowY: Double, offset: Double) {
+    public init(id: String, rowY: Double, offset: Double, passes: Int = 0) {
         self.id = id
         self.rowY = rowY
         self.offset = offset
+        self.passes = passes
     }
 
     public static func capture(rowPositions: [String: Double], contentY: Double) -> Self? {
@@ -297,9 +349,10 @@ public struct MarblePrependAnchor: Sendable, Equatable {
     }
 
     public func restoredOffset(for updatedRowY: Double) -> (targetY: Double, next: Self)? {
+        guard passes < 3 else { return nil }
         let delta = updatedRowY - rowY
         guard delta > 0.5 else { return nil }
         let targetY = max(0, offset + delta)
-        return (targetY, Self(id: id, rowY: updatedRowY, offset: targetY))
+        return (targetY, Self(id: id, rowY: updatedRowY, offset: targetY, passes: passes + 1))
     }
 }

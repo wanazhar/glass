@@ -84,6 +84,11 @@ fn names(list: &[String]) -> String {
 }
 
 impl PrismPool {
+    fn desktop_workspace(&self, scope: &ToolScope, fallback: &Path) -> PathBuf {
+        let state = self.lock_state();
+        desktop_workspace(&state, self.store.as_deref(), scope, fallback)
+    }
+
     fn marble_by_id(&self, id: &str) -> Option<PrismMarble> {
         let state = self.lock_state();
         if id == "marble" {
@@ -101,6 +106,41 @@ impl PrismPool {
             .iter()
             .find(|marble| marble.name.eq_ignore_ascii_case(name) || marble.id == name)
             .cloned()
+    }
+
+    fn desktop_control_payload(&self) -> Value {
+        let Some(desktop) = &self.desktop else {
+            return json!({"holder":{"kind":null},"queue":[]});
+        };
+        let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
+        let state = self.lock_state();
+        let marble_name = |id: &str| {
+            if id == "marble" {
+                state.prism.default_marble().name
+            } else {
+                state
+                    .prism
+                    .get(id)
+                    .map(|marble| marble.name.clone())
+                    .unwrap_or_else(|| id.to_owned())
+            }
+        };
+        let holder = if user_holds_control {
+            json!({"kind":"user"})
+        } else if let Some((marble, _task)) = owner {
+            json!({"kind":"marble","marble":marble,"name":marble_name(&marble)})
+        } else {
+            json!({"kind":null})
+        };
+        let queue = queue
+            .iter()
+            .map(|marble| json!({"marble":marble,"name":marble_name(marble)}))
+            .collect::<Vec<_>>();
+        let mut payload = json!({"holder":holder,"queue":queue});
+        if let Some((marble, reason)) = needs_user {
+            payload["needsUser"] = json!({"reason":reason,"marble":marble});
+        }
+        payload
     }
 
     /// The tools `marble` holds right now, as its manual lists them.
@@ -125,7 +165,36 @@ impl PrismPool {
                     .all(|other| other.id == marble.id),
             )
         };
-        let mut tools = toolbook::effective_tools(policy, marble.id == "lead", &[]);
+        let browser = self.browser.as_ref().map(|pool| {
+            pool.tools()
+                .iter()
+                .map(|tool| format!("glass.browser.{}", tool.name.trim_start_matches("browser_")))
+                .collect::<Vec<_>>()
+        });
+        let mut tools = toolbook::effective_tools(
+            policy,
+            marble.id == "lead",
+            browser.as_deref().unwrap_or_default(),
+        );
+        if !cfg!(target_os = "linux") || self.desktop.is_none() {
+            tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
+        } else {
+            for name in crate::desktop::DESKTOP_TOOLS {
+                if let Some(entry) = tools.iter_mut().find(|entry| entry.name == *name) {
+                    *entry = toolbook::desktop_info(name);
+                }
+            }
+        }
+        if policy.browser()
+            && let Some(browser) = &self.browser
+        {
+            for tool in browser.tools() {
+                let name = format!("glass.browser.{}", tool.name.trim_start_matches("browser_"));
+                if let Some(entry) = tools.iter_mut().find(|entry| entry.name == name) {
+                    *entry = toolbook::browser_info(tool);
+                }
+            }
+        }
         if alone {
             tools.retain(|tool| {
                 !matches!(
@@ -183,8 +252,34 @@ impl PrismPool {
             REPLY_ATTACH => self.attach_path(&marble, root, scope, arguments),
             CHART_CREATE => self.chart(scope, arguments),
             SCREEN_CAPTURE => self.capture(scope, arguments),
+            name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
+                .desktop
+                .as_ref()
+                .map(|desktop| {
+                    let workspace = self.desktop_workspace(scope, root);
+                    desktop.execute(&marble.id, scope, &workspace, name, arguments)
+                })
+                .unwrap_or_else(|| ToolOutcome::error("No desktop on this host.")),
             _ => ToolOutcome::error(format!("{name} is not a Marble tool")),
         };
+        if crate::desktop::DESKTOP_TOOLS.contains(&name) {
+            let app = arguments["app"]
+                .as_str()
+                .or_else(|| arguments["desktopEntryId"].as_str())
+                .unwrap_or("Desktop");
+            self.events.publish(
+                &scope.conversation_id,
+                &scope.task_id,
+                "desktop.step",
+                desktop_step_event_data(&marble.id, name, app, outcome.is_error),
+            );
+            self.events.publish(
+                &scope.conversation_id,
+                &scope.task_id,
+                "desktop.control",
+                self.desktop_control_payload(),
+            );
+        }
         teach(name, outcome)
     }
 
@@ -861,6 +956,16 @@ impl PrismPool {
     }
 }
 
+fn desktop_step_event_data(marble: &str, tool: &str, app: &str, failed: bool) -> Value {
+    json!({
+        "at": crate::events::now_rfc3339(),
+        "marble": marble,
+        "tool": tool,
+        "app": app,
+        "summary": format!("{} {}", toolbook::desktop_info(tool).label, if failed { "failed" } else { "completed" }),
+    })
+}
+
 /// Put a hand-off's reply in the asker's main chat, where the person reads
 /// it, rather than in the thread that holds the routed turn's working rows.
 /// Returns the placed entry and the placeholders it replaced.
@@ -1063,9 +1168,136 @@ fn is_core_private_path(path: &Path, chat_root: Option<&Path>) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
+fn desktop_workspace(
+    state: &crate::state::ProductState,
+    store: Option<&crate::store::StateStore>,
+    scope: &ToolScope,
+    fallback: &Path,
+) -> PathBuf {
+    let chat_id = crate::everyone::group_session_thread(&scope.conversation_id)
+        .unwrap_or(&scope.conversation_id);
+    let private = state.conversations.iter().any(|record| {
+        record.private_storage && (record.id == scope.conversation_id || record.id == chat_id)
+    });
+    if !private {
+        return fallback.to_path_buf();
+    }
+    store
+        .and_then(|store| store.conversation_root(chat_id))
+        .map(|root| root.join("workspace"))
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_step_events_include_timestamp_and_turn_identity() {
+        let events = crate::events::EventBus::default();
+        let event = events.publish(
+            "chat",
+            "task",
+            "desktop.step",
+            desktop_step_event_data("Lead", crate::desktop::DESKTOP_SCREENSHOT, "Firefox", false),
+        );
+        let encoded = crate::events::EventBus::encode(&event);
+        assert_eq!(encoded["conversationId"], "chat");
+        assert_eq!(encoded["taskId"], "task");
+        assert_eq!(encoded["data"]["tool"], crate::desktop::DESKTOP_SCREENSHOT);
+        assert_eq!(encoded["data"]["app"], "Firefox");
+        assert!(
+            encoded["data"]["at"]
+                .as_str()
+                .is_some_and(|at| at.ends_with('Z'))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_desktop_screenshot_path_is_attachable_from_the_active_chat_workspace() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let data = std::env::temp_dir().join(format!(
+            "marble-private-desktop-workspace-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&data).unwrap();
+        let store = crate::store::StateStore::in_data_dir(&data);
+        let chat_root = store.conversation_root("chat-private").unwrap();
+        let workspace = chat_root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut state = crate::state::ProductState::default();
+        state.conversation_mut("chat-private").private_storage = true;
+        let scope = ToolScope::new("chat-private", "task");
+        let engine = data.join("engine-workspace");
+        std::fs::create_dir_all(&engine).unwrap();
+
+        let active = desktop_workspace(&state, Some(&store), &scope, &engine);
+        assert_eq!(active, workspace);
+        let socket = data.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
+        let server = std::thread::spawn(move || {
+            let (status, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(status.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["action"],
+                "status"
+            );
+            status
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"sessionId\":\"session-1\"}\n")
+                .unwrap();
+            drop(status);
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["action"],
+                "frame"
+            );
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(format!("{{\"jpeg\":\"{encoded}\"}}\n").as_bytes())
+                .unwrap();
+        });
+        let desktop = crate::desktop::DesktopProxy::new(socket);
+        let outcome = desktop.execute(
+            "lead",
+            &scope,
+            &active,
+            crate::desktop::DESKTOP_SCREENSHOT,
+            &json!({"sessionId":"session-1"}),
+        );
+        assert!(!outcome.is_error);
+        assert_eq!(outcome.images.len(), 1);
+        assert_eq!(outcome.images[0].0, "image/jpeg");
+        assert_eq!(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                &outcome.images[0].1
+            )
+            .unwrap(),
+            jpeg.to_vec()
+        );
+        let result: Value = serde_json::from_str(&outcome.text).unwrap();
+        let screenshot = std::path::PathBuf::from(result["path"].as_str().unwrap());
+        assert!(screenshot.starts_with(&workspace));
+        assert_eq!(std::fs::read(&screenshot).unwrap(), jpeg);
+        assert!(attach_target(Some(&chat_root), None, None, screenshot.to_str().unwrap()).is_ok());
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(data);
+    }
 
     #[test]
     fn a_refused_ask_stays_refused_rather_than_misused() {

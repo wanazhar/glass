@@ -343,6 +343,37 @@ pub struct PendingApproval {
     /// The chat whose turn is waiting on this decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub rememberable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<ApprovalSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_kind: Option<crate::control::GrantScopeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalSignIn {
+    Browser {
+        origin: String,
+        mode: crate::control::BrowserSignInMode,
+        fields: Vec<ApprovalSignInField>,
+    },
+    Desktop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalSignInField {
+    pub id: String,
+    pub label: String,
+    pub secret: bool,
 }
 
 /// One Core-native tool the engine has actually reached for.

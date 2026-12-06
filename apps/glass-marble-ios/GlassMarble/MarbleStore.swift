@@ -1411,12 +1411,28 @@ final class MarbleStore: ObservableObject {
 
     func tools(for taskID: String) -> [MarbleToolActivity] { toolsByTurn[taskID] ?? [] }
 
+    func collaborationTools(for conversationId: String?) -> [MarbleToolActivity] {
+        guard let conversationId else { return liveTools }
+        return toolsByTurn.flatMap { taskId, calls -> [MarbleToolActivity] in
+            let belongsToConversation = state.tasks.contains {
+                $0.id == taskId && $0.conversationId == conversationId
+            }
+            guard belongsToConversation || calls.contains(where: {
+                $0.entryIDs[conversationId] != nil
+            }) else { return [] }
+            return calls
+        }
+        .sorted { $0.sequence < $1.sequence }
+    }
+
     func toolActivity(for entry: MarbleEntry) -> MarbleToolActivity? {
         guard var tool = MarbleToolActivity.fromTranscript(entry) else { return nil }
         if let live = tools(for: entry.taskId).first(where: { $0.entryIDs[entry.conversationId] == entry.id }) {
             // Keep the durable label; a persisted start row can lag the SSE end.
             if live.status != .running { tool.status = live.status }
             tool.sender = live.sender
+            if tool.pebbleTasks.isEmpty { tool.pebbleTasks = live.pebbleTasks }
+            if tool.ended == nil { tool.ended = live.ended }
             if tool.details?.elapsedMs == nil { tool.details = live.details ?? tool.details }
         }
         if tool.status == .running && (settledToolTasks.contains(entry.taskId)

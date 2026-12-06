@@ -187,9 +187,23 @@ struct MarbleChatTools: View {
     @EnvironmentObject private var store: MarbleStore
     let conversationId: String
     @State private var confirmDelete = false
+    @State private var showsCollaboration = false
+
+    private var chatMarbleId: String {
+        store.state.conversation(conversationId)?.marbleId
+            ?? store.prism.marbles.first(where: { $0.conversationId == conversationId })?.id
+            ?? "marble"
+    }
+
+    private var collaborationEntries: [MarbleEntry] {
+        store.withLiveToolRows(store.transcript(for: conversationId), conversationId: conversationId)
+    }
 
     var body: some View {
         Menu("Chat options", systemImage: "ellipsis") {
+            Button("Marbles working together", systemImage: "person.2") {
+                showsCollaboration = true
+            }
             MarbleThreadInboxLink(conversationId: conversationId)
             NavigationLink(value: ChatRoute.find(conversationId)) {
                 Label("Find", systemImage: "magnifyingglass")
@@ -207,6 +221,13 @@ struct MarbleChatTools: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You can restore it from Recently Deleted for seven days.")
+        }
+        .sheet(isPresented: $showsCollaboration) {
+            MarbleCollaborationSheet(
+                entries: collaborationEntries,
+                liveTools: store.collaborationTools(for: conversationId),
+                chatMarbleId: chatMarbleId
+            )
         }
     }
 }

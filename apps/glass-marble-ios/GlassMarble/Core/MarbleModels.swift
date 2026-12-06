@@ -101,6 +101,7 @@ struct MarbleToolDetails: Codable, Equatable {
     var command: String
     var output: String
     var elapsedMs: UInt64?
+    var pebbleTasks: [String]? = nil
 }
 
 /// Usage for one chat, from `/api/conversations/{id}/stats`.

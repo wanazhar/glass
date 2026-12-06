@@ -7,12 +7,26 @@ import UniformTypeIdentifiers
 struct TranscriptView: View {
     @EnvironmentObject private var store: MarbleStore
     var conversationId: String?
+    @State private var showsCollaboration = false
 
     var body: some View {
         let target = MarbleSendTarget.conversation(conversationId)
         let durable = store.transcript(for: conversationId)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
         let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
+        let liveTools = store.collaborationTools(for: conversationId)
+        let chatMarbleId = conversationId.flatMap { id in
+            store.state.conversation(id)?.marbleId
+                ?? store.prism.marbles.first(where: { $0.conversationId == id })?.id
+        } ?? "marble"
+        let collaborationStatus = MarbleCollaboration.statusLine(
+            MarbleCollaboration.items(entries: entries, liveTools: liveTools),
+            workingName: store.activeAgentName(
+                conversationId: conversationId,
+                taskId: store.activeTaskId,
+                responders: presentation.responders
+            )
+        )
         let followUps = store.followUpPresentation(entries, conversationId: conversationId)
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
@@ -44,7 +58,9 @@ struct TranscriptView: View {
                     ForEach(transcript.standalone, id: \.rowID) { entry in
                         MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
-                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
+                                        queued: followUps.queuedRowIDs.contains(entry.rowID),
+                                        collaborationStatus: collaborationStatus,
+                                        onCollaborationStatus: { showsCollaboration = true })
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let workingAgent = store.activeAgentName(
@@ -70,7 +86,12 @@ struct TranscriptView: View {
                     if !hasReservedReply && !store.isHeldByPause(in: conversationId) && store.liveText.isEmpty
                         && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
-                        MarbleThinkingBubble(name: workingAgent, status: store.activeTaskId.flatMap { store.workingLines[$0] })
+                        MarbleThinkingBubble(
+                            name: workingAgent,
+                            status: collaborationStatus ?? store.activeTaskId.flatMap { store.workingLines[$0] },
+                            collaborationStatus: collaborationStatus,
+                            onCollaborationStatus: { showsCollaboration = true }
+                        )
                     }
                     if !store.liveText.isEmpty && store.activeTaskId == nil {
                         MarbleEntryView(entry: .preview(
@@ -104,6 +125,9 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .sheet(isPresented: $showsCollaboration) {
+            MarbleCollaborationSheet(entries: entries, liveTools: liveTools, chatMarbleId: chatMarbleId)
+        }
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             if let conversationId { await store.loadOlderHistory(conversationId, beforePrepend: beforePrepend) }
         }
@@ -213,6 +237,8 @@ struct MarbleEntryView: View {
     var toolRows: [MarbleEntry] = []
     var timestamp: String? = nil
     var queued = false
+    var collaborationStatus: String? = nil
+    var onCollaborationStatus: (() -> Void)? = nil
     var allowsThreads = true
     var usesThreadActionsDialog = false
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
@@ -438,7 +464,9 @@ struct MarbleEntryView: View {
             if !store.isRunSettled(entry.taskId) {
                 MarbleThinkingBubble(name: resolvedAuthor,
                                      retrying: store.automaticRetries.contains(entry.taskId),
-                                     status: store.workingLines[entry.taskId])
+                                     status: collaborationStatus ?? store.workingLines[entry.taskId],
+                                     collaborationStatus: collaborationStatus,
+                                     onCollaborationStatus: onCollaborationStatus)
             }
         } else if entry.kind == "handoff", let handoff = entry.handoff {
             HandoffLine(handoff: handoff)
@@ -446,7 +474,11 @@ struct MarbleEntryView: View {
             // Thinking stays tucked away — never inline with the reply.
             MarbleReasoningRow(text: entry.text, speaker: resolvedAuthor)
         } else if let tool = store.toolActivity(for: entry) {
-            MarbleToolRow(tool: tool, sender: speaker?.name ?? tool.sender)
+            MarbleToolRow(
+                tool: tool,
+                sender: speaker?.name ?? tool.sender,
+                parentHue: store.speakerStyle(for: entry)?.hue
+            )
         } else if entry.kind == "system" || entry.kind == "tool" {
             MarbleProgressRow {
                 Image(systemName: "info.circle")
@@ -581,6 +613,7 @@ private struct MarbleRevealingReply: View {
 struct MarbleToolRow: View {
     var tool: MarbleToolActivity
     var sender: String? = nil
+    var parentHue: Int? = nil
     @State private var showsDetails = false
 
     var body: some View {
@@ -588,19 +621,25 @@ struct MarbleToolRow: View {
             showsDetails = true
         } label: {
             MarbleProgressRow {
-                Image(systemName: tool.isWebSearch ? "magnifyingglass" : "wrench.and.screwdriver")
+                if tool.name == "subagent" {
+                    Circle()
+                        .fill(MarbleTheme.marble(hue: parentHue ?? MarbleSpeakerStyle.defaultHue))
+                        .frame(width: 7, height: 7)
+                } else {
+                    Image(systemName: tool.isWebSearch ? "magnifyingglass" : "wrench.and.screwdriver")
+                }
             } content: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.title)
+                    Text(tool.name == "subagent" ? pebbleTitle : tool.title)
                     if let sender { Text(sender) }
                 }
                 Spacer(minLength: 4)
                 if let elapsed = tool.details?.elapsedMs { Text(MarbleToolTimeline.duration(elapsed)) }
-                if tool.status == .failed {
+                if tool.name != "subagent", tool.status == .failed {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.red)
                         .accessibilityHidden(true)
-                } else {
+                } else if tool.name != "subagent" {
                     Text(tool.status.rawValue)
                 }
             }
@@ -641,6 +680,16 @@ struct MarbleToolRow: View {
         }
         .marbleCardRow()
         .marbleCard()
+    }
+
+    private var pebbleTitle: String {
+        let count = max(tool.pebbleTasks.count, 1)
+        let name = count == 1 ? "pebble" : "pebbles"
+        switch tool.status {
+        case .running: "Running \(count) \(name)"
+        case .completed, .finished: "\(count) \(name) finished"
+        default: "Couldn't finish \(count) \(name)"
+        }
     }
 }
 
@@ -2053,4 +2102,3 @@ private enum MarbleChartPalette {
         MarbleTheme.marble(hue: MarbleSpeakerStyle.defaultHue + index * 47, brightness: 0.55)
     }
 }
-

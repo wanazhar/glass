@@ -9,12 +9,13 @@ and intends to use [Semantic Versioning](https://semver.org/).
 
 - Resident agents can now run on the `glass-core` engine. Glass starts
   `glass-core runtime` as a subprocess, speaks its documented JSON-RPC 2.0 host
-  protocol, registers its governed tool catalog with the session, and executes
-  every `tool/execute` call itself. The adapter is `core_runtime.rs`; engine
-  selection is `resident_harness.rs`, and `GLASS_CORE_BINARY` selects a
-  specific engine executable. Readiness (`glass agent doctor`, `glass agent
-  status`) reports the selected engine, protocol version, provider readiness,
-  and ordered remediation.
+  protocol, registers its governed Glass integration catalog with the session,
+  and executes every host integration `tool/execute` call itself. Core executes
+  its native coding tools. The adapter is `core_runtime.rs`; engine selection
+  is `resident_harness.rs`, and `GLASS_CORE_BINARY` selects a specific engine
+  executable. Readiness (`glass agent doctor`, `glass agent status`) reports
+  the selected engine, protocol version, provider readiness, and ordered
+  remediation.
 - Offline fixture tests drive a fake `glass-core runtime` over the real
   protocol: session startup, a full turn with a host tool call, a mutation that
   parks on an approval frame and resumes on the human decision, and rejection

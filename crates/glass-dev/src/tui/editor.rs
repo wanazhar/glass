@@ -168,6 +168,8 @@ pub enum GutterMark {
     Page,
     Proof,
     Comment,
+    Breakpoint,
+    VerifiedBreakpoint,
 }
 
 impl GutterMark {
@@ -179,6 +181,8 @@ impl GutterMark {
             Self::Page => '◎',
             Self::Proof => '✓',
             Self::Comment => '#',
+            Self::Breakpoint => '○',
+            Self::VerifiedBreakpoint => '●',
         }
     }
 }
@@ -552,13 +556,8 @@ pub fn pair_apply_step(
     let prefix = common_prefix_len(original, proposed);
     let suffix = common_suffix_len(original, proposed, prefix);
     let new_mid = &proposed[prefix..proposed.len() - suffix];
-    let new_mid_columns = new_mid
-        .chars()
-        .map(|character| {
-            ratatui::text::Span::raw(character.to_string())
-                .width()
-                .max(1)
-        })
+    let new_mid_columns = glass_tui::text::graphemes(new_mid)
+        .map(|cluster| glass_tui::text::grapheme_width(cluster).max(1))
         .sum::<usize>();
     let next = revealed.saturating_add(step.max(1)).min(new_mid_columns);
     let content = pair_apply_content(original, proposed, next);
@@ -568,15 +567,13 @@ pub fn pair_apply_step(
 fn display_columns_to_bytes(value: &str, columns: usize) -> usize {
     let mut bytes = 0usize;
     let mut width = 0usize;
-    for character in value.chars() {
-        let character_width = ratatui::text::Span::raw(character.to_string())
-            .width()
-            .max(1);
+    for cluster in glass_tui::text::graphemes(value) {
+        let character_width = glass_tui::text::grapheme_width(cluster).max(1);
         if width.saturating_add(character_width) > columns {
             break;
         }
         width += character_width;
-        bytes += character.len_utf8();
+        bytes += cluster.len();
     }
     bytes
 }
@@ -1017,29 +1014,44 @@ fn slash_path(rest: &str) -> String {
     }
 }
 
-/// Parse LSP `textDocument/inlayHint` results into one-based line suffixes.
-pub fn parse_inlay_hints(value: &serde_json::Value) -> Vec<(u32, String)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorInlay {
+    pub line: u32,
+    /// Zero-based source character insertion column. `None` is a line suffix
+    /// used for diagnostics, coverage, and comments rather than an LSP inlay.
+    pub column: Option<u32>,
+    pub label: String,
+}
+
+/// Parse LSP `textDocument/inlayHint` results into one-based positioned hints.
+pub fn parse_inlay_hints(value: &serde_json::Value) -> Vec<EditorInlay> {
     let items = value
         .as_array()
         .or_else(|| value.get("result").and_then(serde_json::Value::as_array))
         .cloned()
         .unwrap_or_default();
-    let mut by_line = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    let mut hints = Vec::new();
     for item in items {
         let line = item
             .pointer("/position/line")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0) as u32
             + 1;
+        let column = item
+            .pointer("/position/character")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
         let label = inlay_label(&item["label"]);
         if !label.is_empty() {
-            by_line.entry(line).or_default().push(label);
+            hints.push(EditorInlay {
+                line,
+                column: Some(column),
+                label,
+            });
         }
     }
-    by_line
-        .into_iter()
-        .map(|(line, parts)| (line, parts.join(" ")))
-        .collect()
+    hints.sort_by_key(|hint| (hint.line, hint.column.unwrap_or(u32::MAX)));
+    hints
 }
 
 fn inlay_label(value: &serde_json::Value) -> String {
@@ -1515,12 +1527,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_inlay_hints_groups_labels_by_one_based_line() {
+    fn parse_inlay_hints_preserves_one_based_lines_and_source_columns() {
         let hints = parse_inlay_hints(&serde_json::json!([
-            {"position":{"line":0,"character":10},"label":": u32"},
-            {"position":{"line":0,"character":18},"label":[{"value":"-> "},{"value":"bool"}]}
+            {"position":{"line":0,"character":18},"label":[{"value":"right: "},{"value":"bool"}]},
+            {"position":{"line":0,"character":10},"label":"left: u32"}
         ]));
-        assert_eq!(hints, vec![(1, ": u32 -> bool".into())]);
+        assert_eq!(
+            hints,
+            vec![
+                EditorInlay {
+                    line: 1,
+                    column: Some(10),
+                    label: "left: u32".into()
+                },
+                EditorInlay {
+                    line: 1,
+                    column: Some(18),
+                    label: "right: bool".into()
+                },
+            ]
+        );
     }
 
     #[test]
@@ -1629,13 +1655,8 @@ mod tests {
         let content = pair_apply_content("", proposed, 2);
         assert_eq!(content, "界");
         assert_eq!(pair_apply_caret("", proposed, 2), "界".len());
-        let full_columns = proposed
-            .chars()
-            .map(|character| {
-                ratatui::text::Span::raw(character.to_string())
-                    .width()
-                    .max(1)
-            })
+        let full_columns = glass_tui::text::graphemes(proposed)
+            .map(|cluster| glass_tui::text::grapheme_width(cluster).max(1))
             .sum();
         assert_eq!(pair_apply_content("", proposed, full_columns), proposed);
         assert_eq!(pair_apply_caret("", proposed, full_columns), proposed.len());

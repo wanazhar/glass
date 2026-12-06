@@ -329,6 +329,86 @@ pub fn fold_regions(content: &str) -> Vec<FoldRegion> {
     regions
 }
 
+pub(crate) fn apply_lsp_text_edits(
+    original: &str,
+    edits: &[serde_json::Value],
+) -> Result<String, String> {
+    if edits.len() > 16_384 {
+        return Err("LSP formatter returned too many edits".into());
+    }
+    let mut resolved = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let range = edit
+            .get("range")
+            .ok_or_else(|| "LSP TextEdit omitted its range".to_string())?;
+        let start = lsp_position_byte_offset(original, &range["start"])?;
+        let end = lsp_position_byte_offset(original, &range["end"])?;
+        if start > end {
+            return Err("LSP TextEdit range ends before it starts".into());
+        }
+        let new_text = edit
+            .get("newText")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "LSP TextEdit omitted newText".to_string())?;
+        resolved.push((start, end, new_text.to_string()));
+    }
+    resolved.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    for pair in resolved.windows(2) {
+        if pair[1].1 > pair[0].0 || pair[1].0 == pair[0].0 {
+            return Err("LSP formatter returned overlapping edits".into());
+        }
+    }
+    let mut proposed = original.to_string();
+    for (start, end, new_text) in resolved {
+        proposed.replace_range(start..end, &new_text);
+    }
+    Ok(proposed)
+}
+
+pub(crate) fn lsp_position_byte_offset(
+    text: &str,
+    position: &serde_json::Value,
+) -> Result<usize, String> {
+    let line = position
+        .get("line")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "LSP position has no numeric line".to_string())?;
+    let character = position
+        .get("character")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "LSP position has no numeric character".to_string())?;
+    let line = usize::try_from(line).map_err(|_| "LSP line exceeds platform limits".to_string())?;
+    let character = usize::try_from(character)
+        .map_err(|_| "LSP character exceeds platform limits".to_string())?;
+    let mut line_start = 0usize;
+    for _ in 0..line {
+        let newline = text[line_start..]
+            .find('\n')
+            .ok_or_else(|| "LSP position line is outside the document".to_string())?;
+        line_start += newline + 1;
+    }
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|offset| line_start + offset)
+        .unwrap_or(text.len());
+    let line_text = &text[line_start..line_end];
+    let mut utf16_offset = 0usize;
+    for (byte_offset, character_at) in line_text.char_indices() {
+        if utf16_offset == character {
+            return Ok(line_start + byte_offset);
+        }
+        utf16_offset += character_at.len_utf16();
+        if utf16_offset > character {
+            return Err("LSP position splits a UTF-16 surrogate pair".into());
+        }
+    }
+    if utf16_offset == character {
+        Ok(line_end)
+    } else {
+        Err("LSP position character is outside the line".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,7 +19,7 @@ Check the current support and release boundary before deployment:
 
 - [Installation and platform requirements](installation.md)
 - [Feature parity](feature-parity.md)
-- [Recorded platform evidence](local-platform.md)
+- [Platform certification](ci-platform-certification.md)
 
 ## Select the product
 

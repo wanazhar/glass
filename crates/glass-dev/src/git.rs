@@ -1,8 +1,21 @@
 //! Native bounded Git and worktree service for Glass Dev.
+pub(crate) mod actions;
+pub(crate) mod assets;
+pub(crate) mod blame;
+pub(crate) mod conflict;
+mod editor_files;
+pub(crate) mod lines;
+pub(crate) mod rebase_plan;
+pub(crate) mod recovery_history;
+pub(crate) mod repository_admin;
+pub(crate) mod selective_stash;
+pub(crate) mod signing;
+pub(crate) mod sync;
+pub(crate) mod whole_conflict;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
@@ -120,6 +133,93 @@ pub struct GitCommit {
     pub subject: String,
 }
 
+/// Immutable comparison of one commit against its first parent.
+pub(crate) struct GitCommitReview {
+    pub base: Option<String>,
+    pub diff: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum GitOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl GitOperation {
+    pub(crate) fn command(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+}
+
+pub(crate) struct GitRecovery {
+    pub operation: Option<GitOperation>,
+    pub conflicts: Vec<String>,
+    pub path: Option<String>,
+    pub stages: [Option<String>; 3],
+    pub index_fingerprint: Option<String>,
+    pub editable: bool,
+    pub result: Option<String>,
+    pub disk_fingerprint: Option<String>,
+    pub result_dirty: bool,
+    pub project_revision: u64,
+}
+
+pub(crate) const HISTORY_LIMIT: usize = 200;
+
+pub(crate) struct GitHistory {
+    pub branches: Vec<GitBranch>,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub commits: Vec<GitHistoryCommit>,
+    pub truncated: bool,
+}
+
+pub(crate) struct GitHistoryCommit {
+    pub id: String,
+    pub graph: Vec<String>,
+    pub subject: String,
+}
+
+pub(crate) struct GitBranchComparison {
+    pub merge_base: String,
+    pub base_count: usize,
+    pub target_count: usize,
+    pub base_commits: Vec<GitHistoryCommit>,
+    pub target_commits: Vec<GitHistoryCommit>,
+    pub files: Vec<GitBranchChange>,
+    pub files_truncated: bool,
+}
+
+pub(crate) struct GitBranchChange {
+    pub status: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+}
+
+pub(crate) struct GitStash {
+    pub id: String,
+    pub reference: String,
+    pub subject: String,
+    pub branch: Option<String>,
+    pub created: String,
+    pub includes_untracked: bool,
+    pub change_summary: String,
+}
+
+pub(crate) fn is_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitWorktree {
@@ -145,9 +245,20 @@ struct PushDestination {
     url: String,
 }
 
+#[derive(Clone)]
 pub struct GitService {
     root: PathBuf,
     timeout: Duration,
+}
+
+pub(crate) fn generated_editor_path(path: &str) -> bool {
+    path.split('/').any(|s| {
+        matches!(
+            s,
+            "__pycache__" | ".pytest_cache" | ".mypy_cache" | ".ruff_cache" | ".venv"
+        )
+    }) || path.ends_with(".pyc")
+        || path.ends_with(".pyo")
 }
 
 impl GitService {
@@ -188,8 +299,30 @@ impl GitService {
         parse_status(&result.stdout)
     }
 
+    pub(crate) fn worktree_has_local_files(&self) -> GitResult<bool> {
+        let status = self.run(
+            &[
+                "status",
+                "--porcelain=v2",
+                "--untracked-files=all",
+                "--ignored=matching",
+            ],
+            "check task worktree before release",
+        )?;
+        Ok(!status.stdout.is_empty())
+    }
+
     pub fn diff(&self, staged: bool, path: Option<&str>) -> GitResult<String> {
-        let mut arguments = vec!["diff", "--no-ext-diff", "--no-textconv", "--binary"];
+        let mut arguments = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-relative",
+        ];
         if staged {
             arguments.push("--cached");
         }
@@ -198,7 +331,98 @@ impl GitService {
             validated = validate_relative_path(path)?;
             arguments.extend(["--", validated.as_str()]);
         }
-        Ok(self.run(&arguments, "diff")?.stdout)
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides("diff"));
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+        Ok(run_git_command(command, &arguments, self.timeout, "diff")?.stdout)
+    }
+
+    pub(crate) fn apply_hunk(
+        &self,
+        path: &str,
+        staged: bool,
+        index: usize,
+        expected_diff: &str,
+    ) -> GitResult<()> {
+        let diff = self.diff(staged, Some(path))?;
+        if diff_fingerprint(&diff) != expected_diff {
+            return Err(GitError::InvalidInput(
+                "Diff changed. Reload it before applying a hunk.".into(),
+            ));
+        }
+        let hunks = git_hunks(&diff);
+        let range = hunks.get(index).ok_or_else(|| {
+            GitError::InvalidInput("Select a hunk in a tracked text modification".into())
+        })?;
+        let patch = format!("{}{}", &diff[..hunks[0].start], &diff[range.clone()]);
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides("apply"));
+        command.args(["-c", "apply.ignoreWhitespace=false"]);
+        let mut arguments = vec!["apply", "--cached", "--whitespace=nowarn"];
+        if staged {
+            arguments.push("--reverse");
+        }
+        arguments.push("-");
+        run_git_with_input(
+            command,
+            &arguments,
+            self.timeout,
+            "apply index hunk",
+            Some(patch),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn commit_review(&self, head: &str) -> GitResult<GitCommitReview> {
+        if !is_commit_id(head) {
+            return Err(GitError::InvalidInput(
+                "review requires a full commit ID".into(),
+            ));
+        }
+        let run = |arguments: &[&str], operation: &str| {
+            let mut command = git_command(&self.root);
+            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+            command.args(git_safety_overrides(arguments[0]));
+            run_git_command(command, arguments, self.timeout, operation)
+        };
+        let object = run(&["cat-file", "commit", head], "read review commit")?.stdout;
+        let base = object
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix("parent "))
+            .map(str::to_owned);
+        let diff = match base.as_deref() {
+            Some(base) if is_commit_id(base) => run(
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    base,
+                    head,
+                    "--",
+                ],
+                "compare review commit",
+            )?,
+            Some(_) => return Err(GitError::InvalidInput("invalid review parent ID".into())),
+            None => run(
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "-p",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    head,
+                    "--",
+                ],
+                "compare root review commit",
+            )?,
+        }
+        .stdout;
+        Ok(GitCommitReview { base, diff })
     }
 
     pub(crate) fn stage(&self, paths: &[String]) -> GitResult<()> {
@@ -405,6 +629,297 @@ impl GitService {
         Ok(branches)
     }
 
+    pub(crate) fn history(
+        &self,
+        branch: Option<&str>,
+        path: Option<&str>,
+    ) -> GitResult<GitHistory> {
+        let mut branches = self.branches()?;
+        branches.retain(|branch| is_commit_id(&branch.commit));
+        let head = match self.run(
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            "resolve history HEAD",
+        ) {
+            Ok(result) => Some(result.stdout.trim().to_owned()),
+            Err(GitError::Command { detail, .. }) if detail.is_empty() => None,
+            Err(error) => return Err(error),
+        };
+        let selected = branch.and_then(|branch| branches.iter().find(|entry| entry.name == branch));
+        let tip = selected
+            .map(|entry| entry.commit.clone())
+            .or_else(|| head.clone());
+        let active_branch = selected.map(|entry| entry.name.clone());
+        let mut history = GitHistory {
+            branches,
+            head,
+            branch: active_branch,
+            commits: Vec::new(),
+            truncated: false,
+        };
+        let Some(tip) = tip.as_deref() else {
+            return Ok(history);
+        };
+        if !is_commit_id(tip) {
+            return Err(GitError::InvalidInput("invalid history commit ID".into()));
+        }
+        let limit = format!("--max-count={}", HISTORY_LIMIT + 1);
+        let path = path
+            .map(validate_relative_path)
+            .transpose()?
+            .map(|path| format!(":(literal){path}"));
+        let mut args = vec![
+            "log",
+            "--graph",
+            "--no-color",
+            "--no-decorate",
+            "--no-notes",
+            "--no-show-signature",
+            "--format=%x1f%H%x1f%s",
+            &limit,
+        ];
+        args.extend([tip, "--"]);
+        if let Some(path) = path.as_deref() {
+            args.push(path);
+        }
+        let output = self.run(&args, "load Git history")?;
+        let mut graph = Vec::new();
+        for line in output.stdout.lines() {
+            if let Some((prefix, commit)) = line.split_once('\u{1f}')
+                && let Some((id, subject)) = commit.split_once('\u{1f}')
+                && is_commit_id(id)
+            {
+                graph.push(prefix.trim_end().to_owned());
+                history.commits.push(GitHistoryCommit {
+                    id: id.into(),
+                    graph: std::mem::take(&mut graph),
+                    subject: subject
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(300)
+                        .collect(),
+                });
+            } else if line
+                .chars()
+                .all(|ch| matches!(ch, ' ' | '|' | '/' | '\\' | '_' | '.' | '*'))
+            {
+                graph.push(line.trim_end().to_owned());
+            }
+        }
+        history.truncated = history.commits.len() > HISTORY_LIMIT;
+        history.commits.truncate(HISTORY_LIMIT);
+        Ok(history)
+    }
+
+    pub(crate) fn compare_history_tips(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> GitResult<GitCommitReview> {
+        self.compare_history_paths(base, head, &[])
+    }
+
+    pub(crate) fn compare_history_paths(
+        &self,
+        base: &str,
+        head: &str,
+        paths: &[String],
+    ) -> GitResult<GitCommitReview> {
+        if !is_commit_id(base) || !is_commit_id(head) {
+            return Err(GitError::InvalidInput(
+                "invalid branch comparison commit ID".into(),
+            ));
+        }
+        let scoped = paths
+            .iter()
+            .map(|path| validate_relative_path(path).map(|path| format!(":(literal){path}")))
+            .collect::<GitResult<Vec<_>>>()?;
+        let mut args = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--binary",
+            base,
+            head,
+            "--",
+        ];
+        args.extend(scoped.iter().map(String::as_str));
+        let diff = self.run(&args, "compare branch tips")?.stdout;
+        Ok(GitCommitReview {
+            base: Some(base.into()),
+            diff,
+        })
+    }
+
+    pub(crate) fn branch_comparison(
+        &self,
+        base: &str,
+        target: &str,
+    ) -> GitResult<GitBranchComparison> {
+        if !is_commit_id(base) || !is_commit_id(target) {
+            return Err(GitError::InvalidInput(
+                "invalid branch comparison commit ID".into(),
+            ));
+        }
+        let ancestry = self.run(
+            &["merge-base", "--all", base, target],
+            "find the comparison merge base",
+        )?;
+        let merge_base = ancestry.stdout.trim();
+        if !is_commit_id(merge_base) {
+            return Err(GitError::InvalidInput(
+                "Comparison requires a unique merge base".into(),
+            ));
+        }
+        let range = format!("{base}...{target}");
+        let counts = self.run(
+            &["rev-list", "--left-right", "--count", &range, "--"],
+            "count unique branch commits",
+        )?;
+        let invalid = || GitError::InvalidInput("unexpected Git branch comparison output".into());
+        let mut counts = counts.stdout.split_whitespace();
+        let base_count = counts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(invalid)?;
+        let target_count = counts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(invalid)?;
+        let list = |side| {
+            let limit = format!("--max-count={HISTORY_LIMIT}");
+            let result = self.run(
+                &[
+                    "log",
+                    side,
+                    &limit,
+                    "--no-notes",
+                    "--no-show-signature",
+                    "--format=%H%x09%s",
+                    &range,
+                    "--",
+                ],
+                "list unique branch commits",
+            )?;
+            result
+                .stdout
+                .lines()
+                .map(|line| {
+                    let (id, subject) = line
+                        .split_once('\t')
+                        .filter(|(id, _)| is_commit_id(id))
+                        .ok_or_else(invalid)?;
+                    Ok(GitHistoryCommit {
+                        id: id.into(),
+                        graph: Vec::new(),
+                        subject: subject
+                            .chars()
+                            .filter(|ch| !ch.is_control())
+                            .take(300)
+                            .collect(),
+                    })
+                })
+                .collect::<GitResult<Vec<_>>>()
+        };
+        let files = self.run(
+            &[
+                "diff",
+                "--name-status",
+                "-z",
+                "--find-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_base,
+                target,
+                "--",
+            ],
+            "list changed branch files",
+        )?;
+        let stats = self.run(
+            &[
+                "diff",
+                "--numstat",
+                "-z",
+                "--find-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_base,
+                target,
+                "--",
+            ],
+            "measure changed branch files",
+        )?;
+        let mut magnitudes = std::collections::HashMap::new();
+        let mut stat_entries = stats.stdout.split_terminator('\0');
+        while let Some(record) = stat_entries.next() {
+            let mut fields = record.split('\t');
+            let parse_count = |value: Option<&str>| {
+                value.and_then(|value| (value != "-").then(|| value.parse().ok()).flatten())
+            };
+            let added = parse_count(fields.next());
+            let deleted = parse_count(fields.next());
+            let first = fields.next().unwrap_or_default();
+            let path = if first.is_empty() {
+                let _old = stat_entries.next();
+                stat_entries.next()
+            } else {
+                Some(first)
+            };
+            if let Some(path) = path {
+                magnitudes.insert(path.to_owned(), (added, deleted));
+            }
+        }
+        let mut entries = files.stdout.split_terminator('\0');
+        let mut changes = Vec::new();
+        const MAX_COMPARISON_FILES: usize = 500;
+        while let Some(status) = entries.next() {
+            let first = entries.next().ok_or_else(invalid)?;
+            let renamed = status.starts_with(['R', 'C']);
+            let path = if renamed {
+                entries.next().ok_or_else(invalid)?
+            } else {
+                first
+            };
+            let (added, deleted) = magnitudes.get(path).copied().unwrap_or((None, None));
+            changes.push(GitBranchChange {
+                status: status.into(),
+                path: path.into(),
+                old_path: renamed.then(|| first.to_owned()),
+                added,
+                deleted,
+            });
+            if changes.len() == MAX_COMPARISON_FILES {
+                break;
+            }
+        }
+        Ok(GitBranchComparison {
+            merge_base: merge_base.into(),
+            base_count,
+            target_count,
+            base_commits: list("--left-only")?,
+            target_commits: list("--right-only")?,
+            files: changes,
+            files_truncated: entries.next().is_some(),
+        })
+    }
+
+    pub(crate) fn comparison_source(&self, commit: &str, path: &str) -> GitResult<String> {
+        if !is_commit_id(commit) {
+            return Err(GitError::InvalidInput("invalid source commit ID".into()));
+        }
+        let path = validate_relative_path(path)?;
+        let object = format!("{commit}:{path}");
+        let content = self
+            .run(&["cat-file", "blob", &object], "read committed source")?
+            .stdout;
+        if content.len() > crate::development::MAX_BUFFER_BYTES || content.contains('\0') {
+            return Err(GitError::InvalidInput(
+                "Committed source preview requires a bounded text file".into(),
+            ));
+        }
+        Ok(content)
+    }
+
     pub(crate) fn create_branch(&self, name: &str, start_point: Option<&str>) -> GitResult<()> {
         validate_ref(name)?;
         let mut arguments = vec!["branch", name];
@@ -433,8 +948,24 @@ impl GitService {
                 "commit message must contain 1..=16384 bytes".into(),
             ));
         }
-        self.run(&["commit", "-m", message], "commit")?;
-        self.commit_info("HEAD")
+        let result = self.run(&["commit", "-m", message], "commit")?;
+        // HEAD can advance independently in a shared checkout. The commit
+        // summary identifies the object created by this invocation.
+        let id = result
+            .stdout
+            .lines()
+            .find_map(|line| {
+                let (summary, _) = line.strip_prefix('[')?.split_once("] ")?;
+                summary
+                    .split_ascii_whitespace()
+                    .next_back()
+                    .filter(|id| is_commit_id(id))
+            })
+            .ok_or_else(|| GitError::Command {
+                operation: "identify created commit".into(),
+                detail: "Git committed the changes but returned no full commit ID".into(),
+            })?;
+        self.commit_info(id)
     }
 
     pub fn commit_info(&self, revision: &str) -> GitResult<GitCommit> {
@@ -494,7 +1025,169 @@ impl GitService {
             .collect())
     }
 
+    fn recovery_operation(&self) -> GitResult<Option<GitOperation>> {
+        let directory = self.run(
+            &["rev-parse", "--absolute-git-dir"],
+            "find worktree Git directory",
+        )?;
+        let directory = Path::new(directory.stdout.trim_end_matches(['\n', '\r']));
+        Ok(
+            if directory.join("rebase-merge").is_dir()
+                || directory.join("rebase-apply/rebasing").is_file()
+            {
+                Some(GitOperation::Rebase)
+            } else if directory.join("MERGE_HEAD").is_file() {
+                Some(GitOperation::Merge)
+            } else if directory.join("CHERRY_PICK_HEAD").is_file() {
+                Some(GitOperation::CherryPick)
+            } else if directory.join("REVERT_HEAD").is_file() {
+                Some(GitOperation::Revert)
+            } else {
+                None
+            },
+        )
+    }
+
+    pub(crate) fn recovery(&self, path: Option<&str>) -> GitResult<GitRecovery> {
+        let operation = self.recovery_operation()?;
+        let conflicts = self.conflicts()?;
+        let path = path
+            .filter(|candidate| conflicts.iter().any(|path| path == candidate))
+            .or_else(|| conflicts.first().map(String::as_str));
+        let mut stages = [None, None, None];
+        let mut editable = true;
+        let mut index_fingerprint = None;
+        if let Some(path) = path {
+            let pathspec = format!(":(literal){}", validate_relative_path(path)?);
+            let listing = self.run(
+                &["ls-files", "--unmerged", "-z", "--", &pathspec],
+                "read conflict index",
+            )?;
+            index_fingerprint = Some(diff_fingerprint(&listing.stdout));
+            for entry in listing.stdout.split_terminator('\0') {
+                let Some((metadata, recorded_path)) = entry.split_once('\t') else {
+                    continue;
+                };
+                let mut fields = metadata.split_ascii_whitespace();
+                let mode = fields.next();
+                let Some(id) = fields.next().filter(|value| is_commit_id(value)) else {
+                    continue;
+                };
+                let Some(stage) = fields
+                    .next()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .and_then(|value| value.checked_sub(1))
+                    .and_then(|index| stages.get_mut(index))
+                else {
+                    continue;
+                };
+                if path == recorded_path {
+                    *stage = Some(if matches!(mode, Some("100644" | "100755")) {
+                        match self.run(&["cat-file", "blob", id], "read conflict stage") {
+                            Ok(result) if !result.stdout.contains('\0') => result.stdout,
+                            Ok(_) => {
+                                editable = false;
+                                "Binary version".into()
+                            }
+                            Err(GitError::OutputLimit(_)) => {
+                                editable = false;
+                                "Version exceeds the preview limit".into()
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        editable = false;
+                        format!("Non-text version · {id}")
+                    });
+                }
+            }
+        }
+        Ok(GitRecovery {
+            operation,
+            path: path.map(str::to_owned),
+            conflicts,
+            stages,
+            index_fingerprint,
+            editable,
+            result: None,
+            disk_fingerprint: None,
+            result_dirty: false,
+            project_revision: 0,
+        })
+    }
+
+    pub(crate) fn resolve_conflict(&self, path: &str) -> GitResult<()> {
+        let path = validate_relative_path(path)?;
+        if !self.conflicts()?.contains(&path) {
+            return Err(GitError::InvalidInput(
+                "This path is no longer conflicted".into(),
+            ));
+        }
+        let absolute = self.root.join(&path);
+        if absolute
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+            && let Ok(content) = crate::development::read_bounded_utf8(
+                &absolute,
+                crate::development::MAX_FILE_BYTES,
+                "conflict resolution",
+            )
+            && conflict::has_conflict_markers(&content)
+        {
+            return Err(GitError::InvalidInput(
+                "Resolve all conflict markers before staging this file".into(),
+            ));
+        }
+        let literal = format!(":(literal){path}");
+        self.run(&["add", "--", &literal], "stage resolved path")?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_recovery(&self, operation: GitOperation, abort: bool) -> GitResult<()> {
+        if self.recovery_operation()? != Some(operation) {
+            return Err(GitError::InvalidInput(
+                "The active Git operation changed".into(),
+            ));
+        }
+        if !abort && !self.conflicts()?.is_empty() {
+            return Err(GitError::InvalidInput(
+                "Stage all conflict resolutions before continuing".into(),
+            ));
+        }
+        let verb = operation.command();
+        let mut command = git_command(&self.root);
+        command.args(git_safety_overrides(verb));
+        command
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true");
+        let action = if abort { "--abort" } else { "--continue" };
+        run_git_command(
+            command,
+            &[verb, action],
+            self.timeout,
+            "recover Git operation",
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn stash_push(&self, message: &str, include_untracked: bool) -> GitResult<()> {
+        self.stash_push_paths(message, include_untracked, &[])
+    }
+
+    pub(crate) fn stash_workspace_changes(&self, include_untracked: bool) -> GitResult<()> {
+        self.stash_push_paths(
+            "",
+            include_untracked,
+            &["--", ".", ":(top,exclude,literal).glass"],
+        )
+    }
+
+    fn stash_push_paths(
+        &self,
+        message: &str,
+        include_untracked: bool,
+        paths: &[&str],
+    ) -> GitResult<()> {
         if message.len() > 1024 {
             return Err(GitError::InvalidInput(
                 "stash message exceeds 1024 bytes".into(),
@@ -507,6 +1200,7 @@ impl GitService {
         if !message.is_empty() {
             arguments.extend(["-m", message]);
         }
+        arguments.extend_from_slice(paths);
         self.run(&arguments, "stash changes")?;
         Ok(())
     }
@@ -518,6 +1212,115 @@ impl GitService {
             .lines()
             .map(str::to_string)
             .collect())
+    }
+
+    pub(crate) fn stash_entries(&self) -> GitResult<Vec<GitStash>> {
+        let output = self.run(
+            &[
+                "stash",
+                "list",
+                "--max-count=200",
+                "--format=%H%x00%gd%x00%s%x00%cr%x00%P",
+            ],
+            "list stashes",
+        )?;
+        output
+            .stdout
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.split('\0').collect();
+                let invalid = || GitError::InvalidInput("unexpected stash list output".into());
+                let id = fields
+                    .first()
+                    .filter(|id| is_commit_id(id))
+                    .ok_or_else(invalid)?;
+                let reference = fields.get(1).ok_or_else(invalid)?;
+                let subject = fields.get(2).ok_or_else(invalid)?;
+                let created = fields.get(3).ok_or_else(invalid)?;
+                let parents = fields.get(4).ok_or_else(invalid)?;
+                let subject: String = subject
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(300)
+                    .collect();
+                let branch = subject
+                    .strip_prefix("WIP on ")
+                    .or_else(|| subject.strip_prefix("On "))
+                    .and_then(|rest| rest.split_once(':').map(|(branch, _)| branch))
+                    .map(str::trim)
+                    .filter(|branch| !branch.is_empty())
+                    .map(str::to_owned);
+                let includes_untracked = parents.split_whitespace().count() >= 3;
+                let parent = format!("{id}^");
+                let change_summary = self
+                    .run(
+                        &[
+                            "diff",
+                            "--shortstat",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            &parent,
+                            id,
+                            "--",
+                        ],
+                        "summarize stash changes",
+                    )
+                    .map(|result| result.stdout.trim().to_owned())
+                    .unwrap_or_default();
+                let change_summary = if change_summary.is_empty() {
+                    if includes_untracked {
+                        "untracked content only".into()
+                    } else {
+                        "no tracked diff".into()
+                    }
+                } else {
+                    change_summary
+                };
+                Ok(GitStash {
+                    id: (*id).into(),
+                    reference: (*reference).into(),
+                    subject,
+                    branch,
+                    created: (*created).into(),
+                    includes_untracked,
+                    change_summary,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn stash_diff(&self, id: &str) -> GitResult<String> {
+        if !is_commit_id(id) {
+            return Err(GitError::InvalidInput("invalid stash object ID".into()));
+        }
+        Ok(self
+            .run(
+                &[
+                    "stash",
+                    "show",
+                    "--include-untracked",
+                    "--patch",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    id,
+                ],
+                "preview stash",
+            )?
+            .stdout)
+    }
+
+    pub(crate) fn apply_stash(&self, id: &str) -> GitResult<()> {
+        if !is_commit_id(id) || !self.stash_entries()?.iter().any(|entry| entry.id == id) {
+            return Err(GitError::InvalidInput(
+                "stash no longer appears in the list; refresh and select it again".into(),
+            ));
+        }
+        self.run(
+            &["stash", "apply", "--index", id],
+            "apply stash and restore its index",
+        )?;
+        Ok(())
     }
 
     pub(crate) fn stash_pop(&self, reference: &str) -> GitResult<()> {
@@ -533,11 +1336,43 @@ impl GitService {
         parse_worktrees(&output)
     }
 
+    pub(crate) fn common_git_directory(&self) -> GitResult<PathBuf> {
+        let output = self.run(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            "identify shared Git repository",
+        )?;
+        Ok(Path::new(output.stdout.trim()).canonicalize()?)
+    }
+
     pub(crate) fn create_worktree(
         &self,
         path: &Path,
         branch: &str,
         create_branch: bool,
+    ) -> GitResult<()> {
+        self.add_worktree(path, branch, create_branch, None)
+    }
+
+    pub(crate) fn create_worktree_from(
+        &self,
+        path: &Path,
+        branch: &str,
+        base: &str,
+    ) -> GitResult<()> {
+        if !is_commit_id(base) {
+            return Err(GitError::InvalidInput(
+                "worktree base must be a full commit ID".into(),
+            ));
+        }
+        self.add_worktree(path, branch, true, Some(base))
+    }
+
+    fn add_worktree(
+        &self,
+        path: &Path,
+        branch: &str,
+        create_branch: bool,
+        base: Option<&str>,
     ) -> GitResult<()> {
         validate_ref(branch)?;
         let path = absolute_worktree_path(path)?;
@@ -548,6 +1383,7 @@ impl GitService {
         if create_branch {
             arguments.extend(["-b", branch]);
             arguments.push(encoded);
+            arguments.extend(base);
         } else {
             arguments.extend([encoded, branch]);
         }
@@ -589,6 +1425,57 @@ impl GitService {
     fn run(&self, arguments: &[&str], operation: &str) -> GitResult<GitCommandResult> {
         run_git_at(&self.root, arguments, self.timeout, operation)
     }
+}
+
+pub(crate) fn diff_fingerprint(diff: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(diff.as_bytes()))
+}
+
+/// Byte ranges of ordinary text hunks in a single tracked file modification.
+pub(crate) fn git_hunks(diff: &str) -> Vec<std::ops::Range<usize>> {
+    let Some(first) = diff.find("\n@@ ").map(|offset| offset + 1) else {
+        return Vec::new();
+    };
+    let mut header = diff[..first].lines();
+    if !header
+        .next()
+        .is_some_and(|line| line.starts_with("diff --git "))
+        || !header.next().is_some_and(|line| {
+            line.starts_with("index ")
+                && matches!(
+                    line.split_ascii_whitespace().last(),
+                    Some("100644" | "100755")
+                )
+        })
+        || !header
+            .next()
+            .is_some_and(|line| line.starts_with("--- a/") || line.starts_with("--- \"a/"))
+        || !header
+            .next()
+            .is_some_and(|line| line.starts_with("+++ b/") || line.starts_with("+++ \"b/"))
+        || header.next().is_some()
+        || diff[first..].contains("\ndiff --git ")
+        || diff.contains('\u{fffd}')
+        || !diff.ends_with('\n')
+    {
+        return Vec::new();
+    }
+    let mut starts = std::iter::once(first)
+        .chain(
+            diff[first..]
+                .match_indices("\n@@ ")
+                .map(|(offset, _)| first + offset + 1),
+        )
+        .chain(std::iter::once(diff.len()));
+    let mut start = starts.next().unwrap_or(first);
+    starts
+        .map(|end| {
+            let range = start..end;
+            start = end;
+            range
+        })
+        .collect()
 }
 
 pub(crate) fn git_command(root: &Path) -> Command {
@@ -640,10 +1527,36 @@ fn run_git_at(
     let mut command = git_command(root);
     if let Some(verb) = arguments.first() {
         command.args(git_safety_overrides(verb));
+        if *verb == "commit" {
+            command.args(["-c", "core.abbrev=no"]);
+        }
     }
+    run_git_command(command, arguments, timeout, operation)
+}
+
+fn run_git_command(
+    command: Command,
+    arguments: &[&str],
+    timeout: Duration,
+    operation: &str,
+) -> GitResult<GitCommandResult> {
+    run_git_with_input(command, arguments, timeout, operation, None)
+}
+
+fn run_git_with_input(
+    mut command: Command,
+    arguments: &[&str],
+    timeout: Duration,
+    operation: &str,
+    input: Option<String>,
+) -> GitResult<GitCommandResult> {
     let mut child = command
         .args(arguments)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -655,6 +1568,9 @@ fn run_git_at(
         operation: operation.into(),
         detail: "Git stderr was unavailable".into(),
     })?;
+    let writer = input
+        .zip(child.stdin.take())
+        .map(|(patch, mut stdin)| std::thread::spawn(move || stdin.write_all(patch.as_bytes())));
     let stdout_reader = read_output(stdout);
     let stderr_reader = read_output(stderr);
     let deadline = Instant::now() + timeout;
@@ -673,7 +1589,14 @@ fn run_git_at(
     };
     let stdout = join_output(stdout_reader)?;
     let stderr = join_output(stderr_reader)?;
-    command_result(status, stdout, stderr, operation)
+    let result = command_result(status, stdout, stderr, operation)?;
+    if let Some(writer) = writer {
+        writer.join().map_err(|_| GitError::Command {
+            operation: operation.into(),
+            detail: "Git patch writer panicked".into(),
+        })??;
+    }
+    Ok(result)
 }
 
 type OutputReader = JoinHandle<std::io::Result<(Vec<u8>, bool)>>;
@@ -1092,6 +2015,183 @@ mod tests {
         root
     }
 
+    #[test]
+    fn apply_index_hunks_preserves_other_staged_changes_and_rejects_stale_diffs() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "with spaces.txt";
+        let lines = (0..48)
+            .map(|line| format!("line {line:02}\n"))
+            .collect::<String>();
+        std::fs::write(root.join(path), &lines).unwrap();
+        git.stage(&[path.into()]).unwrap();
+        git.commit("initial").unwrap();
+
+        let staged = lines.replace("line 02", "already staged");
+        std::fs::write(root.join(path), &staged).unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let edited = staged
+            .replace("line 21", "selected work")
+            .replace("line 42", "other work");
+        std::fs::write(root.join(path), &edited).unwrap();
+
+        let diff = git.diff(false, Some(path)).unwrap();
+        assert_eq!(git_hunks(&diff).len(), 2);
+        let fingerprint = diff_fingerprint(&diff);
+        git.apply_hunk(path, false, 0, &fingerprint).unwrap();
+        assert!(git.apply_hunk(path, false, 1, &fingerprint).is_err());
+        let staged = git.diff(true, Some(path)).unwrap();
+        assert!(staged.contains("+already staged"));
+        assert!(staged.contains("+selected work"));
+        assert!(!staged.contains("+other work"));
+
+        git.apply_hunk(path, true, 1, &diff_fingerprint(&staged))
+            .unwrap();
+        let staged = git.diff(true, Some(path)).unwrap();
+        assert!(staged.contains("+already staged"));
+        assert!(!staged.contains("+selected work"));
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), edited);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn history_scopes_commits_to_the_selected_branch_and_literal_file() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        assert!(git.history(None, None).unwrap().commits.is_empty());
+        let path = "source[x].txt";
+        std::fs::write(root.join(path), "original\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let original = git.commit("original").unwrap();
+        git.create_branch("topic", None).unwrap();
+        std::fs::write(root.join("other.txt"), "elsewhere\n").unwrap();
+        git.stage(&["other.txt".into()]).unwrap();
+        let head = git.commit("other file").unwrap();
+        git.switch_branch("topic", false).unwrap();
+        std::fs::write(root.join(path), "topic addition\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let topic = git.commit("topic work").unwrap();
+        git.run(&["switch", "--detach", &head.id], "detach at test head")
+            .unwrap();
+
+        let history = git.history(None, Some(path)).unwrap();
+        assert_eq!(history.head.as_deref(), Some(head.id.as_str()));
+        assert_eq!(history.commits.len(), 1);
+        assert_eq!(history.commits[0].id, original.id);
+        let history = git.history(Some("topic"), Some(path)).unwrap();
+        assert_eq!(history.branch.as_deref(), Some("topic"));
+        assert_eq!(history.commits[0].id, topic.id);
+        assert_eq!(history.commits[0].subject, "topic work");
+        assert_eq!(
+            history.commits[0].graph.last().map(String::as_str),
+            Some("*")
+        );
+
+        std::fs::write(root.join(path), "unsaved-on-disk\n").unwrap();
+        let review = git.compare_history_tips(&head.id, &topic.id).unwrap();
+        assert_eq!(review.base.as_deref(), Some(head.id.as_str()));
+        assert!(review.diff.contains("+topic addition"));
+        assert!(!review.diff.contains("unsaved-on-disk"));
+        let fallback = git.history(Some("no-such-branch"), None).unwrap();
+        assert_eq!(fallback.branch, None);
+        assert_eq!(fallback.commits[0].id, head.id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blame_snapshots_attribute_commits_and_unsaved_lines_without_writing_disk() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "with spaces.txt";
+        std::fs::write(root.join(path), "original\nunchanged\n").unwrap();
+        git.stage(&[path.into()]).unwrap();
+        let commit = git.commit("original line authors").unwrap();
+        let snapshot = git
+            .blame_snapshot(path, "original\nunsaved line\n".into(), 1)
+            .unwrap();
+        assert_eq!(snapshot.lines.len(), 2);
+        assert_eq!(
+            snapshot.lines[0].commit.as_deref(),
+            Some(commit.id.as_str())
+        );
+        assert_eq!(snapshot.lines[0].summary, "original line authors");
+        assert_eq!(snapshot.lines[1].commit, None);
+        assert_eq!(snapshot.lines[1].line, 2);
+        assert_eq!(snapshot.lines[1].text, "unsaved line");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "original\nunchanged\n"
+        );
+        let content = (0..2_100)
+            .map(|n| format!("line {n}\n"))
+            .collect::<String>();
+        let page = git.blame_snapshot(path, content, 2_001).unwrap();
+        assert_eq!(page.start, 2_001);
+        assert_eq!(page.total, 2_100);
+        assert_eq!(page.lines.len(), 100);
+        assert_eq!(page.lines[0].line, 2_001);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merge_recovery_reads_index_stages_and_requires_resolving_before_continue() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = "conflict.txt";
+        let write = |content| std::fs::write(root.join(path), content).unwrap();
+        write("base\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("base").unwrap();
+        let branch = git.status().unwrap().branch.unwrap();
+        git.create_branch("topic", None).unwrap();
+        write("current\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("current").unwrap();
+        git.switch_branch("topic", false).unwrap();
+        write("incoming\n");
+        git.stage(&[path.into()]).unwrap();
+        git.commit("incoming").unwrap();
+        git.switch_branch(&branch, false).unwrap();
+
+        assert!(git.merge("topic").is_err());
+        let data = git.recovery(None).unwrap();
+        assert_eq!(data.operation, Some(GitOperation::Merge));
+        assert_eq!(data.path.as_deref(), Some(path));
+        assert_eq!(
+            data.stages,
+            [
+                Some("base\n".into()),
+                Some("current\n".into()),
+                Some("incoming\n".into())
+            ]
+        );
+        assert!(git.finish_recovery(GitOperation::Rebase, true).is_err());
+        assert!(git.finish_recovery(GitOperation::Merge, false).is_err());
+        assert!(
+            git.resolve_conflict(path)
+                .unwrap_err()
+                .to_string()
+                .contains("Resolve all conflict markers")
+        );
+        git.finish_recovery(GitOperation::Merge, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "current\n"
+        );
+        assert!(git.merge("topic").is_err());
+        write("resolved\n");
+        git.resolve_conflict(path).unwrap();
+        git.finish_recovery(GitOperation::Merge, false).unwrap();
+        assert!(git.recovery(None).unwrap().operation.is_none());
+        assert_eq!(
+            git.run(&["show", "HEAD:conflict.txt"], "inspect resolution")
+                .unwrap()
+                .stdout,
+            "resolved\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn push_repository() -> (PathBuf, GitService, PathBuf, PathBuf) {
         let root = repository();
         let service = GitService::open(&root).unwrap();
@@ -1121,6 +2221,34 @@ mod tests {
                 .unwrap();
         }
         (root, service, origin, backup)
+    }
+
+    #[test]
+    fn commit_review_uses_recorded_parent_and_excludes_later_changes() {
+        let root = repository();
+        let git = GitService::open(&root).unwrap();
+        let path = root.join("notes.txt");
+        let write_commit = |text: &str| {
+            std::fs::write(&path, format!("{text}\n")).unwrap();
+            git.stage(&["notes.txt".into()]).unwrap();
+            git.commit(text).unwrap()
+        };
+        let first = write_commit("initial");
+        let recorded = write_commit("recorded");
+        write_commit("later");
+        std::fs::write(&path, "dirty\n").unwrap();
+
+        let review = git.commit_review(&recorded.id).unwrap();
+        assert_eq!(review.base.as_deref(), Some(first.id.as_str()));
+        assert!(review.diff.contains("-initial"));
+        assert!(review.diff.contains("+recorded"));
+        assert!(!review.diff.contains("later"));
+        assert!(!review.diff.contains("dirty"));
+        let root_review = git.commit_review(&first.id).unwrap();
+        assert!(root_review.base.is_none());
+        assert!(root_review.diff.contains("+initial"));
+        assert!(git.commit_review("HEAD").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

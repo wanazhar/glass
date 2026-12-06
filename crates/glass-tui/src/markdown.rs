@@ -315,19 +315,20 @@ fn wrap_spans(
     cursor: Cursor,
 ) -> Vec<Row> {
     let width = width.max(1);
-    let mut words: Vec<Vec<(char, Style)>> = Vec::new();
+    let mut words: Vec<Vec<(String, Style)>> = Vec::new();
     let mut word = Vec::new();
     for span in spans {
-        for c in span.content.chars() {
-            if c.is_whitespace()
-                && !(c == ' '
+        for cluster in crate::text::graphemes(&span.content) {
+            let whitespace = cluster.chars().all(char::is_whitespace);
+            if whitespace
+                && !(cluster == " "
                     && span.style.bg == Some(crate::theme::color(crate::theme::Tone::Surface)))
             {
                 if !word.is_empty() {
                     words.push(std::mem::take(&mut word));
                 }
             } else {
-                word.push((c, span.style));
+                word.push((cluster.to_string(), span.style));
             }
         }
     }
@@ -361,7 +362,7 @@ fn wrap_spans(
         let cells: usize = word
             .iter()
             .skip(skip)
-            .map(|(c, _)| crate::text::char_width(*c))
+            .map(|(cluster, _)| crate::text::grapheme_width(cluster))
             .sum();
         if has_word && used + 1 + cells > width {
             rows.push(Row {
@@ -380,8 +381,8 @@ fn wrap_spans(
             row.push(Span::raw(" "));
             used += 1;
         }
-        for (character, (c, style)) in word.iter().enumerate().skip(skip) {
-            let cells = crate::text::char_width(*c);
+        for (character, (cluster, style)) in word.iter().enumerate().skip(skip) {
+            let cells = crate::text::grapheme_width(cluster);
             if used + cells > width {
                 rows.push(Row {
                     line: Line::from(std::mem::take(&mut row))
@@ -396,9 +397,9 @@ fn wrap_spans(
             }
             if cells <= width.saturating_sub(crate::text::width(&hanging)) {
                 if row.len() > 1 && row.last().is_some_and(|last| last.style == *style) {
-                    row.last_mut().unwrap().content.to_mut().push(*c);
+                    row.last_mut().unwrap().content.to_mut().push_str(cluster);
                 } else {
-                    row.push(Span::styled(c.to_string(), *style));
+                    row.push(Span::styled(cluster.clone(), *style));
                 }
                 used += cells;
             }
@@ -505,20 +506,32 @@ impl Presentation {
             if complete {
                 self.syntax = next;
             }
-            let chars: Vec<_> = highlighted
+            let chars: Vec<(String, Style)> = highlighted
                 .iter()
-                .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
+                .flat_map(|span| {
+                    crate::text::graphemes(&span.content)
+                        .map(move |cluster| (cluster.to_string(), span.style))
+                        .collect::<Vec<_>>()
+                })
                 .collect();
             let mut rows = Vec::new();
             let mut content = Vec::new();
             let mut used = 0;
             let prefix = crate::text::clip("│ ", width.saturating_sub(1));
+            let continuation = crate::text::clip("┆ ", width.saturating_sub(1));
             let limit = width.saturating_sub(crate::text::width(&prefix)).max(1);
-            for (index, (c, style)) in chars.iter().enumerate().skip(cursor.character) {
-                let cells = crate::text::char_width(*c);
+            for (index, (cluster, style)) in chars.iter().enumerate().skip(cursor.character) {
+                let cells = crate::text::grapheme_width(cluster);
                 if used + cells > limit && used > 0 {
                     rows.push(Row {
-                        line: code_line(std::mem::take(&mut content), &prefix),
+                        line: code_line(
+                            std::mem::take(&mut content),
+                            if rows.is_empty() && cursor.character == 0 {
+                                &prefix
+                            } else {
+                                &continuation
+                            },
+                        ),
                         end: Cursor {
                             word: 0,
                             character: index,
@@ -527,12 +540,19 @@ impl Presentation {
                     used = 0;
                 }
                 if cells <= limit {
-                    content.push((*c, *style));
+                    content.push((cluster.clone(), *style));
                     used += cells;
                 }
             }
             rows.push(Row {
-                line: code_line(content, &prefix),
+                line: code_line(
+                    content,
+                    if rows.is_empty() && cursor.character == 0 {
+                        &prefix
+                    } else {
+                        &continuation
+                    },
+                ),
                 end: Cursor {
                     word: 0,
                     character: chars.len(),
@@ -1334,16 +1354,21 @@ fn stable_inline(text: &str) -> &str {
         .map_or(0, |(at, c)| at + c.len_utf8());
     &text[..whitespace.max(stable_end)]
 }
-fn code_line(body: Vec<(char, Style)>, prefix: &str) -> Line<'static> {
+fn code_line(body: Vec<(String, Style)>, prefix: &str) -> Line<'static> {
     let mut spans = vec![Span::styled(
         prefix.to_owned(),
         Style::new().fg(crate::theme::color(crate::theme::Tone::Muted)),
     )];
-    for (c, style) in body {
+    for (cluster, style) in body {
         if spans.last().is_some_and(|span| span.style == style) {
-            spans.last_mut().unwrap().content.to_mut().push(c);
+            spans
+                .last_mut()
+                .unwrap()
+                .content
+                .to_mut()
+                .push_str(&cluster);
         } else {
-            spans.push(Span::styled(c.to_string(), style));
+            spans.push(Span::styled(cluster, style));
         }
     }
     Line::from(spans)
@@ -1750,6 +1775,42 @@ Costs $5-$10; math $x^2$.
     }
 
     #[test]
+    fn wrapped_code_rows_are_distinct_and_keep_wide_graphemes_whole() {
+        let rows = lines(
+            "```python
+\tquantity = 界 + invoice_total_without_spaces_1234567890
+```",
+            24,
+        );
+        let text: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+        let code: Vec<_> = text
+            .iter()
+            .filter(|row| row.starts_with('│') || row.starts_with('┆'))
+            .collect();
+        assert!(code.len() >= 2, "{text:?}");
+        assert!(code[0].starts_with('│'), "{code:?}");
+        assert!(
+            code.iter().skip(1).all(|row| row.starts_with('┆')),
+            "{code:?}"
+        );
+        assert!(code.iter().any(|row| row.contains('界')), "{code:?}");
+        assert!(
+            code.iter().all(|row| crate::text::width(row) <= 24),
+            "{code:?}"
+        );
+        assert_eq!(
+            code_blocks(
+                "```python
+\tquantity = 界 + invoice_total_without_spaces_1234567890
+```"
+            )[0]
+            .1,
+            "\tquantity = 界 + invoice_total_without_spaces_1234567890
+"
+        );
+    }
+
+    #[test]
     fn code_copy_preserves_exact_newlines_and_markers() {
         assert_eq!(
             code_blocks("hello\n```rust\nlet x = `literal`;\n```\n"),
@@ -1892,6 +1953,27 @@ Costs $5-$10; math $x^2$.
         );
         assert!(rows.iter().all(|row| !row.to_string().contains('\x1b')));
     }
+    #[test]
+    fn prose_and_code_wrapping_keep_joined_graphemes_intact() {
+        let source = "emoji 👩‍💻 flag 🇯🇵 accent e\u{301}\n```python\ntext = 'ab👩‍💻cd界界'\n```";
+        for width in 8..28 {
+            let rows = lines(source, width);
+            assert!(
+                rows.iter()
+                    .all(|row| crate::text::width(&row.to_string()) <= width),
+                "width {width}"
+            );
+            for row in rows.iter().map(Line::to_string) {
+                if row.contains('\u{200d}') {
+                    assert!(row.contains("👩‍💻"), "split ZWJ row: {row:?}");
+                }
+                if row.contains('\u{301}') {
+                    assert!(row.contains("e\u{301}"), "split accent row: {row:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn star_list_streams_before_its_newline() {
         let mut stream = Stream::default();

@@ -49,15 +49,9 @@ The [Shared desktop section](connect.md#shared-desktop) includes [available desk
 - [Extension directory](../extensions/README.md): component-specific configuration
   and access.
 
-## Development and records
+## Development
 
 - [Development](development.md): architecture, measurements, builds, and verification.
 - [Writing guide](writing.md): language, structure, examples, and evidence rules.
-- [Implementation records](plan/README.md): design documents, tasks, and dated reviews.
-- [Research snapshots](../research/README.md): external-source investigations and roadmaps.
-
-Historical records retain their original scope, test counts, and evidence. They
-are not the current user reference. See a topic guide first when behavior differs.
-
 - [Native durable runtime](reference/durable.md): atomic state, task recovery,
   ownership, idempotent submissions, and committed observation.

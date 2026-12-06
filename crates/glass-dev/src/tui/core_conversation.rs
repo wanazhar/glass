@@ -6,6 +6,87 @@
 
 use super::projection::{ConversationEntry, ConversationKind};
 
+#[derive(Default)]
+pub(super) struct TranscriptSearch {
+    pub(super) open: bool,
+    pub(super) query: String,
+    pub(super) selection: usize,
+    pub(super) hits: Vec<TranscriptHit>,
+}
+
+pub(super) struct TranscriptHit {
+    pub(super) entry: usize,
+    pub(super) preview: String,
+    pub(super) speaker: String,
+    identity: Option<String>,
+}
+
+impl TranscriptHit {
+    pub(super) fn same_entry(&self, other: &Self) -> bool {
+        match (&self.identity, &other.identity) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => self.entry == other.entry && self.preview == other.preview,
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn transcript_hits(entries: &[ConversationEntry], query: &str) -> Vec<TranscriptHit> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let preview = entry.text.lines().find_map(|line| {
+                let folded = line.to_lowercase();
+                let offset = folded[..folded.find(&query)?]
+                    .chars()
+                    .count()
+                    .saturating_sub(8);
+                let excerpt: String = line
+                    .chars()
+                    .skip(offset)
+                    .take(100)
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                Some(if offset > 0 {
+                    format!("…{excerpt}")
+                } else {
+                    excerpt
+                })
+            })?;
+            let speaker = entry.tool_name.as_ref().map_or_else(
+                || match entry.kind {
+                    super::projection::ConversationKind::User => "USER".into(),
+                    super::projection::ConversationKind::Assistant => "ASSISTANT".into(),
+                    super::projection::ConversationKind::System => "SYSTEM".into(),
+                    super::projection::ConversationKind::Alert => "ALERT".into(),
+                    super::projection::ConversationKind::Error => "ERROR".into(),
+                },
+                |tool| format!("TOOL {tool}"),
+            );
+            Some(TranscriptHit {
+                entry: index,
+                preview,
+                speaker,
+                identity: entry
+                    .entry_id
+                    .clone()
+                    .or_else(|| entry.client_message_id.clone()),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn edit_draft(
     text: &str,
     cursor: usize,
@@ -46,6 +127,9 @@ impl Default for InlineTranscript {
 }
 
 impl InlineTranscript {
+    pub(super) fn invalidate_styles(&mut self) {
+        self.transcript.layout.invalidate_styles();
+    }
     pub(super) fn set_entries_if_changed(
         &mut self,
         entries: &[ConversationEntry],
@@ -149,12 +233,35 @@ impl InlineTranscript {
 fn tint_tool_identity(
     mut line: glass_tui::ratatui::text::Line<'static>,
 ) -> glass_tui::ratatui::text::Line<'static> {
-    use glass_tui::ratatui::style::Color;
+    use glass_tui::theme::{self, Tone};
+    let p = theme::workspace::colors();
+    let pairs = [
+        (Tone::Accent, p.accent_bright),
+        (Tone::Secondary, p.function),
+        (Tone::Success, p.success),
+        (Tone::Warning, p.warning),
+        (Tone::Error, p.error),
+        (Tone::Body, p.text),
+        (Tone::Muted, p.muted),
+        (Tone::Border, p.border),
+        (Tone::Core, p.core),
+    ];
+    for span in &mut line.spans {
+        if theme::no_color() {
+            span.style.fg = Some(glass_tui::ratatui::style::Color::Reset);
+            span.style.bg = Some(glass_tui::ratatui::style::Color::Reset);
+        } else if let Some((_, color)) = pairs
+            .iter()
+            .find(|(tone, _)| span.style.fg == Some(theme::color(*tone)))
+        {
+            span.style.fg = Some(*color);
+        }
+    }
     let text = line.to_string();
     let color = if text.contains("CORE ·") {
-        Some(Color::Rgb(180, 145, 230))
+        Some(glass_tui::theme::workspace::colors().core)
     } else if text.contains("GLASS ·") {
-        Some(Color::Rgb(79, 214, 195))
+        Some(glass_tui::theme::workspace::colors().accent_bright)
     } else {
         None
     };
@@ -474,5 +581,25 @@ mod tests {
         assert_eq!(outcome, glass_tui::Edit::Continue);
         assert_eq!(text, "axbc");
         assert_eq!(cursor, 2);
+    }
+}
+
+#[cfg(test)]
+mod transcript_hit_speaker_tests {
+    use super::*;
+    use crate::tui::projection::ConversationEntry;
+
+    #[test]
+    fn transcript_hits_identify_user_assistant_and_tool_output() {
+        let entries = vec![
+            ConversationEntry::user("deploy failed", None, None),
+            ConversationEntry::assistant("deploy failed because migrations stopped", false, None),
+            ConversationEntry::error("deploy failed in cargo test", Some("shell".into())),
+        ];
+        let hits = transcript_hits(&entries, "deploy failed");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].speaker, "USER");
+        assert_eq!(hits[1].speaker, "ASSISTANT");
+        assert_eq!(hits[2].speaker, "TOOL shell");
     }
 }

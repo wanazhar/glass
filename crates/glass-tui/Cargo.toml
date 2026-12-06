@@ -10,6 +10,7 @@ description = "Terminal rendering and input for glass."
 
 [dependencies]
 unicode-width = "0.2"
+unicode-segmentation = "1"
 glass-mod-api.workspace = true
 crossterm = { version = "0.29", default-features = false, features = ["events"] }
 ratatui-core = "0.1"

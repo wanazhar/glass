@@ -49,7 +49,8 @@ fn documented_shortcut_help() -> &'static str {
 pub fn curriculum_help(surface: DevSurface) -> String {
     let surface_lines = match surface {
         DevSurface::Agent => {
-            "AGENT\n  Type a message · Enter sends · PgUp/PgDn reads history\n  Ctrl-Shift-T threads · Ctrl-F fork · Ctrl-R rewind · Ctrl-E edit last\n  Ctrl-O expand selected tool · Ctrl-Shift-O inspect full output"
+            "AGENT\n  Type a message · Enter sends · PgUp/PgDn reads history\n  Ctrl-Shift-T threads · Ctrl-Shift-F find in transcript
+  Ctrl-F fork · Ctrl-R rewind · Ctrl-E edit last\n  Ctrl-O expand selected tool · Ctrl-Shift-O inspect full output"
         }
         DevSurface::Code => {
             "CODE\n  ↑/↓ preview · Enter opens · Ctrl-O symbols · Ctrl-L ask with this buffer\n  Ctrl-Shift-A attach a range · Ctrl-Shift-X toggle file context"
@@ -71,13 +72,4 @@ pub fn curriculum_help(surface: DevSurface) -> String {
         "START\n  Type to talk · Enter sends\n  / Core + Glass commands · Ctrl-K workspace actions · ? shortcuts\n\nMOVE AROUND\n  Ctrl-Tab next surface · Ctrl-Shift-Tab previous\n  Agent · Code · Browser · Git · Terminal · Tasks · Debug\n\n{surface_lines}\n\nMORE\n{}",
         documented_shortcut_help()
     )
-}
-
-pub fn dock_placeholder(surface: DevSurface) -> String {
-    let command_hint = if surface == DevSurface::Agent {
-        "/ commands · Ctrl-Tab surfaces"
-    } else {
-        "Ctrl-K actions · Ctrl-Tab surfaces"
-    };
-    format!("Message Glass about {}…    {command_hint}", surface.label())
 }

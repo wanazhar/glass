@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -390,6 +391,7 @@ struct Session {
     master: std::fs::File,
     buffer: Vec<u8>,
     terminal: vt100::Parser,
+    terminated: bool,
 }
 
 struct FixtureChildGuard {
@@ -560,6 +562,18 @@ impl Session {
         if let Some(core_binary) = core_binary {
             command.env("GLASS_CORE_BINARY", core_binary);
         }
+        // Give the app this PTY as its controlling terminal. Otherwise
+        // /dev/tty can refer to the runner's terminal, with different input
+        // and dimensions from the slave wired to the child's stdio.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         let child = command
             .stdin(unsafe { Stdio::from(std::fs::File::from_raw_fd(slave_fd)) })
             .stdout(unsafe { Stdio::from(std::fs::File::from_raw_fd(libc::dup(slave_fd))) })
@@ -572,6 +586,7 @@ impl Session {
             master,
             buffer: Vec::new(),
             terminal: vt100::Parser::new(rows, cols, 0),
+            terminated: false,
         };
         // CI and cold release binaries can spend a few seconds discovering
         // the workspace before the first frame; do not send Ctrl+C into a
@@ -595,13 +610,18 @@ impl Session {
     }
 
     fn wait_for_composer_text(&mut self, probe: &str, timeout: Duration) -> bool {
+        let compact_probe = probe
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>();
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             self.settle(Duration::from_millis(200));
             // The TUI redraws the cursor after each typed cell. Removing that
             // marker from the captured stream reconstructs the visible line
             // without requiring the test to mistake the cursor for user text.
-            if [self.visible_output(), self.terminal.screen().contents()]
+            let screen = self.terminal.screen().contents();
+            if [self.visible_output(), screen.clone()]
                 .iter()
                 .any(|output| {
                     output
@@ -609,6 +629,18 @@ impl Session {
                         .lines()
                         .any(|line| line.contains(probe))
                 })
+            {
+                return true;
+            }
+            // Ratatui lays out wrapped input as separate terminal rows,
+            // including wraps inside long paths and URLs. These row breaks
+            // are not characters in the user's draft; persistence assertions
+            // below still verify its exact bytes and cursor separately.
+            if screen
+                .chars()
+                .filter(|character| !character.is_whitespace() && *character != '▌')
+                .collect::<String>()
+                .contains(&compact_probe)
             {
                 return true;
             }
@@ -654,10 +686,21 @@ impl Session {
     /// Poll only output emitted after `offset`; stale full-screen redraws from
     /// earlier commands must not satisfy a later interaction assertion.
     fn wait_for_output_after(&mut self, offset: usize, probe: &str, timeout: Duration) -> bool {
+        // Ratatui can place spaces with cursor moves rather than writing them.
+        // Check the reconstructed screen too, but only for text absent at the
+        // checkpoint so a stale panel cannot satisfy a later command.
+        let (rows, cols) = self.terminal.screen().size();
+        let mut checkpoint = vt100::Parser::new(rows, cols, 0);
+        checkpoint.process(&self.buffer[..offset.min(self.buffer.len())]);
+        let was_visible = checkpoint.screen().contents().contains(probe);
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             self.settle(Duration::from_millis(200));
-            if self.visible_output_from(offset).contains(probe) {
+            if self.visible_output_from(offset).contains(probe)
+                || (!was_visible
+                    && self.buffer.len() > offset
+                    && self.terminal.screen().contents().contains(probe))
+            {
                 return true;
             }
         }
@@ -768,7 +811,10 @@ impl Session {
     fn send_slowly(&mut self, keys: &[u8], interval: Duration) {
         for key in keys {
             self.send(std::slice::from_ref(key));
-            std::thread::sleep(interval);
+            // A real terminal consumes redraws while the user types. Drain
+            // this PTY too, so a long command cannot fill its output buffer
+            // and block the application's event loop before Enter arrives.
+            self.settle(interval);
         }
     }
 
@@ -825,6 +871,17 @@ impl Session {
     }
 
     fn kill(&mut self) {
+        if self.terminated {
+            return;
+        }
+        self.terminated = true;
+        // start_with_data_home_options gives each fixture its own session and
+        // process group. Stop its runtime and helper children along with the
+        // TUI so a failed assertion cannot leave them running on the host.
+        // SAFETY: the group ID is the PID of the child session we created.
+        unsafe {
+            libc::killpg(self.child.id() as i32, libc::SIGTERM);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -861,6 +918,19 @@ fn fake_core_binary_with_mode(mode: &str) -> std::path::PathBuf {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("Final terminal frame:\n{}", self.output_tail());
+            if let Some(directory) = std::env::var_os("GLASS_PTY_CAPTURE_DIR") {
+                let (rows, cols) = self.terminal.screen().size();
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .replace(['/', ':'], "_");
+                let path = std::path::PathBuf::from(directory)
+                    .join(format!("failure-{name}-{cols}x{rows}.ansi"));
+                let _ = std::fs::write(path, &self.buffer);
+            }
+        }
         self.kill();
     }
 }
@@ -999,7 +1069,29 @@ fn start_core_conversation(session: &mut Session, role: &str, task: &str) {
         format!("{role} {task}").as_bytes(),
         Duration::from_millis(20),
     );
+    let offset = session.buffer.len();
     session.send(b"\r");
+    retry_spawn_after_busy(session, role, task, offset);
+}
+
+fn retry_spawn_after_busy(session: &mut Session, role: &str, task: &str, mut offset: usize) {
+    for _ in 0..3 {
+        if session.wait_for_output_after(offset, "Spawned agent-", Duration::from_secs(2)) {
+            return;
+        }
+        let screen = session.terminal.screen().contents();
+        if !screen.contains("development conflict: workspace busy") {
+            return;
+        }
+        // Retry only the explicit lock failure. Callers still verify the
+        // expected agent IDs and persisted rows, including duplicate counts.
+        session.send(b"\x0b");
+        offset = session.buffer.len();
+        session.send_slowly(
+            format!("agent spawn {role} {task}\r").as_bytes(),
+            Duration::from_millis(20),
+        );
+    }
 }
 
 fn start_core_conversation_in_current_palette(session: &mut Session, role: &str, task: &str) {
@@ -1066,7 +1158,28 @@ fn select_project_thread(session: &mut Session, current: usize, target: usize) {
         session.send(&b"\x1b[B".repeat(target - current));
     }
     session.send(b"\r");
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
+}
+
+fn open_send_retry_review(session: &mut Session, title: &str) {
+    for _ in 0..3 {
+        session.send(b"\x1b[27u\x0b");
+        session.send_slowly(b"agent retry\r", Duration::from_millis(20));
+        if session.wait_for_screen(title, Duration::from_secs(3)) {
+            return;
+        }
+        assert!(
+            session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Could not verify"),
+            "retry did not open its review or report transient contention\n{}",
+            session.output_tail()
+        );
+        session.settle(Duration::from_secs(1));
+    }
+    panic!("retry review did not open\n{}", session.output_tail());
 }
 
 fn wait_for_saved_thread_draft(
@@ -1352,7 +1465,7 @@ fn app_target_picker_failure_keeps_tui_recoverable() {
     session.wait_for_agent_surface();
     send_alt_digit(&mut session, b'3');
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "App surface never rendered"
     );
     session.send(b"T");
@@ -1513,7 +1626,7 @@ fn workspace_navigation_keeps_agent_focus_and_opens_gc_slash_commands() {
     session.clear_output();
     session.send(b"\x1b[49;3u"); // Alt-1: return to Agent.
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "Agent composer was not immediately available\n{}",
         session.output_tail()
     );
@@ -1541,7 +1654,7 @@ fn workspace_navigation_keeps_agent_focus_and_opens_gc_slash_commands() {
     );
     session.send(b"\x1b[51;3u"); // Alt-3: App while the Agent composer is open.
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "App surface was not reachable after closing the composer\n{}",
         session.output_tail()
     );
@@ -1676,8 +1789,17 @@ fn tasks_palette_route_and_slash_refresh_use_selected_core_session() {
         session.output_tail()
     );
     assert!(
-        session.wait_for_output_after(refresh_offset, "· 1+", Duration::from_secs(5)),
-        "Tasks did not indicate additional task-graph pages\n{}",
+        session.wait_for_output_after(
+            refresh_offset,
+            "CORE · GC TASKS · 1",
+            Duration::from_secs(5)
+        ),
+        "Tasks did not show the complete one-task fixture\n{}",
+        session.output_tail()
+    );
+    assert!(
+        !session.visible_output().contains("CORE · GC TASKS · 1+"),
+        "A complete task graph must not advertise another page\n{}",
         session.output_tail()
     );
     assert!(!visible.contains("fixture prompt must not appear in the TUI"));
@@ -1736,7 +1858,7 @@ fn fresh_start_first_composer_send_works_without_implicit_file_context() {
     session.clear_output();
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for("Core available", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(5)),
         "Agent surface did not render on return\n{}",
         session.output_tail()
     );
@@ -1943,6 +2065,20 @@ fn agent_scrollback_navigates_transcript_in_compact_and_desktop_pty() {
             session.output_tail()
         );
 
+        session.send(b"saved draft");
+        assert!(session.wait_for_composer_text("saved draft", Duration::from_secs(5)));
+        session.send(b"\x1b[70;6u"); // Ctrl-Shift-F
+        assert!(session.wait_for_screen("FIND IN TRANSCRIPT", Duration::from_secs(5)));
+        session.send(b"\x1b[200~HANDLED scroll fixture 1\x1b[201~");
+        assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen_without("FIND IN TRANSCRIPT", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("handled scroll fixture 1", Duration::from_secs(5)));
+        assert!(session.wait_for_composer_text("saved draft", Duration::from_secs(5)));
+        session.send(b"\x1b[70;6u");
+        assert!(session.wait_for_screen("HANDLED scroll fixture 1", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+
         session.kill();
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2128,7 +2264,7 @@ fn spawned_resident_agent_dispatches_an_offline_prompt_from_the_composer() {
         session.output_tail()
     );
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send_slowly(b"offline prompt round trip", Duration::from_millis(5));
     assert!(
@@ -2224,9 +2360,9 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     session.wait_for_agent_surface();
 
     for (role, task, expected_id) in [
-        ("alpha", "alpha task", "agent-0001"),
-        ("beta", "beta task", "agent-0002"),
-        ("gamma", "gamma task", "agent-0003"),
+        ("alpha", "alpha task", "agent-0002"),
+        ("beta", "beta task", "agent-0003"),
+        ("gamma", "gamma task", "agent-0004"),
     ] {
         start_core_conversation(&mut session, role, task);
         assert!(
@@ -2262,12 +2398,10 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     {
         send_ctrl_shift_t(&mut session);
         assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-        if index > 0 {
-            let down = b"\x1b[B".repeat(index);
-            session.send(&down);
-        }
+        session.send(b"\x1b[H");
+        session.send(&b"\x1b[B".repeat(index + 1));
         session.send(b"\r\r");
-        assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         session.send(tag.as_bytes());
         session.send(b"\r");
         let started = fixture_state.join(format!("e2e-core-started-{tag}"));
@@ -2300,6 +2434,13 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
         let all_working = registry["threads"].as_array().is_some_and(|threads| {
+            let threads = threads
+                .iter()
+                .filter(|thread| {
+                    ["alpha", "beta", "gamma"]
+                        .contains(&thread["role"].as_str().unwrap_or_default())
+                })
+                .collect::<Vec<_>>();
             threads.len() == 3
                 && threads
                     .iter()
@@ -2310,7 +2451,14 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         }
         session.settle(Duration::from_millis(100));
     };
-    let threads = registry["threads"].as_array().unwrap();
+    let threads = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thread| {
+            ["alpha", "beta", "gamma"].contains(&thread["role"].as_str().unwrap_or_default())
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
         threads.len(),
         3,
@@ -2490,7 +2638,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
     );
 
     session.buffer.clear();
-    select_project_thread(&mut session, 2, 0);
+    select_project_thread(&mut session, 3, 1);
     let alpha_view = session.visible_output();
     assert!(
         alpha_view.contains("alpha-job"),
@@ -2504,7 +2652,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         "alpha private ".len(),
     );
     session.buffer.clear();
-    select_project_thread(&mut session, 0, 1);
+    select_project_thread(&mut session, 1, 2);
     let beta_view = session.visible_output();
     assert!(
         beta_view.contains("beta-job"),
@@ -2518,7 +2666,7 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         "beta private ".len(),
     );
     session.buffer.clear();
-    select_project_thread(&mut session, 1, 2);
+    select_project_thread(&mut session, 2, 3);
     let gamma_view = session.visible_output();
     assert!(
         gamma_view.contains("gamma-job"),
@@ -2573,6 +2721,13 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
         let all_settled = registry["threads"].as_array().is_some_and(|threads| {
+            let threads = threads
+                .iter()
+                .filter(|thread| {
+                    ["alpha", "beta", "gamma"]
+                        .contains(&thread["role"].as_str().unwrap_or_default())
+                })
+                .collect::<Vec<_>>();
             threads.len() == 3
                 && threads
                     .iter()
@@ -2584,6 +2739,10 @@ fn three_fake_core_tasks_complete_without_stealing_selected_thread() {
         session.settle(Duration::from_millis(100));
     };
     for thread in registry["threads"].as_array().unwrap() {
+        if thread["role"] == "assistant" {
+            assert_eq!(thread["sendAttempts"].as_array().unwrap().len(), 0);
+            continue;
+        }
         assert_eq!(thread["sendAttempts"][0]["status"], "settled", "{registry}");
     }
     session.kill();
@@ -2597,6 +2756,14 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         return;
     }
     let root = workspace_root();
+    // The task's default verification runs Cargo. Give it an actual target
+    // so completion tests the scheduler rather than a missing-target failure.
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn fixture_ready() -> bool { true }\n",
+    )
+    .unwrap();
     let fixture_state = root.join(".glass");
     std::fs::create_dir_all(&fixture_state).unwrap();
     std::fs::write(fixture_state.join("e2e-core-request-log"), "enabled").unwrap();
@@ -2621,7 +2788,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
             &format!("{title} {tag}"),
         );
         assert!(
-            session.wait_for("one-use confirmation required", Duration::from_secs(5)),
+            session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)),
             "task creation did not request its normal one-use confirmation\n{}",
             session.output_tail()
         );
@@ -2645,7 +2812,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
 
     let registry_path = fixture_state.join("threads/registry.json");
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     let mut last_selected = 0;
     for (index, (task_id, title, tag, draft)) in [
         ("task-0001", "Alpha", "alpha-job", "alpha task draft"),
@@ -2655,6 +2822,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     .into_iter()
     .enumerate()
     {
+        let index = index + 1;
         send_ctrl_shift_t(&mut session);
         assert!(
             session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)),
@@ -2673,7 +2841,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
             "project thread picker must show task identity {label}\n{picker}"
         );
         session.send(b"\r");
-        assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         last_selected = index;
         let conversation = session.visible_output();
         assert!(
@@ -2712,14 +2880,15 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     // Verify the scheduler's assignment projection and all three durable
     // conversation records while gamma remains selected.
     session.send(b"\x1b");
-    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"view tasks\r", Duration::from_millis(20));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let visible = session.visible_output();
         let all_running = [
-            ("task-0001", "Alpha task", "agent-0001"),
-            ("task-0002", "Beta task", "agent-0002"),
-            ("task-0003", "Gamma task", "agent-0003"),
+            ("task-0001", "Alpha", "agent-0002"),
+            ("task-0002", "Beta", "agent-0003"),
+            ("task-0003", "Gamma", "agent-0004"),
         ]
         .into_iter()
         .all(|(id, title, agent)| {
@@ -2741,7 +2910,12 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     }
     let registry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
-    let threads = registry["threads"].as_array().unwrap();
+    let threads = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thread| thread["role"] == "developer")
+        .collect::<Vec<_>>();
     assert_eq!(threads.len(), 3, "one durable thread per scheduled task");
     assert!(threads.iter().all(|thread| thread["role"] == "developer"));
     let mut thread_ids = std::collections::BTreeSet::new();
@@ -2762,16 +2936,15 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         "task assignments use distinct durable threads"
     );
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
-    let mut previous_selection = 2;
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
+    let mut previous_selection = 3;
     for (target, tag, draft) in [
-        (0, "alpha-job", "alpha task draft"),
-        (1, "beta-job", "beta task draft"),
-        (2, "gamma-job", "gamma task draft"),
+        (1, "alpha-job", "alpha task draft"),
+        (2, "beta-job", "beta task draft"),
+        (3, "gamma-job", "gamma task draft"),
     ] {
         select_project_thread(&mut session, previous_selection, target);
         previous_selection = target;
-        session.send(b"\r");
         let cursor = draft.len() - 5;
         let (draft_before_cursor, draft_after_cursor) = draft.split_at(cursor);
         assert!(
@@ -2805,7 +2978,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         session.send(b"\x1b");
     }
     assert_eq!(
-        previous_selection, 2,
+        previous_selection, 3,
         "gamma remains selected before alpha release"
     );
     // Release alpha only. Task completion is observed through the task surface;
@@ -2824,7 +2997,8 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     session.settle(Duration::from_millis(500));
     let deadline = Instant::now() + Duration::from_secs(10);
     let settled = loop {
-        send_alt_digit(&mut session, b'5');
+        session.send(b"\x0b");
+        session.send_slowly(b"view tasks\r", Duration::from_millis(20));
         session.settle(Duration::from_millis(300));
         if session.wait_for_visible("task-0001", Duration::from_secs(2)) {
             let visible = session.visible_output();
@@ -2843,10 +3017,10 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
         settled.contains("succeeded"),
         "settled-task verification should report alpha completion\n{settled}"
     );
-    assert!(settled.contains("Alpha task") && settled.contains("agent-0001"));
+    assert!(settled.contains("Alpha") && settled.contains("agent-0002"));
     for (id, title, agent) in [
-        ("task-0002", "Beta task", "agent-0002"),
-        ("task-0003", "Gamma task", "agent-0003"),
+        ("task-0002", "Beta", "agent-0003"),
+        ("task-0003", "Gamma", "agent-0004"),
     ] {
         assert!(
             settled.lines().any(|line| {
@@ -2863,7 +3037,7 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     }
 
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     assert!(
         session.visible_output().contains("gamma-job"),
         "gamma should remain the selected conversation while task snapshots refresh\n{}",
@@ -2873,9 +3047,9 @@ fn task_scheduler_threads_keep_task_identity_drafts_and_background_focus() {
     assert!(session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)));
     let picker = session.visible_output();
     assert!(
-        picker.lines().any(|line| line.contains("▸")
-            && line.contains("task-0003")
-            && line.contains("Gamma task")),
+        picker
+            .lines()
+            .any(|line| line.contains("▸") && line.contains("task-0003") && line.contains("Gamma")),
         "gamma must stay selected after alpha completed in the background\n{picker}"
     );
     session.send(b"\x1b");
@@ -2937,7 +3111,7 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
 
     start_core_conversation(&mut session, "queue-owner", "queue persistence");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "queue-owner agent did not spawn\n{}",
         session.output_tail()
     );
@@ -2945,7 +3119,7 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("queue-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     session.send(b"\x11"); // Ctrl-Q opens this thread's follow-up queue.
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
@@ -3011,7 +3185,11 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
     session.settle(Duration::from_millis(300));
     session.send(b"\r");
     assert!(
-        session.wait_for("awaiting acknowledgement", Duration::from_secs(8)),
+        session.wait_for("awaiting acknowledgement", Duration::from_secs(8))
+            || session.wait_for_screen(
+                "accepted · edited queued follow-up",
+                Duration::from_millis(100)
+            ),
         "explicit Enter did not begin delivery\n{}",
         session.output_tail()
     );
@@ -3043,6 +3221,74 @@ fn follow_up_queue_edits_persist_without_automatic_dispatch() {
         }),
         "explicit dispatch did not reach the owning Core session"
     );
+    session.kill();
+    let _ = std::fs::remove_file(fake_core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn managed_worktree_task_creation_starts_core_in_the_recorded_checkout() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let fake_core = fake_core_binary_with_mode("managed-worktree");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake_core));
+    session.wait_for_agent_surface();
+    complete_glass_action(
+        &mut session,
+        "glass create isolated task",
+        "Create isolated task",
+        "task create-isolated TITLE PROMPT",
+        "Isolated inspect the checkout",
+    );
+    assert!(session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for("worktree ready", Duration::from_secs(10)),
+        "managed worktree never became ready\n{}",
+        session.output_tail()
+    );
+
+    let checkpoint = root.join(".glass/tasks/scheduler.json");
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+    let task = &document["tasks"][0]["snapshot"];
+    let path = std::path::PathBuf::from(task["worktree"].as_str().unwrap());
+    assert_eq!(task["managedWorktree"]["state"], "ready");
+    assert!(path.starts_with(root.join(".glass/worktrees/managed-tasks")));
+    assert_eq!(
+        std::fs::read_to_string(path.join("a-first.txt")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a-first.txt")).unwrap(),
+        "before\na-first change\n"
+    );
+
+    let log = root.join(".glass/agent-sessions/fixture-requests.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let requests = std::fs::read_to_string(&log).unwrap_or_default();
+        if let Some(request) = requests
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|request| {
+                request["method"] == "session/new"
+                    && request["params"]["cwd"].as_str() == path.to_str()
+            })
+        {
+            assert_eq!(request["params"]["toolMode"], "local");
+            assert_eq!(request["params"]["tools"], serde_json::json!([]));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Core did not start in the task worktree\n{}",
+            session.output_tail()
+        );
+        session.settle(Duration::from_millis(100));
+    }
     session.kill();
     let _ = std::fs::remove_file(fake_core);
     let _ = std::fs::remove_dir_all(root);
@@ -3083,7 +3329,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
         "task create TITLE PROMPT",
         "Recovery issue64-task-recovery-prompt",
     );
-    assert!(session.wait_for("one-use confirmation required", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)));
     session.send(b"y");
     assert!(session.wait_for("glass.task.create", Duration::from_secs(8)));
     let old_turn_started = fixture_state.join("e2e-core-task-recovery-started");
@@ -3107,8 +3353,8 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let old_agent_id = initial_task["assignedAgent"].as_str().unwrap().to_owned();
     let initial_threads: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-    assert_eq!(initial_threads["threads"].as_array().unwrap().len(), 1);
-    let old_thread = &initial_threads["threads"][0];
+    assert_eq!(initial_threads["threads"].as_array().unwrap().len(), 2);
+    let old_thread = &initial_threads["threads"][1];
     let old_thread_id = old_thread["threadId"].as_str().unwrap().to_owned();
     let old_run_id = old_thread["runs"][0]["runId"].as_str().unwrap().to_owned();
     let old_core_session_id = old_thread["runs"][0]["coreSessionId"]
@@ -3124,12 +3370,13 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
 
     // Persist a real queue row through the selected task thread's queue UI.
     send_alt_digit(&mut session, b'1');
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-    assert!(session.wait_for("task-0001 · Recovery task", Duration::from_secs(5)));
+    assert!(session.wait_for("task-0001 · Recovery", Duration::from_secs(5)));
+    session.send(b"\x1b[H\x1b[B");
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"\x11");
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
     assert!(session.wait_for("No queued follow-ups", Duration::from_secs(5)));
@@ -3145,7 +3392,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let queued = loop {
         let registry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-        let row = registry["threads"][0]["followUpQueue"][0].clone();
+        let row = registry["threads"][1]["followUpQueue"][0].clone();
         if row["text"] == "queued recovery follow-up"
             && row["targetRunId"] == old_run_id
             && row["state"] == "ready"
@@ -3158,7 +3405,7 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
         );
         session.settle(Duration::from_millis(100));
     };
-    let old_queue_entry_id = queued["threads"][0]["followUpQueue"][0]["entryId"]
+    let old_queue_entry_id = queued["threads"][1]["followUpQueue"][0]["entryId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -3186,8 +3433,8 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
 
     let recovered_threads: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
-    assert_eq!(recovered_threads["threads"].as_array().unwrap().len(), 1);
-    let recovered_old_thread = &recovered_threads["threads"][0];
+    assert_eq!(recovered_threads["threads"].as_array().unwrap().len(), 2);
+    let recovered_old_thread = &recovered_threads["threads"][1];
     assert_eq!(recovered_old_thread["threadId"], old_thread_id);
     assert_eq!(recovered_old_thread["runs"][0]["runId"], old_run_id);
     assert_eq!(
@@ -3210,16 +3457,14 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     send_ctrl_shift_t(&mut reopened);
     assert!(reopened.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(
-        reopened.wait_for(
-            "developer · task-0001 · Recovery task",
-            Duration::from_secs(5)
-        ),
+        reopened.wait_for("developer · task-0001 · Recovery", Duration::from_secs(5)),
         "reconstructed AgentRegistry ID did not join to the recovered task assignment\n{}",
         reopened.output_tail()
     );
     assert!(reopened.wait_for("recovery pending", Duration::from_secs(5)));
+    reopened.send(b"\x1b[H\x1b[B");
     reopened.send(b"\r");
-    assert!(reopened.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(reopened.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     // Keep the interrupted conversation queue pinned to its original RunId.
     // Task resume below must not implicitly retarget or dispatch it.
@@ -3243,15 +3488,15 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
     let queue_before_task_resume: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&thread_registry_path).unwrap()).unwrap();
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["targetRunId"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["targetRunId"],
         old_run_id
     );
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["entryId"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["entryId"],
         old_queue_entry_id
     );
     assert_eq!(
-        queue_before_task_resume["threads"][0]["followUpQueue"][0]["state"],
+        queue_before_task_resume["threads"][1]["followUpQueue"][0]["state"],
         "ready"
     );
     reopened.send(b"\x1b");
@@ -3323,13 +3568,13 @@ fn task_thread_queue_restart_requires_explicit_core_recovery() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let new_task_thread = after_task_resume_threads["threads"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|thread| thread["threadId"] != old_thread_id)
+        .find(|thread| thread["role"] == "developer" && thread["threadId"] != old_thread_id)
         .unwrap();
     assert_eq!(
         new_task_thread["runs"][0]["coreSessionId"],
@@ -3471,7 +3716,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
 
     start_core_conversation(&mut session, "assistant", "live provider smoke");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(8)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(8)),
         "resident agent did not start before the live prompt; visible status class={}",
         if session
             .visible_output()
@@ -3504,7 +3749,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(
-        session.wait_for("agent-0001", Duration::from_secs(8)),
+        session.wait_for_screen("agent-0002", Duration::from_secs(8)),
         "spawned live-provider thread did not appear in the picker"
     );
     assert!(
@@ -3516,7 +3761,7 @@ fn live_provider_composer_writes_and_verifies_workspace_file() {
         return;
     }
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send(b"\r");
     assert!(
@@ -3845,6 +4090,7 @@ fn gc_commands_are_discoverable_and_forwarded_from_the_launcher_terminal() {
         "slash-selected /status was not forwarded to the Core runtime\n{}",
         session.output_tail()
     );
+    session.send(b"\x1b[27u");
     session.send(b"/");
     assert!(session.wait_for("/model", Duration::from_secs(5)));
     session.send(b"model");
@@ -3952,7 +4198,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             std::fs::read_to_string(fixture_state.join("e2e-core-requests.jsonl"))
                 .unwrap_or_default()
         );
-        let help = session.visible_output_from(request_start);
+        let help = session.terminal.screen().contents();
         assert!(
             help.contains("/status"),
             "loaded Core help content missing at {width}x{height}: {help}"
@@ -3960,7 +4206,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("help", width, height, &session.buffer);
 
         let close_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"status");
         session.send(b"\r");
@@ -3981,7 +4227,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("status", width, height, &session.buffer);
 
         let model_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"model");
         session.send(b"\r");
@@ -3993,8 +4239,8 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         capture_pty_frame("model", width, height, &session.buffer);
         // The first Escape returns from the model picker to the Core palette;
         // the second closes the palette and preserves its query as a draft.
-        session.send(b"\x1b");
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
+        session.send(b"\x1b[27u");
         session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f");
 
         let settings_start = session.output().len();
@@ -4017,7 +4263,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "Core /settings did not open the provider settings panel at {width}x{height}\n{}",
             session.output_tail()
         );
-        let settings_frame = session.visible_output_from(settings_start);
+        let settings_frame = session.terminal.screen().contents();
         assert!(settings_frame.contains("claude-opus-4"), "{settings_frame}");
         assert!(
             settings_frame.contains("Choose a model below"),
@@ -4032,41 +4278,43 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "Core session details did not arrive through the settings RPC at {width}x{height}\n{}",
             session.output_tail()
         );
-        let settings_frame = session.visible_output_from(settings_start);
+        let settings_frame = session.terminal.screen().contents();
         assert!(
             !settings_frame.contains("must-not-be-copied"),
             "private session metadata leaked into the settings panel"
         );
         capture_pty_frame("settings", width, height, &session.buffer);
 
-        session.send(b"\x1b");
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
+        session.send(b"\x1b[27u");
         session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f");
         for command in ["history", "todo"] {
             let unsupported_start = session.output().len();
-            session.send(b"\x1b");
+            session.send(b"\x1b[27u");
             session.send(b"/");
             session.send(command.as_bytes());
             session.send(b"\r");
             assert!(
                 session.wait_for_output_after(
                     unsupported_start,
-                    "No action was run",
+                    &format!("CORE · /{command}"),
                     Duration::from_secs(5)
                 ),
                 "unsupported /{command} did not use an owner panel at {width}x{height}\n{}",
                 session.output_tail()
             );
+            let unsupported = session
+                .terminal
+                .screen()
+                .contents()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             assert!(
-                session
-                    .visible_output_from(unsupported_start)
-                    .contains("Not available in this Glass workspace")
+                unsupported.contains("Not available in this Glass workspace"),
+                "unsupported /{command} lost its explanation: {unsupported}"
             );
-            assert!(
-                session
-                    .visible_output_from(unsupported_start)
-                    .contains("No action was run")
-            );
+            assert!(unsupported.contains("No action was run"));
             capture_pty_frame(
                 &format!("unsupported-{command}"),
                 width,
@@ -4076,7 +4324,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         }
 
         let error_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"/");
         session.send(b"error");
         session.send(b"\r");
@@ -4091,7 +4339,7 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
             "command error did not stay in its panel at {width}x{height}\n{}",
             session.output_tail()
         );
-        let error_panel = session.visible_output_from(error_start);
+        let error_panel = session.terminal.screen().contents();
         let runtime_requests =
             std::fs::read_to_string(fixture_state.join("e2e-core-requests.jsonl"))
                 .unwrap_or_default()
@@ -4110,15 +4358,14 @@ fn gc_palette_commands_use_owned_surfaces_and_return_to_the_composer_in_pty() {
         );
         capture_pty_frame("error", width, height, &session.buffer);
 
-        let close_start = session.output().len();
-        session.send(b"\x1b");
+        session.send(b"\x1b[27u");
         session.send(b"x");
         assert!(
             session.wait_for_composer_text("x", Duration::from_secs(4)),
             "Esc did not return focus to the always-ready composer at {width}x{height}\n{}",
             session.output_tail()
         );
-        let composer_frame = session.visible_output_from(close_start);
+        let composer_frame = session.terminal.screen().contents();
         assert!(
             !composer_frame.contains("Waiting for Glass Core /error"),
             "closed command panel resumed a pending state at {width}x{height}"
@@ -4183,8 +4430,9 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
         // dynamic catalogue without a provider turn. Typing a Core-specific
         // query filters the complete catalogue, including non-primary rows.
         session.send(b"/");
+        session.send(b"command-");
         assert!(
-            session.wait_for("COMMANDS", Duration::from_secs(8)),
+            session.wait_for_screen("/command-00", Duration::from_secs(8)),
             "catalogue did not load at {width}x{height}\n{}",
             session.output_tail()
         );
@@ -4197,7 +4445,7 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
                 .count()
         };
         session.clear_output();
-        session.send(b"\x7f");
+        session.send(&[0x7f; 9]);
         assert!(
             session.wait_for("Command menu closed", Duration::from_secs(5)),
             "Backspace did not close the empty slash menu at {width}x{height}\n{}",
@@ -4211,13 +4459,13 @@ fn gc_slash_palette_scroll_and_dismissal_stay_out_of_chat() {
 
         session.clear_output();
         session.send(b"/");
+        session.send(b"command");
         assert!(
-            session.wait_for("COMMANDS", Duration::from_secs(5)),
+            session.wait_for_screen("/command-00", Duration::from_secs(5)),
             "cached catalogue did not reopen at {width}x{height}\n{}",
             session.output_tail()
         );
         assert_eq!(request_count(), 1, "reopening duplicated commands/list");
-        session.send(b"command");
         assert!(
             session.wait_for("/command-00", Duration::from_secs(5)),
             "search did not expose the full Core catalogue at {width}x{height}\n{}",
@@ -4318,7 +4566,7 @@ fn live_core_greeting_settles_without_glass_approval_notice() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 118, 32, Some(&wrapper));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(15)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(15)),
         "real launcher did not report Core availability\n{}",
         session.visible_output()
     );
@@ -4492,7 +4740,7 @@ fn live_core_browser_task_uses_native_glass_host_integration_on_local_fixture() 
     );
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(20)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(20)),
         "configured Core did not become available; no provider retry was attempted"
     );
 
@@ -4637,7 +4885,7 @@ fn fake_core_browser_flow_uses_real_host_router_for_recovery_and_action() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 118, 32, Some(&fake_core));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     assert!(
-        session.wait_for("Core available", Duration::from_secs(12)),
+        session.wait_for_screen("CORE  Idle", Duration::from_secs(12)),
         "fake Core did not become ready\n{}",
         session.output_tail()
     );
@@ -4756,7 +5004,7 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
         session.output_tail()
     );
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"active-run-queue-target");
     session.send(b"\r");
     let started = fixture_state.join("e2e-core-active-steer-started");
@@ -4790,7 +5038,7 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
     assert!(session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("queue-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"\x11");
     assert!(session.wait_for("THREAD FOLLOW-UP QUEUE", Duration::from_secs(5)));
     session.send(b"s");
@@ -4828,7 +5076,12 @@ fn active_run_queue_steer_reaches_its_run_and_settles_truthfully() {
     let mut dispatch_started = false;
     for _ in 0..4 {
         session.send(b"\r");
-        if session.wait_for("awaiting acknowledgement", Duration::from_secs(2)) {
+        if session.wait_for("awaiting acknowledgement", Duration::from_secs(2))
+            || session.wait_for_screen(
+                "accepted · steer active queue target",
+                Duration::from_millis(100),
+            )
+        {
             dispatch_started = true;
             break;
         }
@@ -5006,7 +5259,7 @@ fn ctrl_x_waits_for_core_cancel_settlement_and_keeps_exact_attempt_terminal() {
 
     start_core_conversation(&mut session, "cancel-owner", "cancel-gated-target");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "cancel target did not spawn\n{}",
         session.output_tail()
     );
@@ -5014,7 +5267,7 @@ fn ctrl_x_waits_for_core_cancel_settlement_and_keeps_exact_attempt_terminal() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("idle", Duration::from_secs(12)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(b"cancel-gated-turn");
     session.send(b"\r");
 
@@ -5096,7 +5349,7 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
 
     start_core_conversation(&mut session, "queue-owner", "retarget-and-review");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "queue owner did not spawn\n{}",
         session.output_tail()
     );
@@ -5113,7 +5366,7 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
         session.output_tail()
     );
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
 
     let registry_path = fixture_state.join("threads/registry.json");
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -5294,11 +5547,8 @@ fn follow_up_queue_old_run_retarget_and_review_retry_are_explicit() {
     session.send(b"\r");
     assert!(session.wait_for("RETRY UNRESOLVED DELIVERY?", Duration::from_secs(5)));
     session.send(b"\r");
-    assert!(
-        session.wait_for("awaiting acknowledgement", Duration::from_secs(8)),
-        "confirmed retry did not dispatch\n{}",
-        session.output_tail()
-    );
+    // A fast Core can acknowledge before the next frame. Verify the durable
+    // acceptance and exact attempt below instead of requiring a transient label.
     let deadline = Instant::now() + Duration::from_secs(12);
     let settled = loop {
         let registry: serde_json::Value =
@@ -5410,6 +5660,29 @@ fn external_harness_catalog_is_discoverable_without_dispatching_a_delegate() {
     session.kill();
 }
 
+fn open_selected_attention_proposal(session: &mut Session) -> bool {
+    let offset = session.buffer.len();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    session.send(b"\r");
+    while Instant::now() < deadline {
+        session.settle(Duration::from_millis(200));
+        if session.visible_output_from(offset).contains("pair-apply") {
+            return true;
+        }
+        let screen = session.terminal.screen().contents();
+        if !screen.contains("ATTENTION INBOX")
+            && screen.contains("Review proposal")
+            && screen.contains("a-first.txt")
+        {
+            return true;
+        }
+        if screen.contains("ATTENTION INBOX") && screen.contains("Cannot verify this") {
+            session.send(b"\r");
+        }
+    }
+    false
+}
+
 #[test]
 fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
@@ -5437,12 +5710,6 @@ fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() 
         } else {
             session.wait_for_agent_surface();
         }
-        assert!(
-            session.wait_for("Core available", Duration::from_secs(8)),
-            "offline Core did not become ready at {cols}x{rows}\n{}",
-            session.output_tail()
-        );
-
         // Keep a composer draft underneath the asynchronous inbox refresh.
         // Closing the overlay must restore composer input, proven by appending
         // text before reopening the item list.
@@ -5484,9 +5751,8 @@ fn attention_inbox_keyboard_journey_keeps_composer_and_opens_proposal_context() 
             "inbox lost the pending proposal at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        session.send(b"\r");
         assert!(
-            session.wait_for("pair-apply", Duration::from_secs(5)),
+            open_selected_attention_proposal(&mut session),
             "inbox item did not open its proposal review context at {cols}x{rows}\n{}",
             session.output_tail()
         );
@@ -5549,9 +5815,24 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
             "inbox omitted the saved message at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        // Proposal sorts before the uncertain send; move to the latter.
-        session.send(b"\x1b[B");
+        session.send(b"/uncertain");
+        assert!(session.wait_for_screen("Filter 1/2", Duration::from_secs(5)));
+        session.send(b"\t");
+        assert!(session.wait_for_screen("Next · Inspect thread", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("no confirmed delivery outcome", Duration::from_secs(5)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("Filter 1/2", Duration::from_secs(5)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("2 items · / filter", Duration::from_secs(5)));
+        session.send(b"n"); // From the selected send, wrap to the proposal.
+        assert!(session.wait_for_screen("Review · inbox-review", Duration::from_secs(5)));
+        send_ctrl_shift_a(&mut session); // Next from the proposal selects the send.
         session.send(b"\r");
+        assert!(
+            session.wait_for_screen_without("ATTENTION INBOX", Duration::from_secs(5)),
+            "opening the uncertain send did not close the inbox at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
         assert!(session.wait_for("Message delivery uncertain", Duration::from_secs(5)));
         assert!(session.wait_for(prompt, Duration::from_secs(3)));
         let registry_path = fixture_state.join("threads/registry.json");
@@ -5570,10 +5851,13 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
 
         send_ctrl_shift_a(&mut session);
         assert!(session.wait_for("ATTENTION INBOX", Duration::from_secs(5)));
-        assert!(session.wait_for("Review · inbox-review", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("Review · inbox-review", Duration::from_secs(5)));
         session.send(b"\x1b[A");
-        session.send(b"\r");
-        assert!(session.wait_for("pair-apply", Duration::from_secs(5)));
+        assert!(
+            open_selected_attention_proposal(&mut session),
+            "proposal review did not open at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
         let owning_file_probe = "a-first.txt";
         assert!(
             session.wait_for_raw(owning_file_probe, Duration::from_secs(5)),
@@ -5612,6 +5896,1974 @@ fn attention_review_keyboard_journey_preserves_uncertain_send_and_exits_cleanly(
 }
 
 #[test]
+fn thread_diff_review_uses_the_recorded_commit_and_returns_to_the_draft() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a-first.txt"), "recorded change marker\n").unwrap();
+    git(&["add", "--", "a-first.txt"]);
+    git(&["commit", "-m", "recorded fixture change"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a-first.txt"), "unrelated dirty marker\n").unwrap();
+    seed_project_threads(&root);
+    let path = root.join(".glass/threads/registry.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    registry["threads"][1]["lastGitCommit"] = serde_json::Value::String(head.clone());
+    std::fs::write(path, serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    for (cols, rows) in [(80, 24), (50, 16)] {
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, cols, rows, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_ctrl_shift_t(&mut session);
+        assert!(session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)));
+        session.send(b"/SECOND");
+        assert!(session.wait_for_screen("Filter 1/3", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen_without("PROJECT THREADS", Duration::from_secs(5)));
+        session.send(b"preserved review draft");
+        assert!(session.wait_for_composer_text("preserved review draft", Duration::from_secs(5)));
+        session.send(b"\x1b[68;6u"); // Ctrl-Shift-D
+        assert!(session.wait_for_screen("THREAD DIFF", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("recorded change marker", Duration::from_secs(5)));
+        assert!(session.wait_for_screen(
+            &format!("Base {} · Head {}", &base[..12], &head[..12]),
+            Duration::from_secs(5)
+        ));
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("unrelated dirty marker")
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen_without("THREAD DIFF", Duration::from_secs(5)));
+        assert!(session.wait_for_composer_text("preserved review draft", Duration::from_secs(5)));
+        session.kill();
+    }
+    let _ = std::fs::remove_file(fake_core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn run_menu_runs_the_cargo_test_at_the_editor_cursor_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = 'e2e'\nversion = '0.1.0'\nedition = '2024'\n[lib]\npath = '00-fixture.rs'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("00-fixture.rs"),
+        "#[test]\nfn other_failure() { panic!(\"other test must not run\"); }\n\n#[test]\nfn cursor_fixture() {}\n"
+    ).unwrap();
+    std::fs::write(root.join("glass.toml"),
+        "[commands]\ncheck = \"cargo check\"\n[dap.sample]\ncommand = \"sample-adapter\"\n[dap.sample.launch]\nprogram = \"fixture\"\n"
+    ).unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(
+        session.wait_for_screen("fn cursor_fixture()", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"jjjj", Duration::from_millis(50));
+    session.send(b"\x1b[15~");
+    assert!(
+        session.wait_for_screen("RUN AND DEBUG", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen(
+            "Run cargo tests matching cursor_fixture",
+            Duration::from_secs(5)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("Run command check", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Debug sample", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen_without("Enter/Y approve", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    session.send_slowly(b":debug\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("cargo · passed", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("1 cases", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn run_menu_selects_python_and_parameterized_typescript_tests_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for (path, source, manifest, line, expected) in [
+        (
+            "00_math_test.py",
+            "import pytest\nclass TestMath:\n @pytest.mark.parametrize('x', [1, 2])\n def test_positive(self, x):\n  assert x > 0\n",
+            "pyproject.toml",
+            5,
+            "TestMath::test_positive",
+        ),
+        (
+            "00_math.test.ts",
+            "describe('math', () => {\n test.each([1, 2])('adds %s', (x) => {\n  expect(x).toBe(x);\n });\n});\n",
+            "package.json",
+            3,
+            "adds .*",
+        ),
+    ] {
+        let root = workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+        std::fs::write(root.join(path), source).unwrap();
+        std::fs::write(
+            root.join(manifest),
+            if manifest == "package.json" {
+                r#"{"scripts":{"test":"vitest run"}}"#
+            } else {
+                "[tool.pytest.ini_options]\n"
+            },
+        )
+        .unwrap();
+        let fake = fake_core_binary(&root);
+        let mut session = Session::start_with_core_binary(&binary(), &root, 120, 30, Some(&fake));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(session.wait_for_screen(path, Duration::from_secs(8)));
+        session.send(b"\r");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        for _ in 1..line {
+            session.send(b"j");
+        }
+        assert!(session.wait_for_screen(&format!("Ln {line}"), Duration::from_secs(5)));
+        session.send(b"\x1b[15~");
+        assert!(
+            session.wait_for_screen(expected, Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        capture_pty_frame(
+            if manifest == "package.json" {
+                "cursor-typescript"
+            } else {
+                "cursor-python"
+            },
+            120,
+            30,
+            &session.buffer,
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"n");
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), source);
+    }
+}
+
+#[test]
+fn editor_breakpoints_and_phone_debug_controls_work_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(
+        root.join("00-breakpoint.rs"),
+        "// first line\nfn breakpoint_fixture() {}\nfn after_step() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("glass.toml"),
+        r#"
+[dap.fixture]
+command = "python3"
+args = ["adapter.py"]
+follow_source = true
+
+[dap.fixture.launch]
+program = "fixture"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        r#"
+import json
+import sys
+
+def send(message):
+    raw = json.dumps(message).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    sys.stdout.buffer.flush()
+
+def reply(request, body=None):
+    send({"type": "response", "request_seq": request["seq"], "command": request["command"],
+          "success": True, "body": body or {}})
+
+launch = None
+configured = False
+stopped_line = 2
+while header := sys.stdin.buffer.readline():
+    length = int(header.split(b":")[1].strip())
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    request = json.loads(sys.stdin.buffer.read(length))
+    command = request["command"]
+    if command == "initialize":
+        reply(request, {"supportsConfigurationDoneRequest": True, "supportsConditionalBreakpoints": True, "supportsHitConditionalBreakpoints": True})
+    elif command == "launch":
+        launch = request
+        send({"type": "event", "event": "initialized"})
+    elif command == "setBreakpoints":
+        arguments = request["arguments"]
+        assert arguments["source"]["path"].endswith("/00-breakpoint.rs")
+        assert [item["line"] for item in arguments["breakpoints"]] == [1, 2]
+        if arguments["breakpoints"][1].get("condition"):
+            assert arguments["breakpoints"][1]["condition"] == "count > 1"
+            assert arguments["breakpoints"][1]["hitCondition"] == "2"
+        configured = True
+        reply(request, {"breakpoints": [{"id": 1, "line": 1, "verified": False}, {"id": 2, "line": 2, "verified": True}]})
+    elif command == "configurationDone":
+        assert configured and launch
+        reply(request)
+        reply(launch)
+        send({"type": "event", "event": "stopped", "body": {"threadId": 1}})
+    elif command == "stackTrace":
+        reply(request, {"stackFrames": [
+            {"id": 10, "name": "callee", "source": {"path": "00-breakpoint.rs"}, "line": stopped_line},
+            {"id": 20, "name": "caller", "source": {"path": "00-breakpoint.rs"}, "line": 1},
+        ]})
+    elif command == "scopes":
+        reply(request, {"scopes": [{"name": "Locals", "variablesReference": request["arguments"]["frameId"]}]})
+    elif command == "variables":
+        reference = request["arguments"]["variablesReference"]
+        variables = {
+            10: [{"name": "count", "value": str(stopped_line)},
+                 {"name": "payload", "value": "Payload", "variablesReference": 30}],
+            20: [{"name": "caller_value", "value": str(stopped_line)}],
+            30: [{"name": "items", "value": "[1 item]", "variablesReference": 31}],
+            31: [{"name": "[0]", "value": "ready"}],
+        }
+        reply(request, {"variables": variables[reference]})
+    elif command == "evaluate":
+        arguments = request["arguments"]
+        assert arguments["context"] == "watch"
+        assert arguments["expression"] in ("count + 1", "bad")
+        if arguments["expression"] == "bad":
+            send({"type": "response", "request_seq": request["seq"], "command": command, "success": False, "message": "unknown expression"})
+        else:
+            reply(request, {"result": str(stopped_line + (1 if arguments.get("frameId") == 10 else 11)), "variablesReference": 0})
+    elif command in ("next", "stepIn", "stepOut", "continue"):
+        assert request["arguments"]["threadId"] == 1
+        reply(request)
+        send({"type": "event", "event": "continued", "body": {"threadId": 1}})
+        if command != "continue":
+            stopped_line = 3 if stopped_line == 2 else 2
+            send({"type": "event", "event": "stopped", "body": {"threadId": 1}})
+    elif command == "disconnect":
+        reply(request)
+        break
+"#,
+    )
+    .unwrap();
+    let fake_core = fake_core_binary(&root);
+    let data_home = root.with_extension("breakpoint-test-data");
+    let _data_cleanup = TemporaryProjectGuard(data_home.clone());
+    let start_code = || {
+        let mut session = Session::start_with_data_home_options(
+            &binary(),
+            &root,
+            100,
+            28,
+            Some(&fake_core),
+            Some(&data_home),
+        );
+        assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(
+            session.wait_for_screen("fn breakpoint_fixture()", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session
+    };
+    let mut session = start_code();
+    session.send_slowly(b" db", Duration::from_millis(60));
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"j", Duration::from_millis(50));
+    assert!(
+        session.wait_for_screen("Ln 2 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[20~");
+    assert!(
+        session.wait_for_screen("○  2", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+
+    let mut session = start_code();
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("○  2", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.set_window(42, 26);
+    session.send_slowly(b" dr", Duration::from_millis(80));
+    assert!(
+        session.wait_for_screen("Debug fixture", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"j\r", Duration::from_millis(80));
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("●  2", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("○  1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b" dt", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("BREAKPOINT CONDITIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen_without("Working…", Duration::from_secs(8)));
+    session.send(b"\x1b[200~count > 1\x1b[201~\t2\r");
+    assert!(
+        session.wait_for_screen("saved and verified", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("breakpoint-conditions", 42, 26, &session.buffer);
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("WATCH EXPRESSIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("No watches", Duration::from_secs(8)));
+    session.send(b"a");
+    session.send(b"\x1b[200~count + 1\x1b[201~\r");
+    assert!(
+        session.wait_for_screen("count + 1 = 3", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("count + 1 = 13", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"k");
+    assert!(session.wait_for_screen("count + 1 = 3", Duration::from_secs(8)));
+    session.send(b"a");
+    session.send(b"bad\r");
+    assert!(
+        session.wait_for_screen("unknown expression", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"dx");
+    assert!(session.wait_for_screen_without("bad =", Duration::from_secs(8)));
+    capture_pty_frame("code-watches", 42, 26, &session.buffer);
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send_slowly(b" dv", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count = 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"dl", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("items = [1 item]", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("[0] = ready", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(b"hh", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("payload = Payload", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("caller_value = 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Ln 1 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+
+    for (keys, confirmation, line) in [
+        (b" dn".as_slice(), "Step over", 3),
+        (b" di".as_slice(), "Step in", 2),
+        (b" do".as_slice(), "Step out", 3),
+    ] {
+        session.send_slowly(keys, Duration::from_millis(70));
+        assert!(
+            session.wait_for_screen(confirmation, Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen(&format!("Ln {line} · Col 1"), Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+    }
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count + 1 = 4", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Inspect stack and locals\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("count = 3", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"q");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send_slowly(b" dc", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Continue stopped thread", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Space d Debug actions · Esc back", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+    let mut session = start_code();
+    session.send_slowly(b" dw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("count + 1 = no stopped frame", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.terminal.screen().contents().contains("[UNAVAIL]"));
+    assert!(!session.terminal.screen().contents().contains("bad ="));
+}
+
+#[test]
+fn problems_opens_build_error_source_and_can_rerun_its_suite_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    let _ = 1;\n    GLASS_UNKNOWN_BINDING;\n}\n",
+    )
+    .unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(
+        session.wait_for_screen("Cargo.toml", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(
+        b":test run problems-fixture cargo\r",
+        Duration::from_millis(20),
+    );
+    assert!(
+        session.wait_for_screen("one-use confirmation required", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let offset = session.buffer.len();
+    session.send(b"y");
+    assert!(session.wait_for_output_after(offset, "glass.test.run", Duration::from_secs(8)));
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[77;6u");
+    assert!(
+        session.wait_for_screen("PROBLEMS", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("src/main.rs:3", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Ln 3 · Col 1", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[77;6u");
+    assert!(session.wait_for_screen("PROBLEMS", Duration::from_secs(5)));
+    session.send(b"r");
+    assert!(
+        session.wait_for_screen("Rerun test suite cargo", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn git_recovery_stages_a_saved_resolution_and_continues_a_merge_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let branch = String::from_utf8(git(&["branch", "--show-current"]).stdout).unwrap();
+    assert!(git(&["switch", "-c", "recovery-fixture"]).status.success());
+    let file = root.join("a-first.txt");
+    std::fs::write(&file, "INCOMING_RECOVERY_VERSION\n").unwrap();
+    assert!(git(&["commit", "-qam", "incoming"]).status.success());
+    assert!(git(&["switch", branch.trim()]).status.success());
+    std::fs::write(&file, "CURRENT_RECOVERY_VERSION\n").unwrap();
+    assert!(git(&["commit", "-qam", "current"]).status.success());
+    assert!(!git(&["merge", "recovery-fixture"]).status.success());
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"u");
+    assert!(
+        session.wait_for_screen("merge · 1 unresolved", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\t\t");
+    assert!(
+        session.wait_for_screen("INCOMING_RECOVERY_VERSION", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    std::fs::write(&file, "RESOLVED_RECOVERY_VERSION\n").unwrap();
+    session.send(b"s");
+    assert!(
+        session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("merge · 0 unresolved", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"c");
+    assert!(
+        session.wait_for_screen("Continue merge", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("No active merge", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["show", "HEAD:a-first.txt"]).stdout,
+        b"RESOLVED_RECOVERY_VERSION\n"
+    );
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn git_conflict_editor_combines_regions_and_saves_a_reviewed_merge_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for (width, height) in [(140, 42), (80, 28)] {
+        let root = git_workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let source = root.join("a-first.txt");
+        let middle =
+            "common 1\ncommon 2\ncommon 3\ncommon 4\ncommon 5\ncommon 6\ncommon 7\ncommon 8\n";
+        let content = |one: &str, two: &str| format!("header\n{one}\n{middle}{two}\nfooter\n");
+        std::fs::write(&source, content("BASE_ONE", "BASE_TWO")).unwrap();
+        assert!(
+            git(&["commit", "-qam", "base conflict regions"])
+                .status
+                .success()
+        );
+        let branch = String::from_utf8(git(&["branch", "--show-current"]).stdout).unwrap();
+        assert!(git(&["switch", "-c", "conflict-topic"]).status.success());
+        std::fs::write(&source, content("THEIRS_ONE", "THEIRS_TWO")).unwrap();
+        assert!(
+            git(&["commit", "-qam", "incoming regions"])
+                .status
+                .success()
+        );
+        assert!(git(&["switch", branch.trim()]).status.success());
+        std::fs::write(&source, content("OURS_ONE", "OURS_TWO")).unwrap();
+        assert!(git(&["commit", "-qam", "current regions"]).status.success());
+        assert!(
+            !git(&["-c", "merge.conflictStyle=diff3", "merge", "conflict-topic"])
+                .status
+                .success()
+        );
+        let conflicted = std::fs::read_to_string(&source).unwrap();
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, height, Some(&fake_core));
+        assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'5');
+        session.send(b"u");
+        assert!(
+            session.wait_for_screen("Conflict 1/2", Duration::from_secs(10)),
+            "{}",
+            session.output_tail()
+        );
+        if width >= 120 {
+            assert!(session.wait_for_screen("Ours · current stage 2", Duration::from_secs(5)));
+            assert!(session.wait_for_screen("Theirs · incoming stage 3", Duration::from_secs(5)));
+        } else {
+            session.send(b"\t");
+            assert!(session.wait_for_screen("OURS_ONE", Duration::from_secs(5)));
+            session.send(b"\t");
+            assert!(session.wait_for_screen("THEIRS_ONE", Duration::from_secs(5)));
+            session.send(b"\t");
+            assert!(session.wait_for_screen("<<<<<<<", Duration::from_secs(5)));
+        }
+        assert!(session.wait_for_screen("Merged result", Duration::from_secs(5)));
+        capture_pty_frame("git-conflict-editor", width, height, &session.buffer);
+        session.send(b"s");
+        assert!(session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("Resolve all conflict markers", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"b");
+        assert!(
+            session.wait_for_screen("Conflict 1/1", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), conflicted);
+        session.send(b"2");
+        assert!(
+            session.wait_for_screen("No conflict regions", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"w");
+        assert!(session.wait_for_screen("Save merged result", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("Merged result saved", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            content("OURS_ONE\nTHEIRS_ONE", "OURS_TWO")
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send_slowly(b"i// REVIEWED\r", Duration::from_millis(35));
+        session.send(b"\x13");
+        let expected = format!(
+            "// REVIEWED\n{}",
+            content("OURS_ONE\nTHEIRS_ONE", "OURS_TWO")
+        );
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while std::fs::read_to_string(&source).unwrap() != expected && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.settle(Duration::from_millis(200));
+        session.send(b"\x1b");
+        assert!(
+            session.wait_for_screen("GIT RECOVERY", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("No conflict regions", Duration::from_secs(8)));
+        session.send(b"s");
+        assert!(session.wait_for_screen("Stage the saved resolution", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("merge · 0 unresolved", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"c");
+        assert!(session.wait_for_screen("Continue merge", Duration::from_secs(5)));
+        session.send(b"y");
+        assert!(
+            session.wait_for_screen("No active merge", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert_eq!(
+            git(&["show", "HEAD:a-first.txt"]).stdout,
+            expected.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn git_blame_reviews_line_commits_and_preserves_unsaved_code_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    for width in [130, 80] {
+        let root = git_workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        let source = root.join("a-first.txt");
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        std::fs::write(&source, "BLAME_ONE\nBLAME_TWO\n").unwrap();
+        git(&["commit", "-qam", "blame baseline"]);
+        std::fs::write(&source, "BLAME_ONE\nBLAME_CHANGED\n").unwrap();
+        git(&["commit", "-qam", "blame changed line"]);
+        std::fs::write(&source, "BLAME_ONE\nBLAME_CHANGED\nUNCOMMITTED_LINE\n").unwrap();
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, 34, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'5');
+        assert!(session.wait_for_screen("a-first.txt", Duration::from_secs(8)));
+        session.send(b"b");
+        assert!(
+            session.wait_for_screen("blame baseline", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        capture_pty_frame("git-blame", width, 34, &session.buffer);
+        session.send(b"\x1b[B");
+        assert!(session.wait_for_screen("blame changed line", Duration::from_secs(5)));
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("COMMIT DIFF", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("BLAME_CHANGED", Duration::from_secs(8)));
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("GIT BLAME", Duration::from_secs(5)));
+        session.send(b"\x1b[B\r");
+        assert!(
+            session.wait_for_screen("Uncommitted line", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        let changed = "NEW_FIRST\nBLAME_ONE\nBLAME_CHANGED\nUNCOMMITTED_LINE\n";
+        std::fs::write(&source, changed).unwrap();
+        session.send(b"o");
+        assert!(
+            session.wait_for_screen("Source changed", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"r");
+        assert!(session.wait_for_screen("of 4", Duration::from_secs(8)));
+        session.send(b"o");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        assert!(
+            session.wait_for_screen("Ln 3", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"i");
+        session.send(b"\x1b[200~UNSAVED_\x1b[201~");
+        assert!(
+            session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.send(b"\x1b[66;6u");
+        assert!(
+            session.wait_for_screen("GIT BLAME", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(
+            session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("UNSAVED_BLAME_CHANGED", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), changed);
+    }
+}
+
+#[test]
+fn git_history_picks_reverts_and_amends_reviewed_commits_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join(".git/info/exclude"), ".glass/\n").unwrap();
+    let branch = git(&["branch", "--show-current"]);
+    git(&["switch", "-c", "topic"]);
+    std::fs::write(root.join("picked.txt"), "PICKED_PAYLOAD\n").unwrap();
+    git(&["add", "picked.txt"]);
+    git(&["commit", "-qm", "topic payload"]);
+    git(&["switch", branch.trim()]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 32, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\t\x1b[B\x1b[B\r");
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\x10");
+    assert!(
+        session.wait_for_screen("Cherry-pick", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("PICKED_PAYLOAD", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    capture_pty_frame("commit-action", 100, 32, &session.buffer);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Cherry-pick completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("picked.txt")).unwrap(),
+        "PICKED_PAYLOAD\n"
+    );
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\x12");
+    assert!(session.wait_for_screen("Creates a new commit reversing", Duration::from_secs(8)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Revert completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("picked.txt").exists());
+    assert!(session.wait_for_screen("topic payload", Duration::from_secs(8)));
+    session.send(b"\t\x1b[A\x1b[A\r");
+    assert!(session.wait_for_screen("Revert \"topic payload\"", Duration::from_secs(8)));
+    session.send(b"\x01");
+    assert!(
+        session.wait_for_screen("Rewrites HEAD", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\t\x15");
+    session.send(b"\x1b[200~amended from history\x1b[201~");
+    session.send(b"\r\r");
+    assert!(session.wait_for_screen("Apply this reviewed operation", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Amend completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["log", "-1", "--format=%s"]).trim(),
+        "amended from history"
+    );
+}
+
+#[test]
+fn git_history_rebases_a_reviewed_plan_with_undo_reference_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join(".git/info/exclude"), ".glass/\n").unwrap();
+    for name in ["one", "two", "three", "four"] {
+        std::fs::write(root.join(name), name).unwrap();
+        git(&["add", name]);
+        git(&["commit", "-qm", name]);
+    }
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\x1b[B\x1b[B\x1b[B\x1b[B\x05");
+    assert!(
+        session.wait_for_screen("Undo ref", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"r\x15");
+    session.send(b"\x1b[200~reworded one\x1b[201~\r");
+    session.send(b"jJsjd");
+    assert!(session.wait_for_screen("squash", Duration::from_secs(5)));
+    capture_pty_frame("rebase-plan", 110, 34, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Rewrite this local history", Duration::from_secs(5)));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Rebase completed", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&["log", "-2", "--format=%s"]).trim(),
+        "three\nreworded one"
+    );
+    assert!(root.join("two").exists());
+    assert!(!root.join("four").exists());
+    assert_eq!(
+        git(&["rev-parse", &format!("refs/glass/undo/{}", head.trim())]),
+        head
+    );
+}
+
+#[test]
+fn git_history_filters_commits_and_returns_from_diffs_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let run_git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run_git(&["branch", "00-review-base"]);
+    std::fs::write(root.join("a-first.txt"), "COMMITTED_HISTORY_LINE\n").unwrap();
+    run_git(&["add", "a-first.txt"]);
+    run_git(&["commit", "-qm", "history fixture change"]);
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("GIT HISTORY", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("history fixture change", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"fixture");
+    assert!(session.wait_for_screen("1 commits", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("COMMIT DIFF", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("+COMMITTED_HISTORY_LINE", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("Filter fixture", Duration::from_secs(5)));
+    session.send(b"\t");
+    assert!(session.wait_for_screen("GIT BRANCHES", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("00-review-base", Duration::from_secs(5)));
+    session.send(b"\x1b[Bc");
+    assert!(
+        session.wait_for_screen("BRANCH DIFF", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("-COMMITTED_HISTORY_LINE", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("GIT BRANCHES", Duration::from_secs(5)));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn git_worktrees_create_open_and_remove_clean_checkout_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 35, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    session.send_slowly(b"\tw", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("GIT WORKTREES", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(8)));
+    session.send_slowly(
+        b"nreview-folder\treview-branch\r",
+        Duration::from_millis(40),
+    );
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let target = root.join(".glass/worktrees/review-folder");
+    assert!(!target.exists());
+    session.send(b"y");
+    assert!(session.wait_for_screen("Created", Duration::from_secs(10)));
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
+    assert!(
+        session.wait_for_screen("review-branch", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("Clean", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        git(&[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "review-branch"
+        ])
+        .trim(),
+        "review-branch"
+    );
+
+    session.send(b"j");
+    std::fs::write(target.join("dirty.txt"), "keep this work\n").unwrap();
+    session.send_slowly(b"dy", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Worktree has changes", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(target.join("dirty.txt").exists());
+    std::fs::remove_file(target.join("dirty.txt")).unwrap();
+    session.send_slowly(b"dy", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("Removed clean worktree", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!target.exists());
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
+    assert_eq!(
+        git(&[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "review-branch"
+        ])
+        .trim(),
+        "review-branch"
+    );
+
+    session.send_slowly(
+        b"nreview-folder\treview-branch\x02\r",
+        Duration::from_millis(40),
+    );
+    assert!(
+        session.wait_for_screen("existing branch", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen("Created", Duration::from_secs(10)));
+    assert!(
+        session.wait_for_screen_without("Loading worktree operation…", Duration::from_secs(10))
+    );
+    assert!(
+        session.wait_for_screen("Clean", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"j");
+    assert!(
+        session.wait_for_screen("▸ review-branch", Duration::from_secs(8)),
+        "new checkout was not selected\n{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen_without("GIT WORKTREES", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("review-folder · review-branch", Duration::from_secs(12)),
+        "worktree child did not become ready\n{}",
+        session.output_tail()
+    );
+    assert!(target.join(".glass/tasks/scheduler.json").is_file());
+    session.send(b"\x03");
+    assert!(
+        session.wait_for_screen("Enter quit", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("GIT WORKTREES", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.child.try_wait().unwrap().is_none());
+    assert!(
+        session.wait_for_screen("original workspace resumed", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
+fn git_stashes_create_preview_and_apply_the_confirmed_object_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["add", "a-first.txt"]);
+    std::fs::write(root.join("loose.txt"), "UNTRACKED_STASH_PAYLOAD\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 40, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("GIT HISTORY", Duration::from_secs(8)));
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("No stashes", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"u");
+    assert!(session.wait_for_screen(
+        "Stash tracked and untracked changes",
+        Duration::from_secs(5)
+    ));
+    assert!(root.join("loose.txt").exists());
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("stash@{0}", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("loose.txt").exists());
+    assert!(root.join(".glass/tasks/scheduler.json").is_file());
+    let original = git(&["rev-parse", "stash@{0}"]).trim().to_owned();
+    assert_eq!(
+        git(&["ls-tree", "-r", "--name-only", &format!("{original}^3")]).trim(),
+        "loose.txt"
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("STASH DIFF", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("+UNTRACKED_STASH_PAYLOAD", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"a");
+    assert!(session.wait_for_screen(&original[..12], Duration::from_secs(5)));
+    assert!(session.wait_for_screen("restore index and keep stash", Duration::from_secs(5)));
+
+    std::fs::write(root.join("b-second.txt"), "OTHER_STASH_PAYLOAD\n").unwrap();
+    git(&["stash", "push", "-qm", "external insertion"]);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Stash applied and kept in the list", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&["rev-parse", "stash@{1}"]).trim(), original);
+    assert!(git(&["diff", "--cached", "--", "a-first.txt"]).contains("+a-first change"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("loose.txt")).unwrap(),
+        "UNTRACKED_STASH_PAYLOAD\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b-second.txt")).unwrap(),
+        "before\nb-second change\n"
+    );
+}
+
+#[test]
+fn git_branch_comparison_reviews_diverged_branches_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    let ancestor = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-c", "00-base"]);
+    std::fs::write(root.join("base-only.txt"), "BASE_ONLY_CONTENT\n").unwrap();
+    git(&["add", "base-only.txt"]);
+    git(&["commit", "-qm", "base exclusive commit"]);
+    git(&["switch", "-c", "01-target", &ancestor]);
+    std::fs::write(root.join("feature.txt"), "TARGET_FEATURE_CONTENT\n").unwrap();
+    std::fs::write(root.join("support.txt"), "TARGET_SUPPORT_CONTENT\n").unwrap();
+    git(&["add", "feature.txt", "support.txt"]);
+    git(&["commit", "-qm", "target exclusive commit"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("feature.txt"), "WORKTREE_FEATURE_CONTENT\n").unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("target exclusive commit", Duration::from_secs(8)));
+    session.send_slowly(b"\tjbjv", Duration::from_millis(65));
+    assert!(
+        session.wait_for_screen("00-base ← 01-target", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("Base only 1 · Target only 1", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("feature.txt", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("base-only.txt")
+    );
+    session.send(b"\t");
+    assert!(session.wait_for_screen("target exclusive commit", Duration::from_secs(5)));
+    session.send(b"\t");
+    assert!(session.wait_for_screen("base exclusive commit", Duration::from_secs(5)));
+    session.send_slowly(b"\t\r", Duration::from_millis(70));
+    assert!(
+        session.wait_for_screen("+TARGET_FEATURE_CONTENT", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("+TARGET_SUPPORT_CONTENT", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("BASE_ONLY_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send_slowly(b"j\r", Duration::from_millis(70));
+    assert!(session.wait_for_screen("+TARGET_FEATURE_CONTENT", Duration::from_secs(8)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("TARGET_SUPPORT_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send(b"s");
+    assert!(session.wait_for_screen("COMMITTED SOURCE", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("TARGET_FEATURE_CONTENT", Duration::from_secs(5)));
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("WORKTREE_FEATURE_CONTENT")
+    );
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("BRANCH COMPARISON", Duration::from_secs(5)));
+    session.send(b"o");
+    assert!(
+        session.wait_for_screen("EDITOR", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("WORKTREE_FEATURE_CONTENT", Duration::from_secs(5)));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn code_search_jumps_to_the_exact_source_line_and_keeps_results_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/fixture.rs"),
+        "first line\nsecond line\n  distinct123 match\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("unrelated.txt"), "distinct456 match\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[70;6u");
+    assert!(
+        session.wait_for_screen("FIND SOURCE", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[114;5udistinct[0-9]+\tsrc\r");
+    assert!(
+        session.wait_for_screen("1 matching lines", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("src/fixture.rs:3:3", Duration::from_secs(5)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen_without("FIND SOURCE", Duration::from_secs(5)));
+    assert!(
+        session.wait_for_screen("Ln 3 · Col 3", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[70;6u");
+    assert!(session.wait_for_screen("1 matching lines", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("distinct[0-9]+", Duration::from_secs(5)));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn code_replace_previews_multiple_files_before_applying_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("a-first.txt"), "old_marker stays here\n").unwrap();
+    std::fs::write(root.join("b-second.txt"), "old_marker twice old_marker\n").unwrap();
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send(b"\x1b[70;6u");
+    assert!(session.wait_for_screen("FIND SOURCE", Duration::from_secs(8)));
+    session.send_slowly(b"old_marker\x14new_value\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("REPLACE PREVIEW", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        session.wait_for_screen("+new_value stays here", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[C");
+    assert!(
+        session.wait_for_screen("+new_value twice new_value", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a-first.txt")).unwrap(),
+        "old_marker stays here\n"
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Replaced in 2 editor buffers", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b-second.txt")).unwrap(),
+        "old_marker twice old_marker\n"
+    );
+    session.send_slowly(b":open a-first.txt\r", Duration::from_millis(35));
+    assert!(
+        session.wait_for_screen("new_value stays here", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
+fn problems_reviews_multi_file_quick_fixes_with_unsaved_buffers_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    fn command(session: &mut Session, input: &str, tool: &str, confirm: bool) {
+        let offset = session.buffer.len();
+        session.send_slowly(format!(":{input}\r").as_bytes(), Duration::from_millis(15));
+        if confirm {
+            assert!(
+                session.wait_for_output_after(
+                    offset,
+                    "one-use confirmation required",
+                    Duration::from_secs(8)
+                ),
+                "{input}: {}",
+                session.output_tail()
+            );
+            session.send(b"y");
+        }
+        assert!(
+            session.wait_for_screen(&format!("Completed {tool}"), Duration::from_secs(10)),
+            "{input}: {}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+    }
+    fn choose_file(session: &mut Session, name: &str) {
+        session.send(b"\x10");
+        assert!(
+            session.wait_for_screen("OPEN FILE", Duration::from_secs(5)),
+            "picker for {name}: {}",
+            session.output_tail()
+        );
+        session.send(format!("\x1b[200~{name}\x1b[201~\r").as_bytes());
+        assert!(
+            session.wait_for_screen_without("OPEN FILE", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+    }
+    for width in [130, 80] {
+        let root = workspace_root();
+        let _cleanup = TemporaryProjectGuard(root.clone());
+        std::fs::create_dir(root.join("src")).unwrap();
+        let source = root.join("src/main.rs");
+        let helper = root.join("src/helper.rs");
+        let original = "fn main() { let wrong = 1; }\n";
+        let helper_original = "pub const wrong: i32 = 1;\n";
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&helper, helper_original).unwrap();
+        let adapter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake_lsp_workspace_edit.py");
+        let fake_core = fake_core_binary(&root);
+        let mut session =
+            Session::start_with_core_binary(&binary(), &root, width, 34, Some(&fake_core));
+        session.wait_for_agent_surface();
+        send_alt_digit(&mut session, b'2');
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+        command(
+            &mut session,
+            &format!(
+                "lsp start fixture python3 {} --workspace-quick-fix",
+                adapter.display()
+            ),
+            "glass.lsp.start",
+            true,
+        );
+        command(
+            &mut session,
+            "lsp hover fixture src/helper.rs 1 1",
+            "glass.lsp.hover",
+            false,
+        );
+        command(
+            &mut session,
+            "lsp diagnostics fixture src/main.rs",
+            "glass.lsp.diagnostics",
+            false,
+        );
+        choose_file(&mut session, "src/helper.rs");
+        assert!(
+            session.wait_for_screen("pub const wrong", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        // The picker keeps the existing edit/navigation mode. Enter the editor
+        // explicitly when this was opened from Code navigation.
+        if !session.terminal.screen().contents().contains("EDITOR") {
+            session.send(b"i");
+        }
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+        session.send(b"\x1b");
+        session.send(b"i");
+        session.send(b"\x1b[200~// unsaved helper\n\x1b[201~");
+        assert!(
+            session.wait_for_screen("// unsaved helper", Duration::from_secs(5)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        session.send(b"\x1b[77;6u");
+        assert!(
+            session.wait_for_screen("rename wrong binding", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"a");
+        assert!(
+            session.wait_for_screen("Rename related bindings", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Stale document edit")
+        );
+        assert!(
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("Unsupported command")
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("QUICK FIX PREVIEW", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("1/2", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("let right = 1", Duration::from_secs(5)));
+        session.send(b"\x1b[C");
+        assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("pub const right", Duration::from_secs(5)));
+        capture_pty_frame("workspace-quick-fix", width, 34, &session.buffer);
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("QUICK FIXES", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), helper_original);
+        session.send(b"\r");
+        assert!(session.wait_for_screen("QUICK FIX PREVIEW", Duration::from_secs(5)));
+        session.send(b"a");
+        assert!(
+            session.wait_for_screen("Applied quick fix in 2", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("let right = 1", Duration::from_secs(5)));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&helper).unwrap(), helper_original);
+        session.send(b"\x13");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&source).unwrap() == original && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&source).unwrap(),
+            original.replace("wrong", "right"),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen_without("EDITOR", Duration::from_secs(5)));
+        choose_file(&mut session, "src/helper.rs");
+        assert!(
+            session.wait_for_screen("pub const right", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        assert!(session.wait_for_screen("// unsaved helper", Duration::from_secs(5)));
+        if !session.terminal.screen().contents().contains("EDITOR") {
+            session.send(b"i");
+        }
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        session.send(b"\x13");
+        let expected = format!(
+            "// unsaved helper\n{}",
+            helper_original.replace("wrong", "right")
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&helper).unwrap() != expected && Instant::now() < deadline {
+            session.settle(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&helper).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+    }
+}
+
+#[test]
+fn problems_previews_and_accepts_a_language_server_quick_fix_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir(root.join("src")).unwrap();
+    let source = root.join("src/main.rs");
+    let original = "fn main() { let wrong = 1; }\n";
+    std::fs::write(&source, original).unwrap();
+    let adapter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_workspace_edit.py");
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(
+            ":lsp start fixture python3 {} --quick-fix\r",
+            adapter.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        session.wait_for("one-use confirmation required", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    let offset = session.buffer.len();
+    session.send(b"y");
+    assert!(
+        session.wait_for_output_after(offset, "Completed glass.lsp.start", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send_slowly(
+        b":lsp diagnostics fixture src/main.rs\r",
+        Duration::from_millis(20),
+    );
+    assert!(
+        session.wait_for_screen("Completed glass.lsp.diagnostics", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[77;6u");
+    assert!(
+        session.wait_for_screen("rename wrong binding", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Rename binding to right", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Unsupported command")
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Enter accept", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("let right = 1", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    session.send(b"\x13");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&source).unwrap() == original && Instant::now() < deadline {
+        session.settle(Duration::from_millis(100));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "fn main() { let right = 1; }\n"
+    );
+}
+
+#[test]
+fn project_message_search_jumps_to_a_saved_thread_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+
+    let root = git_workspace_root();
+    seed_project_threads(&root);
+    let registry_path = root.join(".glass/threads/registry.json");
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
+    let sessions = root.join(".glass/agent-sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let path = sessions.join("search-fixture.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"k\":\"reasoning\",\"t\":\"distinctive private note\"}\n",
+            "{\"k\":\"assistant\",\"t\":\"a distinctive project message\"}\n",
+        ),
+    )
+    .unwrap();
+    let run = &mut registry["threads"][1]["runs"][0];
+    run["coreSessionId"] = serde_json::json!("search-fixture");
+    run["coreSessionPath"] = serde_json::json!(path);
+    std::fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let fake_core = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 28, Some(&fake_core));
+    assert!(session.wait_for("GLASS", Duration::from_secs(8)));
+    session.wait_for_agent_surface();
+    session.send(b"\x1b[102;7u");
+    assert!(session.wait_for_screen("FIND PROJECT MESSAGES", Duration::from_secs(5)));
+    session.send(b"distinctive");
+    assert!(
+        session.wait_for_screen("1/1 matches", Duration::from_secs(5)),
+        "{}",
+        session.terminal.screen().contents()
+    );
+    assert!(
+        session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Second thread")
+    );
+    session.send(b"\r");
+    assert!(session.wait_for_screen_without("FIND PROJECT MESSAGES", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("a distinctive project message", Duration::from_secs(5)));
+    session.send(b"\x1b[102;7u");
+    assert!(session.wait_for_screen("1/1 matches", Duration::from_secs(5)));
+    assert!(session.terminal.screen().contents().contains("distinctive"));
+    drop(session);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_thread_picker_is_discoverable_at_desktop_and_compact_sizes() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;
@@ -5646,15 +7898,47 @@ fn project_thread_picker_is_discoverable_at_desktop_and_compact_sizes() {
             "second thread missing at {cols}x{rows}\n{}",
             session.output_tail()
         );
-        session.clear_output();
-        session.send(b"\x1b[B\r");
+        session.send(b"/missing\r");
         assert!(
-            session.wait_for_visible("Second thread · completed", Duration::from_secs(5)),
+            session.wait_for_screen("No matching conversations", Duration::from_secs(5)),
+            "no-match Enter closed or bypassed the filter at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(
+            session.wait_for_screen("3 conversations · / filter", Duration::from_secs(5)),
+            "Escape did not clear the filter at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b[200~second\nCOMPLETED\x1b[201~");
+        assert!(
+            session.wait_for_screen("Filter 1/3", Duration::from_secs(5)),
+            "pasted filter did not narrow the list at {cols}x{rows}\n{}",
+            session.output_tail()
+        );
+        session.clear_output();
+        session.send(b"\r");
+        let close_deadline = Instant::now() + Duration::from_secs(5);
+        while session
+            .terminal
+            .screen()
+            .contents()
+            .contains("PROJECT THREADS")
+            && Instant::now() < close_deadline
+        {
+            session.settle(Duration::from_millis(100));
+        }
+        assert!(
+            session.wait_for_screen("Second thread · completed", Duration::from_secs(5)),
             "Enter did not select the highlighted thread at {cols}x{rows}\n{}",
             session.output_tail()
         );
         assert!(
-            !session.visible_output().contains("PROJECT THREADS"),
+            !session
+                .terminal
+                .screen()
+                .contents()
+                .contains("PROJECT THREADS"),
             "Enter left the thread picker open at {cols}x{rows}\n{}",
             session.output_tail()
         );
@@ -5690,7 +7974,7 @@ fn live_core_response_crash_reopens_as_uncertain_without_replay() {
 
     start_core_conversation(&mut session, "crash-owner", "recovery check");
     assert!(
-        session.wait_for("Spawned agent-0001", Duration::from_secs(5)),
+        session.wait_for_screen("Spawned agent-0002", Duration::from_secs(5)),
         "resident agent did not spawn\n{}",
         session.output_tail()
     );
@@ -5698,7 +7982,7 @@ fn live_core_response_crash_reopens_as_uncertain_without_replay() {
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
     assert!(session.wait_for("crash-owner", Duration::from_secs(5)));
     session.send(b"\r\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.send(prompt.as_bytes());
     session.send(b"\r");
 
@@ -6102,8 +8386,10 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     let requests = std::fs::read_to_string(&requests_path).unwrap();
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
 
-    session.send(b"\x1b:agent resume\r");
-    assert!(session.wait_for("CONFIRMATION", Duration::from_secs(5)));
+    session.send(b"\x1b[27u");
+    session.send(b"\x0b");
+    session.send_slowly(b"agent resume\r", Duration::from_millis(20));
+    assert!(session.wait_for_screen("REVIEW MUTATION", Duration::from_secs(5)));
     session.send(b"\r");
     let resume_deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -6126,7 +8412,7 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     // The registry is persisted before the TUI workspace snapshot has finished
     // observing the resumed Core run.
     session.settle(Duration::from_millis(750));
-    session.send(b"\x1b:agent retry\r");
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core response did not require an explicit retry confirmation\n{}",
@@ -6141,7 +8427,7 @@ fn failed_core_turn_is_reviewable_and_retry_requires_confirmation() {
     );
     let requests = std::fs::read_to_string(&requests_path).unwrap();
     assert_eq!(requests.matches("\"method\":\"turn/prompt\"").count(), 0);
-    session.send(b"\x1b:agent retry\r");
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)));
     session.send(b"\r");
     let retry_deadline = Instant::now() + Duration::from_secs(8);
@@ -6203,13 +8489,13 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.wait_for_agent_surface();
 
     start_core_conversation(&mut session, "assistant", "report a safe test failure");
-    assert!(session.wait_for("Spawned agent-0001", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("Spawned agent-0002", Duration::from_secs(8)));
     send_ctrl_shift_t(&mut session);
     assert!(session.wait_for("PROJECT THREADS", Duration::from_secs(5)));
-    assert!(session.wait_for("agent-0001", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("2 conversations", Duration::from_secs(8)));
     assert!(session.wait_for("idle", Duration::from_secs(8)));
     session.send(b"\r");
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     session.clear_output();
     session.send(b"\r");
     assert!(session.wait_for("▌", Duration::from_secs(5)));
@@ -6219,13 +8505,13 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.send(b"\r");
     assert!(
         session.wait_for("ERROR", Duration::from_secs(8))
-            && session.wait_for("operation", Duration::from_secs(2)),
+            && session.wait_for("Your message is saved", Duration::from_secs(2)),
         "correlated Core error was not projected into the active conversation\n{}",
         session.output_tail()
     );
     let failed_turn_frame = session.visible_output();
     assert!(
-        failed_turn_frame.contains("Glass Agent idle"),
+        session.terminal.screen().contents().contains("CORE  Idle"),
         "failed Core turn did not report its idle lifecycle\n{failed_turn_frame}"
     );
     assert!(
@@ -6237,7 +8523,16 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     let registry_path = fixture_state.join("threads/registry.json");
     let registry: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();
-    let thread = registry["threads"].as_array().unwrap().last().unwrap();
+    let thread = registry["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| {
+            thread["sendAttempts"]
+                .as_array()
+                .is_some_and(|attempts| attempts.iter().any(|attempt| attempt["text"] == prompt))
+        })
+        .expect("the failed prompt must belong to one conversation");
     let attempts = thread["sendAttempts"].as_array().unwrap();
     assert_eq!(attempts.last().unwrap()["status"], "failed");
     assert!(attempts.last().unwrap()["engineRequestId"].is_string());
@@ -6252,7 +8547,7 @@ fn failed_core_response_is_visible_and_can_be_retried_explicitly() {
     session.send(b"\r");
     assert!(session.wait_for("Core turn failed · inspect it", Duration::from_secs(5)));
     session.send(b"\x1b");
-    session.send(b"\x1b:agent retry\r");
+    open_send_retry_review(&mut session, "RETRY FAILED CORE TURN");
     assert!(
         session.wait_for("RETRY FAILED CORE TURN", Duration::from_secs(5)),
         "failed Core attempt did not open its retry confirmation\n{}",
@@ -6363,7 +8658,7 @@ fn desktop_surface_tabs_render_every_workbench() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -6400,7 +8695,7 @@ fn phone_surface_tabs_keep_the_compact_workbench_reachable() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -6449,7 +8744,7 @@ fn arrows_remain_composer_input_and_alt_switch_preserves_draft() {
     session.clear_output();
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "Alt-1 did not return to Agent\n{}",
         session.output_tail()
     );
@@ -6474,7 +8769,7 @@ fn compact_surface_tabs_keep_primary_workbenches_reachable() {
     session.wait_for_agent_surface();
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -6511,7 +8806,7 @@ fn launcher_routes_and_surface_actions_remain_interactive() {
 
     for (key, marker) in [
         (b'2', "FILES"),
-        (b'3', "VISUAL PLANE"),
+        (b'3', "No page open"),
         (b'4', "TERMINAL"),
         (b'5', "GIT"),
     ] {
@@ -6570,7 +8865,7 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
     );
     session.send(b"\x1ba");
     assert!(
-        session.wait_for("Do not edit files", Duration::from_secs(5)),
+        session.wait_for_composer_text("Do not edit files", Duration::from_secs(5)),
         "Alt-A did not hand the focused editor context to the agent\n{}",
         session.output_tail()
     );
@@ -6579,11 +8874,12 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
 
     send_alt_digit(&mut session, b'3');
     assert!(
-        session.wait_for("VISUAL PLANE", Duration::from_secs(5)),
+        session.wait_for_screen("No page open", Duration::from_secs(5)),
         "Browser surface did not render\n{}",
         session.output_tail()
     );
-    session.send(b"v");
+    session.send(b"\x0b");
+    session.send_slowly(b"browser view\r", Duration::from_millis(20));
     assert!(
         session.wait_for("Semantic inspection", Duration::from_secs(5))
             || session.wait_for("Live view", Duration::from_secs(1))
@@ -6628,7 +8924,7 @@ fn agent_browser_code_terminal_tasks_git_and_debug_paths_respond() {
     // slash catalogue rather than an obsolete task-only command menu.
     send_alt_digit(&mut session, b'1');
     assert!(
-        session.wait_for_screen("Agent ·", Duration::from_secs(5)),
+        session.wait_for_screen("CORE  ", Duration::from_secs(5)),
         "return to the Agent workspace failed\n{}",
         session.output_tail()
     );
@@ -6748,12 +9044,12 @@ fn core_settings_palette_stays_in_glass_and_reads_session_details() {
     let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake_core));
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
     session.wait_for_agent_surface();
-    assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
     start_core_conversation(&mut session, "assistant", "settings panel fixture");
 
     let palette_offset = session.buffer.len();
     session.send(b"/");
-    assert!(session.wait_for_output_after(palette_offset, "COMMANDS", Duration::from_secs(5)));
+    assert!(session.wait_for_output_after(palette_offset, "/compact", Duration::from_secs(5)));
     session.send_slowly(b"agent settings", Duration::from_millis(20));
     assert!(session.wait_for("Core settings · provider and model", Duration::from_secs(5)));
     let completion_offset = session.buffer.len();
@@ -6765,7 +9061,7 @@ fn core_settings_palette_stays_in_glass_and_reads_session_details() {
     ));
     session.send(b"\r");
     assert!(
-        session.wait_for("CORE settings", Duration::from_secs(8)),
+        session.wait_for_screen("Choose a model below", Duration::from_secs(8)),
         "settings action did not open in Glass\n{}",
         session.output_tail()
     );
@@ -6883,7 +9179,7 @@ fn code_editor_accepts_and_saves_typed_text_through_pty() {
 }
 
 #[test]
-fn lsp_workspace_rename_is_previewed_and_accepted_per_file_in_pty() {
+fn lsp_workspace_rename_reviews_and_applies_all_files_in_pty() {
     if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
         return;
     }
@@ -6952,54 +9248,55 @@ fn lsp_workspace_rename_is_previewed_and_accepted_per_file_in_pty() {
         Duration::from_millis(10),
     );
     assert!(
-        session.wait_for_output_after(
-            rename_offset,
-            "LSP workspace edit preview · 2 files",
-            Duration::from_secs(8),
-        ),
+        session.wait_for_output_after(rename_offset, "RENAME PREVIEW", Duration::from_secs(8),),
         "LSP WorkspaceEdit was not previewed in Code\n{}",
         session.output_tail()
     );
     assert!(
-        session.wait_for_visible("AGENT · Human", Duration::from_secs(5)),
+        session.wait_for_visible("RENAME PREVIEW", Duration::from_secs(5)),
         "LSP proposal did not enter the per-file review state\n{}",
         session.output_tail()
     );
     assert_eq!(std::fs::read_to_string(&first).unwrap(), original_first);
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
 
-    session.send(b"\r");
-    session.settle(Duration::from_secs(1));
-    session.send(b"\x13");
-    session.settle(Duration::from_millis(300));
-    session.send(b"\x13");
-    assert_eq!(
-        std::fs::read_to_string(&first).unwrap(),
-        "// unsaved first\nfn new_name() {}\n"
+    session.send(b"\x1b[C");
+    assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+    capture_pty_frame("rename-review", 100, 30, &session.buffer);
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied rename in 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
     );
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), original_first);
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
-
-    session.clear_output();
-    session.send(b"\x1b");
-    assert!(session.wait_for_visible("FILES", Duration::from_secs(5)));
-    session.send_slowly(b":open src/second.rs\r", Duration::from_millis(20));
-    assert!(session.wait_for_screen("Esc back", Duration::from_secs(5)));
-    assert!(session.wait_for_visible("Enter accept · n reject", Duration::from_secs(5)));
-    session.send(b"\r");
-    session.settle(Duration::from_secs(1));
-    session.send(b"\x13");
-    session.settle(Duration::from_millis(300));
-    session.send(b"\x13");
-    assert_eq!(
-        std::fs::read_to_string(&second).unwrap(),
-        "// unsaved second\nnew_name();\n"
-    );
+    for (path, expected) in [
+        ("src/first.rs", "// unsaved first\nfn new_name() {}\n"),
+        ("src/second.rs", "// unsaved second\nnew_name();\n"),
+    ] {
+        session.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+        session.send(b"\x13");
+        session.settle(Duration::from_secs(1));
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            expected,
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    }
     session.kill();
     let _ = std::fs::remove_file(fake_core);
 }
 
 #[test]
-fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
+fn rust_analyzer_workspace_rename_is_applied_as_one_review_in_pty() {
     if std::env::var("GLASS_RUST_ANALYZER_E2E").ok().as_deref() != Some("1") {
         return;
     }
@@ -7127,8 +9424,8 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
             session.settle(Duration::from_millis(200));
             let output = &session.buffer[offset.min(session.buffer.len())..];
             if output
-                .windows(b"pair-apply".len())
-                .any(|window| window == b"pair-apply")
+                .windows(b"LSP rename preview".len())
+                .any(|window| window == b"LSP rename preview")
             {
                 rename_offset = Some(offset);
                 break;
@@ -7159,7 +9456,7 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
         );
     };
     assert!(
-        session.wait_for_raw_after(rename_offset, "Enter accept", Duration::from_secs(5)),
+        session.wait_for_raw_after(rename_offset, "RENAME PREVIEW", Duration::from_secs(5)),
         "real rust-analyzer proposal did not show per-file review controls\n{}",
         session.output_tail()
     );
@@ -7167,7 +9464,10 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
     assert_eq!(std::fs::read_to_string(&second).unwrap(), original_second);
 
     session.settle(Duration::from_secs(1));
-    session.send(b"\r");
+    session.send(b"a");
+    assert!(session.wait_for_screen("Applied rename in", Duration::from_secs(8)));
+    session.send_slowly(b":open src/lib.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
     session.send(b"\x13");
     let first_expected = "pub mod call;\npub fn modern_name() {}\n";
     let first_deadline = Instant::now() + Duration::from_secs(8);
@@ -7192,9 +9492,8 @@ fn rust_analyzer_workspace_rename_is_accepted_per_file_in_pty() {
     let second_open_offset = session.buffer.len();
     session.send_slowly(b":open src/call.rs\r", Duration::from_millis(20));
     assert!(session.wait_for_output_after(second_open_offset, "Esc back", Duration::from_secs(5)));
-    assert!(session.wait_for_visible("Enter accept · n reject", Duration::from_secs(5)));
+
     session.settle(Duration::from_secs(1));
-    session.send(b"\r");
     session.send(b"\x13");
     let second_expected = "pub fn invoke() { crate::modern_name(); }\n";
     let second_deadline = Instant::now() + Duration::from_secs(8);
@@ -7245,7 +9544,7 @@ fn git_stage_and_commit_work_in_an_isolated_local_repository() {
     assert!(
         session.wait_for_output_after(
             stage_result_offset,
-            "glass.git.stage",
+            "Completed glass.git.stage",
             Duration::from_secs(8)
         ),
         "staging did not report its result\n{}",
@@ -7505,7 +9804,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
             session.output_tail()
         );
         session.send(b"\r");
-        assert!(session.wait_for("CONVERSATION", Duration::from_secs(5)));
+        assert!(session.wait_for_screen("CORE  ", Duration::from_secs(5)));
         session.clear_output();
         session.send_slowly(b"request a fixture secret", Duration::from_millis(10));
         assert!(session.wait_for_composer_text("request a fixture secret", Duration::from_secs(5)));
@@ -7535,7 +9834,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
             }
             "cancelled" if mode == "secret-input" => {
                 post_secret_offset = session.buffer.len();
-                session.send(b"\x1b");
+                session.send(b"\x1b[27u");
             }
             "cancelled" => {
                 assert!(
@@ -7573,7 +9872,7 @@ fn resident_secret_prompt_submit_decline_and_expiry_are_masked_in_real_pty() {
         }
         if mode.starts_with("secret-input") {
             assert!(
-                session.wait_for_output_after(post_secret_offset, "idle", Duration::from_secs(8)),
+                session.wait_for_output_after(post_secret_offset, "Idle", Duration::from_secs(8)),
                 "completed secret request did not return to the normal Agent frame\n{}",
                 session.output_tail()
             );
@@ -7611,6 +9910,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     const MAIN_DRAFT: &str = "MAIN_DRAFT_TAIL";
     const INSERTION: &str = "INSERT_";
     const FINISHED_OUTPUT: &str = "CHILD_OUTPUT_SECOND_CHUNK";
+    const ROLE: &str = "handoff-checker";
 
     let root = workspace_root();
     let glass_dir = root.join(".glass");
@@ -7629,20 +9929,18 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     );
     assert!(session.wait_for("GLASS", Duration::from_secs(8)));
 
-    start_core_conversation_in_current_palette(
-        &mut session,
-        "assistant",
-        "read-only viewer fixture",
-    );
+    start_core_conversation_in_current_palette(&mut session, ROLE, "read-only viewer fixture");
     send_ctrl_shift_t(&mut session);
     assert!(
-        session.wait_for_visible("PROJECT THREADS", Duration::from_secs(5)),
+        session.wait_for_screen("PROJECT THREADS", Duration::from_secs(5)),
         "resident thread picker did not open after spawning\n{}",
         session.output_tail()
     );
-    assert!(session.wait_for_visible("idle", Duration::from_secs(12)));
+    assert!(session.wait_for_screen("handoff-checker · idle", Duration::from_secs(12)));
+    session.send(b"/handoff-checker");
+    assert!(session.wait_for_screen("Filter 1/", Duration::from_secs(5)));
     session.send(b"\r");
-    assert!(session.wait_for_visible("CONVERSATION", Duration::from_secs(5)));
+    assert!(session.wait_for_screen_without("PROJECT THREADS", Duration::from_secs(5)));
 
     session.send_slowly(b"first parent turn", Duration::from_millis(8));
     session.send(b"\r");
@@ -7683,7 +9981,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         MAIN_DRAFT,
         MAIN_DRAFT.len(),
     );
@@ -7693,7 +9991,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         MAIN_DRAFT,
         MAIN_DRAFT.len() - 4,
     );
@@ -7712,35 +10010,33 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     // inspect the newly appended activity card.
     session.send(b"\x1b[F");
     assert!(
-        session.wait_for_visible("Delegated · running", Duration::from_secs(8)),
+        session.wait_for_screen("Subagent 1/1", Duration::from_secs(8)),
         "the delegated child activity card was not projected into the main conversation\n{}",
-        session.output_tail()
-    );
-    assert!(
-        session.wait_for_visible("Subagent 1/1", Duration::from_secs(5)),
-        "the activity card omitted the task position\n{}",
         session.output_tail()
     );
     session.send(b"e"); // Composer focus still types normally when a child card exists.
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eTAIL",
         "MAIN_DRAFT_e".len(),
     );
-    for _ in 0..16 {
-        session.send(b"\x1b[1;5B"); // Ctrl+Down selects transcript entries without editing the draft.
-    }
+    session.send(b"\x1b[1;5B"); // Ctrl+Down enters transcript navigation without editing the draft.
+    session.send(b"jjjjjjjj");
+    let selected_child = (0..6).any(|_| {
+        session.send(b"k");
+        session.wait_for_screen("Child activity", Duration::from_millis(600))
+    });
     assert!(
-        session.wait_for_visible("Child activity", Duration::from_secs(5)),
+        selected_child,
         "the activity card was not keyboard-selectable\n{}",
         session.output_tail()
     );
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eTAIL",
         "MAIN_DRAFT_e".len(),
     );
@@ -7749,14 +10045,9 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
         "the card did not reveal the actual assigned task\n{}",
         session.output_tail()
     );
-    let expand_offset = session.buffer.len();
     session.send(b"e");
     assert!(
-        session.wait_for_output_after(
-            expand_offset,
-            "e collapse · Enter watch",
-            Duration::from_secs(5)
-        ),
+        session.wait_for_screen("e collapse · Enter watch", Duration::from_secs(5)),
         "the card exchange shortcut did not expand the selected child\n{}",
         session.output_tail()
     );
@@ -7778,11 +10069,6 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     assert!(
         session.wait_for_visible("bash", Duration::from_secs(5)),
         "live tool start was not shown in the activity card\n{}",
-        session.output_tail()
-    );
-    assert!(
-        session.wait_for_visible("Child activity", Duration::from_secs(5)),
-        "activity-card selection was lost during live child updates\n{}",
         session.output_tail()
     );
     let viewer_offset = session.buffer.len();
@@ -7871,6 +10157,21 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
         "finished child state was not shown\n{}",
         session.output_tail()
     );
+    assert!(
+        session.wait_for_screen(
+            "Child report · The focused contract check passed",
+            Duration::from_secs(5)
+        ),
+        "the linked viewer omitted the child report\n{}",
+        session.terminal.screen().contents()
+    );
+    assert!(
+        session
+            .terminal
+            .screen()
+            .contents()
+            .contains("Evidence · fixture output ready")
+    );
     let parent_settled = glass_dir.join("e2e-subagents-parent-settled");
     let parent_settled_deadline = Instant::now() + Duration::from_secs(5);
     while !parent_settled.exists() && Instant::now() < parent_settled_deadline {
@@ -7922,10 +10223,10 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     );
 
     session.send(b"\x1b");
-    assert!(session.wait_for_visible("Tab select", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Tab select", Duration::from_secs(5)));
     session.send(b"m");
     assert!(
-        session.wait_for_visible("CONVERSATION", Duration::from_secs(8)),
+        session.wait_for_screen_without("SUBAGENTS", Duration::from_secs(8)),
         "viewer did not return to the main conversation\n{}",
         session.output_tail()
     );
@@ -7934,7 +10235,7 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     wait_for_saved_thread_draft(
         &mut session,
         &registry_path,
-        "assistant",
+        ROLE,
         "MAIN_DRAFT_eINSERT_TAIL",
         "MAIN_DRAFT_eINSERT_".len(),
     );
@@ -7984,4 +10285,2859 @@ fn resident_subagents_view_is_read_only_live_and_preserves_main_draft_in_real_pt
     session.kill();
     let _ = std::fs::remove_file(fake_core);
     std::fs::remove_dir_all(root).expect("remove isolated resident subagents PTY workspace");
+}
+
+#[test]
+fn remote_workbench_reviews_fetches_and_pulls_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let remote = root.with_extension("sync-remote");
+    let _remote_cleanup = TemporaryProjectGuard(remote.clone());
+    let other = root.with_extension("sync-other");
+    let _other_cleanup = TemporaryProjectGuard(other.clone());
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&root, &["restore", "."]);
+    git(
+        &root,
+        &[
+            "clone",
+            "--bare",
+            root.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&root, &["fetch", "origin"]);
+    git(
+        &root,
+        &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    git(&other, &["config", "user.name", "Glass Test"]);
+    git(&other, &["config", "user.email", "glass@example.invalid"]);
+    std::fs::write(
+        other.join("incoming.txt"),
+        "remote work
+",
+    )
+    .unwrap();
+    git(&other, &["add", "incoming.txt"]);
+    git(&other, &["commit", "-qm", "incoming remote work"]);
+    git(&other, &["push"]);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"l");
+    assert!(session.wait_for_screen("initial", Duration::from_secs(8)));
+    session.send(b"\x15");
+    assert!(
+        session.wait_for_screen("0 incoming", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"f");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("1 incoming", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("remote-workbench", 110, 34, &session.buffer);
+    session.send(b"v");
+    assert!(session.wait_for_screen("incoming.txt", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("REMOTES", Duration::from_secs(5)));
+    session.send(b"l");
+    assert!(
+        session.wait_for_screen("fast-forward only", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen(
+            "Pull fetched tip (fast-forward only) completed",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("incoming.txt")).unwrap(),
+        "remote work
+"
+    );
+}
+
+#[test]
+fn git_lines_stage_and_unstage_selected_changes_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join("00-lines.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(&["add", "00-lines.txt"]);
+    git(&["commit", "-qm", "line base"]);
+    std::fs::write(root.join("00-lines.txt"), "ONE\ntwo\nTHREE\nfour\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    assert!(session.wait_for_screen("00-lines.txt", Duration::from_secs(8)));
+    session.send(b"d");
+    assert!(session.wait_for_screen("+THREE", Duration::from_secs(8)));
+    session.send(b"]v");
+    assert!(
+        session.wait_for_screen("Unstaged LINES", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b" j ");
+    assert!(session.wait_for_screen("2 selected", Duration::from_secs(5)));
+    capture_pty_frame("line-staging", 110, 34, &session.buffer);
+    session.send(b"a");
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)));
+    assert!(git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty());
+    session.send(b"y");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if git(&["diff", "--cached", "--", "00-lines.txt"]).contains("+ONE") {
+            break;
+        }
+        session.settle(Duration::from_millis(50));
+    }
+    let staged = git(&["diff", "--cached", "--", "00-lines.txt"]);
+    assert!(staged.contains("+ONE"), "{staged}");
+    assert!(!staged.contains("+THREE"));
+    session.send(b"s");
+    assert!(session.wait_for_screen("Staged · 00-lines.txt", Duration::from_secs(8)));
+    assert!(session.wait_for_screen_without("+THREE", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("+ONE", Duration::from_secs(8)));
+    session.send(b"]v");
+    assert!(session.wait_for_screen("Staged LINES", Duration::from_secs(5)));
+    session.send(b"*");
+    assert!(session.wait_for_screen("2 selected", Duration::from_secs(5)));
+    session.send(b"a");
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(5)));
+    session.send(b"y");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty() {
+            break;
+        }
+        session.settle(Duration::from_millis(50));
+    }
+    assert!(git(&["diff", "--cached", "--", "00-lines.txt"]).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-lines.txt")).unwrap(),
+        "ONE\ntwo\nTHREE\nfour\n"
+    );
+}
+
+#[test]
+fn code_refactors_review_resolved_multi_file_actions_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir(root.join("src")).unwrap();
+    let original = "// unsaved\nfn old() {}\n";
+    for path in ["src/main.rs", "src/helper.rs"] {
+        std::fs::write(root.join(path), original).unwrap();
+    }
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_refactors.py");
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    for path in ["src/helper.rs", "src/main.rs"] {
+        session.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            session.wait_for_screen("EDITOR", Duration::from_secs(8)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\x1b");
+        assert!(session.wait_for_screen("FILES", Duration::from_secs(5)));
+    }
+    session.send_slowly(
+        format!(
+            ":lsp start fixture python3 {} --cursor\r",
+            fixture.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(
+        session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(10)));
+    session.send_slowly(b":lsp actions\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("REFACTOR ACTIONS", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("Extract shared helper", Duration::from_secs(5)));
+    assert!(session.wait_for_screen("Organize imports", Duration::from_secs(5)));
+    let screen = session.terminal.screen().contents();
+    for excluded in ["Command action", "Disabled action", "Stale action"] {
+        assert!(!screen.contains(excluded));
+    }
+    session.send(b"\x1b[B\r");
+    assert!(
+        session.wait_for_screen("REFACTOR PREVIEW", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("fn extracted()", Duration::from_secs(5)));
+    session.send(b"\x1b[C");
+    assert!(session.wait_for_screen("2/2", Duration::from_secs(5)));
+    capture_pty_frame("refactor-preview", 110, 34, &session.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+        original
+    );
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied refactor in 2", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/helper.rs")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn code_completion_selects_candidates_and_visits_snippet_fields_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-assist.rs"), "fo").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_assist.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-assist.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Complete code\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("foo(value)", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[B");
+    assert!(session.wait_for_screen("Call foo with a value", Duration::from_secs(5)));
+    capture_pty_frame("completion-picker", 100, 30, &session.buffer);
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Completion applied", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[200~42\x1b[201~\t");
+    assert!(
+        session.wait_for_screen("foo(42)", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x13");
+    session.settle(Duration::from_millis(500));
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-assist.rs")).unwrap(),
+        "foo(42)"
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Signature help\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("foo(value: int) -> int", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+}
+
+#[test]
+fn code_locations_jump_and_return_to_results_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-assist.rs"), "foo();\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "// helper\nfn foo() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_assist.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 100, 30, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-assist.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Find references\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.terminal.screen().contents().contains("helper.rs"));
+    capture_pty_frame("code-locations", 100, 30, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Source opened", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("Ln 2 · Col 4", Duration::from_secs(5)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Code locations\r", Duration::from_millis(20));
+    assert!(session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(5)));
+    session.send(b"\x1b");
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(5)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Find implementations\r", Duration::from_millis(20));
+    assert!(session.wait_for_screen("2:4 · fn foo()", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    session.send(b"\x0b");
+    session.send_slowly(b"Hover documentation\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("fn foo(value: i32)", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(
+        !session
+            .terminal
+            .screen()
+            .contents()
+            .contains("\"contents\"")
+    );
+}
+
+#[test]
+fn resource_refactor_reviews_and_applies_file_operations_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "obsolete\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_resources.py");
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    assert!(session.wait_for_screen("FILES", Duration::from_secs(8)));
+    session.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(session.wait_for_screen("Enter/Y approve", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(8)));
+    session.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Refactor selected code\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen(
+            "Move source and update related files",
+            Duration::from_secs(8)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen(
+            "Apply writes reviewed file operations",
+            Duration::from_secs(8)
+        ),
+        "{}",
+        session.output_tail()
+    );
+    assert!(root.join("00-main.rs").exists());
+    assert!(!root.join("renamed.rs").exists());
+    session.send(b"\x1b[C\x1b[C\x1b[C");
+    capture_pty_frame("resource-refactor", 110, 34, &session.buffer);
+    session.send(b"a");
+    assert!(
+        session.wait_for_screen("Applied file refactor", Duration::from_secs(10)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(!root.join("00-main.rs").exists());
+    assert!(!root.join("helper.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("renamed.rs")).unwrap(),
+        "// moved\nfn main() {}\n"
+    );
+    assert!(root.join("new_helper.rs").exists());
+}
+
+#[test]
+fn reflog_workbench_recovers_branches_and_resets_reviewed_commits_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    std::fs::write(root.join("one.txt"), "one").unwrap();
+    git(&["add", "one.txt"]);
+    git(&["commit", "-qm", "one"]);
+    let target = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("two.txt"), "two").unwrap();
+    git(&["add", "two.txt"]);
+    git(&["commit", "-qm", "two"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Reflog recovery\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("HEAD@{0}", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"b\x15");
+    session.send(b"rescued\r");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Recovered", Duration::from_secs(8)));
+    assert_eq!(git(&["rev-parse", "rescued"]), head);
+    session.settle(Duration::from_millis(300));
+    session.send(b"j\r");
+    assert!(
+        session.wait_for_screen("Undo ref:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"h");
+    capture_pty_frame("reflog-reset", 110, 34, &session.buffer);
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Apply hard reset", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("hard reset completed", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), target);
+    assert_eq!(
+        git(&["rev-parse", &format!("refs/glass/undo/{}", head.trim())]),
+        head
+    );
+    assert!(!root.join("two.txt").exists());
+}
+
+#[test]
+fn repository_manager_manages_tags_remotes_and_bisect_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    git(&["restore", "."]);
+    let good = git(&["rev-parse", "HEAD"]);
+    for i in 0..3 {
+        std::fs::write(root.join("bisect.txt"), i.to_string()).unwrap();
+        git(&["add", "bisect.txt"]);
+        git(&["commit", "-qm", &format!("step {i}")]);
+    }
+    let head = git(&["rev-parse", "HEAD"]);
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Repository management\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("[Branches]", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen(
+        &format!("› {}", git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim()),
+        Duration::from_secs(12)
+    ));
+    session.send(b"\tnv-pty\r");
+    assert!(
+        session.wait_for_screen("Create local lightweight tag v-pty", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("repository-tag", 110, 34, &session.buffer);
+    session.send(b"y");
+    assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
+    assert_eq!(git(&["rev-parse", "v-pty"]), head);
+    assert!(session.wait_for_screen("› v-pty", Duration::from_secs(12)));
+    session.send(b"d");
+    assert!(session.wait_for_screen("Delete local tag v-pty", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Deleted tag", Duration::from_secs(8)));
+    assert!(session.wait_for_screen("No entries in this section", Duration::from_secs(12)));
+    session.send(b"\tnlocal\t/tmp/fixture-local-repo\r");
+    assert!(session.wait_for_screen("Add remote local", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("Repository action completed", Duration::from_secs(8)));
+    assert!(git(&["remote"]).contains("local"));
+    assert!(session.wait_for_screen("› local", Duration::from_secs(12)));
+    session.send(b"\tn\t");
+    session.send(good.trim().as_bytes());
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("Start bisect:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Bisecting:", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("repository-bisect", 110, 34, &session.buffer);
+    assert!(session.wait_for_screen("git bisect start", Duration::from_secs(12)));
+    session.send(b"x");
+    assert!(session.wait_for_screen("Finish bisect and restore", Duration::from_secs(8)));
+    session.send(b"y");
+    assert!(session.wait_for_screen("No entries in this section", Duration::from_secs(12)));
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn pull_request_workbench_navigates_reviews_and_rejects_stale_feedback_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bin_dir = root.join("fake-bin");
+    std::fs::create_dir(&bin_dir).unwrap();
+    let gh = bin_dir.join("gh");
+    std::fs::write(&gh, include_str!("fixtures/fake_gh_review.py")).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&bin_dir.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'5');
+    session.send(b"\x0b");
+    session.send_slowly(b"Pull request workbench\r", Duration::from_millis(20));
+    assert!(
+        session.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(
+        session.wait_for_screen("[Summary]", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pr-summary", 110, 34, &session.buffer);
+    session.send(b"f");
+    assert!(session.wait_for_screen("File page 1", Duration::from_secs(5)));
+    session.send(b"n");
+    assert!(
+        session.wait_for_screen("last.rs", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"p");
+    assert!(session.wait_for_screen("generated/0.rs", Duration::from_secs(12)));
+    session.send(b"\r");
+    assert!(session.wait_for_screen("new value", Duration::from_secs(5)));
+    session.send(b"jjc");
+    session.send_slowly(b"Inline fixture feedback", Duration::from_millis(12));
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("y confirm", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    let requests = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(root.join(".fake-gh-requests"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let posted = || {
+        requests()
+            .into_iter()
+            .filter(|a| a.as_array().unwrap().iter().any(|s| s == "POST"))
+            .count()
+    };
+    assert_eq!(posted(), 0);
+    capture_pty_frame("pr-comment-preview", 110, 34, &session.buffer);
+    session.send(b"y");
+    assert!(session.wait_for_screen("Comment queued locally", Duration::from_secs(5)));
+    assert_eq!(posted(), 0);
+    session.send(b"C");
+    session.send_slowly(b"Batched review summary", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Submit COMMENT review", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("Review feedback published", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(session.wait_for_screen("new value", Duration::from_secs(12)));
+    assert!(session.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    assert_eq!(posted(), 1);
+    let payload = std::fs::read_to_string(root.join(".fake-gh-review-payloads")).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(payload.lines().next().unwrap()).unwrap();
+    assert_eq!(payload["comments"][0]["line"], 1);
+    assert_eq!(payload["comments"][0]["side"], "RIGHT");
+    assert_eq!(payload["commit_id"], "a".repeat(40));
+    session.send(b"t");
+    assert!(
+        session.wait_for_screen("Please explain this line", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(session.wait_for_screen("Second paragraph", Duration::from_secs(5)));
+    session.send(b"m");
+    assert!(
+        session.wait_for_screen("Additional comment page", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\r");
+    assert!(session.wait_for_screen("thread context", Duration::from_secs(5)));
+    capture_pty_frame("pr-thread-diff", 110, 34, &session.buffer);
+    session.send(b"tr");
+    session.send_slowly(b"Thread reply fixture", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 2);
+    session.send(b"tx");
+    assert!(session.wait_for_screen("Resolve thread thread-1", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert!(root.join(".fake-gh-resolved").exists());
+    session.send(b"A");
+    session.send_slowly(b"Approval fixture", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("Submit APPROVE review", Duration::from_secs(5)));
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("j/k thread", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 3);
+    session.send(b"C");
+    session.send_slowly(b"Keep draft when PR changes", Duration::from_millis(10));
+    session.send(b"\x13");
+    assert!(session.wait_for_screen("y confirm", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-gh-head"), "b".repeat(40)).unwrap();
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("PR head or state changed", Duration::from_secs(12)),
+        "{}",
+        session.output_tail()
+    );
+    assert_eq!(posted(), 3);
+    assert!(session.wait_for_screen("Keep draft when PR changes", Duration::from_secs(2)));
+    session.set_window(58, 24);
+    session.settle(Duration::from_millis(500));
+    capture_pty_frame("pr-stale-draft-phone", 58, 24, &session.buffer);
+}
+
+#[test]
+fn split_editors_preserve_files_positions_and_restore_after_restart_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("left.rs"), "left file\nsecond\nthird\n").unwrap();
+    std::fs::write(root.join("right.rs"), "right file\nother\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut session = Session::start_with_core_binary(&binary(), &root, 124, 36, Some(&fake));
+    session.wait_for_agent_surface();
+    send_alt_digit(&mut session, b'2');
+    session.send_slowly(b":open left.rs\r", Duration::from_millis(15));
+    assert!(session.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    session.send(b"\x0b");
+    session.send_slowly(b"Split editor\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("PANE 2", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("EDIT 2 ", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"open right.rs\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("right file", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x0b");
+    session.send_slowly(b"Focus other editor\r", Duration::from_millis(15));
+    assert!(
+        session.wait_for_screen("EDIT 1 ", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b[B");
+    assert!(
+        session.wait_for_screen("▶   2", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(800));
+    capture_pty_frame("split-code-editors", 124, 36, &session.buffer);
+    session.kill();
+    let mut reopened = Session::start_with_core_binary(&binary(), &root, 124, 36, Some(&fake));
+    reopened.wait_for_agent_surface();
+    send_alt_digit(&mut reopened, b'2');
+    reopened.send(b"i");
+    assert!(
+        reopened.wait_for_screen("EDIT 1 ", Duration::from_secs(8)),
+        "{}",
+        reopened.output_tail()
+    );
+    assert!(
+        reopened.wait_for_screen("▶   2", Duration::from_secs(6)),
+        "{}",
+        reopened.output_tail()
+    );
+    assert!(reopened.wait_for_screen("right file", Duration::from_secs(6)));
+}
+
+#[test]
+fn pr_review_drafts_survive_restart_and_batch_comments_without_automatic_retry_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let directory = root.join("fake-bin");
+    std::fs::create_dir(&directory).unwrap();
+    let gh = directory.join("gh");
+    std::fs::write(&gh, include_str!("fixtures/fake_gh_review.py")).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&directory.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let open = |session: &mut Session| {
+        session.wait_for_agent_surface();
+        send_alt_digit(session, b'5');
+        session.send(b"\x0b");
+        session.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
+        assert!(
+            session.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(15)),
+            "{}",
+            session.output_tail()
+        );
+        session.send(b"\r");
+        assert!(
+            session.wait_for_screen("[Summary]", Duration::from_secs(15)),
+            "{}",
+            session.output_tail()
+        );
+    };
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    open(&mut session);
+    session.send(b"f\r");
+    assert!(session.wait_for_screen("new value", Duration::from_secs(5)));
+    session.send(b"jjc");
+    session.send_slowly(b"First pending comment", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("First pending comment", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen("Comment queued locally", Duration::from_secs(5)));
+    session.send(b"jc");
+    session.send_slowly(b"Second pending comment", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("Second pending comment", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x13");
+    assert!(
+        session.wait_for_screen("Queue this comment locally", Duration::from_secs(5)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"y");
+    assert!(session.wait_for_screen("2 pending", Duration::from_secs(5)));
+    session.send(b"C");
+    session.send_slowly(b"Restored review summary", Duration::from_millis(10));
+    assert!(
+        session.wait_for_screen("Restored review summary", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(800));
+    session.kill();
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    open(&mut session);
+    assert!(
+        session.wait_for_screen("Restored review summary", Duration::from_secs(8)),
+        "{}",
+        session.output_tail()
+    );
+    session.send(b"\x1b");
+    session.send(b"v");
+    assert!(
+        session.wait_for_screen("2 pending inline comments", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pending-pr-review", 110, 34, &session.buffer);
+    session.send(b"E\x13");
+    assert!(session.wait_for_screen("Submit COMMENT review", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-gh-fail-review"), "").unwrap();
+    session.send(b"y");
+    assert!(
+        session.wait_for_screen("outcome uncertain", Duration::from_secs(15)),
+        "{}",
+        session.output_tail()
+    );
+    session.settle(Duration::from_millis(600));
+    let payloads = std::fs::read_to_string(root.join(".fake-gh-review-payloads")).unwrap();
+    assert_eq!(payloads.lines().count(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(payloads.lines().next().unwrap()).unwrap();
+    assert_eq!(payload["comments"].as_array().unwrap().len(), 2);
+    session.kill();
+    let mut session =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 58, 24, Some(&fake));
+    open(&mut session);
+    assert!(session.wait_for_screen("Restored review summary", Duration::from_secs(8)));
+    session.send(b"\x1b");
+    session.send(b"v");
+    assert!(
+        session.wait_for_screen("UNCERTAIN", Duration::from_secs(6)),
+        "{}",
+        session.output_tail()
+    );
+    capture_pty_frame("pending-pr-uncertain-phone", 58, 24, &session.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join(".fake-gh-review-payloads"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn code_hierarchy_expands_cycles_and_restores_after_source_navigation_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn foo() {}\n").unwrap();
+    std::fs::write(root.join("helper.rs"), "fn bar() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_hierarchy.py");
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(10),
+    );
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(10)));
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(8)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Call hierarchy\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("root_symbol", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"l");
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(10)));
+    s.send(b"jl");
+    assert!(
+        s.wait_for_screen("recursive edges omitted", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("call-hierarchy", 110, 34, &s.buffer);
+    s.send(b"\r");
+    assert!(s.wait_for_screen("helper.rs", Duration::from_secs(8)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Restore code hierarchy\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(8)));
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"Type hierarchy\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Supertypes", Duration::from_secs(8)));
+    s.send(b"\tl");
+    assert!(s.wait_for_screen("Subtypes", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("helper_symbol", Duration::from_secs(8)));
+}
+
+#[test]
+fn advanced_breakpoints_apply_logpoints_functions_exceptions_and_data_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_advanced.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.launch]\nprogram='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Advanced breakpoints\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("[Logpoints]", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("No log message", Duration::from_secs(10)));
+    s.send(b"\tnmain\r");
+    assert!(
+        s.wait_for_screen("Replace function breakpoints", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Advanced breakpoints saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("› main", Duration::from_secs(10)));
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"Run and Debug\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Debug fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"j\r");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        s.settle(Duration::from_millis(200));
+        if s.output_tail().contains("Enter/Y approve") {
+            s.send(b"y");
+        }
+        let launched = std::fs::read_to_string(root.join("advanced-dap.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .is_some_and(|request| request["command"] == "configurationDone")
+            });
+        if launched {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", s.output_tail());
+    }
+    s.settle(Duration::from_secs(2));
+    s.send(b"\x0b");
+    s.send_slowly(b"Advanced breakpoints\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Stopped adapter fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.wait_for_screen("› main", Duration::from_secs(10)));
+    s.send(b"\t\t\t");
+    assert!(s.wait_for_screen("[Logpoints]", Duration::from_secs(5)));
+    s.send(b"ncount={count}\r");
+    assert!(s.wait_for_screen("Set logpoint at", Duration::from_secs(8)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("Logpoint saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("count={count}", Duration::from_secs(10)));
+    s.send(b"\t\t");
+    assert!(s.wait_for_screen("Raised exceptions", Duration::from_secs(8)));
+    s.send(b"\r");
+    assert!(s.wait_for_screen("Use these exception filters", Duration::from_secs(8)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("Exception filters saved", Duration::from_secs(8)));
+    assert!(s.wait_for_screen("[x] Raised exceptions", Duration::from_secs(10)));
+    s.send(b"\tncount\r");
+    assert!(
+        s.wait_for_screen("fixture value storage", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("data-breakpoint-preview", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Data breakpoints updated", Duration::from_secs(8)));
+    let receipts = std::fs::read_to_string(root.join("advanced-dap.jsonl")).unwrap();
+    assert!(receipts.contains("setFunctionBreakpoints"));
+    assert!(receipts.contains("setExceptionBreakpoints"));
+    assert!(receipts.contains("setDataBreakpoints"));
+    assert!(receipts.contains("count={count}"));
+}
+
+#[test]
+fn project_snippets_link_mirrors_nested_fields_and_transforms_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fu").unwrap();
+    std::fs::create_dir_all(root.join(".glass")).unwrap();
+    std::fs::write(root.join(".glass/snippets.json"),r#"{"Linked":{"prefix":"fun","scope":"rust","body":"let ${1:name} = \"$1 ${1/(.*)/${1:/upcase}/}\"; ${2:${3:inner}}$0"}}"#).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"i");
+    assert!(
+        s.wait_for_screen("INSERT", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b[C\x1b[C");
+    assert!(
+        s.wait_for_screen("Col 3", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Insert project snippet\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("fun · Linked", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(s.wait_for_screen("Completion applied", Duration::from_secs(10)));
+    s.send(b"\x1b[200~value\x1b[201~");
+    assert!(
+        s.wait_for_screen("value VALUE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\t\t");
+    s.send(b"\x1b[200~nested\x1b[201~\t\x13");
+    s.settle(Duration::from_secs(1));
+    capture_pty_frame("linked-project-snippet", 110, 34, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-main.rs")).unwrap(),
+        "let value = \"value VALUE\"; nested"
+    );
+}
+
+#[test]
+fn repository_assets_review_submodule_checkout_missing_objects_and_lfs_patterns_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    if !Command::new("git")
+        .args(["lfs", "version"])
+        .output()
+        .is_ok_and(|r| r.status.success())
+    {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let child = root.join("deps/lib");
+    std::fs::create_dir_all(&child).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(r.stdout).unwrap()
+    };
+    git(&root, &["restore", "."]);
+    git(&child, &["init", "-q"]);
+    git(&child, &["config", "user.name", "Test"]);
+    git(&child, &["config", "user.email", "test@example.invalid"]);
+    std::fs::write(child.join("a"), "old child").unwrap();
+    git(&child, &["add", "a"]);
+    git(&child, &["commit", "-qm", "one"]);
+    let old = git(&child, &["rev-parse", "HEAD"]);
+    std::fs::write(child.join("a"), "new child").unwrap();
+    git(&child, &["commit", "-qam", "two"]);
+    let target = git(&child, &["rev-parse", "HEAD"]);
+    git(&child, &["checkout", "--detach", old.trim()]);
+    std::fs::write(
+        root.join(".gitmodules"),
+        "[submodule \"lib\"]\npath = deps/lib\nurl = https://example.invalid/lib.git\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("missing.bin"),
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 16\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    git(
+        &root,
+        &[
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.clean=",
+            "-c",
+            "filter.lfs.required=false",
+            "add",
+            ".gitmodules",
+            ".gitattributes",
+            "missing.bin",
+        ],
+    );
+    git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},deps/lib", target.trim()),
+        ],
+    );
+    git(&root, &["commit", "-qm", "asset fixtures"]);
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Submodules and Git LFS\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("deps/lib", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"u");
+    assert!(
+        s.wait_for_screen("Check out recorded commit", Duration::from_secs(12)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(child.join("a")).unwrap(),
+        "old child"
+    );
+    capture_pty_frame("submodule-checkout-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Repository asset action completed", Duration::from_secs(15)));
+    assert_eq!(
+        std::fs::read_to_string(child.join("a")).unwrap(),
+        "new child"
+    );
+    assert!(
+        s.wait_for_screen(
+            &format!("HEAD {}", &target.trim()[..12]),
+            Duration::from_secs(15)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.wait_for_screen_without("Loading repository assets", Duration::from_secs(15)));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("OBJECT MISSING", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"c");
+    assert!(s.wait_for_screen("Download this LFS object", Duration::from_secs(10)));
+    s.send(b"\t");
+    assert!(s.wait_for_screen("[LFS patterns]", Duration::from_secs(8)));
+    s.send(b"n*.asset\r");
+    assert!(
+        s.wait_for_screen("Track LFS pattern *.asset", Duration::from_secs(12)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        !std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .contains("*.asset")
+    );
+    capture_pty_frame("lfs-pattern-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(s.wait_for_screen("Repository asset action completed", Duration::from_secs(12)));
+    assert!(
+        std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .contains("*.asset filter=lfs")
+    );
+}
+
+#[test]
+fn unsaved_editor_journal_survives_process_death_and_preserves_changed_disk_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-recovery.rs"), "base").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-recovery.rs\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"i");
+    assert!(s.wait_for_screen("INSERT", Duration::from_secs(5)));
+    s.send(b"\x1b[200~my unsaved \x1b[201~");
+    assert!(
+        s.wait_for_screen("my unsaved base", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_secs(1));
+    s.kill();
+    std::fs::write(root.join("00-recovery.rs"), "external changes").unwrap();
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"i");
+    assert!(
+        s.wait_for_screen("my unsaved base", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("EXTERNAL CHANGE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-recovery.rs")).unwrap(),
+        "external changes"
+    );
+    capture_pty_frame("recovered-editor-buffer", 110, 34, &s.buffer);
+}
+
+#[test]
+fn pull_request_lifecycle_reviews_metadata_readiness_reviewers_and_pinned_merges_in_real_pty() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/test-owner/test-repo.git"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let directory = root.join("fake-bin");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("gh"),
+        include_str!("fixtures/fake_gh_lifecycle.py"),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("base-gh.py"),
+        include_str!("fixtures/fake_gh_review.py"),
+    )
+    .unwrap();
+    std::fs::set_permissions(directory.join("gh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = root.join("review-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let path = serde_json::to_string(&directory.to_string_lossy()).unwrap();
+    std::fs::write(&wrapper,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv['PATH']={path}+os.pathsep+env.get('PATH','')\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s =
+        Session::start_with_core_binary(wrapper.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Pull request workbench\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("#7 [READY] Native review fixture", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(s.wait_for_screen("[Summary]", Duration::from_secs(15)));
+    s.send(b"Mj\r");
+    assert!(
+        s.wait_for_screen("Mark this PR ready", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"M\r");
+    assert!(s.wait_for_screen("Description (paste", Duration::from_secs(5)));
+    s.send(b"\x15");
+    s.send_slowly(b"Updated title", Duration::from_millis(15));
+    s.send(b"\t\x15");
+    s.send(b"\x1b[200~New description\x1b[201~\r");
+    assert!(
+        s.wait_for_screen("Update title: Updated title", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("pr-metadata-preview", 110, 34, &s.buffer);
+    let value: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["title"], "Native review fixture");
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"Mjjj\r");
+    assert!(s.wait_for_screen("Reviewer logins", Duration::from_secs(5)));
+    s.send_slowly(b"alice\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Request reviews", Duration::from_secs(10)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    for (keys, preview) in [
+        (b"Mjjjj\r".as_slice(), "Close this PR without merging"),
+        (b"Mjjjjj\r".as_slice(), "Reopen this PR"),
+        (b"Mjj\r".as_slice(), "Convert this PR to draft"),
+        (b"Mj\r".as_slice(), "Mark this PR ready for review"),
+    ] {
+        s.send(keys);
+        assert!(
+            s.wait_for_screen(preview, Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"y");
+        assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+        assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    }
+    std::fs::write(root.join(".fake-gh-blocked"), "").unwrap();
+    s.send(b"Mjjjjjjj\r");
+    assert!(
+        s.wait_for_screen("Merge blocked", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    std::fs::remove_file(root.join(".fake-gh-blocked")).unwrap();
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("squash merge this exact head", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("pr-merge-preview", 110, 34, &s.buffer);
+    std::fs::write(root.join(".fake-gh-head"), "b".repeat(40)).unwrap();
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("revisions changed", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let actions = std::fs::read_to_string(root.join(".fake-gh-actions")).unwrap();
+    assert!(!actions.contains("\"method\": \"PUT\""));
+    s.send(b"\x1b");
+    s.send(b"R");
+    assert!(s.wait_for_screen(&"b".repeat(12), Duration::from_secs(15)));
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"Mjjjjjjj\r");
+    assert!(s.wait_for_screen("squash merge this exact head", Duration::from_secs(10)));
+    s.send(b"y");
+    assert!(s.wait_for_screen("PR action completed", Duration::from_secs(15)));
+    let value: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["merged"], true);
+    assert_eq!(value["reviewers"]["reviewers"][0], "alice");
+    assert!(s.wait_for_screen_without("Loading GitHub data", Duration::from_secs(15)));
+    s.send(b"\x1b");
+    s.send(b"n");
+    assert!(
+        s.wait_for_screen("Head branch (publish first)", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        b"New draft\tDescription\t\x15topic\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Create draft PR: New draft", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("PR action completed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    let created: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".fake-gh-lifecycle.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(created["number"], 8);
+    assert_eq!(created["title"], "New draft");
+    assert_eq!(created["draft"], true);
+}
+
+#[test]
+fn configured_save_actions_are_ordered_and_formatter_failure_preserves_text_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let original = "use unused;\nfn   demo( ){ }\n";
+    std::fs::write(root.join("00-save.rs"), original).unwrap();
+    std::fs::write(
+        root.join("glass.toml"),
+        "[editor.save_actions]\nformat=true\norganize_imports=true\nserver='fixture'\n",
+    )
+    .unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_save.py");
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(15)));
+    s.send_slowly(b":open 00-save.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"i");
+    assert!(s.wait_for_screen("INSERT", Duration::from_secs(8)));
+    s.send(b"\x1b[200~// unsaved\n\x1b[201~");
+    assert!(s.wait_for_screen("// unsaved", Duration::from_secs(5)));
+    std::fs::write(root.join(".fake-format-failure"), "").unwrap();
+    s.send(b"\x13");
+    assert!(
+        s.wait_for_screen("Save actions failed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-save.rs")).unwrap(),
+        original
+    );
+    assert!(s.wait_for_screen("use unused;", Duration::from_secs(3)));
+    std::fs::remove_file(root.join(".fake-format-failure")).unwrap();
+    s.send(b"\x13");
+    assert!(
+        s.wait_for_screen("configured save actions complete", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-save.rs")).unwrap(),
+        "// unsaved\nfn demo() {}\n"
+    );
+    capture_pty_frame("save-actions-complete", 110, 34, &s.buffer);
+}
+
+#[test]
+fn test_explorer_collects_runs_reruns_failures_and_jumps_to_source_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::remove_file(root.join("Cargo.toml")).unwrap();
+    std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n").unwrap();
+    std::fs::create_dir_all(root.join("pytest")).unwrap();
+    std::fs::write(root.join("pytest/__init__.py"), "").unwrap();
+    std::fs::write(
+        root.join("pytest/__main__.py"),
+        include_str!("fixtures/fake_pytest_explorer.py"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("tests/test_sample.py"),
+        "def test_first():\n    assert True\n\ndef test_second():\n    pass\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test explorer\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("pytest", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("test_second[param]", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjr");
+    assert!(
+        s.wait_for_screen("× failed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"o");
+    assert!(
+        s.wait_for_screen("fixture assertion details", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    std::fs::write(root.join(".fake-pass"), "").unwrap();
+    s.send(b"f");
+    assert!(
+        s.wait_for_screen("✓ passed", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("test-explorer-cases", 110, 34, &s.buffer);
+    let receipts = std::fs::read_to_string(root.join("test-explorer-requests.jsonl")).unwrap();
+    assert!(receipts.contains("--collect-only"));
+    assert_eq!(
+        receipts
+            .lines()
+            .filter(|l| l.contains("./tests/test_sample.py::test_first"))
+            .count(),
+        2
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("def test_first", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+}
+
+#[test]
+fn code_structure_renders_outline_folds_and_semantic_colors_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let content = "fn first() {\n    // hidden first body\n    let a = 1;\n}\n\nfn second() {\n    // hidden second body\n    let b = 2;\n}\n";
+    std::fs::write(root.join("00-structure.rs"), content).unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_lsp_structure.py");
+    let fake = fake_core_binary(&root);
+    // Give this color assertion its own terminal environment, even in NO_COLOR CI.
+    let launcher = root.join("colored-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    std::fs::write(&launcher,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv.pop('NO_COLOR',None)\nenv['TERM']='xterm-256color'\nenv['COLORTERM']='truecolor'\nos.execve({real},[{real}]+sys.argv[1:],env)\n")).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut s =
+        Session::start_with_core_binary(launcher.to_str().unwrap(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        format!(":lsp start fixture python3 {}\r", fixture.display()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Enter/Y approve", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(s.wait_for_screen("Completed glass.lsp.start", Duration::from_secs(15)));
+    s.send_slowly(b":open 00-structure.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Symbol outline\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("second :6", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(b"Fold all blocks\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("… 3 lines", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen_without("hidden first body", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("code-folds-outline-semantic", 110, 34, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("00-structure.rs")).unwrap(),
+        content
+    );
+    // Focus the persistent outline and navigate to the second symbol.
+    s.send(b"\x0b");
+    s.send_slowly(b"Symbol outline\r", Duration::from_millis(15));
+    s.send(b"j\r");
+    assert!(
+        s.wait_for_screen("Ln 6", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let receipts = std::fs::read_to_string(root.join("structure-lsp.jsonl")).unwrap();
+    assert!(receipts.contains("textDocument/semanticTokens/full"));
+    // The declaration token uses the server legend and active theme role.
+    let ratatui::style::Color::Rgb(red, green, blue) =
+        glass_tui::theme::workspace::Palette::for_theme(0, false).function
+    else {
+        panic!("the fixture theme must provide an RGB function color");
+    };
+    let semantic_color = format!("{red};{green};{blue}");
+    assert!(
+        s.buffer
+            .windows(semantic_color.len())
+            .any(|w| w == semantic_color.as_bytes())
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Unfold all blocks\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("hidden second body", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+}
+
+#[test]
+fn debugger_console_evaluates_edits_locals_and_rejects_old_stop_previews_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_console.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.launch]\nprogram='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Run and Debug\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Debug fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"j\r");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        s.settle(Duration::from_millis(200));
+        if s.output_tail().contains("Enter/Y approve") {
+            s.send(b"y");
+        }
+        if std::fs::read_to_string(root.join("console-dap.jsonl"))
+            .unwrap_or_default()
+            .contains("\"command\": \"configurationDone\"")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{}", s.output_tail());
+    }
+    s.settle(Duration::from_secs(2));
+    s.send(b"\x0b");
+    s.send_slowly(b"Debug console\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Console ready", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(b"count + 1\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("= 42", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.wait_for_screen("Console ready", Duration::from_secs(10)));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("count = 41", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"e\x1555\r");
+    assert!(
+        s.wait_for_screen("REVIEW VARIABLE CHANGE", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("debug-variable-preview", 110, 34, &s.buffer);
+    assert!(
+        !std::fs::read_to_string(root.join("console-dap.jsonl"))
+            .unwrap()
+            .contains("\"command\": \"setVariable\"")
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("count = 55", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    // Inspect children, switch to the caller frame, then return to the original frame.
+    s.send(b"j\r");
+    assert!(
+        s.wait_for_screen("field = 99", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x7f]");
+    assert!(
+        s.wait_for_screen("frame 20", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("count = 100", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"[");
+    assert!(s.wait_for_screen("count = 55", Duration::from_secs(8)));
+    s.send(b"e\x1555\r");
+    assert!(s.wait_for_screen("REVIEW VARIABLE CHANGE", Duration::from_secs(8)));
+    std::fs::write(root.join(".fake-change-stop"), "").unwrap();
+    assert!(
+        s.wait_for_screen_without("REVIEW VARIABLE CHANGE", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    s.settle(Duration::from_millis(500));
+    let rows = std::fs::read_to_string(root.join("console-dap.jsonl")).unwrap();
+    assert_eq!(
+        rows.lines()
+            .filter(|l| l.contains("\"command\": \"setVariable\""))
+            .count(),
+        1
+    );
+    assert!(rows.lines().any(|line| {
+        serde_json::from_str::<serde_json::Value>(line).is_ok_and(|r| {
+            r["command"] == "evaluate"
+                && r["arguments"]["context"] == "repl"
+                && r["arguments"]["frameId"] == 10
+        })
+    }));
+    capture_pty_frame("debug-console-locals", 110, 34, &s.buffer);
+}
+
+#[test]
+fn configured_language_servers_start_and_route_mixed_files_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_routes.py");
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("b.py"), "def b(): pass\n").unwrap();
+    std::fs::write(root.join("glass.toml"),format!("[lsp.rust]\ncommand='python3'\nargs=['{}','rust']\n[lsp.python]\ncommand='python3'\nargs=['{}','python']\n",fixture.display(),fixture.display())).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    for (path, label) in [("b.py", "python_only"), ("a.rs", "rust_only")] {
+        s.send_slowly(
+            format!(":open {path}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"\x0b");
+        s.send_slowly(b"Complete code\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen(label, Duration::from_secs(15)),
+            "{}",
+            s.output_tail()
+        );
+        capture_pty_frame(&format!("language-routing-{path}"), 110, 34, &s.buffer);
+        s.send(b"\x1b");
+        assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+        s.send(b"\x0b");
+        s.send_slowly(b"Diagnostics\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen("Diagnostics refreshed", Duration::from_secs(15)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(!s.output_tail().contains("requires SERVER PATH"));
+        assert!(
+            s.wait_for_screen(
+                &format!("{}_diagnostic", label.trim_end_matches("_only")),
+                Duration::from_secs(15),
+            ),
+            "{}",
+            s.output_tail()
+        );
+        capture_pty_frame(
+            &format!("contextual-diagnostics-{path}"),
+            110,
+            34,
+            &s.buffer,
+        );
+        s.send(b"\x1b");
+        assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+        s.send(b"\x1b");
+        assert!(s.wait_for_screen("FILES", Duration::from_secs(10)));
+    }
+    capture_pty_frame("language-routing-mixed", 110, 34, &s.buffer);
+    for (language, other) in [("rust", "b.py"), ("python", "a.rs")] {
+        let log = std::fs::read_to_string(root.join(format!("route-{language}.jsonl"))).unwrap();
+        assert!(
+            !log.lines()
+                .filter(|line| line.contains("textDocument/didOpen"))
+                .any(|line| line.contains(other))
+        );
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains("\"method\": \"initialize\""))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn imported_coverage_opens_uncovered_source_and_hides_stale_annotations_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("a.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+    std::fs::write(
+        root.join("lcov.info"),
+        "SF:a.rs\nDA:1,1\nDA:2,0\nend_of_record\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test coverage\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Import LCOV", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(b"lcov.info\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("50.0%", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("coverage-file-totals", 110, 34, &s.buffer);
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Ln 2", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("uncovered", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("coverage-source-lines", 110, 34, &s.buffer);
+    s.send(b"i");
+    s.send(b"\x1b[200~// edit\x1b[201~");
+    assert!(
+        s.wait_for_screen_without("uncovered", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn debugger_process_attach_restart_and_run_to_cursor_work_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    struct Target(std::process::Child);
+    impl Drop for Target {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let target = Target(
+        Command::new("python3")
+            .args(["-c", "import time; time.sleep(120)"])
+            .spawn()
+            .unwrap(),
+    );
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(root.join("00-main.rs"), "fn one() {}\nfn two() {}\n").unwrap();
+    std::fs::write(
+        root.join("adapter.py"),
+        include_str!("fixtures/fake_dap_workflows.py"),
+    )
+    .unwrap();
+    std::fs::write(root.join("glass.toml"),"[dap.fixture]\ncommand='python3'\nargs=['adapter.py']\nfollow_source=true\n[dap.fixture.attach]\nname='fixture'\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(b":open 00-main.rs\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("EDITOR", Duration::from_secs(10)));
+    s.send(b"\x0b");
+    s.send_slowly(b"Attach debugger to process\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("DAP profile: fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        format!("/{}\r", target.0.id()).as_bytes(),
+        Duration::from_millis(15),
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Review this debugger action", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Paused · Space d Debug actions", Duration::from_secs(15)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"j");
+    assert!(
+        s.wait_for_screen("Ln 2", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Run to cursor\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Run to 00-main.rs:2", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("debug-run-to-cursor-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Debug · 00-main.rs:2", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Restart debug session\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Restart debug session fixture", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Debug · 00-main.rs:1", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    let log = std::fs::read_to_string(root.join("workflow-dap.jsonl")).unwrap();
+    let requests: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["command"] == "attach" && r["arguments"]["processId"] == target.0.id())
+    );
+    assert!(requests.iter().any(|r| r["command"] == "restart"));
+    let points: Vec<_> = requests
+        .iter()
+        .filter(|r| r["command"] == "setBreakpoints")
+        .map(|r| &r["arguments"]["breakpoints"])
+        .collect();
+    assert!(
+        points
+            .windows(2)
+            .any(|pair| pair[0][0]["line"] == 2 && pair[1].as_array().is_some_and(Vec::is_empty))
+    );
+}
+
+#[test]
+fn whole_file_binary_conflicts_can_be_reviewed_and_renamed_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout).trim().to_owned()
+    };
+    std::fs::write(root.join("a.bin"), b"base\0").unwrap();
+    git(&["add", "a.bin"]);
+    git(&["commit", "-qm", "base"]);
+    let branch = git(&["branch", "--show-current"]);
+    git(&["branch", "other"]);
+    std::fs::write(root.join("a.bin"), b"ours\0\xff").unwrap();
+    git(&["commit", "-qam", "ours"]);
+    git(&["checkout", "-q", "other"]);
+    std::fs::write(root.join("a.bin"), b"theirs\0\xfe").unwrap();
+    git(&["commit", "-qam", "theirs"]);
+    assert!(
+        !Command::new("git")
+            .current_dir(&root)
+            .args(["merge", "--no-edit", &branch])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"u");
+    assert!(
+        s.wait_for_screen("1/1 a.bin", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"f");
+    assert!(
+        s.wait_for_screen("WHOLE-FILE CONFLICT", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"3\t\x15");
+    s.send_slowly(b"resolved.bin\t\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Replace and stage the whole file", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("whole-binary-conflict-review", 110, 34, &s.buffer);
+    assert!(!root.join("resolved.bin").exists());
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("0 unresolved", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(
+        std::fs::read(root.join("resolved.bin")).unwrap(),
+        b"ours\0\xff"
+    );
+    assert!(!root.join("a.bin").exists());
+    assert!(git(&["diff", "--name-only", "--diff-filter=U"]).is_empty());
+}
+
+#[test]
+fn selected_stash_hunks_preserve_other_edits_and_review_drop_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let git = |args: &[&str]| {
+        let r = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8_lossy(&r.stdout).trim().to_owned()
+    };
+    let original = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(root.join("a.txt"), &original).unwrap();
+    std::fs::write(root.join("b.txt"), "old").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(
+        root.join("a.txt"),
+        original
+            .replace("line 1\n", "first changed\n")
+            .replace("line 55\n", "last changed\n"),
+    )
+    .unwrap();
+    std::fs::write(root.join("b.txt"), "staged").unwrap();
+    git(&["add", "b.txt"]);
+    let staged = git(&["diff", "--cached"]);
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Selective stash\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("a.txt", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"h");
+    assert!(
+        s.wait_for_screen("SELECTIVE STASH · HUNKS", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b" \r");
+    assert!(
+        s.wait_for_screen("Stash selected hunks", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("selective-stash-hunk-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Selected changes stashed as", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert_eq!(git(&["diff", "--cached"]), staged);
+    let remaining = std::fs::read_to_string(root.join("a.txt")).unwrap();
+    assert!(remaining.contains("last changed"));
+    assert!(!remaining.contains("first changed"));
+    s.settle(Duration::from_millis(500));
+    s.send(b"\t");
+    assert!(
+        s.wait_for_screen("[Stashes]", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"d");
+    assert!(
+        s.wait_for_screen("Drop stash", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen(
+            "Stash dropped; recovery ref retained",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    assert!(git(&["stash", "list"]).is_empty());
+    assert!(!git(&["for-each-ref", "refs/glass/dropped-stashes/"]).is_empty());
+}
+
+#[test]
+fn repository_signing_and_signed_tag_verification_work_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    if Command::new("ssh-keygen").arg("-V").output().is_err() {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let key = root.join(".test-signing-key");
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let allowed = root.join(".test-allowed");
+    std::fs::write(
+        &allowed,
+        format!(
+            "glass@example.test {}",
+            std::fs::read_to_string(key.with_extension("pub")).unwrap()
+        ),
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 110, 34, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'5');
+    s.send(b"\x0b");
+    s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("openpgp▌", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(
+        format!(
+            "ssh\t{}\t{}\t\x15true\t\x15true\r",
+            key.display(),
+            allowed.display()
+        )
+        .as_bytes(),
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen(
+            "Update repository signing settings",
+            Duration::from_secs(10)
+        ),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("repository-signing-review", 110, 34, &s.buffer);
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Signing settings saved", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Create release tag\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("true", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(
+        b"v-native\t\tSigned native release\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("Create signed tag v-native", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"y");
+    assert!(
+        s.wait_for_screen("Created signed tag v-native", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Verify commit or tag\r", Duration::from_millis(15));
+    assert!(s.wait_for_screen("Commit or annotated tag", Duration::from_secs(10)));
+    s.send(b"\x15");
+    s.send_slowly(b"refs/tags/v-native\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Verified signature", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("signed-tag-verification", 110, 34, &s.buffer);
+}
+
+#[test]
+fn phone_workflows_keep_drafts_selections_editor_state_and_fields_visible() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = git_workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    let mut report = String::new();
+    for i in 0..14 {
+        let path = format!("src/billing/reporting/customer_invoice_reconciliation_batch_{i:02}.py");
+        let full = root.join(&path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, format!("def batch_{i:02}():\n    return 0\n")).unwrap();
+        report.push_str(&format!("SF:{path}\nDA:1,0\nDA:2,0\nend_of_record\n"));
+    }
+    std::fs::write(root.join("lcov.info"), report).unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 42, 20, Some(&fake));
+    s.wait_for_agent_surface();
+    let draft = format!(
+        "{} café 日本語\nFINAL_DRAFT",
+        "preserve this draft ".repeat(20)
+    );
+    s.send(format!("\x1b[200~{draft}\x1b[201~").as_bytes());
+    assert!(
+        s.wait_for_screen("FINAL_DRAFT▌", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("Enter sends", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("phone-fixed-multiline-draft", 42, 20, &s.buffer);
+    fn resize(s: &mut Session, columns: u16, rows: u16) {
+        let window = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        s.terminal.set_size(rows, columns);
+        // SAFETY: the descriptor belongs to this test's PTY and the size lives
+        // through the ioctl. Signal only the exact Glass process we spawned.
+        unsafe {
+            assert_eq!(
+                libc::ioctl(s.master.as_raw_fd(), libc::TIOCSWINSZ, &window),
+                0
+            );
+            libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+        }
+        s.settle(Duration::from_millis(400));
+    }
+    resize(&mut s, 42, 12);
+    assert!(
+        s.wait_for_screen("FINAL_DRAFT▌", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("Enter sends", Duration::from_secs(5)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("phone-keyboard-fixed-draft", 42, 12, &s.buffer);
+    resize(&mut s, 42, 20);
+    send_alt_digit(&mut s, b'2');
+    s.send(b"\x0b");
+    s.send_slowly(b"Test coverage\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Import LCOV", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x15");
+    s.send_slowly(b"lcov.info\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Coverage imported", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjjjjjj");
+    assert!(
+        s.wait_for_screen("batch_07.py", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains('›'));
+    capture_pty_frame("phone-fixed-coverage-selection", 42, 20, &s.buffer);
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail()
+            .lines()
+            .next()
+            .unwrap()
+            .contains("batch_07.py")
+    );
+    s.send(b"i\x1b[200~# changed \x1b[201~");
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().lines().next().unwrap().contains("INSERT"));
+    capture_pty_frame("phone-fixed-editor-state", 42, 20, &s.buffer);
+    s.send(b"\x1b");
+    s.settle(Duration::from_millis(200));
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("discard and leave editor", Duration::from_secs(8)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"D");
+    // Discard offers an explicit retry while a snapshot holds the workspace.
+    // Exercise that action instead of depending on a free lock at one instant.
+    let discard_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !s.wait_for_screen("FILES", Duration::from_millis(400)) {
+        assert!(
+            std::time::Instant::now() < discard_deadline,
+            "{}",
+            s.output_tail()
+        );
+        assert!(
+            s.output_tail().contains("Discard failed"),
+            "{}",
+            s.output_tail()
+        );
+        s.send(b"D");
+    }
+    send_alt_digit(&mut s, b'5');
+    assert!(
+        s.wait_for_screen("CHANGES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\r");
+    assert!(
+        s.wait_for_screen("Esc back", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(!s.output_tail().contains("CHANGES"));
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("CHANGES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.settle(Duration::from_millis(1200));
+    assert!(s.output_tail().contains("CHANGES"), "{}", s.output_tail());
+    capture_pty_frame("phone-fixed-diff-return-to-files", 42, 20, &s.buffer);
+    s.send(b"\x0b");
+    s.send_slowly(b"Selective stash\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("a-first.txt", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"jjjjjjjj");
+    assert!(
+        s.wait_for_screen("batch_05.py", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail()
+            .split_once('›')
+            .unwrap()
+            .1
+            .contains("batch_05.py")
+    );
+    s.send(b" ");
+    assert!(s.wait_for_screen("› [x]", Duration::from_secs(5)));
+    capture_pty_frame("phone-fixed-stash-ninth-selection", 42, 20, &s.buffer);
+    s.send(b"\x1b");
+    s.settle(Duration::from_millis(300));
+    resize(&mut s, 42, 12);
+    s.send(b"\x0b");
+    s.send_slowly(b"Configure repository signing\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("openpgp▌", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\t\t\t\t");
+    assert!(
+        s.wait_for_screen("Field 5/5", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains("Sign tags"));
+    assert!(s.output_tail().contains("false▌"));
+    capture_pty_frame("phone-keyboard-fixed-signing", 42, 12, &s.buffer);
+}
+
+#[test]
+fn workspace_themes_change_existing_editor_and_support_no_color_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::write(
+        root.join("invoice_service.py"),
+        "def subtotal(items):\n    return sum(items)\n",
+    )
+    .unwrap();
+    let fake = fake_core_binary(&root);
+    let launcher = root.join("theme-glass");
+    let real = serde_json::to_string(&binary()).unwrap();
+    let launch = |no_color: bool| {
+        std::fs::write(&launcher,format!("#!/usr/bin/env python3\nimport os,sys\nenv=dict(os.environ)\nenv.pop('GLASS_TUI_THEME',None)\nenv.pop('NO_COLOR',None)\n{}\nenv['TERM']='xterm-256color'\nenv['COLORTERM']='truecolor'\nos.execve({real},[{real}]+sys.argv[1:],env)\n",if no_color {"env['NO_COLOR']='1'"}else{""})).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut s =
+            Session::start_with_core_binary(launcher.to_str().unwrap(), &root, 80, 24, Some(&fake));
+        s.wait_for_agent_surface();
+        send_alt_digit(&mut s, b'2');
+        s.send_slowly(b":open invoice_service.py\r", Duration::from_millis(15));
+        assert!(
+            s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        s
+    };
+    let mut s = launch(false);
+    for name in ["Light", "Ocean", "Monochrome", "Terminal", "Aurora"] {
+        s.send(b"\x0b");
+        s.send_slowly(
+            format!("workspace theme {name}\r").as_bytes(),
+            Duration::from_millis(15),
+        );
+        assert!(
+            s.wait_for_screen(&format!("Theme preview {name}"), Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(s.output_tail().contains("Enter keep"));
+        assert!(s.output_tail().contains("Esc cancel"));
+        assert!(s.output_tail().contains("fn main"));
+        s.send(b"\x1b[13u");
+        assert!(
+            s.wait_for_screen(&format!("Workspace theme {name}"), Duration::from_secs(10)),
+            "{}",
+            s.output_tail()
+        );
+        assert!(s.output_tail().contains("subtotal"));
+        let expected = match name {
+            "Light" => vt100::Color::Rgb(247, 248, 250),
+            "Terminal" => vt100::Color::Default,
+            _ => vt100::Color::Rgb(17, 22, 30),
+        };
+        assert_eq!(s.terminal.screen().cell(0, 0).unwrap().bgcolor(), expected);
+        capture_pty_frame(&format!("theme-{}", name.to_lowercase()), 80, 24, &s.buffer);
+    }
+    drop(s);
+    let mut s = launch(true);
+    s.send(b"\x0b");
+    s.send_slowly(b"workspace theme Light\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("Theme preview Light", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b[13u");
+    assert!(
+        s.wait_for_screen("Workspace theme Light", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    for row in 0..24 {
+        for col in 0..80 {
+            let cell = s.terminal.screen().cell(row, col).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Default);
+            assert_eq!(cell.bgcolor(), vt100::Color::Default);
+        }
+    }
+    capture_pty_frame("theme-no-color", 80, 24, &s.buffer);
+}
+
+#[test]
+fn open_documents_keep_dirty_text_and_phone_overflow_in_real_pty() {
+    if std::env::var("GLASS_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let root = workspace_root();
+    let _cleanup = TemporaryProjectGuard(root.clone());
+    std::fs::create_dir_all(root.join("src/billing")).unwrap();
+    std::fs::write(root.join("src/billing/invoice_A.rs"), "fn invoice_A() {}\n").unwrap();
+    std::fs::write(root.join("src/billing/invoice_B.rs"), "fn invoice_B() {}\n").unwrap();
+    let fake = fake_core_binary(&root);
+    let mut s = Session::start_with_core_binary(&binary(), &root, 80, 24, Some(&fake));
+    s.wait_for_agent_surface();
+    send_alt_digit(&mut s, b'2');
+    s.send_slowly(
+        b":open src/billing/invoice_A.rs\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"i\x1b[200~// DIRTY_INVOICE \x1b[201~");
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    s.send(b"\x0b");
+    s.send_slowly(
+        b"open src/billing/invoice_B.rs\r",
+        Duration::from_millis(15),
+    );
+    assert!(
+        s.wait_for_screen("fn invoice_B", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.output_tail().contains("invoice_A.rs"),
+        "open tabs must include the other file: {}",
+        s.output_tail()
+    );
+    s.send(b"\x0b");
+    s.send_slowly(b"Open files\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("OPEN FILES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send_slowly(b"invoice_A.rs\r", Duration::from_millis(15));
+    assert!(
+        s.wait_for_screen("DIRTY_INVOICE", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(s.output_tail().contains("UNSAVED"));
+    s.set_window(42, 20);
+    unsafe {
+        libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+    }
+    assert!(
+        s.wait_for_screen("other files", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("open-documents-phone", 42, 20, &s.buffer);
+    s.send(b"\x1b[<0;10;2M\x1b[<0;10;2m");
+    assert!(
+        s.wait_for_screen("OPEN FILES", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.send(b"\x1b");
+    assert!(
+        s.wait_for_screen("EDITOR", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    s.set_window(42, 12);
+    unsafe {
+        libc::kill(s.child.id() as libc::pid_t, libc::SIGWINCH);
+    }
+    assert!(
+        s.wait_for_screen("UNSAVED", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    assert!(
+        s.wait_for_screen("NORMAL", Duration::from_secs(10)),
+        "{}",
+        s.output_tail()
+    );
+    capture_pty_frame("open-documents-phone-keyboard", 42, 12, &s.buffer);
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/billing/invoice_A.rs")).unwrap(),
+        "fn invoice_A() {}\n"
+    );
 }

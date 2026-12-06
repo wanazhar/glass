@@ -7,7 +7,7 @@ and provider ownership. Pi-specific setup commands, runtime assets, and session
 adapters have been removed from Glass.
 
 Older Glass releases included a managed Pi `AgentSession` integration. Their
-release and migration records remain available in [release evidence](../release-evidence.md)
+release and migration records remain available in the release notes
 and the [0.3.12 release notes](../releases/0.3.12.md). This page is retained as
 a historical pointer and does not describe supported behavior in the current
 source tree.

@@ -9,9 +9,9 @@ a short path to the first task. Put configuration, interfaces, limits, examples,
 troubleshooting, and implementation details in the relevant guide or reference.
 
 `docs/INDEX.md` routes readers to current guides. `docs/reference/` holds detailed
-workflow contracts. `docs/plan/` and `research/` preserve implementation history
-and dated investigation records. Historical verification is evidence for its
-checkpoint, not a current test result.
+workflow contracts. Agent working material such as plans, reviews, handoffs, and
+dated investigation records belongs only in `internal-docs/` at the repository
+root. Commit internal documents only there, never in public product documentation.
 
 ## Language
 

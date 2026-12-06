@@ -318,7 +318,9 @@ impl DevelopmentToolRouter {
                 Ok(serde_json::json!({"replacements":matches}))
             }
             "glass.editor.save" => {
-                map_service(workspace.project_mut().save_buffer(string("path")?))
+                let path=string("path")?;
+                let buffer=workspace.project().buffer(path).cloned().ok_or_else(||DevelopmentError::NotFound(format!("buffer {path}")))?;
+                map_service(crate::editor_save::save(workspace,&buffer).map_err(DevelopmentError::Process))
             }
             "glass.editor.diff" => map_service(workspace.project_mut().diff()),
             "glass.editor.buffers" => Ok(serde_json::to_value(
@@ -652,15 +654,45 @@ impl DevelopmentToolRouter {
                     optional_string(call, "path"),
                 )
             }),
-            "glass.git.stage" => {
+            "glass.git.stage" | "glass.git.unstage" => {
                 let paths = string_array(call, "paths")?;
-                git_mutation(workspace.git(), |git| git.stage(&paths))?;
-                Ok(serde_json::json!({"staged":paths}))
+                let unstaging = call.name == "glass.git.unstage";
+                if let Some(hunk) = call.arguments.get("hunk") {
+                    let [path] = paths.as_slice() else {
+                        return Err(DevelopmentError::InvalidInput("Hunk staging requires one path".into()));
+                    };
+                    let index: usize = serde_json::from_value(hunk["index"].clone())?;
+                    let fingerprint = hunk["diff"].as_str().ok_or_else(|| {
+                        DevelopmentError::InvalidInput("Hunk staging requires a diff fingerprint".into())
+                    })?;
+                    if let Some(lines) = hunk.get("lines") {
+                        let lines: Vec<usize> = serde_json::from_value(lines.clone())?;
+                        git_mutation(workspace.git(), |git| git.apply_lines(path, unstaging, index, &lines, fingerprint))?;
+                    } else {
+                        git_mutation(workspace.git(), |git| git.apply_hunk(path, unstaging, index, fingerprint))?;
+                    }
+                    return Ok(serde_json::json!({"path":path,"hunk":index + 1,"unstaged":unstaging}));
+                }
+                if unstaging {
+                    git_mutation(workspace.git(), |git| git.unstage(&paths))?;
+                    Ok(serde_json::json!({"unstaged":paths}))
+                } else {
+                    git_mutation(workspace.git(), |git| git.stage(&paths))?;
+                    Ok(serde_json::json!({"staged":paths}))
+                }
             }
-            "glass.git.unstage" => {
-                let paths = string_array(call, "paths")?;
-                git_mutation(workspace.git(), |git| git.unstage(&paths))?;
-                Ok(serde_json::json!({"unstaged":paths}))
+            "glass.git.recover" => {
+                if let Some(path) = optional_string(call, "path") {
+                    if workspace.project().buffer(path).is_some_and(|buffer| buffer.dirty) {
+                        return Err(DevelopmentError::Conflict("Save the editor buffer before staging its resolution".into()));
+                    }
+                    git_mutation(workspace.git(), |git| git.resolve_conflict(path))?;
+                } else {
+                    let operation = serde_json::from_value(call.arguments["operation"].clone())?;
+                    let abort: bool = serde_json::from_value(call.arguments["abort"].clone())?;
+                    git_mutation(workspace.git(), |git| git.finish_recovery(operation, abort))?;
+                }
+                Ok(serde_json::json!({"recovered":true}))
             }
             "glass.git.discard" => {
                 let paths = string_array(call, "paths")?;
@@ -736,6 +768,9 @@ impl DevelopmentToolRouter {
             "glass.git.worktree.list" => git_value(workspace.git(), |git| git.worktrees()),
             "glass.git.worktree.create" => {
                 let path = confined_worktree_path(workspace.root(), Path::new(string("path")?))?;
+                if crate::tasks::worktree::is_managed_path(workspace.root(), &path) {
+                    return Err(DevelopmentError::Conflict("managed worktrees belong to their tasks; use task worktree actions".into()));
+                }
                 let branch = string("branch")?;
                 let create_branch = boolean(call, "createBranch", true);
                 git_mutation(workspace.git(), |git| {
@@ -745,6 +780,9 @@ impl DevelopmentToolRouter {
             }
             "glass.git.worktree.remove" => {
                 let path = confined_worktree_path(workspace.root(), Path::new(string("path")?))?;
+                if crate::tasks::worktree::is_managed_path(workspace.root(), &path) {
+                    return Err(DevelopmentError::Conflict("managed worktrees belong to their tasks; use task worktree actions".into()));
+                }
                 git_mutation(workspace.git(), |git| {
                     git.remove_worktree(&path, boolean(call, "force", false))
                 })?;
@@ -755,12 +793,14 @@ impl DevelopmentToolRouter {
             )?),
             "glass.test.run" => {
                 let revision = workspace.project().revision();
-                map_service(workspace.tests_mut().start(
-                    string("runId")?,
-                    string("suiteId")?,
-                    &actor,
-                    revision,
-                    timeout(call, 3_600)?,
+                let suite = string("suiteId")?;
+                let timeout = timeout(call, 3_600)?.or_else(|| {
+                    workspace.customization().config().tests.get(suite)
+                        .and_then(|config| config.timeout_seconds).map(Duration::from_secs)
+                });
+                map_service(workspace.tests_mut().start_filtered(
+                    string("runId")?, suite, &actor, revision, timeout,
+                    optional_string(call, "testFilter"),
                 ))
             }
             "glass.test.run-affected" => {
@@ -887,11 +927,12 @@ impl DevelopmentToolRouter {
             )),
             "glass.lsp.diagnostics" => {
                 let server = string("server")?.to_string();
-                let path = string("path")?.to_string();
+                let path = workspace.project().normalize_existing_file_path(string("path")?)?;
+                let content = workspace.project().buffer_or_file_content(&path)?;
                 let diagnostics = map_service(
                     workspace
                         .language()
-                        .diagnostics(&server, &actor, &path),
+                        .diagnostics(&server, &actor, &path, &content),
                 )?;
                 let diagnostics: Vec<crate::development::LanguageDiagnostic> =
                     serde_json::from_value(diagnostics)?;
@@ -1033,7 +1074,7 @@ impl DevelopmentToolRouter {
                         .language()
                         .sync_document_content(server, &open_path, &text)?;
                 }
-                map_service(workspace.language().rename_with_content(
+                let mut response = map_service(workspace.language().rename_with_content(
                     server,
                     &actor,
                     &path,
@@ -1043,7 +1084,31 @@ impl DevelopmentToolRouter {
                     },
                     string("newName")?,
                     &content,
-                ))
+                ))?;
+                let mut uris = std::collections::BTreeSet::new();
+                if let Some(changes) = response["result"]["changes"].as_object() {
+                    uris.extend(changes.keys().cloned());
+                }
+                if let Some(changes) = response["result"]["documentChanges"].as_array() {
+                    for change in changes {
+                        if let Some(uri) = change["textDocument"]["uri"].as_str() { uris.insert(uri.to_owned()); }
+                    }
+                }
+                if uris.len() > 16 { return Err(DevelopmentError::InvalidInput("Rename exceeds 16 review files".into())); }
+                let mut files = Vec::new();
+                for uri in uris {
+                    let absolute = url::Url::parse(&uri).ok().and_then(|uri| uri.to_file_path().ok())
+                        .and_then(|path| path.canonicalize().ok()).ok_or_else(|| DevelopmentError::InvalidInput("Rename target is unavailable".into()))?;
+                    let path = absolute.strip_prefix(workspace.project().root()).ok()
+                        .and_then(|path| path.to_str()).ok_or_else(|| DevelopmentError::InvalidInput("Rename target is outside this project".into()))?
+                        .replace(std::path::MAIN_SEPARATOR, "/");
+                    let current = workspace.project().buffer_or_file_content(&path)?;
+                    let disk = workspace.project().read_file_snapshot(&path)?;
+                    files.push(serde_json::json!({"path":path,"contentHash":crate::git::diff_fingerprint(&current),"diskHash":crate::git::diff_fingerprint(&disk)}));
+                }
+                response["reviewRevision"] = serde_json::json!(workspace.project().revision());
+                response["reviewFiles"] = serde_json::json!(files);
+                Ok(response)
             }
             "glass.debug.start" => {
                 let session = string("session")?;
@@ -1092,14 +1157,42 @@ impl DevelopmentToolRouter {
                 ))?;
                 Ok(serde_json::json!({"started":session}))
             }
-            "glass.debug.launch" => map_debug(
-                debugger(workspace, string("session")?)?.launch(
-                    call.arguments
-                        .get("configuration")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ),
-            ),
+            "glass.debug.launch" => {
+                let session = string("session")?;
+                if let Some(configuration) = call.arguments.get("configuration") {
+                    return map_debug(debugger(workspace, session)?.launch(configuration.clone()));
+                }
+                let profile = workspace.customization().config().dap.get(session).cloned()
+                    .filter(|profile| profile.launch.is_some())
+                    .ok_or_else(|| DevelopmentError::NotFound(format!("saved DAP launch profile {session}")))?;
+                let mut adapter = DebugAdapterConfig::new(profile.command, profile.args);
+                if let Some(address) = profile.tcp_address {
+                    let address = address.parse().map_err(|_| DevelopmentError::InvalidInput(
+                        "debug tcpAddress must be a loopback IP socket address".into()
+                    ))?;
+                    adapter = adapter.with_tcp(address, Duration::from_millis(profile.connect_timeout_ms));
+                }
+                let project = workspace.project();
+                let options = project.debug_options()?;
+                let breakpoints = project.saved_breakpoints()?.into_iter().filter_map(|(path, lines)| {
+                    let path = project.normalize_existing_file_path(&path).ok()?;
+                    let relative = path.clone();
+                    let path = project.root().join(path);
+                    path.is_file().then(|| {
+                        let lines = lines.into_iter().map(|line| options.breakpoints.get(&relative).and_then(|lines| lines.get(&line)).cloned().unwrap_or_default().breakpoint(line)).collect();
+                        (path, lines)
+                    })
+                }).collect();
+                map_debug(workspace.start_debugger(session, &adapter, Duration::from_secs(30)))?;
+                map_debug(debugger(workspace,session)?.prepare_advanced(crate::debugger::advanced::Settings{functions:options.functions,exceptions:options.exceptions}))?;
+                let result = map_debug(debugger(workspace, session)?.launch_profile(
+                    profile.launch.unwrap_or(Value::Null), breakpoints, profile.follow_source,
+                ));
+                if result.is_err() {
+                    let _ = workspace.stop_debugger(session);
+                }
+                result.map(|_| serde_json::json!({"launchedProfile":session}))
+            }
             "glass.debug.attach" => map_debug(
                 debugger(workspace, string("session")?)?.attach(
                     call.arguments
@@ -1471,6 +1564,9 @@ impl DevelopmentToolRouter {
             "glass.task.retry" => task_action(workspace, call, |workspace, id| {
                 workspace.retry_task(id)
             }),
+            "glass.task.release-worktree" => task_action(workspace, call, |workspace, id| {
+                workspace.release_task_worktree(id)
+            }),
             "glass.task.override-blocked" => task_action(workspace, call, |workspace, id| {
                 workspace.override_blocked_task(id)
             }),
@@ -1815,6 +1911,7 @@ fn service_descriptors() -> Vec<ToolDescriptor> {
         "glass.github.ship",
         "glass.git.stage",
         "glass.git.unstage",
+        "glass.git.recover",
         "glass.git.discard",
         "glass.git.push",
         "glass.git.fetch",
@@ -1880,6 +1977,7 @@ fn service_descriptors() -> Vec<ToolDescriptor> {
         "glass.task.resume",
         "glass.task.cancel",
         "glass.task.retry",
+        "glass.task.release-worktree",
         "glass.task.reassign",
         "glass.task.override-blocked",
         "glass.task.evidence",
@@ -2046,7 +2144,10 @@ pub(crate) fn tool_requires_mutation(name: &str) -> bool {
     MUTATING.iter().any(|candidate| candidate == name)
 }
 
-fn confined_worktree_path(workspace_root: &Path, path: &Path) -> DevelopmentResult<PathBuf> {
+pub(crate) fn confined_worktree_path(
+    workspace_root: &Path,
+    path: &Path,
+) -> DevelopmentResult<PathBuf> {
     if path.as_os_str().is_empty() {
         return Err(DevelopmentError::InvalidInput(
             "worktree path must be a non-empty relative or workspace worktree path".into(),
@@ -2203,7 +2304,7 @@ fn lsp_debug_schema(name: &str) -> Option<serde_json::Value> {
                 "launch" | "attach" | "restart" => add(
                     "configuration",
                     json!({"type":"object"}),
-                    operation != "restart",
+                    operation == "attach",
                 ),
                 "breakpoint.set" => {
                     add("path", string.clone(), true);
@@ -2258,6 +2359,46 @@ fn service_descriptor(name: &str, mutating: bool) -> ToolDescriptor {
         (description.to_string(), schema)
     } else if let Some((description, schema)) = process_tool_details(name) {
         (description.to_string(), schema)
+    } else if name == "glass.test.run" {
+        (
+            "Run a registered test suite, optionally selecting a Cargo test name, pytest node ID, or Jest/Vitest file::name-pattern".into(),
+            serde_json::json!({"type":"object","properties":{
+                "runId":{"type":"string"}, "suiteId":{"type":"string"},
+                "timeoutSeconds":{"type":"integer","minimum":1,"maximum":3600},
+                "testFilter":{"type":"string","minLength":1,"maxLength":256}
+            },"required":["runId","suiteId"]}),
+        )
+    } else if name == "glass.git.recover" {
+        (
+            "Stage a saved resolution or continue or abort an active Git operation".into(),
+            serde_json::json!({"type":"object","oneOf":[
+                {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},
+                {"type":"object","properties":{
+                    "operation":{"enum":["merge","rebase","cherry-pick","revert"]},
+                    "abort":{"type":"boolean"}
+                },"required":["operation","abort"],"additionalProperties":false}
+            ]}),
+        )
+    } else if name == "glass.task.create" {
+        (
+            "Queue a development task. Set isolatedWorktree to provision a worktree from committed HEAD.".into(),
+            serde_json::json!({
+                "type":"object",
+                "properties":{
+                    "title":{"type":"string"},
+                    "goal":{"type":"string"},
+                    "prompt":{"type":"string"},
+                    "isolatedWorktree":{"type":"boolean","default":false},
+                    "worktree":{"type":"string","description":"Existing worktree path for tasks without managed provisioning"}
+                },
+                "required":["title", "goal", "prompt"]
+            }),
+        )
+    } else if name == "glass.task.release-worktree" {
+        (
+            "Release a terminal task's clean managed worktree while retaining its branch.".into(),
+            serde_json::json!({"type":"object","properties":{"taskId":{"type":"string"}},"required":["taskId"],"additionalProperties":false}),
+        )
     } else if name == "glass.agent.commands" {
         (
             "Discover the current slash-command catalogue from the selected Glass Core session"
@@ -2448,7 +2589,7 @@ fn debug_tool_description(name: &str) -> String {
     let operation = name.strip_prefix("glass.debug.").unwrap_or(name);
     match operation {
         "start" => "Start a configured DAP adapter for a named debug session. Provide command/arguments or a matching glass.toml DAP entry; starting the adapter does not launch the debuggee.".into(),
-        "launch" => "Launch the debuggee through the already started DAP session using its launch configuration.".into(),
+        "launch" => "Launch an existing DAP session with explicit configuration, or start a saved glass.toml launch profile by name.".into(),
         "attach" => "Attach the already started DAP session to a debuggee using its attach configuration.".into(),
         "configuration_done" => "Tell the DAP session that initial breakpoint and exception configuration is complete.".into(),
         "restart" => "Restart the debuggee in the named DAP session, optionally supplying a launch configuration.".into(),
@@ -4756,10 +4897,7 @@ mod tests {
             json!(["server", "path", "line", "character"])
         );
         assert_eq!(schema("glass.debug.start")["required"], json!(["session"]));
-        assert_eq!(
-            schema("glass.debug.launch")["required"],
-            json!(["session", "configuration"])
-        );
+        assert_eq!(schema("glass.debug.launch")["required"], json!(["session"]));
         assert_eq!(
             schema("glass.debug.step")["properties"]["kind"]["enum"],
             json!(["over", "in", "out"])

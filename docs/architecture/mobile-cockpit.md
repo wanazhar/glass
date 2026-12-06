@@ -1,7 +1,7 @@
 # Private development cockpit and mobile presentation
 
 Status: Current private cockpit API in this source checkout (workspace version
-`0.3.14`). See the [release evidence](../release-evidence.md) for published
+`0.3.14`). See the [0.3.14 release notes](../releases/0.3.14.md) for published
 scope. The former card and capsule design is historical, not an implementation
 contract.
 

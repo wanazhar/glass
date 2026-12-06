@@ -5,7 +5,7 @@
 //! lose. That is the right default for a single-user tool, but it leaves
 //! unattended runs and prompt-injection scenarios unbounded. This module is
 //! the opt-in middle ground: kernel-enforced confinement that needs no
-//! prompts, ported from Codex's sandbox modes (research/harness-features-2026.md).
+//! prompts, ported from Codex's sandbox modes.
 //!
 //! Three policies:
 //!

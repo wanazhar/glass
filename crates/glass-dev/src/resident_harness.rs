@@ -186,6 +186,8 @@ impl ResidentHarnessKind {
 /// Options for one resident agent session, independent of the engine.
 #[derive(Clone, Default)]
 pub struct ResidentHarnessOptions {
+    /// Use only Core's native tools in an isolated task checkout.
+    pub native_only: bool,
     /// Directory holding session records.
     pub session_dir: std::path::PathBuf,
     /// Display name stored with the session.
@@ -241,6 +243,7 @@ impl ResidentHarnessOptions {
     fn into_core(self) -> crate::core_runtime::CoreRuntimeOptions {
         crate::core_runtime::CoreRuntimeOptions {
             session_dir: self.session_dir,
+            native_only: self.native_only,
             name: self.name,
             model: self.model,
             thinking: self.thinking,

@@ -32,8 +32,13 @@ def write_message(message):
 
 
 documents = {}
+versions = {}
 rename_attempts = 0
 slow_references = False
+modified_references = False
+references_attempts = 0
+workspace_quick_fix = '--workspace-quick-fix' in sys.argv
+quick_fix = '--quick-fix' in sys.argv or workspace_quick_fix
 
 while True:
     request = read_message()
@@ -46,15 +51,64 @@ while True:
         if method == "textDocument/didOpen":
             document = params.get("textDocument", {})
             documents[document.get("uri")] = document.get("text", "")
+            versions[document.get("uri")] = document["version"]
+            if quick_fix and document["uri"].endswith("main.rs"):
+                assert "let wrong" in document["text"]
+                write_message({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {"uri": document["uri"], "version": document["version"], "diagnostics": [{
+                        "range": {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 21}},
+                        "severity": 2, "code": 123, "source": "fixture", "message": "rename wrong binding",
+                        "data": {"token": "fixture-token"}
+                    }]}
+                })
         elif method == "textDocument/didChange":
             document = params.get("textDocument", {})
             changes = params.get("contentChanges", [])
             if changes:
                 documents[document.get("uri")] = changes[0].get("text", "")
+                versions[document.get("uri")] = document["version"]
         continue
     if method == "initialize":
+        if quick_fix:
+            kinds = request["params"]["capabilities"]["textDocument"]["codeAction"]["codeActionLiteralSupport"]
+            assert "quickfix" in kinds["codeActionKind"]["valueSet"]
         result = {"capabilities": {"renameProvider": True, "textDocumentSync": 1}}
+    elif method == "textDocument/codeAction" and quick_fix:
+        params = request["params"]
+        diag = params["context"]["diagnostics"][0]
+        assert params["context"]["only"] == ["quickfix"]
+        assert diag["data"] == {"token": "fixture-token"} and diag["code"] == 123
+        assert params["range"] == diag["range"]
+        uri = params["textDocument"]["uri"]
+        result = [
+            {"title": "Unsupported command", "command": "fixture.command"},
+            {"title": "Rename binding to right", "kind": "quickfix",
+             "edit": {"changes": {uri: [{"range": diag["range"], "newText": "right"}]}}},
+        ]
+        if workspace_quick_fix:
+            helper = Path(unquote(urlparse(uri).path)).with_name("helper.rs").as_uri()
+            assert versions[uri] == 1 and versions[helper] == 2
+            assert documents[helper].startswith("// unsaved helper\n")
+            helper_line = {"start": {"line": 1, "character": 10}, "end": {"line": 1, "character": 15}}
+            result = [
+                {"title": "Unsupported command", "command": "fixture.command"},
+                {"title": "Rename related bindings", "kind": "quickfix", "edit": {"documentChanges": [
+                    {"textDocument": {"uri": uri, "version": versions[uri]}, "edits": [{"range": diag["range"], "newText": "right"}]},
+                    {"textDocument": {"uri": helper, "version": versions[helper]}, "edits": [{"range": helper_line, "newText": "right"}]}
+                ]}},
+                {"title": "Stale document edit", "kind": "quickfix", "edit": {"documentChanges": [
+                    {"textDocument": {"uri": uri, "version": versions[uri]}, "edits": [{"range": diag["range"], "newText": "right"}]},
+                    {"textDocument": {"uri": helper, "version": versions[helper] - 1}, "edits": [{"range": helper_line, "newText": "right"}]}
+                ]}},
+            ]
     elif method == "textDocument/references":
+        references_attempts += 1
+        if modified_references and references_attempts == 1:
+            write_message({"jsonrpc": "2.0", "id": request_id,
+                           "error": {"code": -32801, "message": "content modified"}})
+            continue
         if slow_references:
             time.sleep(0.4)
         source_uri = request["params"]["textDocument"]["uri"]
@@ -71,10 +125,16 @@ while True:
         if request["params"].get("newName") == "retry_empty_once" and rename_attempts == 1:
             write_message({"jsonrpc": "2.0", "id": request_id, "result": {"documentChanges": []}})
             continue
-        if request["params"].get("newName") == "retry_slow_references" and rename_attempts == 1:
+        if request["params"].get("newName") == "retry_slow_references" and rename_attempts <= 2:
             slow_references = True
             write_message({"jsonrpc": "2.0", "id": request_id, "result": {"documentChanges": []}})
             continue
+        if request["params"].get("newName") == "retry_modified_references":
+            modified_references = True
+            if rename_attempts <= 2:
+                write_message({"jsonrpc": "2.0", "id": request_id, "result": None})
+                continue
+            assert references_attempts >= 2, "retry the invalidated references probe before renaming"
         source_uri = request["params"]["textDocument"]["uri"]
         source_path = Path(unquote(urlparse(source_uri).path))
         call_path = source_path.with_name("second.rs")

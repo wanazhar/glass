@@ -4,6 +4,10 @@
 //! stdio. Higher-level debugger methods retain adapter-neutral JSON bodies so
 //! LLDB, debugpy, Delve and JavaScript adapters can share one implementation.
 
+pub(crate) mod advanced;
+pub(crate) mod console;
+pub(crate) mod workflows;
+
 use crate::development::{ProcessManager, ProcessSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -194,13 +198,31 @@ impl DapClient {
                 "debug adapter command must not be empty".into(),
             ));
         }
-        let mut child = Command::new(&config.command)
+        let mut command = Command::new(&config.command);
+        command
             .args(&config.arguments)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Pipes alone do not detach a controlling terminal. Launchers such
+            // as debugpy otherwise give that terminal to their debuggee, leaving
+            // Glass in the background and unable to read keys or resize events.
+            // SAFETY: setsid is async-signal-safe and the closure allocates no
+            // state between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut child = command.spawn()?;
         let child_stdin = child
             .stdin
             .take()
@@ -365,6 +387,47 @@ impl DapClient {
                         "request {command} exceeded {} ms",
                         timeout.as_millis()
                     )));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(DebugError::Protocol(
+                        "debug adapter event stream closed".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn wait_initialized(&mut self, sequence: u64, timeout: Duration) -> DebugResult<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(index) = self.pending.iter().position(|message| {
+                is_response_for(message, sequence) && message["success"].as_bool() == Some(false)
+            }) {
+                return response_body(
+                    self.pending.remove(index).expect("response index exists"),
+                    "launch",
+                )
+                .map(|_| ());
+            }
+            if self
+                .pending
+                .iter()
+                .any(|message| message["type"] == "event" && message["event"] == "initialized")
+            {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(remaining) {
+                Ok(Ok(message)) => {
+                    if let Some(message) = self.route_inbound(message)? {
+                        push_pending(&mut self.pending, message)?;
+                    }
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(DebugError::Timeout(
+                        "waiting for DAP initialized event".into(),
+                    ));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(DebugError::Protocol(
@@ -580,15 +643,49 @@ fn spawn_output_drain(mut output: impl Read + Send + 'static) -> JoinHandle<()> 
     })
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProfileFrame {
+    pub sequence: u64,
+    pub path: String,
+    pub line: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileStop {
+    pub sequence: u64,
+    pub thread_id: i64,
+}
+
+#[derive(Default)]
+struct ProfileState {
+    follow_source: bool,
+    sequence: u64,
+    stop: Option<ProfileStop>,
+    frame: Option<ProfileFrame>,
+    unread_events: VecDeque<DebugEvent>,
+}
+
+struct BreakpointResolution {
+    id: Option<i64>,
+    verified: bool,
+}
+
+pub(crate) type VerifiedBreakpoints = BTreeMap<PathBuf, std::collections::BTreeSet<u32>>;
+
 /// Adapter-neutral debugger session state and typed operations.
 pub(crate) struct DebuggerSession {
     client: DapClient,
     state: DebugSessionState,
     capabilities: Value,
+    advanced_settings: advanced::Settings,
+    pub(crate) data_points: Vec<advanced::DataPoint>,
     timeout: Duration,
     pending_start: Option<(u64, &'static str)>,
     configuration_result: Option<Value>,
+    profile: Option<ProfileState>,
+    temporary: Option<workflows::Temporary>,
     breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
+    breakpoint_resolutions: BTreeMap<PathBuf, BTreeMap<u32, BreakpointResolution>>,
     watches: Vec<String>,
     events: VecDeque<DebugEvent>,
 }
@@ -620,10 +717,15 @@ impl DebuggerSession {
             client,
             state: DebugSessionState::Initialized,
             capabilities,
+            advanced_settings: Default::default(),
+            data_points: Vec::new(),
             timeout,
             pending_start: None,
             configuration_result: None,
+            profile: None,
+            temporary: None,
             breakpoints: BTreeMap::new(),
+            breakpoint_resolutions: BTreeMap::new(),
             watches: Vec::new(),
             events: VecDeque::new(),
         })
@@ -631,6 +733,168 @@ impl DebuggerSession {
 
     pub fn launch(&mut self, arguments: Value) -> DebugResult<Value> {
         self.begin_start("launch", arguments)
+    }
+
+    pub(crate) fn launch_profile(
+        &mut self,
+        arguments: Value,
+        breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
+        follow_source: bool,
+    ) -> DebugResult<Value> {
+        self.start_profile("launch", arguments, breakpoints, follow_source)
+    }
+    fn start_profile(
+        &mut self,
+        command: &'static str,
+        arguments: Value,
+        breakpoints: BTreeMap<PathBuf, Vec<SourceBreakpoint>>,
+        follow_source: bool,
+    ) -> DebugResult<Value> {
+        self.begin_start(command, arguments)?;
+        let (sequence, command) = self
+            .pending_start
+            .ok_or_else(|| DebugError::Protocol("DAP launch was not queued".into()))?;
+        let configuration_done =
+            self.capabilities["supportsConfigurationDoneRequest"].as_bool() == Some(true);
+        let advanced = self.advanced_settings.clone();
+        if configuration_done
+            || !breakpoints.is_empty()
+            || !advanced.functions.is_empty()
+            || advanced.exceptions.is_some()
+        {
+            let deadline = Instant::now() + self.timeout;
+            self.client.wait_initialized(sequence, self.timeout)?;
+            for (path, lines) in breakpoints {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                self.set_source_breakpoints_with_timeout(&path, &lines, remaining)?;
+            }
+            if !advanced.functions.is_empty() || advanced.exceptions.is_some() {
+                self.apply_advanced(&advanced)?;
+            }
+        }
+        let result = if configuration_done {
+            self.configuration_done()?
+        } else {
+            let result = self
+                .client
+                .wait_for_response(sequence, command, self.timeout)?;
+            self.pending_start = None;
+            self.state = DebugSessionState::Running;
+            result
+        };
+        self.profile = Some(ProfileState {
+            follow_source,
+            ..Default::default()
+        });
+        Ok(result)
+    }
+
+    pub(crate) fn profile_frame(&mut self) -> DebugResult<Option<ProfileFrame>> {
+        if self.profile.is_none() {
+            return Ok(None);
+        }
+        let events = self.client.poll_events()?;
+        let transition = events.iter().rev().find_map(|event| {
+            matches!(
+                event.event.as_str(),
+                "stopped" | "continued" | "terminated" | "exited"
+            )
+            .then_some((event.event.as_str(), event.body["threadId"].as_i64()))
+        });
+        self.record_events(&events);
+        let follow = self.profile.as_mut().expect("profile started");
+        for event in &events {
+            if follow.unread_events.len() == 256 {
+                follow.unread_events.pop_front();
+            }
+            follow.unread_events.push_back(event.clone());
+        }
+        let Some((event, thread_id)) = transition else {
+            return Ok(follow.frame.clone());
+        };
+        follow.sequence = follow.sequence.saturating_add(1);
+        follow.frame = None;
+        follow.stop = thread_id
+            .filter(|id| event == "stopped" && *id > 0)
+            .map(|thread_id| ProfileStop {
+                sequence: follow.sequence,
+                thread_id,
+            });
+        if follow.follow_source
+            && let Some(ProfileStop { thread_id, .. }) = follow.stop
+        {
+            follow.frame = self
+                .client
+                .request(
+                    "stackTrace",
+                    json!({"threadId":thread_id,"startFrame":0,"levels":1}),
+                    self.timeout.min(Duration::from_millis(750)),
+                )
+                .ok()
+                .and_then(|response| {
+                    let frame = response["stackFrames"].get(0)?;
+                    let line = u32::try_from(frame["line"].as_u64()?).ok()?;
+                    let path = frame["source"]["path"].as_str()?.to_owned();
+                    (line > 0 && !path.is_empty()).then_some(ProfileFrame {
+                        sequence: follow.sequence,
+                        path,
+                        line,
+                    })
+                });
+        }
+        let frame = follow.frame.clone();
+        if event == "stopped" {
+            self.restore_temporary()?;
+        }
+        Ok(frame)
+    }
+
+    pub(crate) fn profile_stop(&self) -> Option<ProfileStop> {
+        (self.state == DebugSessionState::Stopped)
+            .then(|| self.profile.as_ref()?.stop)
+            .flatten()
+    }
+
+    pub(crate) fn editor_stack(&mut self, thread_id: i64) -> DebugResult<Value> {
+        self.client.request(
+            "stackTrace",
+            json!({"threadId": thread_id, "levels": 32}),
+            self.timeout.min(Duration::from_secs(2)),
+        )
+    }
+
+    pub(crate) fn editor_locals(&mut self, frame_id: i64) -> DebugResult<Value> {
+        let timeout = self.timeout.min(Duration::from_secs(2));
+        let scopes = self
+            .client
+            .request("scopes", json!({"frameId": frame_id}), timeout)?;
+        let scope = scopes["scopes"].as_array().and_then(|scopes| {
+            scopes.iter().find(|scope| {
+                scope["presentationHint"] == "locals"
+                    || scope["name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("locals"))
+            })
+        });
+        let Some(reference) = scope
+            .and_then(|scope| scope["variablesReference"].as_i64())
+            .filter(|reference| *reference > 0)
+        else {
+            return Ok(json!({"variables":[]}));
+        };
+        self.editor_variables(reference)
+    }
+
+    pub(crate) fn editor_variables(&mut self, reference: i64) -> DebugResult<Value> {
+        self.client.request(
+            "variables",
+            json!({"variablesReference": reference, "start": 0, "count": 64}),
+            self.timeout.min(Duration::from_secs(2)),
+        )
+    }
+
+    pub(crate) fn adapter_pid(&self) -> u32 {
+        self.client.process_id()
     }
 
     pub fn attach(&mut self, arguments: Value) -> DebugResult<Value> {
@@ -717,11 +981,67 @@ impl DebuggerSession {
         path: &Path,
         breakpoints: &[SourceBreakpoint],
     ) -> DebugResult<Value> {
+        self.set_source_breakpoints_with_timeout(path, breakpoints, self.timeout)
+    }
+
+    pub(crate) fn validate_source_breakpoints(
+        &self,
+        breakpoints: &[SourceBreakpoint],
+    ) -> DebugResult<()> {
         if breakpoints.len() > 256 || breakpoints.iter().any(|item| item.line == 0) {
             return Err(DebugError::InvalidInput(
                 "breakpoints require at most 256 positive line numbers".into(),
             ));
         }
+        for breakpoint in breakpoints {
+            if breakpoint.log_message.is_some() && self.capabilities["supportsLogPoints"] != true {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support logpoints".into(),
+                ));
+            }
+            for expression in [
+                &breakpoint.condition,
+                &breakpoint.hit_condition,
+                &breakpoint.log_message,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if expression.trim().is_empty()
+                    || expression.len() > 512
+                    || expression.chars().any(char::is_control)
+                {
+                    return Err(DebugError::InvalidInput(
+                        "Breakpoint conditions require a single-line expression of 1–512 bytes"
+                            .into(),
+                    ));
+                }
+            }
+            if breakpoint.condition.is_some()
+                && self.capabilities["supportsConditionalBreakpoints"].as_bool() != Some(true)
+            {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support conditional breakpoints".into(),
+                ));
+            }
+            if breakpoint.hit_condition.is_some()
+                && self.capabilities["supportsHitConditionalBreakpoints"].as_bool() != Some(true)
+            {
+                return Err(DebugError::InvalidInput(
+                    "This adapter does not support hit conditions".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn set_source_breakpoints_with_timeout(
+        &mut self,
+        path: &Path,
+        breakpoints: &[SourceBreakpoint],
+        timeout: Duration,
+    ) -> DebugResult<Value> {
+        self.validate_source_breakpoints(breakpoints)?;
         let result = self.client.request(
             "setBreakpoints",
             json!({
@@ -729,15 +1049,48 @@ impl DebuggerSession {
                 "breakpoints": breakpoints,
                 "sourceModified": false,
             }),
-            self.timeout,
+            timeout,
         )?;
         if breakpoints.is_empty() {
             self.breakpoints.remove(path);
+            self.breakpoint_resolutions.remove(path);
         } else {
             self.breakpoints
                 .insert(path.to_path_buf(), breakpoints.to_vec());
+            if let Some(resolved) = result["breakpoints"].as_array() {
+                let resolutions = breakpoints
+                    .iter()
+                    .zip(resolved)
+                    .filter_map(|(requested, actual)| {
+                        Some((
+                            u32::try_from(requested.line).ok()?,
+                            BreakpointResolution {
+                                id: actual["id"].as_i64(),
+                                verified: actual["verified"].as_bool() == Some(true),
+                            },
+                        ))
+                    })
+                    .collect();
+                self.breakpoint_resolutions
+                    .insert(path.to_path_buf(), resolutions);
+            } else {
+                self.breakpoint_resolutions.remove(path);
+            }
         }
         Ok(result)
+    }
+
+    pub(crate) fn verified_breakpoints(&self) -> VerifiedBreakpoints {
+        self.breakpoint_resolutions
+            .iter()
+            .map(|(path, resolutions)| {
+                let lines = resolutions
+                    .iter()
+                    .filter_map(|(line, result)| result.verified.then_some(*line))
+                    .collect();
+                (path.clone(), lines)
+            })
+            .collect()
     }
 
     pub fn set_exception_breakpoints(&mut self, filters: &[String]) -> DebugResult<Value> {
@@ -842,12 +1195,37 @@ impl DebuggerSession {
     }
 
     pub fn poll_events(&mut self) -> DebugResult<Vec<DebugEvent>> {
+        if self.profile.is_some() {
+            self.profile_frame()?;
+            let follow = self.profile.as_mut().expect("profile started");
+            return Ok(follow.unread_events.drain(..).collect());
+        }
         let events = self.client.poll_events()?;
-        for event in &events {
+        self.record_events(&events);
+        Ok(events)
+    }
+
+    fn record_events(&mut self, events: &[DebugEvent]) {
+        for event in events {
             match event.event.as_str() {
                 "stopped" => self.state = DebugSessionState::Stopped,
                 "continued" => self.state = DebugSessionState::Running,
                 "terminated" | "exited" => self.state = DebugSessionState::Terminated,
+                "breakpoint" => {
+                    let breakpoint = &event.body["breakpoint"];
+                    if let Some(id) = breakpoint["id"].as_i64() {
+                        for resolution in self
+                            .breakpoint_resolutions
+                            .values_mut()
+                            .flat_map(BTreeMap::values_mut)
+                        {
+                            if resolution.id == Some(id) {
+                                resolution.verified = event.body["reason"] != "removed"
+                                    && breakpoint["verified"].as_bool() == Some(true);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             if self.events.len() == 256 {
@@ -855,7 +1233,6 @@ impl DebuggerSession {
             }
             self.events.push_back(event.clone());
         }
-        Ok(events)
     }
 
     pub fn debuggee_processes(&mut self) -> DebugResult<Vec<ProcessSnapshot>> {
@@ -1030,6 +1407,28 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    #[cfg(unix)]
+    #[test]
+    fn debugger_adapter_has_its_own_session_without_the_host_terminal() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let config = DebugAdapterConfig::new(
+            "python3",
+            vec!["-c".into(), "import time; time.sleep(30)".into()],
+        );
+        let mut client = DapClient::spawn(&root, &config).unwrap();
+        let pid = client.child.id() as libc::pid_t;
+        // SAFETY: getsid only reads process session identities.
+        unsafe {
+            assert_eq!(libc::getsid(pid), pid);
+            assert_ne!(libc::getsid(pid), libc::getsid(0));
+        }
+        client.child.kill().unwrap();
+        client.child.wait().unwrap();
+    }
+
     const REVERSE_ADAPTER: &str = r#"
 import json, sys
 
@@ -1119,6 +1518,107 @@ writer.flush()
     }
 
     #[test]
+    fn saved_launch_profile_waits_for_adapter_initialization_and_finishes_startup() {
+        let script = r#"
+import json, sys
+def send(msg):
+    raw = json.dumps(msg).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+    sys.stdout.flush()
+def reply(req, body=None):
+    send({"type":"response","request_seq":req["seq"],"command":req["command"],"success":True,"body":body or {}})
+launch = None
+configured_breakpoints = False
+while True:
+    line = sys.stdin.buffer.readline()
+    if not line: break
+    length = int(line.split(b":")[1].strip())
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    req = json.loads(sys.stdin.buffer.read(length))
+    command = req["command"]
+    if command == "initialize":
+        reply(req, {"supportsConfigurationDoneRequest":True})
+    elif command == "launch":
+        assert req["arguments"]["program"] == "configured-program"
+        launch = req
+        send({"type":"event","event":"initialized"})
+    elif command == "setBreakpoints":
+        args = req["arguments"]
+        assert args["source"]["path"].endswith("main.rs")
+        assert [item["line"] for item in args["breakpoints"]] == [2, 9]
+        configured_breakpoints = True
+        reply(req, {"breakpoints":[{"id":1,"verified":True},{"id":2,"verified":False}]})
+    elif command == "configurationDone":
+        assert launch is not None and configured_breakpoints
+        reply(req)
+        reply(launch, {"started":True})
+        send({"seq":42,"type":"event","event":"stopped","body":{"threadId":3}})
+    elif command == "stackTrace":
+        assert req["arguments"]["threadId"] == 3
+        reply(req, {"stackFrames":[{"source":{"path":"src/main.rs"},"line":9}]})
+    elif command == "disconnect":
+        reply(req)
+        break
+"#;
+        let Some((root, config)) = python_adapter(script) else {
+            return;
+        };
+        let mut session =
+            DebuggerSession::start(&root, &config, "Glass Test", Duration::from_secs(2)).unwrap();
+        let path = root.join("src/main.rs");
+        let response = session
+            .launch_profile(
+                json!({"program":"configured-program"}),
+                BTreeMap::from([(
+                    path.clone(),
+                    vec![SourceBreakpoint::line(2), SourceBreakpoint::line(9)],
+                )]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(response["startup"]["started"], true);
+        assert_eq!(
+            session.snapshot().unwrap().state,
+            DebugSessionState::Running
+        );
+        assert_eq!(
+            session.verified_breakpoints()[&path]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        session.record_events(&[DebugEvent {
+            event: "breakpoint".into(),
+            body: json!({"reason":"changed","breakpoint":{"id":2,"verified":true}}),
+        }]);
+        assert_eq!(
+            session.verified_breakpoints()[&path]
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [2, 9]
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let frame = loop {
+            if let Some(frame) = session.profile_frame().unwrap() {
+                break frame;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (frame.sequence, frame.path.as_str(), frame.line),
+            (1, "src/main.rs", 9)
+        );
+        let events = session.poll_events().unwrap();
+        assert!(events.iter().any(|event| event.event == "initialized"));
+        assert!(events.iter().any(|event| event.event == "stopped"));
+        session.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn unsuccessful_adapter_response_is_typed() {
         let error = response_body(
             json!({
@@ -1131,6 +1631,54 @@ writer.flush()
         )
         .unwrap_err();
         assert!(error.to_string().contains("breakpoint refused"));
+    }
+
+    #[test]
+    fn conditional_breakpoints_require_adapter_support_and_keep_protocol_fields() {
+        let script = r#"
+import json, sys
+while line := sys.stdin.buffer.readline():
+    size = int(line.split(b":")[1]); assert sys.stdin.buffer.readline() == b"\r\n"
+    request = json.loads(sys.stdin.buffer.read(size))
+    body = {} if request["command"] == "initialize" else request.get("arguments", {})
+    raw = json.dumps({"type":"response", "request_seq":request["seq"], "command":request["command"], "success":True, "body":body}).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw); sys.stdout.buffer.flush()
+    if request["command"] == "disconnect": break
+"#;
+        let Some((root, config)) = python_adapter(script) else {
+            return;
+        };
+        let mut session =
+            DebuggerSession::start(&root, &config, "conditions", Duration::from_secs(10)).unwrap();
+        let condition = SourceBreakpoint {
+            line: 2,
+            condition: Some("count > 1".into()),
+            hit_condition: Some("2".into()),
+            log_message: None,
+        };
+        assert!(
+            session
+                .set_source_breakpoints(&root.join("main.rs"), std::slice::from_ref(&condition))
+                .unwrap_err()
+                .to_string()
+                .contains("does not support conditional")
+        );
+        session.capabilities = json!({"supportsConditionalBreakpoints":true});
+        assert!(
+            session
+                .validate_source_breakpoints(std::slice::from_ref(&condition))
+                .unwrap_err()
+                .to_string()
+                .contains("does not support hit")
+        );
+        session.capabilities["supportsHitConditionalBreakpoints"] = json!(true);
+        let value = session
+            .set_source_breakpoints(&root.join("main.rs"), &[condition])
+            .unwrap();
+        assert_eq!(value["breakpoints"][0]["condition"], "count > 1");
+        assert_eq!(value["breakpoints"][0]["hitCondition"], "2");
+        session.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

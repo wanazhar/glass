@@ -101,8 +101,8 @@ uncertain work rather than replaying tools or pending automatic activations.
 Idle workers hold no provider request. Local viewers make no model requests;
 transcripts load in bounded pages rather than filling the parent's prompt.
 
-See the [persistent-agent contract](plan/persistent-agents.md) for the original
-contract and [lifecycle audit](plan/execution-lifecycle-audit.md) for ownership.
+The original persistent-agent contract and lifecycle audit are internal
+historical records; this guide is the current ownership and behavior reference.
 
 ## One-shot delegation
 

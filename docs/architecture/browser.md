@@ -7,7 +7,7 @@ Status: Accepted
 Define the lowest-cost correct browser contract shared by CLI, MCP, and TUI.
 Feature-enabled products route browser operations through the Glass-owned
 native runtime by default; its current semantic, layout, rendering, and
-resource contract is specified in [Native browser engine](native-engine.md).
+resource contract is specified in the [native engine architecture](native-engine.md).
 This document describes the full Chromium `CdpBrowserSession`/CDP migration data
 plane, selected with `--browser-runtime chromium`. The bounded Firefox and
 Safari path is specified in the [Browser Host RFC](../browser-host-rfc.md#current-browser-runtime-mapping).

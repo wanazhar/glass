@@ -505,9 +505,7 @@ glass type 'hello' --target r7:b43 --expected-revision 7
 
 Modifier flags are passed to the page's cancelable click event. On the native
 runtime, Control, Meta, or Shift on a hyperlink opens one background browsing
-context while keeping the source selected. The modifier convention is
-documented in the [native Core Web Profile](plan/native-engine-browser-profile.md);
-the explicit `download` attribute remains required for link downloads. These
+context while keeping the source selected. The modifier convention is documented in the [native Core Web Profile](plan/native-engine-browser-profile.md); the explicit `download` attribute remains required for link downloads. These
 flags require the native runtime; external adapters reject them rather than
 silently dropping input state.
 

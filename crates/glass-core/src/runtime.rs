@@ -462,6 +462,15 @@ fn subagent_read_request_with_secrets(
                 .lock()
                 .map_err(|_| "subagent activity state is unavailable".to_string())?;
             for child in &mut children {
+                if let Some(handoff) = child.get_mut("handoff").and_then(Value::as_object_mut) {
+                    for field in ["result", "blocker", "evidence"] {
+                        if let Some(value) = handoff.get_mut(field)
+                            && let Some(text) = value.as_str()
+                        {
+                            *value = json!(parent_secrets.redact(text));
+                        }
+                    }
+                }
                 if child["state"].as_str() == Some("running")
                     && !crate::team::get(parent_session_id)
                         .is_some_and(|h| h.has_viewer_child(child["taskId"].as_str().unwrap_or("")))

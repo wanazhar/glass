@@ -8,7 +8,7 @@ control plane is an integrated optional app surface for UI work and verification
 
 **Status: Current source checkout.** The workspace package version is `0.3.14`;
 this checkout includes changes after the published `0.3.14` release. See the
-[release evidence](https://github.com/wanazhar/glass/blob/main/docs/release-evidence.md)
+[release notes](https://github.com/wanazhar/glass/blob/main/docs/releases/0.3.14.md)
 for the published source and artifacts. Checkout-only TUI behavior is labeled
 here rather than presented as published-release behavior.
 

@@ -34,7 +34,13 @@ def markdown_paths(root: pathlib.Path = ROOT) -> list[str]:
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"],
         cwd=root, text=True,
     )
-    return sorted(set(line for line in output.splitlines() if line))
+    return sorted(
+        set(
+            line
+            for line in output.splitlines()
+            if line and not line.startswith("internal-docs/")
+        )
+    )
 
 
 def classify(path: str) -> str:
@@ -42,7 +48,7 @@ def classify(path: str) -> str:
     parts = pathlib.PurePosixPath(lower).parts
     if any(part in parts for part in ("fixtures", "generated", "assets")):
         return "generated"
-    if path in {"CHANGELOG.md", "docs/release-evidence.md", "apps/glass-ios/PR-round6.md", "apps/glass-ios/PR-round8.md"} or "releases" in parts or "release-checklist" in lower:
+    if path == "CHANGELOG.md" or "releases" in parts:
         return "record"
     if any(part in parts for part in ("plan", "migration", "design", "research", "archive", "reviews")):
         return "historical"

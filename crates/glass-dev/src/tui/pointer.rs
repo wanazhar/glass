@@ -48,6 +48,44 @@ impl PointerState {
     }
 
     pub fn handle(&mut self, state: &mut DevTuiState, mouse: MouseEvent, now: Instant) -> bool {
+        if state.editor_layout.split
+            && overlay::active_overlay(state) == Some(ActiveOverlay::FullscreenEditor)
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            let areas = super::editor_layout::areas(
+                &state.editor_layout,
+                Rect::new(0, 0, state.terminal_width, state.terminal_height),
+            );
+            if areas[1 - state.editor_layout.active].contains((mouse.column, mouse.row).into())
+                && !areas[1].is_empty()
+            {
+                match state.editor_layout_action("other") {
+                    Ok(message) => state.status = message,
+                    Err(e) => state.status = e,
+                }
+                self.reset();
+                return true;
+            }
+        }
+        if overlay::active_overlay(state) == Some(ActiveOverlay::FullscreenEditor)
+            && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        {
+            let screen = Rect::new(0, 0, state.terminal_width, state.terminal_height);
+            if let Some(target) =
+                super::render::editor_document_at(state, screen, mouse.column, mouse.row)
+            {
+                if let Some(index) = target {
+                    match state.switch_editor_document(index) {
+                        Ok(message) => state.status = message,
+                        Err(error) => state.status = error,
+                    }
+                } else {
+                    state.open_document_picker();
+                }
+                self.reset();
+                return true;
+            }
+        }
         match overlay::active_overlay(state) {
             Some(ActiveOverlay::Help) => {
                 match mouse.kind {
@@ -347,6 +385,7 @@ fn apply_primary(state: &mut DevTuiState, hit: &HitRegion) -> bool {
             true
         }
         HitRegion::Git(_) => {
+            state.git_diff_expanded = true;
             state.git_diff_requested = true;
             true
         }
@@ -446,10 +485,25 @@ mod tests {
                 content.height > 0,
                 "file list should have visible rows for {layout:?}"
             );
-            let first_visible = 7usize
+            let tree_rows = super::super::file_browser::file_tree_rows(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            );
+            let selected_tree_row = tree_rows
+                .iter()
+                .position(|row| {
+                    matches!(
+                        row,
+                        super::super::file_browser::FileTreeRow::File { index, .. } if *index == 7
+                    )
+                })
+                .expect("selected file is visible in the tree");
+            let first_visible = selected_tree_row
                 .saturating_add(1)
                 .saturating_sub(usize::from(content.height));
-            let selected_row = content.y + u16::try_from(7 - first_visible).unwrap();
+            let selected_row =
+                content.y + u16::try_from(selected_tree_row - first_visible).unwrap();
             assert_eq!(
                 hit_test(&state, content.x, selected_row),
                 HitRegion::File(7),
@@ -478,8 +532,14 @@ mod tests {
             state.files.truncate(1);
             state.selected_file = 0;
             let content = super::super::render::panel_content_area(files);
-            if content.height > 1 {
-                assert_eq!(hit_test(&state, content.x, content.y + 1), HitRegion::Other);
+            let tree_rows = super::super::file_browser::file_tree_rows(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            );
+            let unused_row = content.y + u16::try_from(tree_rows.len()).unwrap_or(0);
+            if unused_row < content.bottom() {
+                assert_eq!(hit_test(&state, content.x, unused_row), HitRegion::Other);
             }
             state.files.clear();
             assert_eq!(hit_test(&state, content.x, content.y), HitRegion::Other);
@@ -491,7 +551,7 @@ mod tests {
     #[test]
     fn git_file_hits_reject_summary_diff_and_unused_rows() {
         let (mut state, root) = overlay_state();
-        set_viewport(&mut state, TuiLayout::Desktop, 160, 32);
+        set_viewport(&mut state, TuiLayout::Desktop, 200, 32);
         state.surface = DevSurface::Git;
         state.snapshot_ready = true;
         state.git_entries = (0..30)
@@ -510,12 +570,16 @@ mod tests {
         let files = super::super::render::git_file_list_area(&state, geometry.surface);
         let (column, first_row) = first_content_point(files);
         let content = super::super::render::panel_content_area(files);
-        let first_visible = 24usize
+        let first_visible = 25usize
             .saturating_add(1)
             .saturating_sub(usize::from(content.height));
         assert_eq!(
             hit_test(&state, column, first_row),
-            HitRegion::Git(first_visible)
+            if first_visible == 0 {
+                HitRegion::Other
+            } else {
+                HitRegion::Git(first_visible - 1)
+            }
         );
         assert_eq!(
             hit_test(&state, column, content.bottom() - 1),
@@ -531,10 +595,28 @@ mod tests {
             HitRegion::Other,
             "diff panel must not select a file"
         );
+        state.git_diff_expanded = true;
+        for (layout, width, height) in [(TuiLayout::Compact, 80, 24), (TuiLayout::Mobile, 42, 20)] {
+            set_viewport(&mut state, layout, width, height);
+            let geometry = super::super::render::screen_geometry(&state, screen(&state));
+            let files = super::super::render::git_file_list_area(&state, geometry.surface);
+            assert_eq!(files.width, 0, "expanded diff hides the file list");
+            assert_eq!(
+                hit_test(
+                    &state,
+                    geometry.surface.x + geometry.surface.width / 2,
+                    geometry.surface.y + geometry.surface.height / 2,
+                ),
+                HitRegion::Other,
+                "expanded diff must not select a hidden file"
+            );
+        }
+        set_viewport(&mut state, TuiLayout::Desktop, 200, 32);
         state.git_entries.truncate(1);
         state.selected_git_file = 0;
-        if content.height > 1 {
-            assert_eq!(hit_test(&state, column, first_row + 1), HitRegion::Other);
+        if content.height > 2 {
+            assert_eq!(hit_test(&state, column, first_row + 1), HitRegion::Git(0));
+            assert_eq!(hit_test(&state, column, first_row + 2), HitRegion::Other);
         }
         state.git_entries.clear();
         assert_eq!(hit_test(&state, column, first_row), HitRegion::Other);
@@ -561,7 +643,10 @@ mod tests {
         state.selected_process = 24;
 
         let geometry = super::super::render::screen_geometry(&state, screen(&state));
-        let processes = super::super::render::terminal_process_list_area(geometry.surface);
+        let processes = super::super::render::terminal_process_list_area(
+            geometry.surface,
+            state.process_entries.len(),
+        );
         let (column, first_row) = first_content_point(processes);
         let content = super::super::render::panel_content_area(processes);
         let first_visible = 24usize
@@ -1312,7 +1397,7 @@ mod tests {
         let rendered_footer = super::super::render::fullscreen_editor_rows(&state, screen)[2];
         let pointer_footer = super::super::render::pointer_footer_area(&state, screen);
         assert_eq!(rendered_footer, pointer_footer);
-        assert_eq!(rendered_footer.height, 4);
+        assert_eq!(rendered_footer.height, 3);
         assert_eq!(
             hit_test(&state, 10, rendered_footer.y),
             HitRegion::Dock,
@@ -1331,7 +1416,7 @@ mod tests {
     fn ready_agent_composer_keeps_surface_tabs_clickable() {
         let (mut state, root) = overlay_state();
         set_viewport(&mut state, TuiLayout::Desktop, 120, 32);
-        state.surface = DevSurface::Git;
+        state.surface = DevSurface::Terminal;
         state.composer_mode = true;
         let target = (0..state.terminal_height).find_map(|row| {
             (0..state.terminal_width).find_map(|column| {
@@ -1395,7 +1480,10 @@ mod tests {
             at + Duration::from_millis(10),
         );
         assert_eq!(state.selected_more, 2);
-        assert!(state.status.contains("Route 3/8"));
+        assert!(state.status.contains(&format!(
+            "Route 3/{}",
+            DevTuiState::more_route_actions().len()
+        )));
 
         pointer.handle(&mut state, mouse, at + Duration::from_millis(100));
         assert!(state.command_mode);
@@ -1436,7 +1524,7 @@ mod tests {
             let row = route.content.y;
             for column in [
                 route.panel.x,
-                route.panel.x + 1,
+                route.content.x.saturating_sub(1),
                 route.content.right(),
                 route.panel.right() - 1,
             ] {
@@ -1446,13 +1534,12 @@ mod tests {
                     "route border/padding column {column} should not select in {layout:?}"
                 );
             }
-            for border_row in [route.panel.y, route.panel.bottom() - 1] {
-                assert_eq!(
-                    hit_test(&state, route.content.x, border_row),
-                    HitRegion::Other,
-                    "route border row {border_row} should not select in {layout:?}"
-                );
-            }
+            let border_row = route.panel.y;
+            assert_eq!(
+                hit_test(&state, route.content.x, border_row),
+                HitRegion::Other,
+                "route border row {border_row} should not select in {layout:?}"
+            );
 
             drop(state);
             std::fs::remove_dir_all(root).unwrap();

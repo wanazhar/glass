@@ -20,6 +20,7 @@ pub(super) enum ActiveOverlay {
     MutationConfirmation = 11,
     FullscreenEditor = 12,
     Composer = 13,
+    ThemePreview = 45,
     CommandPalette = 14,
     BrowserRecovery = 15,
     AttentionInbox = 16,
@@ -28,6 +29,29 @@ pub(super) enum ActiveOverlay {
     GcCommandMenu = 19,
     NativeGcUiPanel = 20,
     SubagentsViewer = 21,
+    TranscriptSearch = 22,
+    ThreadGitReview = 23,
+    CodeSearch = 24,
+    GitHistory = 25,
+    GitRecovery = 26,
+    Problems = 27,
+    RunMenu = 28,
+    CodeDebug = 29,
+    CodeAssist = 30,
+    GitTools = 31,
+    RepoManager = 32,
+    PrReview = 33,
+    CodeHierarchy = 34,
+    DebugAdvanced = 35,
+    RepositoryAssets = 36,
+    TestExplorer = 37,
+    CodeStructure = 38,
+    DebugConsole = 39,
+    Coverage = 40,
+    DebugWorkflows = 41,
+    GitResolve = 42,
+    SelectiveStash = 43,
+    GitSigning = 44,
 }
 
 impl ActiveOverlay {
@@ -76,10 +100,61 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::FollowUpQueue)
     } else if state.pending_confirmation.is_some() {
         Some(ActiveOverlay::MutationConfirmation)
-    } else if state.code_edit_mode && !state.composer_mode {
-        Some(ActiveOverlay::FullscreenEditor)
+    } else if state.thread_git_review.is_some() {
+        Some(ActiveOverlay::ThreadGitReview)
+    } else if state.git_signing.open {
+        Some(ActiveOverlay::GitSigning)
+    } else if state.selective_stash.open {
+        Some(ActiveOverlay::SelectiveStash)
+    } else if state.git_resolve.open {
+        Some(ActiveOverlay::GitResolve)
+    } else if state.git_recovery.open {
+        Some(ActiveOverlay::GitRecovery)
+    } else if state.debug_workflows.open {
+        Some(ActiveOverlay::DebugWorkflows)
+    } else if state.coverage.open {
+        Some(ActiveOverlay::Coverage)
+    } else if state.debug_console.open {
+        Some(ActiveOverlay::DebugConsole)
+    } else if state.code_structure.focus {
+        Some(ActiveOverlay::CodeStructure)
+    } else if state.test_explorer.open {
+        Some(ActiveOverlay::TestExplorer)
+    } else if state.repository_assets.open {
+        Some(ActiveOverlay::RepositoryAssets)
+    } else if state.debug_advanced.open {
+        Some(ActiveOverlay::DebugAdvanced)
+    } else if state.code_hierarchy.open {
+        Some(ActiveOverlay::CodeHierarchy)
+    } else if state.pr_review.open {
+        Some(ActiveOverlay::PrReview)
+    } else if state.repository_manager.open {
+        Some(ActiveOverlay::RepoManager)
+    } else if state.git_tools.open {
+        Some(ActiveOverlay::GitTools)
+    } else if state.git_history.open {
+        Some(ActiveOverlay::GitHistory)
+    } else if state.run_menu.open {
+        Some(ActiveOverlay::RunMenu)
+    } else if state.code_assist.open {
+        Some(ActiveOverlay::CodeAssist)
+    } else if state.code_debug.panel.is_some() {
+        Some(ActiveOverlay::CodeDebug)
+    } else if state.problems.open {
+        Some(ActiveOverlay::Problems)
+    } else if state.code_search.open {
+        Some(ActiveOverlay::CodeSearch)
+    } else if state.transcript_search.open || state.project_search.open {
+        Some(ActiveOverlay::TranscriptSearch)
+    } else if state.theme_preview.is_some() {
+        Some(ActiveOverlay::ThemePreview)
     } else if state.command_mode {
         Some(ActiveOverlay::CommandPalette)
+    } else if state.surface == super::state::DevSurface::Code
+        && state.code_edit_mode
+        && !state.composer_mode
+    {
+        Some(ActiveOverlay::FullscreenEditor)
     } else if state.browser_recovery.is_some() {
         Some(ActiveOverlay::BrowserRecovery)
     } else if state.composer_mode {
@@ -131,6 +206,42 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_editor_yields_to_other_surfaces_and_returns_with_its_mode() {
+        use super::super::state::DevSurface;
+        let (mut state, root) = state();
+        state.surface = DevSurface::Code;
+        state.code_edit_mode = true;
+        state.composer_mode = false;
+        assert_eq!(
+            active_overlay(&state),
+            Some(ActiveOverlay::FullscreenEditor)
+        );
+        for surface in [
+            DevSurface::Git,
+            DevSurface::Debug,
+            DevSurface::Terminal,
+            DevSurface::App,
+        ] {
+            state.show_surface(surface);
+            assert_ne!(
+                active_overlay(&state),
+                Some(ActiveOverlay::FullscreenEditor)
+            );
+            assert!(
+                state.code_edit_mode,
+                "retain the editor for the return trip"
+            );
+            state.show_surface(DevSurface::Code);
+            assert_eq!(
+                active_overlay(&state),
+                Some(ActiveOverlay::FullscreenEditor)
+            );
+        }
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn browser_recovery_waits_behind_every_active_overlay() {
         let (mut state, root) = state();
         state.browser_recovery = Some(super::super::state::BrowserRecoveryOffer::from_error(
@@ -145,6 +256,7 @@ mod tests {
         state.composer_mode = true;
         assert_eq!(active_overlay(&state), Some(ActiveOverlay::BrowserRecovery));
         state.composer_mode = false;
+        state.surface = super::super::state::DevSurface::Code;
         state.code_edit_mode = true;
         assert_eq!(
             active_overlay(&state),
@@ -164,6 +276,7 @@ mod tests {
             call,
             context,
             summary: "Stage file".into(),
+            scroll: 0,
         });
         assert_eq!(
             active_overlay(&state),

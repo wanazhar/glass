@@ -20,13 +20,7 @@ VERSION_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 HISTORICAL_PATH_PARTS = frozenset({"design", "migration", "plan", "releases"})
 GENERATED_PATH_PARTS = frozenset({"assets", "fixtures"})
-RECORD_DOCUMENTS = frozenset(
-    {
-        "CHANGELOG.md",
-        "docs/release-checklist.md",
-        "docs/release-evidence.md",
-    }
-)
+RECORD_DOCUMENTS = frozenset({"CHANGELOG.md"})
 
 FORBIDDEN_MARKERS = (
     "0.2.0 is unpublished",
@@ -89,13 +83,11 @@ SEMANTIC_AUDIT_TERMS = (
 STATIC_REQUIRED_MARKERS = {
     "README.md": [
         "docs/feature-parity.md",
-        "docs/release-evidence.md",
     ],
-    "docs/plan/README.md": [
-        "[ir-030-081](tasks/ir-030-081.md)",
-        "[ir-030-089](tasks/ir-030-089.md)",
-        "`glass-browser 0.3.0` is published on crates.io",
-        "release delivery record are complete",
+    "docs/release-checklist.md": [
+        "## Canonical release procedure (mandatory)",
+        "### Mandatory failure recovery",
+        "### Required release record",
     ],
     "docs/installation.md": [
         "## Fully uninstall Glass",
@@ -107,24 +99,6 @@ STATIC_REQUIRED_MARKERS = {
         "0.3.0 release baseline",
         "runtime verification",
         "feature parity matrix](feature-parity.json)",
-    ],
-    "docs/release-evidence.md": [
-        "## 0.3.2 publication evidence",
-        "## 0.3.3 release evidence",
-        "## 0.3.4 release evidence",
-        "## 0.3.12 release evidence",
-        "## 0.3.13 release evidence",
-        "Release workflow run 31254928934",
-        "GitHub Release v0.3.2",
-        "`feature-parity.json`",
-        "cargo publish --locked --dry-run",
-        "`glass-browser 0.3.0` to crates.io",
-        "85 advertised MCP tools",
-    ],
-    "docs/plan/analysis/release-audit-028.md": [
-        "`0.2.0` publication boundary has been crossed",
-        "`0.2.7 published; source-only GitHub Release",
-        "`0.2.8 local development; not ready for",
     ],
 }
 
@@ -238,7 +212,9 @@ def discover_markdown_documents(root: pathlib.Path = ROOT) -> list[pathlib.Path]
     return sorted(
         root / relative
         for relative in output.splitlines()
-        if relative and (root / relative).is_file()
+        if relative
+        and not relative.startswith("internal-docs/")
+        and (root / relative).is_file()
     )
 
 
@@ -289,14 +265,6 @@ def required_markers(
                     if previous_version
                     else [f"# Migrate to {current_version}"]
                 ),
-            ],
-            "docs/release-checklist.md": [
-                f"release checkout is `glass-browser` and `glass-dev` version `{current_version}`",
-                f"## {current_version} release",
-            ],
-            "docs/release-evidence.md": [
-                f"## {current_version} release evidence",
-                f"VERSION={current_version}",
             ],
         }
     )

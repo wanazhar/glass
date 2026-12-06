@@ -105,15 +105,16 @@ impl Editor {
         self.cursor = self.buf.len();
     }
 
-    /// Place the cursor at a UTF-8 byte offset, clamped to a valid boundary.
-    /// Hosts with durable drafts can restore their own cursor without giving
-    /// this editor ownership of persistence or session identity.
+    /// Place the cursor at a UTF-8 byte offset, clamped to a valid grapheme
+    /// boundary. Hosts with durable drafts can restore their own cursor without
+    /// giving this editor ownership of persistence or session identity.
     pub fn set_cursor(&mut self, cursor: usize) {
         let cursor = cursor.min(self.buf.len());
-        self.cursor = (0..=cursor)
-            .rev()
-            .find(|offset| self.buf.is_char_boundary(*offset))
-            .unwrap_or(0);
+        self.cursor = if crate::text::is_grapheme_boundary(&self.buf, cursor) {
+            cursor
+        } else {
+            crate::text::prev_grapheme_boundary(&self.buf, cursor)
+        };
         self.goal_col = None;
     }
 
@@ -328,9 +329,11 @@ impl Editor {
         // The line the cursor is on is the last one that
         // starts at or before it.
         let cur = starts.partition_point(|&s| s <= self.cursor) - 1;
-        // Column in characters, not bytes: a byte column
-        // would drift inside a multi-byte character.
-        let col = self.buf[starts[cur]..self.cursor].chars().count();
+        // Column in terminal cells, not bytes or scalar values: a byte column
+        // would drift inside a multi-byte character, while scalar counting
+        // treats a ZWJ emoji as several positions even though it occupies one
+        // displayed unit.
+        let col = crate::text::width(&self.buf[starts[cur]..self.cursor]);
         let goal = self.goal_col.unwrap_or(col);
         self.goal_col = Some(goal);
 
@@ -345,16 +348,18 @@ impl Editor {
             self.buf.len()
         };
         let line = &self.buf[line_start..line_end];
-        let target_col = goal.min(line.chars().count());
 
-        // Turn the character column back into a byte
-        // offset inside the target line.
-        let mut off = 0usize;
-        for (seen, c) in line.chars().enumerate() {
-            if seen == target_col {
+        // Turn the cell column back into a byte offset at a grapheme boundary.
+        // A wide cluster is included only when it fully fits inside the goal.
+        let mut off = line.len();
+        let mut used = 0usize;
+        for (byte, cluster) in crate::text::grapheme_indices(line) {
+            let cells = crate::text::grapheme_width(cluster);
+            if used == goal || used.saturating_add(cells) > goal {
+                off = byte;
                 break;
             }
-            off += c.len_utf8();
+            used += cells;
         }
         self.cursor = line_start + off;
     }
@@ -478,11 +483,10 @@ impl Default for Editor {
     }
 }
 
-/// Wrap on character boundaries so we never split a UTF-8
-/// sequence, and on newlines so pasted multi-line text keeps
-/// its line breaks instead of being flattened or, worse,
-/// emitting a raw carriage return that desynchronizes the
-/// row accounting.
+/// Wrap on grapheme boundaries so tests never split a UTF-8
+/// sequence or joined display unit, and on newlines so pasted multi-line text
+/// keeps its line breaks instead of being flattened or, worse, emitting a raw
+/// carriage return that desynchronizes the row accounting.
 #[cfg(test)]
 fn wrap(text: &str, width: usize) -> Vec<&str> {
     if text.is_empty() {
@@ -496,8 +500,8 @@ fn wrap(text: &str, width: usize) -> Vec<&str> {
         }
         let mut start = 0;
         let mut cells = 0;
-        for (i, c) in line.char_indices() {
-            let n = crate::text::char_width(c);
+        for (i, cluster) in crate::text::grapheme_indices(line) {
+            let n = crate::text::grapheme_width(cluster);
             if cells + n > width {
                 lines.push(&line[start..i]);
                 start = i;
@@ -514,39 +518,28 @@ fn wrap(text: &str, width: usize) -> Vec<&str> {
 }
 
 fn prev_boundary(s: &str, at: usize) -> usize {
-    if at == 0 {
-        return 0;
-    }
-    let mut i = at - 1;
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
+    crate::text::prev_grapheme_boundary(s, at)
 }
 
 fn next_boundary(s: &str, at: usize) -> usize {
-    if at >= s.len() {
-        return s.len();
-    }
-    let mut i = at + 1;
-    while i < s.len() && !s.is_char_boundary(i) {
-        i += 1;
-    }
-    i
+    crate::text::next_grapheme_boundary(s, at)
 }
 
 fn cursor_position(buf: &str, cursor: usize, width: usize) -> (u16, u16) {
     let width = width.max(1);
     let mut row = 0usize;
     let mut col = 0usize;
-    for c in buf[..cursor].chars() {
-        if c == '\n' {
+    for (offset, cluster) in crate::text::grapheme_indices(buf) {
+        if offset >= cursor {
+            break;
+        }
+        if cluster == "\n" {
             row += 1;
             col = 0;
         } else {
             // Wrap before placing, so a full row followed
             // by a newline advances one row, not two.
-            let cells = crate::text::char_width(c);
+            let cells = crate::text::grapheme_width(cluster);
             if col + cells > width || col == width {
                 row += 1;
                 col = 0;
@@ -801,5 +794,53 @@ mod tests {
         let submitted = editor.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(submitted, Edit::Submit("credential-sentinel".into()));
         assert!(editor.history.is_empty());
+    }
+
+    #[test]
+    fn joined_emoji_wrap_and_cursor_stay_on_one_display_unit() {
+        let text = "xx👩‍💻yy";
+        let (row, col) = cursor_position(text, "xx👩‍💻".len(), 4);
+        assert_eq!((row, col), (1, 0));
+        assert_eq!(crate::text::wrap(text, 4), ["xx👩‍💻", "yy"]);
+
+        let mut editor = Editor::new();
+        editor.set_text(text);
+        editor.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(editor.text(), "xx👩‍💻y");
+        editor.set_cursor("xx👩‍💻".len());
+        editor.key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(editor.cursor(), "xx".len());
+        editor.set_cursor("xx👩‍💻".len());
+        editor.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(editor.text(), "xxy");
+    }
+
+    #[test]
+    fn combining_and_flag_graphemes_have_terminal_cell_positions() {
+        let text = "e\u{301}🇯🇵x";
+        assert_eq!(cursor_position(text, "e\u{301}".len(), 8), (0, 1));
+        assert_eq!(cursor_position(text, "e\u{301}🇯🇵".len(), 8), (0, 3));
+    }
+
+    #[test]
+    fn move_line_tracks_display_cells_at_grapheme_boundaries() {
+        let mut editor = Editor::new();
+        editor.set_text("a👩‍💻b\nc界d");
+        editor.set_cursor("a👩‍💻".len());
+        editor.move_line(1);
+        let second_start = "a👩‍💻b\n".len();
+        assert_eq!(editor.cursor(), second_start + "c界".len());
+        editor.move_line(-1);
+        assert_eq!(editor.cursor(), "a👩‍💻".len());
+
+        let mut narrow = Editor::new();
+        narrow.set_text("x\n界a");
+        narrow.set_cursor(1);
+        narrow.move_line(1);
+        assert_eq!(
+            narrow.cursor(),
+            2,
+            "wide cluster remains ahead of the cursor"
+        );
     }
 }

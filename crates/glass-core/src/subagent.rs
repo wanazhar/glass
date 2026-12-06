@@ -162,6 +162,34 @@ pub fn persist_child_link(
     finished_at_ms: Option<u64>,
     last_seq: u64,
 ) -> Result<(), String> {
+    write_child_link(
+        scratch,
+        link,
+        child_session_id,
+        ChildLinkProgress {
+            state,
+            started_at_ms,
+            finished_at_ms,
+            last_seq,
+            handoff: None,
+        },
+    )
+}
+
+struct ChildLinkProgress<'a> {
+    state: &'a str,
+    started_at_ms: u64,
+    finished_at_ms: Option<u64>,
+    last_seq: u64,
+    handoff: Option<&'a serde_json::Value>,
+}
+
+fn write_child_link(
+    scratch: &Path,
+    link: &ChildLink,
+    child_session_id: &str,
+    progress: ChildLinkProgress<'_>,
+) -> Result<(), String> {
     if !valid_session_id(child_session_id)
         || !valid_session_id(&link.task_id)
         || !valid_session_id(&link.parent_session_id)
@@ -170,7 +198,10 @@ pub fn persist_child_link(
         || link.parent_call_id.chars().any(char::is_control)
         || link.task_count == 0
         || link.task_index >= link.task_count
-        || !matches!(state, "running" | "completed" | "failed" | "cancelled")
+        || !matches!(
+            progress.state,
+            "running" | "completed" | "failed" | "cancelled"
+        )
     {
         return Err("invalid child link identifier".into());
     }
@@ -188,7 +219,7 @@ pub fn persist_child_link(
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("cannot protect child link directory: {error}"))?;
     }
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "taskId":link.task_id,
         "parentSessionId":link.parent_session_id,
         "parentTurnId":link.parent_turn_id,
@@ -197,11 +228,14 @@ pub fn persist_child_link(
         "taskCount":link.task_count,
         "childSessionId":child_session_id,
         "readOnly":link.read_only,
-        "state":state,
-        "startedAtMs":started_at_ms,
-        "finishedAtMs":finished_at_ms,
-        "lastSeq":last_seq,
+        "state":progress.state,
+        "startedAtMs":progress.started_at_ms,
+        "finishedAtMs":progress.finished_at_ms,
+        "lastSeq":progress.last_seq,
     });
+    if let Some(handoff) = progress.handoff {
+        value["handoff"] = handoff.clone();
+    }
     let destination = directory.join(format!("{child_session_id}.json"));
     let temporary = directory.join(format!(".{}.{}.tmp", link.task_id, unique_id()));
     let mut options = std::fs::OpenOptions::new();
@@ -428,6 +462,7 @@ pub fn run_task_observed(
         return report.into();
     }
     let sequence = std::cell::Cell::new(0_u64);
+    let evidence = std::cell::RefCell::new(String::new());
     let emit = |kind: &'static str, mut data: serde_json::Value| {
         let seq = sequence.get().saturating_add(1);
         sequence.set(seq);
@@ -442,6 +477,15 @@ pub fn run_task_observed(
         data["childSessionId"] = serde_json::json!(child_session_id);
         data["seq"] = serde_json::json!(seq);
         redact_and_bound_child_event(parent.secrets, &mut data);
+        if kind == "tool_end" && data["isError"].as_bool() == Some(false) {
+            let detail = data["summary"]
+                .as_str()
+                .filter(|summary| !summary.trim().is_empty())
+                .or_else(|| data["text"].as_str());
+            if let Some(detail) = detail.filter(|detail| !detail.trim().is_empty()) {
+                *evidence.borrow_mut() = truncate_child_event_text(detail, 512).0;
+            }
+        }
         observer(ChildEvent { data });
     };
     emit(
@@ -551,17 +595,35 @@ pub fn run_task_observed(
         Err(error) => ("failed", format!("subagent failed: {error}")),
     };
     let finished = unix_millis();
-    let status_persisted = persist_child_link(
+    let report = parent.secrets.redact(&session.secrets.redact(&report));
+    let evidence = parent
+        .secrets
+        .redact(&session.secrets.redact(&evidence.borrow()));
+    let (preview, truncated) = truncate_child_event_text(&report, 1024);
+    let (result, blocker) = if status == "failed" {
+        (None, Some(preview))
+    } else {
+        (Some(preview), None)
+    };
+    let handoff = serde_json::json!({
+        "result":result,
+        "blocker":blocker,
+        "evidence":truncate_child_event_text(&evidence, 512).0,
+        "truncated":truncated,
+    });
+    let status_persisted = write_child_link(
         scratch,
         &link,
         &child_session_id,
-        status,
-        now,
-        Some(finished),
-        sequence.get().saturating_add(1),
+        ChildLinkProgress {
+            state: status,
+            started_at_ms: now,
+            finished_at_ms: Some(finished),
+            last_seq: sequence.get().saturating_add(1),
+            handoff: Some(&handoff),
+        },
     )
     .is_ok();
-    let report = parent.secrets.redact(&session.secrets.redact(&report));
     emit(
         "finished",
         serde_json::json!({
@@ -1226,6 +1288,14 @@ mod tests {
         let child_id = started["childSessionId"].as_str().unwrap().to_owned();
         drop(events);
 
+        let children = list_linked_children(&scratch, "parent-session").unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["childSessionId"], child_id);
+        assert_eq!(
+            children[0]["handoff"]["result"],
+            "before [redacted secret] after"
+        );
+
         let child = Session::open_readonly(&scratch, &child_id).unwrap();
         let transcript = format!("{:?}", child.history_records());
         assert!(!transcript.contains("assignment-sentinel"));
@@ -1303,6 +1373,11 @@ mod tests {
         let children = list_linked_children(&scratch, "parent-session").unwrap();
         assert_eq!(children.len(), 1);
         assert_eq!(children[0]["state"], "failed");
+        assert_eq!(
+            children[0]["handoff"]["blocker"],
+            "subagent failed: provider unavailable"
+        );
+        assert!(children[0]["handoff"]["result"].is_null());
         assert_eq!(children[0]["lastSeq"], events.last().unwrap()["seq"]);
         let _ = std::fs::remove_dir_all(&scratch);
     }

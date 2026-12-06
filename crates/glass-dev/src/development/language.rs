@@ -2,7 +2,7 @@ use super::{DevelopmentError, DevelopmentResult, read_bounded_utf8};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
 };
 
 const MAX_LSP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
-const RENAME_INDEX_WAIT: Duration = Duration::from_secs(30);
+const RENAME_INDEX_WAIT: Duration = Duration::from_secs(60);
 const RENAME_CONTENT_MODIFIED_RETRIES: usize = 3;
 /// Bounded attempts for a rename whose first answer came back empty while the
 /// language server index was still warming.
@@ -21,6 +21,7 @@ const RENAME_INDEX_ATTEMPTS: usize = 3;
 // Some rust-analyzer versions publish an empty snapshot before their first
 // real check completes. Keep waiting within the existing bounded request
 // deadline so that the empty snapshot cannot mask a later diagnostic.
+const DIAGNOSTICS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAGNOSTICS_EMPTY_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,12 +49,23 @@ pub struct LanguageDiagnostic {
 pub(crate) struct LspClient {
     root: PathBuf,
     server_settings: Value,
+    server_capabilities: Value,
     child: Child,
     input: ChildStdin,
     output: Receiver<Value>,
     next_id: u64,
     documents: BTreeMap<String, OpenDocument>,
+    diagnostics: VecDeque<PublishedDiagnostics>,
+    active_progress: BTreeSet<String>,
     shutdown: bool,
+}
+
+struct PublishedDiagnostics {
+    uri: String,
+    version: i64,
+    items: Vec<Value>,
+    received: Instant,
+    bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -130,8 +142,11 @@ impl LspClient {
             child,
             input,
             output: receiver,
+            server_capabilities: Value::Null,
             next_id: 1,
             documents: BTreeMap::new(),
+            diagnostics: VecDeque::new(),
+            active_progress: BTreeSet::new(),
             shutdown: false,
         };
         client.initialize(initialization_options)?;
@@ -148,46 +163,100 @@ impl LspClient {
     }
 
     pub fn diagnostics(&mut self, path: &str) -> DevelopmentResult<Vec<LanguageDiagnostic>> {
-        let relative = Path::new(path);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
-            return Err(DevelopmentError::PathOutsideWorkspace(relative.into()));
-        }
-        let uri = self.sync_document(path)?.uri.clone();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let document = self.sync_document(path)?;
+        self.collect_diagnostics(&document)?
+            .iter()
+            .map(|raw| parse_diagnostic(path, raw))
+            .collect()
+    }
+
+    pub(crate) fn diagnostics_with_content(
+        &mut self,
+        path: &str,
+        content: &str,
+    ) -> DevelopmentResult<Vec<(LanguageDiagnostic, Value)>> {
+        let document = self.sync_document_with_content(path, content)?;
+        self.collect_diagnostics(&document)?
+            .into_iter()
+            .map(|raw| Ok((parse_diagnostic(path, &raw)?, raw)))
+            .collect()
+    }
+
+    fn collect_diagnostics(
+        &mut self,
+        document: &LanguageDocument,
+    ) -> DevelopmentResult<Vec<Value>> {
+        let deadline = Instant::now() + DIAGNOSTICS_REQUEST_TIMEOUT;
+        let mut empty_snapshot = false;
         let mut empty_published_at = None;
+        // Outline, completion and other requests can receive diagnostics while
+        // waiting for their own replies. Preserve those publications, and drain
+        // newer queued notifications before using the current-version snapshot.
+        for _ in 0..256 {
+            let Ok(value) = self.output.try_recv() else {
+                break;
+            };
+            self.handle_server_message(&value)?;
+        }
+        if let Some(published) = self.diagnostics.iter().find(|published| {
+            published.uri == document.uri && published.version == document.version
+        }) {
+            if !published.items.is_empty() {
+                return Ok(published.items.clone());
+            }
+            empty_snapshot = true;
+            if self.active_progress.is_empty() {
+                empty_published_at = Some(published.received);
+            }
+        }
         while Instant::now() < deadline {
-            if empty_published_at
-                .is_some_and(|published: Instant| published.elapsed() >= DIAGNOSTICS_EMPTY_GRACE)
-            {
+            if empty_snapshot {
+                if self.active_progress.is_empty() {
+                    if empty_published_at.is_none() {
+                        empty_published_at = Some(Instant::now());
+                    }
+                } else {
+                    empty_published_at = None;
+                }
+            }
+            let empty_ready = empty_published_at
+                .is_some_and(|published: Instant| published.elapsed() >= DIAGNOSTICS_EMPTY_GRACE);
+            if empty_ready && self.active_progress.is_empty() {
                 return Ok(Vec::new());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let wait = empty_published_at
                 .map(|published: Instant| {
-                    remaining.min(
-                        (published + DIAGNOSTICS_EMPTY_GRACE)
-                            .saturating_duration_since(Instant::now()),
-                    )
+                    let until_empty_ready = (published + DIAGNOSTICS_EMPTY_GRACE)
+                        .saturating_duration_since(Instant::now());
+                    if until_empty_ready.is_zero() && !self.active_progress.is_empty() {
+                        remaining.min(Duration::from_millis(250))
+                    } else {
+                        remaining.min(until_empty_ready)
+                    }
                 })
                 .unwrap_or(remaining);
             let value = match self.output.recv_timeout(wait) {
                 Ok(value) => value,
-                Err(mpsc::RecvTimeoutError::Timeout) if empty_published_at.is_some() => {
+                Err(mpsc::RecvTimeoutError::Timeout) if empty_ready => {
                     return Ok(Vec::new());
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(error) => {
                     return Err(DevelopmentError::Process(format!(
                         "language diagnostics timed out: {error}"
                     )));
                 }
             };
+            self.handle_server_message(&value)?;
             if value.get("method").and_then(Value::as_str)
                 != Some("textDocument/publishDiagnostics")
-                || value.pointer("/params/uri").and_then(Value::as_str) != Some(uri.as_str())
+                || value.pointer("/params/uri").and_then(Value::as_str)
+                    != Some(document.uri.as_str())
+                || value
+                    .pointer("/params/version")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|version| version != document.version)
             {
                 continue;
             }
@@ -200,14 +269,13 @@ impl LspClient {
                     )
                 })?;
             if diagnostics.is_empty() {
-                note_empty_diagnostics(&mut empty_published_at, Instant::now());
+                empty_snapshot = true;
+                if self.active_progress.is_empty() {
+                    note_empty_diagnostics(&mut empty_published_at, Instant::now());
+                }
                 continue;
             }
-            return diagnostics
-                .iter()
-                .take(512)
-                .map(|diagnostic| parse_diagnostic(path, diagnostic))
-                .collect();
+            return Ok(diagnostics.iter().take(512).cloned().collect());
         }
         Err(DevelopmentError::Process(
             "language diagnostics timed out".into(),
@@ -239,6 +307,8 @@ impl LspClient {
             if document.text != text {
                 document.version = document.version.saturating_add(1);
                 document.text.clone_from(&text);
+                self.diagnostics
+                    .retain(|published| published.uri != document.uri);
                 let notification = serde_json::json!({
                     "jsonrpc": "2.0", "method": "textDocument/didChange",
                     "params": {"textDocument": {"uri": document.uri, "version": document.version},
@@ -283,7 +353,69 @@ impl LspClient {
             .documents
             .remove(&normalized)
             .ok_or_else(|| DevelopmentError::NotFound(format!("open language document {path}")))?;
+        self.diagnostics
+            .retain(|published| published.uri != document.uri);
         self.notify(serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":document.uri}}}))
+    }
+
+    pub(crate) fn resolve_editor_completion(&mut self, item: Value) -> DevelopmentResult<Value> {
+        if self
+            .server_capabilities
+            .pointer("/completionProvider/resolveProvider")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            Ok(self.request_result("completionItem/resolve", item)?.result)
+        } else {
+            Ok(item)
+        }
+    }
+
+    pub(crate) fn editor_capabilities(&self) -> Value {
+        self.server_capabilities.clone()
+    }
+
+    pub(crate) fn require_hierarchy(&self, calls: bool) -> DevelopmentResult<()> {
+        let key = if calls {
+            "callHierarchyProvider"
+        } else {
+            "typeHierarchyProvider"
+        };
+        if self
+            .server_capabilities
+            .get(key)
+            .is_some_and(|v| v == true || v.is_object())
+        {
+            Ok(())
+        } else {
+            Err(DevelopmentError::InvalidInput(format!(
+                "This language server does not advertise {key}"
+            )))
+        }
+    }
+    pub(crate) fn editor_request(
+        &mut self,
+        method: &str,
+        path: &str,
+        position: Value,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let document = self
+            .documents
+            .get(path)
+            .ok_or_else(|| DevelopmentError::InvalidInput("Sync the source buffer first".into()))?;
+        let mut params =
+            serde_json::json!({"textDocument":{"uri":document.uri},"position":position});
+        match method {
+            "textDocument/references" => {
+                params["context"] = serde_json::json!({"includeDeclaration":true})
+            }
+            "textDocument/completion" => params["context"] = serde_json::json!({"triggerKind":1}),
+            "textDocument/signatureHelp" => {
+                params["context"] = serde_json::json!({"triggerKind":1,"isRetrigger":false})
+            }
+            _ => {}
+        }
+        self.request_result(method, params)
     }
 
     pub fn hover(
@@ -379,7 +511,7 @@ impl LspClient {
             path,
             line,
             character,
-            serde_json::json!({"context":{"triggerKind":1}}),
+            serde_json::json!({"context":{"triggerKind":1,"includeDeclaration":true}}),
         )
     }
 
@@ -440,6 +572,130 @@ impl LspClient {
                 "context":{"diagnostics":diagnostics}
             }),
         )
+    }
+
+    fn action_versions_match(&self, action: &Value) -> bool {
+        let mut versions: BTreeMap<String, i64> = self
+            .documents
+            .values()
+            .map(|document| (document.uri.clone(), document.version))
+            .collect();
+        for change in action
+            .pointer("/edit/documentChanges")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match change["kind"].as_str() {
+                Some("rename") => {
+                    let Some(old) = change["oldUri"].as_str() else {
+                        return false;
+                    };
+                    let Some(new) = change["newUri"].as_str() else {
+                        return false;
+                    };
+                    if let Some(version) = versions.remove(old) {
+                        versions.insert(new.into(), version);
+                    }
+                }
+                Some("create" | "delete") => {
+                    if let Some(uri) = change["uri"].as_str() {
+                        versions.remove(uri);
+                    }
+                }
+                _ => {
+                    if let Some(version) = change
+                        .pointer("/textDocument/version")
+                        .filter(|value| !value.is_null())
+                    {
+                        let Some(uri) = change.pointer("/textDocument/uri").and_then(Value::as_str)
+                        else {
+                            return false;
+                        };
+                        if version.as_i64().is_none()
+                            || version.as_i64() != versions.get(uri).copied()
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+    pub(crate) fn retire_editor_document(&mut self, path: &str) -> DevelopmentResult<()> {
+        if let Some(document) = self.documents.remove(path) {
+            self.notify(serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":document.uri}}}))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn refactor_actions(
+        &mut self,
+        path: &str,
+        start: DiagnosticPosition,
+        end: DiagnosticPosition,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let uri = self
+            .documents
+            .get(path)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "Sync the source buffer before requesting actions".into(),
+                )
+            })?
+            .uri
+            .clone();
+        let mut response = self.request_result("textDocument/codeAction", serde_json::json!({
+            "textDocument": {"uri": uri}, "range": {"start": protocol_position(&start), "end": protocol_position(&end)},
+            "context": {"diagnostics": [], "only": ["refactor", "source.organizeImports", "source.fixAll"], "triggerKind": 1}
+        }))?;
+        if let Some(actions) = response.result.as_array_mut() {
+            actions.truncate(32);
+            if self
+                .server_capabilities
+                .pointer("/codeActionProvider/resolveProvider")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let mut resolved = 0;
+                for action in actions.iter_mut() {
+                    if resolved < 8
+                        && action["edit"].is_null()
+                        && action["command"].is_null()
+                        && action["disabled"].is_null()
+                        && !action["data"].is_null()
+                    {
+                        resolved += 1;
+                        if let Ok(response) =
+                            self.request_result("codeAction/resolve", action.clone())
+                        {
+                            *action = response.result;
+                        }
+                    }
+                }
+            }
+            actions.retain(|action| self.action_versions_match(action));
+        }
+        Ok(response)
+    }
+
+    pub(crate) fn quick_fixes(
+        &mut self,
+        diagnostic: &LanguageDiagnostic,
+        raw: Value,
+        content: &str,
+    ) -> DevelopmentResult<LanguageResponse> {
+        let document = self.sync_document_with_content(&diagnostic.path, content)?;
+        let mut response = self.request_result("textDocument/codeAction", serde_json::json!({
+            "textDocument": {"uri": document.uri},
+            "range": {"start": protocol_position(&diagnostic.start), "end": protocol_position(&diagnostic.end)},
+            "context": {"diagnostics": [raw], "only": ["quickfix"], "triggerKind": 1}
+        }))?;
+        if let Some(actions) = response.result.as_array_mut() {
+            actions.retain(|action| self.action_versions_match(action));
+        }
+        Ok(response)
     }
 
     pub fn formatting_with_content(
@@ -560,7 +816,9 @@ impl LspClient {
         };
         let mut attempts = 0;
         while !usable && attempts < RENAME_INDEX_ATTEMPTS {
-            if !self.wait_for_rename_references(&uri, &position) {
+            if !self.wait_for_work_done(RENAME_INDEX_WAIT)
+                || !self.wait_for_rename_references(&uri, &position)
+            {
                 break;
             }
             response = self.rename_request(params.clone());
@@ -619,6 +877,29 @@ impl LspClient {
         unreachable!("bounded rename retry loop returns or errors")
     }
 
+    fn wait_for_work_done(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.active_progress.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self
+                .output
+                .recv_timeout(remaining.min(Duration::from_millis(250)))
+            {
+                Ok(value) => {
+                    if self.handle_server_message(&value).is_err() {
+                        return false;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
     /// rust-analyzer can answer the first rename request before its initial
     /// Cargo workspace index is ready. Retry only the known empty/no-reference
     /// outcomes, and only after a bounded read-only references probe confirms
@@ -639,18 +920,24 @@ impl LspClient {
             // stale responses queued in the language server and can make a
             // busy server spend the whole readiness window answering probes
             // Glass has already abandoned.
-            match self.request_result_with_timeout(
-                "textDocument/references",
-                params.clone(),
-                remaining,
-            ) {
+            match self.call("textDocument/references", params.clone(), remaining) {
                 Ok(response)
                     if response
-                        .result
-                        .as_array()
+                        .get("result")
+                        .and_then(Value::as_array)
                         .is_some_and(|references| !references.is_empty()) =>
                 {
                     return true;
+                }
+                Ok(response)
+                    if response.get("error").is_some_and(|error| {
+                        error.get("code").and_then(Value::as_i64) != Some(-32801)
+                            && !error.get("message").and_then(Value::as_str).is_some_and(
+                                |message| message.contains("No references found at position"),
+                            )
+                    }) =>
+                {
+                    return false;
                 }
                 Err(error) if error.to_string().contains("timed out") => {}
                 Err(_) => return false,
@@ -737,15 +1024,24 @@ impl LspClient {
                 "workspace": {
                     "configuration": true,
                     "workspaceFolders": true,
-                    "workspaceEdit": {"documentChanges": true}
+                    "workspaceEdit": {"documentChanges": true, "resourceOperations": ["create", "rename", "delete"]}
                 },
+                "window": {"workDoneProgress": true},
                 "textDocument": {
-                    "publishDiagnostics": {"relatedInformation": true},
-                    "completion": {"completionItem": {"snippetSupport": false}},
+                    "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
+                    "completion": {"completionItem": {"snippetSupport": true}},
                     "signatureHelp": {},
-                    "codeAction": {"dataSupport": true},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    "foldingRange": {"lineFoldingOnly": true, "rangeLimit": 4096},
+                    "callHierarchy": {},"typeHierarchy": {},
+                    "codeAction": {
+                        "dataSupport": true,
+                        "resolveSupport": {"properties": ["edit"]},
+                        "disabledSupport": true,
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}
+                    },
                     "rename": {"prepareSupport": true},
-                    "semanticTokens": {"requests": {"full": true}, "tokenTypes": [], "tokenModifiers": [], "formats": ["relative"]}
+                    "semanticTokens": {"requests": {"full": true}, "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "function", "method", "parameter", "variable", "property", "enumMember", "keyword", "modifier", "operator", "string", "regexp", "number", "comment"], "tokenModifiers": ["declaration", "definition", "readonly", "deprecated"], "formats": ["relative"]}
                 }
             },
             "workspaceFolders": [{"uri": root_uri, "name": self.root.file_name().and_then(|name| name.to_str()).unwrap_or("project")}]
@@ -760,6 +1056,7 @@ impl LspClient {
                 response["error"]
             )));
         }
+        self.server_capabilities = response["result"]["capabilities"].clone();
         self.notify(serde_json::json!({
             "jsonrpc": "2.0",
             "method": "initialized",
@@ -786,23 +1083,96 @@ impl LspClient {
                         "language server response timed out: {error}"
                     ))
                 })?;
-            if let (Some(request_id), Some(server_method)) =
-                (value.get("id"), value.get("method").and_then(Value::as_str))
-            {
-                let response = server_request_response(
-                    server_method,
-                    request_id.clone(),
-                    value.get("params").unwrap_or(&Value::Null),
-                    &self.server_settings,
-                    &self.root,
-                )?;
-                self.notify(response)?;
+            self.handle_server_message(&value)?;
+            if value.get("method").is_some() {
                 continue;
             }
             if value.get("id").and_then(Value::as_u64) == Some(id) {
                 return Ok(value);
             }
         }
+    }
+
+    fn handle_server_message(&mut self, value: &Value) -> DevelopmentResult<()> {
+        if let (Some(id), Some(method)) =
+            (value.get("id"), value.get("method").and_then(Value::as_str))
+        {
+            let response = server_request_response(
+                method,
+                id.clone(),
+                value.get("params").unwrap_or(&Value::Null),
+                &self.server_settings,
+                &self.root,
+            )?;
+            self.notify(response)?;
+        }
+        if value.get("method").and_then(Value::as_str) == Some("$/progress") {
+            let token = value
+                .pointer("/params/token")
+                .map_or_else(|| "unknown".into(), |token| token.to_string());
+            match value.pointer("/params/value/kind").and_then(Value::as_str) {
+                Some("begin") => {
+                    self.active_progress.insert(token);
+                }
+                Some("end") => {
+                    self.active_progress.remove(&token);
+                }
+                _ => {}
+            }
+        }
+        if value.get("method").and_then(Value::as_str) != Some("textDocument/publishDiagnostics") {
+            return Ok(());
+        }
+        let Some(uri) = value.pointer("/params/uri").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some(document) = self.documents.values().find(|document| document.uri == uri) else {
+            return Ok(());
+        };
+        if value
+            .pointer("/params/version")
+            .and_then(Value::as_i64)
+            .is_some_and(|version| version != document.version)
+        {
+            return Ok(());
+        }
+        let Some(items) = value
+            .pointer("/params/diagnostics")
+            .and_then(Value::as_array)
+        else {
+            return Ok(());
+        };
+        let items = items.iter().take(512).cloned().collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&items)?.len();
+        let received = self
+            .diagnostics
+            .iter()
+            .find(|published| {
+                published.uri == uri
+                    && published.version == document.version
+                    && published.items.is_empty()
+                    && items.is_empty()
+            })
+            .map_or_else(Instant::now, |published| published.received);
+        self.diagnostics.retain(|published| published.uri != uri);
+        self.diagnostics.push_back(PublishedDiagnostics {
+            uri: uri.into(),
+            version: document.version,
+            items,
+            received,
+            bytes,
+        });
+        while self.diagnostics.len() > 32
+            || self
+                .diagnostics
+                .iter()
+                .map(|published| published.bytes)
+                .sum::<usize>()
+                > MAX_LSP_MESSAGE_BYTES
+        {
+            self.diagnostics.pop_front();
+        }
+        Ok(())
     }
 
     fn notify(&mut self, value: Value) -> DevelopmentResult<()> {
@@ -1064,6 +1434,58 @@ fn rust_analyzer_initialization_options() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_survive_other_requests_and_reject_old_document_versions() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "glass-retained-diagnostics-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.py"), "old_name()\n").unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake_lsp_diagnostic_notifications.py");
+        let mut client =
+            LspClient::spawn(&root, "python3", &[fixture.display().to_string()]).unwrap();
+        let document = client.sync_document("a.py").unwrap();
+        client
+            .request_result(
+                "textDocument/hover",
+                serde_json::json!({"textDocument":{"uri":document.uri}}),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let diagnostics = client
+                .diagnostics_with_content("a.py", "old_name()\n")
+                .unwrap();
+            assert_eq!(diagnostics[0].0.message, "version 1");
+        }
+        let document = client
+            .sync_document_with_content("a.py", "new_name()\n")
+            .unwrap();
+        assert!(
+            client.diagnostics.is_empty(),
+            "edits invalidate retained diagnostics"
+        );
+        client
+            .request_result(
+                "textDocument/hover",
+                serde_json::json!({"textDocument":{"uri":document.uri}}),
+            )
+            .unwrap();
+        let diagnostics = client
+            .diagnostics_with_content("a.py", "new_name()\n")
+            .unwrap();
+        assert_eq!(diagnostics[0].0.message, "version 2");
+        client.close_document("a.py").unwrap();
+        assert!(client.diagnostics.is_empty());
+        drop(client);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn repeated_empty_diagnostics_do_not_extend_the_grace_deadline() {
@@ -1352,23 +1774,24 @@ mod tests {
         fs::write(root.join("src/second.rs"), call_site).unwrap();
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_lsp_workspace_edit.py");
-        let mut client = LspClient::spawn(
-            &root,
-            &python.to_string_lossy(),
-            &[fixture.to_string_lossy().into_owned()],
-        )
-        .unwrap();
-        client
-            .sync_document_with_content("src/second.rs", call_site)
+        for name in ["retry_slow_references", "retry_modified_references"] {
+            let mut client = LspClient::spawn(
+                &root,
+                &python.to_string_lossy(),
+                &[fixture.to_string_lossy().into_owned()],
+            )
             .unwrap();
-        let response = client
-            .rename_with_content("src/first.rs", 2, 4, "retry_slow_references", source)
-            .expect("a slow references response confirms the empty WorkspaceEdit was transient");
-        assert_eq!(
-            response.result["documentChanges"].as_array().unwrap().len(),
-            2
-        );
-        drop(client);
+            client
+                .sync_document_with_content("src/second.rs", call_site)
+                .unwrap();
+            let response = client
+                .rename_with_content("src/first.rs", 2, 4, name, source)
+                .expect("retry read-only references during indexing before the rename preview");
+            assert_eq!(
+                response.result["documentChanges"].as_array().unwrap().len(),
+                2
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -211,6 +211,9 @@ pub struct AgentSnapshot {
     pub last_response_id: Option<String>,
     /// Bounded tool/runtime evidence values.
     pub evidence: Vec<Value>,
+    /// Most recent commit reported by this thread's governed Git route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_git_commit: Option<String>,
 }
 
 /// One ordered event emitted by an agent worker.
@@ -272,6 +275,7 @@ struct AgentRecord {
 
 struct WorkerRuntime {
     worktree: PathBuf,
+    native_only: bool,
     fork_from: Option<PathBuf>,
     local_tool_executor: Option<AgentToolExecutor>,
     sessions_dir: PathBuf,
@@ -401,7 +405,7 @@ impl AgentRegistry {
                         dependencies: Vec::new(),
                         model: None,
                         thinking: None,
-                        worktree: root.clone(),
+                        worktree: thread.managed_worktree.unwrap_or_else(|| root.clone()),
                         session_file: None,
                         created_at_ms: thread.created_at_ms,
                         started_at_ms: None,
@@ -411,6 +415,7 @@ impl AgentRegistry {
                         last_error,
                         last_response_id: None,
                         evidence: Vec::new(),
+                        last_git_commit: thread.last_git_commit,
                     },
                     spec,
                     command: None,
@@ -546,6 +551,24 @@ impl AgentRegistry {
         self.local_tool_executor = Some(executor);
     }
 
+    pub(crate) fn worktree_in_use(&mut self, path: &Path) -> DevelopmentResult<bool> {
+        self.refresh()?;
+        Ok(self.records.values().any(|record| {
+            record.snapshot.worktree == path
+                && (matches!(
+                    record.snapshot.status,
+                    AgentStatus::Queued
+                        | AgentStatus::Starting
+                        | AgentStatus::Idle
+                        | AgentStatus::Working
+                        | AgentStatus::Waiting
+                ) || record
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished()))
+        }))
+    }
+
     pub(crate) fn set_additional_system_prompt(
         &mut self,
         prompt: Option<String>,
@@ -606,6 +629,9 @@ impl AgentRegistry {
             spec.thinking.clone_from(&self.default_thinking);
         }
         validate_spec(&self.root, &self.records, &spec)?;
+        if let Some(path) = &mut spec.worktree {
+            *path = path.canonicalize()?;
+        }
         let live_sessions = self
             .records
             .values()
@@ -645,6 +671,11 @@ impl AgentRegistry {
                 .unwrap_or(crate::thread_store::CreationOrigin::Glass),
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
+            managed_worktree: spec
+                .worktree
+                .clone()
+                .filter(|path| crate::tasks::worktree::is_managed_path(&self.root, path)),
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -697,6 +728,7 @@ impl AgentRegistry {
                     last_error: None,
                     last_response_id: None,
                     evidence: Vec::new(),
+                    last_git_commit: None,
                 },
                 spec,
                 command: None,
@@ -906,6 +938,67 @@ impl AgentRegistry {
                     id.as_str()
                 ))
             })
+    }
+
+    pub(crate) fn project_search_journals(
+        &self,
+    ) -> DevelopmentResult<Vec<(AgentId, String, PathBuf)>> {
+        let threads: BTreeMap<_, _> = self
+            .thread_store
+            .list()?
+            .into_iter()
+            .map(|thread| (thread.thread_id.clone(), thread))
+            .collect();
+        let directory = self.sessions_dir.canonicalize().ok();
+        Ok(self
+            .records
+            .iter()
+            .filter_map(|(id, record)| {
+                let run = threads.get(&record.thread_id)?.runs.last()?;
+                let session = run.core_session_id.as_ref()?;
+                if run.engine != "glass-core" {
+                    return None;
+                }
+                let path = run
+                    .core_session_path
+                    .clone()
+                    .or_else(|| legacy_glass_session_path(&self.root, session))?;
+                if path.extension()?.to_str()? != "jsonl"
+                    || !std::fs::symlink_metadata(&path).ok()?.file_type().is_file()
+                {
+                    return None;
+                }
+                let path = path.canonicalize().ok()?;
+                if path.parent() != directory.as_deref() {
+                    let metadata = path.with_extension("meta.json");
+                    let meta = std::fs::symlink_metadata(&metadata).ok()?;
+                    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+                        return None;
+                    }
+                    use std::io::Read;
+                    let mut options = std::fs::OpenOptions::new();
+                    options.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                    }
+                    let file = options.open(metadata).ok()?;
+                    if !file.metadata().ok()?.is_file() {
+                        return None;
+                    }
+                    let mut bytes = Vec::new();
+                    file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+                    let meta: Value = serde_json::from_slice(&bytes).ok()?;
+                    if Path::new(meta["workspace"].as_str()?).canonicalize().ok()?
+                        != record.snapshot.worktree
+                    {
+                        return None;
+                    }
+                }
+                Some((id.clone(), session.clone(), path))
+            })
+            .collect())
     }
 
     /// Process-local pending secret prompts for the resident TUI only.
@@ -1729,6 +1822,11 @@ impl AgentRegistry {
                 record.resume_session_path.clone(),
             )
         };
+        let worktree = &self.records[id].snapshot.worktree;
+        let native_only = crate::tasks::worktree::is_managed_path(&self.root, worktree);
+        if native_only {
+            crate::tasks::worktree::verify_agent_path(&self.root, worktree)?;
+        }
         if resume_session_id.is_none() {
             self.thread_store
                 .classify_run(&thread_id, &run_id, RunClassification::Starting)?;
@@ -1767,6 +1865,7 @@ impl AgentRegistry {
                     worker_id,
                     spec,
                     WorkerRuntime {
+                        native_only,
                         local_tool_executor,
                         worktree,
                         fork_from,
@@ -1971,6 +2070,22 @@ impl AgentRegistry {
             }
             WorkerEvent::Engine(id, value) => {
                 let event_type = value.get("type").and_then(Value::as_str);
+                if event_type == Some("glass_tool_evidence")
+                    && value.get("toolName").and_then(Value::as_str) == Some("glass.git.commit")
+                    && value.get("ok").and_then(Value::as_bool) == Some(true)
+                    && let Some(commit) = value.get("commitId").and_then(Value::as_str)
+                    && let Some(record) = self.records.get_mut(&id)
+                {
+                    match self
+                        .thread_store
+                        .record_git_commit(&record.thread_id, commit)
+                    {
+                        Ok(()) => record.snapshot.last_git_commit = Some(commit.to_owned()),
+                        Err(error) => {
+                            tracing::warn!(%error, "could not record Git review revision")
+                        }
+                    }
+                }
                 let response_failed_attempt = if event_type == Some("response") {
                     self.persist_send_attempt_response(&id, &value)?
                 } else {
@@ -2533,6 +2648,7 @@ fn run_worker(
 ) {
     let options = ResidentHarnessOptions {
         session_dir: runtime.sessions_dir,
+        native_only: runtime.native_only,
         name: Some(format!("{}: {}", spec.role, id.as_str())),
         model: spec.model,
         thinking: spec.thinking,
@@ -2904,6 +3020,87 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn governed_commit_evidence_survives_reopening_only_for_its_thread() {
+        let root = test_root();
+        let store = ThreadStore::open(&root).unwrap();
+        for role in ["owner", "other"] {
+            store
+                .create(ThreadRecord {
+                    thread_id: crate::thread_store::random_id("thread").unwrap(),
+                    title: role.into(),
+                    role: role.into(),
+                    created_at_ms: 1,
+                    origin: crate::thread_store::CreationOrigin::Glass,
+                    runs: vec![RunRecord {
+                        run_id: crate::thread_store::random_id("run").unwrap(),
+                        engine: "glass-core".into(),
+                        core_session_id: None,
+                        core_session_path: None,
+                        classification: RunClassification::Completed,
+                    }],
+                    last_git_commit: None,
+                    managed_worktree: None,
+                    send_attempts: Vec::new(),
+                    #[cfg(windows)]
+                    send_attempts_opaque: None,
+                    composer_draft: None,
+                    follow_up_queue: None,
+                })
+                .unwrap();
+        }
+        let mut registry = AgentRegistry::new(&root).unwrap();
+        let agents = registry.list().unwrap();
+        let agent_for = |role| {
+            agents
+                .iter()
+                .find(|agent| agent.role == role)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let (owner, other) = (agent_for("owner"), agent_for("other"));
+        let id = "a".repeat(40);
+        registry.apply_worker_event(WorkerEvent::Engine(owner.clone(), serde_json::json!({
+            "type": "glass_tool_evidence", "toolName": "glass.git.commit", "ok": true, "commitId": id
+        }))).unwrap();
+        registry
+            .apply_worker_event(WorkerEvent::Engine(
+                other.clone(),
+                serde_json::json!({
+                    "type": "glass_tool_evidence",
+                    "data": { "toolName": "glass.git.commit", "ok": true, "commitId": id }
+                }),
+            ))
+            .unwrap();
+        assert_eq!(
+            registry.records[&owner].snapshot.last_git_commit.as_deref(),
+            Some(id.as_str())
+        );
+        assert!(registry.records[&other].snapshot.last_git_commit.is_none());
+        drop(registry);
+
+        let mut reopened = AgentRegistry::new(&root).unwrap();
+        let rows = reopened.list().unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|item| item.role == "owner")
+                .unwrap()
+                .last_git_commit
+                .as_deref(),
+            Some(id.as_str())
+        );
+        assert!(
+            rows.iter()
+                .find(|item| item.role == "other")
+                .unwrap()
+                .last_git_commit
+                .is_none()
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn test_root() -> PathBuf {
         let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
@@ -3440,6 +3637,8 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -3474,6 +3673,7 @@ mod tests {
                     last_error: None,
                     last_response_id: None,
                     evidence: Vec::new(),
+                    last_git_commit: None,
                 },
                 spec,
                 command: Some(command),
@@ -3730,6 +3930,8 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -4495,6 +4697,8 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

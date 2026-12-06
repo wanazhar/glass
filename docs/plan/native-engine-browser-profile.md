@@ -125,12 +125,12 @@ into the worker realm. The browser-owned coordinator's non-101 HTTP error path
 now applies eligible response cookies through the shared parent loader before
 dispatching bounded error and abnormal-close events. The error event carries
 only HTTP status text; response headers and cookies remain in the parent. The
-process-backed [Slice 870 regression](tasks/native-engine-browser-870.md)
+process-backed [Slice 870 regression](../../internal-docs/docs/plan/tasks/native-engine-browser-870.md)
 verifies a denied-handshake cookie on a later authorized page Fetch, HttpOnly
 filtering, and no open/retry/redirect. This is a separate owner path from the
 process-backed page IPC case in Slice 869. The process-backed page IPC handler
 also serves DedicatedWorker WebSockets; existing Worker coverage exercises
-successful socket events. The process-backed [Slice 871 regression](tasks/native-engine-browser-871.md)
+successful socket events. The process-backed [Slice 871 regression](../../internal-docs/docs/plan/tasks/native-engine-browser-871.md)
 now verifies a page's rejected-handshake cookie is selected by a subsequent
 DedicatedWorker WebSocket, that the Worker response cookie is committed in the
 parent before its error event, and that a later authorized page Fetch reuses
@@ -182,8 +182,8 @@ Fetches while `document.cookie` remains empty. The parent remains the sole
 cookie matcher, `Set-Cookie` acceptor, and jar owner; raw cookie headers and
 HttpOnly values do not cross IPC. This is targeted process-backed evidence,
 not general event-loop, WPT, or cross-platform certification. See the
-[Slice 846 task](tasks/native-engine-browser-846.md) and
-[Slice 847 task](tasks/native-engine-browser-847.md).
+[Slice 846 task](../../internal-docs/docs/plan/tasks/native-engine-browser-846.md) and
+[Slice 847 task](../../internal-docs/docs/plan/tasks/native-engine-browser-847.md).
 Slice 848 implements the same effect handoff for image and media `load`/`error`
 events. Script-created resource nodes rebind listener and event-handler keys
 when assigned native IDs, and their event-owner identity follows that ID.
@@ -193,7 +193,7 @@ accepts response cookies, and persists the jar. Failed unchanged sources are
 not retried during later settlement turns. The process-backed regression covers
 successful image/media events, one CSP-denied image error, ordered callback
 Fetches, HttpOnly cookie reuse, and the URL-scoped `document.cookie`
-projection. See the [Slice 848 task](tasks/native-engine-browser-848.md).
+projection. See the [Slice 848 task](../../internal-docs/docs/plan/tasks/native-engine-browser-848.md).
 Initial document-load DedicatedWorker creation and startup Fetch use the same
 parent authority. Their Fetch IPC carries a captured-load marker that the
 parent accepts only for the exact in-flight context, frame, generation, and
@@ -215,7 +215,7 @@ checks a page cookie write, HttpOnly cookies from Worker scripts, parent cookie
 rotation before the upload, the upload response cookie on a later Fetch, and
 the visible-only `document.cookie` projection. HTTP starts after the source
 closes, so this path does not provide socket-level upload streaming or network
-backpressure. See the [Slice 849 task](tasks/native-engine-browser-849.md).
+backpressure. See the [Slice 849 task](../../internal-docs/docs/plan/tasks/native-engine-browser-849.md).
 Slice 850 adds process-backed coverage for an autonomous ServiceWorker timer
 Fetch with a `ReadableStream` body. The visible page-cookie write is journaled
 before ServiceWorker registration and remains owner-tagged; the parent applies
@@ -227,7 +227,7 @@ to own request matching, `Set-Cookie` acceptance, and jar persistence. Upload
 data is collected before HTTP dispatch, so socket-level upload streaming and
 network backpressure are not claimed. This is targeted local evidence, not
 closure of the wider network-authority audit, WPT, cross-platform, or remote-CI
-coverage. See the [Slice 850 task](tasks/native-engine-browser-850.md).
+coverage. See the [Slice 850 task](../../internal-docs/docs/plan/tasks/native-engine-browser-850.md).
 The process-backed
 `native_content_process_shared_worker_fetch_uses_parent_cookie_authority`
 regression also verifies the module SharedWorker entry and static dependency
@@ -273,10 +273,10 @@ For process-backed page and DedicatedWorker WebSockets, the parent also
 processes eligible `Set-Cookie` headers from an HTTP handshake response before
 reporting a non-101 failure. Only bounded failure/lifecycle data crosses IPC;
 timeouts and transport failures without an HTTP response do not create cookie
-updates. The process-backed page regression in the [Slice 869 task](tasks/native-engine-browser-869.md)
+updates. The process-backed page regression in the [Slice 869 task](../../internal-docs/docs/plan/tasks/native-engine-browser-869.md)
 verifies later authorized reuse and HttpOnly filtering. The browser-owned
 SharedWorker coordinator has a separate rejected-handshake path, now covered
-by the process-backed [Slice 870 task](tasks/native-engine-browser-870.md).
+by the process-backed [Slice 870 task](../../internal-docs/docs/plan/tasks/native-engine-browser-870.md).
 ServiceWorker FetchEvent continuations resumed after `clients.openWindow()`
 also use the parent's Fetch broker. The parent attaches its captured document
 owner to the resolution IPC; the child verifies context, frame, generation,
@@ -468,8 +468,8 @@ still gets first opportunity to respond, while a declined network fallback
 uses the parent broker. Service Worker-originated stream uploads are now
 separately covered for brokered FetchEvent turns, with bounded buffering
 before dispatch.
-See the [Slice 842 task](tasks/native-engine-browser-842.md) and [Slice 843
-task](tasks/native-engine-browser-843.md).
+See the [Slice 842 task](../../internal-docs/docs/plan/tasks/native-engine-browser-842.md) and [Slice 843
+task](../../internal-docs/docs/plan/tasks/native-engine-browser-843.md).
 
 Slice 843 makes covered HTTP(S) targets initiated by the
 sandboxed content process use the owner-bound parent broker regardless of the
@@ -496,7 +496,7 @@ request that produced it, and the owner turn uses the same 30-second bound as
 parent network Fetches; ordinary page scripts retain their five-second bound.
 Later backend requests still serialize behind an owner turn once it has
 started, so this is not a claim of parallel page and Service Worker execution.
-See the [Slice 845 task](tasks/native-engine-browser-845.md).
+See the [Slice 845 task](../../internal-docs/docs/plan/tasks/native-engine-browser-845.md).
 
 ### Parent-owned image preloads
 
@@ -527,10 +527,10 @@ script/style/font/module preloads, `modulepreload`, and fetch-priority
 scheduling remain open. A preload that exceeds the document's decoded-image
 budget still makes its parent request, but is not retained for a later image;
 that image follows the ordinary parent-broker path. See the
-[Slice 873 task](tasks/native-engine-browser-873.md). The process-backed HTTP
+[Slice 873 task](../../internal-docs/docs/plan/tasks/native-engine-browser-873.md). The process-backed HTTP
 regression, 11 focused preload unit tests, exact capability-profile test,
 scoped package check, and documentation gates passed locally; this does not
-establish WPT conformance or remote CI status. See the [direct self-review](reviews/native-engine-browser-873-01.md).
+establish WPT conformance or remote CI status. See the [direct self-review](../../internal-docs/docs/plan/reviews/native-engine-browser-873-01.md).
 
 ### Parent-owned video posters
 
@@ -571,7 +571,7 @@ events on the `<video>`.
 This contract covers the poster resource and its static rendering, not video
 frame decoding/playback, lazy poster resumption, complete media/referrer/CSP
 conformance, or general network-resource parity. See the
-[Slice 874 task](tasks/native-engine-browser-874.md) and the
+[Slice 874 task](../../internal-docs/docs/plan/tasks/native-engine-browser-874.md) and the
 [HTML Standard's video poster algorithm](https://html.spec.whatwg.org/multipage/media.html#the-video-element).
 
 ### Page EventSource CORS-error response cookies
@@ -587,7 +587,7 @@ process-backed `native_content_process_page_event_source_cors_errors_keep_parent
 regression covers a rejected actual response, no successful stream events,
 and later parent-cookie reuse. This is bounded response-cookie evidence, not
 complete EventSource redirect/reconnect or Fetch/CORS WPT conformance. See the
-[Slice 864 task](tasks/native-engine-browser-864.md) and the Fetch Standard's
+[Slice 864 task](../../internal-docs/docs/plan/tasks/native-engine-browser-864.md) and the Fetch Standard's
 [CORS credentials rules](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials).
 
 ### Browser-owned SharedWorker EventSource CORS-error response cookies
@@ -602,7 +602,7 @@ regression verifies that the worker receives an error without open/message
 data, while the parent retains all HttpOnly cookies for a later authorized
 page request. This covers the coordinator owner path only; it does not add
 redirect/reconnect, full EventSource, Fetch/CORS WPT, or cross-platform
-conformance. See the [Slice 865 task](tasks/native-engine-browser-865.md) and
+conformance. See the [Slice 865 task](../../internal-docs/docs/plan/tasks/native-engine-browser-865.md) and
 the Fetch Standard's [CORS credentials rules](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials).
 
 ### Page EventSource default credentials
@@ -622,8 +622,8 @@ the same-origin credentials check through a cross-origin redirect: the parent
 rejects its HttpOnly cookie, sends no cookies on the next hop, and keeps only
 the preexisting seed for a later explicitly credentialed Fetch. The parent's
 cookie API confirms the rejected value is absent, and `document.cookie` stays
-empty. See the [Slice 866 task](tasks/native-engine-browser-866.md),
-[Slice 868 task](tasks/native-engine-browser-868.md), and the Fetch Standard's
+empty. See the [Slice 866 task](../../internal-docs/docs/plan/tasks/native-engine-browser-866.md),
+[Slice 868 task](../../internal-docs/docs/plan/tasks/native-engine-browser-868.md), and the Fetch Standard's
 [CORS credentials rules](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials).
 
 ### Page EventSource redirect response cookies
@@ -640,7 +640,7 @@ request, and a later authorized page Fetch. HttpOnly stays out of
 `document.cookie`; raw cookie headers and the jar remain in the parent. This
 bounded case does not certify cross-origin redirect combinations, redirect
 loops, reconnection, full EventSource, or WPT behavior. See the [Slice 867
-task](tasks/native-engine-browser-867.md) and Fetch Standard [CORS credentials
+task](../../internal-docs/docs/plan/tasks/native-engine-browser-867.md) and Fetch Standard [CORS credentials
 rules](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials).
 
 ### Shared-profile cookie synchronization
@@ -663,7 +663,7 @@ clearing session synchronizes. A session with no explicit profile has no
 cross-session state; separate profile paths do not share notifications.
 Delivery is operation-boundary synchronization, not an OS file watcher or an
 interrupt to an already-running request. See the
-[Slice 820 task](tasks/native-engine-browser-820.md) for implementation and
+[Slice 820 task](../../internal-docs/docs/plan/tasks/native-engine-browser-820.md) for implementation and
 evidence boundaries.
 
 ### Direct Fetch from SharedWorker
@@ -697,7 +697,7 @@ seconds). Slice 824 carries page Fetch credentials through the controlled
 ServiceWorker FetchEvent and a subsequent Service Worker `fetch(event.request)`.
 Its two-origin process-backed regression checks all three modes, the
 `Request.credentials` default, invalid-mode rejection, and cookie
-send/accept behavior (see the [Slice 824 task](tasks/native-engine-browser-824.md)).
+send/accept behavior (see the [Slice 824 task](../../internal-docs/docs/plan/tasks/native-engine-browser-824.md)).
 Slice 825 exposes `Request.referrer` and `Request.referrerPolicy` on page and
 worker requests, preserves the effective source through clones and controlled
 Service Worker handoff, applies the selected policy at each redirect target,
@@ -719,11 +719,11 @@ and is not written into URL-keyed shared state. Element-level policy,
 independent worker response containers, and policy inheritance remain open.
 This is not complete Referrer Policy/WPT conformance; full Fetch/Web IDL
 semantics, WPT conformance, and cross-platform parity remain open. See the
-[Slice 827 task](tasks/native-engine-browser-827.md),
-[Slice 826 task](tasks/native-engine-browser-826.md),
-[Slice 825 task](tasks/native-engine-browser-825.md),
-[Slice 822 task](tasks/native-engine-browser-822.md) and
-[Slice 823 task](tasks/native-engine-browser-823.md).
+[Slice 827 task](../../internal-docs/docs/plan/tasks/native-engine-browser-827.md),
+[Slice 826 task](../../internal-docs/docs/plan/tasks/native-engine-browser-826.md),
+[Slice 825 task](../../internal-docs/docs/plan/tasks/native-engine-browser-825.md),
+[Slice 822 task](../../internal-docs/docs/plan/tasks/native-engine-browser-822.md) and
+[Slice 823 task](../../internal-docs/docs/plan/tasks/native-engine-browser-823.md).
 
 ### ServiceWorker message-event Fetch
 
@@ -768,9 +768,9 @@ hop. The process-backed local HTTP test passed (1 passed, 876 filtered; 23.62
 seconds), covering same-/cross-origin headers, element overrides, IDL
 mutation, invalid fallback, and redirect updates. Other element initiators,
 independent worker policy containers, and broader Referrer Policy/WPT
-conformance remain open. See the [slice 826 task](tasks/native-engine-browser-826.md),
-[slice 827 task](tasks/native-engine-browser-827.md), and
-[slice 828 task](tasks/native-engine-browser-828.md).
+conformance remain open. See the [slice 826 task](../../internal-docs/docs/plan/tasks/native-engine-browser-826.md),
+[slice 827 task](../../internal-docs/docs/plan/tasks/native-engine-browser-827.md), and
+[slice 828 task](../../internal-docs/docs/plan/tasks/native-engine-browser-828.md).
 
 Slice 829 implements element policy for the initial fetch of external classic
 scripts discovered in markup or inserted dynamically. The script element's
@@ -783,7 +783,7 @@ cache revalidation. Its process-backed two-origin regression passed (1 passed,
 mutation, response/meta fallback, redirects, and cache revalidation.
 Module-script graphs, worker requests, other element initiators, broader
 Referrer Policy/WPT conformance, and cross-platform parity remain separate
-requirements. See the [slice 829 task](tasks/native-engine-browser-829.md).
+requirements. See the [slice 829 task](../../internal-docs/docs/plan/tasks/native-engine-browser-829.md).
 
 Slice 830's contract extends element-level referrer policy to network
 stylesheet requests initiated by HTML stylesheet links. It covers parser and
@@ -791,7 +791,7 @@ dynamic link fetches, `HTMLLinkElement.referrerPolicy`, the live Document
 response/meta default, redirect policy updates, and cache revalidation. CSS
 `@import` and stylesheet subresources remain distinct initiators. This is a
 bounded extension of GCWP-0.1, not a profile-version or promotion-threshold
-change; see the [slice 830 task](tasks/native-engine-browser-830.md).
+change; see the [slice 830 task](../../internal-docs/docs/plan/tasks/native-engine-browser-830.md).
 
 Slice 831 extends script-element referrer policy to network module-script
 entries and recursive static imports. The root fetch uses the Document URL as
@@ -804,7 +804,7 @@ according to the response headers. This is a bounded extension of GCWP-0.1,
 not a profile-version or promotion-threshold change. Dynamic `import()`
 inheritance from the active module, module workers/worklets, preloads, and
 broader Referrer Policy/Fetch and WPT conformance remain separate requirements.
-See the [slice 831 task](tasks/native-engine-browser-831.md).
+See the [slice 831 task](../../internal-docs/docs/plan/tasks/native-engine-browser-831.md).
 
 Slice 832 carries the effective fetch referrer policy of each page module into
 its runtime `import()` requests and through each dynamically loaded module's
@@ -813,7 +813,7 @@ the referrer source, and a dynamically loaded module's recognized response
 policy becomes its dependency policy. Ordinary `fetch()` requests are
 unchanged. Worker/worklet module imports, classic-script dynamic imports, and
 broader Referrer Policy/Fetch and WPT conformance remain separate requirements.
-See the [slice 832 task](tasks/native-engine-browser-832.md).
+See the [slice 832 task](../../internal-docs/docs/plan/tasks/native-engine-browser-832.md).
 
 Slice 833 carries the owning Document's current effective policy into the
 initial DedicatedWorker and SharedWorker module-script request. The worker
@@ -826,7 +826,7 @@ The slice remains in progress pending Slice 832. It does not establish the
 worker-global policy container used by ordinary Fetch/XHR, nor ServiceWorker or
 classic-worker policy inheritance. Those remain explicit profile requirements;
 see the
-[slice 833 task](tasks/native-engine-browser-833.md).
+[slice 833 task](../../internal-docs/docs/plan/tasks/native-engine-browser-833.md).
 
 Slice 834 initializes the DedicatedWorker/SharedWorker global referrer
 default from the final network worker-script response policy, falling back to
@@ -836,7 +836,7 @@ XHR modes use that default only when a request-level policy is empty, without
 changing the public `Request.referrerPolicy` property or explicit overrides.
 ServiceWorker policy containers, nested Workers, `importScripts()`, module
 graphs, and broader Referrer Policy/Fetch or WPT conformance remain separate.
-See the [slice 834 task](tasks/native-engine-browser-834.md).
+See the [slice 834 task](../../internal-docs/docs/plan/tasks/native-engine-browser-834.md).
 
 Slice 835 carries the effective Worker-global referrer policy and the final
 root Worker URL into statically discovered classic `importScripts()` graphs.
@@ -847,7 +847,7 @@ covered for ServiceWorkers using their root response policy or the standard
 default. Runtime/dynamic `importScripts()` timing, module workers, ordinary
 ServiceWorker Fetch/XHR, broader Referrer Policy/Fetch or WPT conformance,
 remote CI, and cross-platform certification remain open. See the
-[slice 835 task](tasks/native-engine-browser-835.md).
+[slice 835 task](../../internal-docs/docs/plan/tasks/native-engine-browser-835.md).
 
 Slice 836 applies the fetched ServiceWorker script resource's policy
 container to module dependency requests and to Fetch and asynchronous XHR
@@ -857,7 +857,7 @@ explicit request policies remain authoritative. FetchEvent request provenance,
 the ServiceWorker registration entry request, synchronous XHR, navigation
 preload, dynamic module imports, broader Referrer Policy/Fetch or WPT
 conformance, remote CI, and cross-platform certification remain separate.
-See the [slice 836 task](tasks/native-engine-browser-836.md).
+See the [slice 836 task](../../internal-docs/docs/plan/tasks/native-engine-browser-836.md).
 
 Slice 837 applies the active Document's creation URL and effective
 response/meta policy container to ServiceWorker entry requests initiated by
@@ -868,7 +868,7 @@ boundary. This policy controls only the entry request; the fetched
 ServiceWorker script response continues to own the worker's policy container
 and dependency behavior from Slice 836. Background restoration and soft
 updates without an active client retain separate provenance. See the
-[slice 837 task](tasks/native-engine-browser-837.md).
+[slice 837 task](../../internal-docs/docs/plan/tasks/native-engine-browser-837.md).
 
 ### Service Worker Navigation Preload
 
@@ -1027,7 +1027,7 @@ when focus enters or leaves without a paired element. These events are
 `FocusEvent.relatedTarget` surface. Local, content-process, and same-origin
 parent-frame projection tests cover direct focus, Tab, ordering, propagation,
 and related targets. This is not complete focus-event Web IDL or reentrant
-focus-algorithm conformance; see the [slice 777 task](tasks/native-engine-browser-777.md).
+focus-algorithm conformance; see the [slice 777 task](../../internal-docs/docs/plan/tasks/native-engine-browser-777.md).
 
 Ordinary HTML elements expose the current `GlobalEventHandlers` IDL property
 set from the shared HTML element prototype, including `onfocus` and `onblur`.
@@ -1046,9 +1046,9 @@ identity, Window reflection, and local body click behavior. Slice 780 left
 body/frameset inline content attributes on the generic element-owned path;
 slice 781 below adds their Window-target routing. Full inline-handler,
 event-source, Web IDL, and WPT conformance remain open. See the
-[slice 780 task](tasks/native-engine-browser-780.md), the
-[slice 779 task](tasks/native-engine-browser-779.md), and the
-[slice 778 task](tasks/native-engine-browser-778.md).
+[slice 780 task](../../internal-docs/docs/plan/tasks/native-engine-browser-780.md), the
+[slice 779 task](../../internal-docs/docs/plan/tasks/native-engine-browser-779.md), and the
+[slice 778 task](../../internal-docs/docs/plan/tasks/native-engine-browser-778.md).
 
 Slice 781 routes body/frameset content attributes for the Window-targeted
 event names through the same owner-keyed handler value and listener slot as
@@ -1060,7 +1060,7 @@ element content attributes remain element-owned. This does not complete
 inline-handler lexical environments, CSP reporting, or event/WPT conformance;
 the separate Window `onerror` and typed `onbeforeunload` paths are recorded in
 slices 782 and 784 below. See the
-[slice 781 task](tasks/native-engine-browser-781.md).
+[slice 781 task](../../internal-docs/docs/plan/tasks/native-engine-browser-781.md).
 
 Generated script-report `ErrorEvent`s are cancelable. At Window, the special
 five-argument `onerror` invocation applies only to `ErrorEvent` objects of
@@ -1069,14 +1069,14 @@ type `error`; an exact `true` return sets cancellation, while a plain
 dispatch (including a non-cancelable synthetic `ErrorEvent`), a body handler
 alias, and uncaught script reports. General error-reporting policy remains
 separate work. See the
-[slice 782 task](tasks/native-engine-browser-782.md).
+[slice 782 task](../../internal-docs/docs/plan/tasks/native-engine-browser-782.md).
 
 Ordinary event-handler callbacks in the shared DOM IDL and HTML
 content-attribute paths now set the canceled flag for an exact `false` return,
 including on non-cancelable events; later listeners still run. This leaves the
 special Window `onerror` and `onbeforeunload` return paths distinct.
 Worker-specific event dispatch wrappers remain separate work. See the
-[slice 783 task](tasks/native-engine-browser-783.md).
+[slice 783 task](../../internal-docs/docs/plan/tasks/native-engine-browser-783.md).
 
 Slice 784 implements the typed Window `onbeforeunload` return path on native
 `BeforeUnloadEvent`s: `null`/`undefined` do not cancel, other values are
@@ -1089,7 +1089,7 @@ ordinary exact-`false` handler semantics rather than the special return path.
 The internal event brand survives document-script bootstrap refreshes so
 cached handlers work with newly created events. Conversion exception reporting
 remains open; see the
-[slice 784 task](tasks/native-engine-browser-784.md).
+[slice 784 task](../../internal-docs/docs/plan/tasks/native-engine-browser-784.md).
 
 Slice 785 updates dedicated worker host-message dispatch to use the worker
 realm's `MessageEvent` and to apply exact-false cancellation from the
@@ -1100,7 +1100,7 @@ ignored. Its local regression verifies the event type and target identity,
 cancellation before later listeners, non-false handler returns, and ignored
 listener returns. Worker scheduling, specialized XHR/WebSocket/EventSource
 dispatchers, worker error handlers, and full worker event/WPT conformance
-remain separate. See the [slice 785 task](tasks/native-engine-browser-785.md).
+remain separate. See the [slice 785 task](../../internal-docs/docs/plan/tasks/native-engine-browser-785.md).
 
 Slice 786 gives shared-worker `connect` dispatch a worker-realm
 `MessageEvent`: empty `data`, `source` set to the connection's inside port,
@@ -1109,7 +1109,7 @@ cancellation is visible to later listeners even though the event is
 non-cancelable; ordinary listener returns remain ignored. Connection task
 ordering and ownership are unchanged. The focused two-connection regression
 and scoped package check pass locally. See the
-[slice 786 task](tasks/native-engine-browser-786.md).
+[slice 786 task](../../internal-docs/docs/plan/tasks/native-engine-browser-786.md).
 
 Slice 787 adds the bounded classic dedicated-worker startup runtime-error
 path: dispatch a cancelable worker-realm `ErrorEvent`, apply the global
@@ -1118,7 +1118,7 @@ errors to the owning `Worker` as an `ErrorEvent`. It preserves the worker for
 subsequent messages. Module graph fetch/parse/resolve/link failures (the
 bounded post-link evaluation-rejection counterpart is slice 788), later
 callback exceptions, source-location fidelity, and full worker error/WPT
-conformance remain separate. See the [slice 787 task](tasks/native-engine-browser-787.md).
+conformance remain separate. See the [slice 787 task](../../internal-docs/docs/plan/tasks/native-engine-browser-787.md).
 
 Slice 788 adds the corresponding initial dedicated module-worker runtime
 error: a rejected evaluation after successful module loading/parsing/linking is
@@ -1126,7 +1126,7 @@ reported first to the worker global, while fetch/parse/resolve/link failures
 remain owner-side startup errors. Pending top-level-await evaluation retains
 its existing `WouldBlock` handling and is not sent through the new error
 reporter. See the
-[slice 788 task](tasks/native-engine-browser-788.md).
+[slice 788 task](../../internal-docs/docs/plan/tasks/native-engine-browser-788.md).
 
 Slice 789 implements runtime-error reporting for exceptions thrown by
 `onmessage` and registered listeners during dedicated-worker message dispatch.
@@ -1137,7 +1137,7 @@ dedicated-worker message events and leaves shared/service-worker and
 specialized EventTarget dispatch unchanged. Focused classic/module local
 regressions cover cancellation, forwarding order, later listeners, and worker
 survival. See the
-[slice 789 task](tasks/native-engine-browser-789.md).
+[slice 789 task](../../internal-docs/docs/plan/tasks/native-engine-browser-789.md).
 
 Completed locally, slice 790 corrects worker CSP destination selection: root
 worker creation uses the `worker-src` → `child-src` → `script-src` →
@@ -1149,7 +1149,7 @@ blocked update retains the installed registration. Report-only events keep
 their effective-directive metadata without changing the request result. Focused
 CSP, fixture, JSON-module, and runtime-import tests passed locally. This does
 not claim complete CSP/WPT conformance or remote CI; see the
-[slice 790 task](tasks/native-engine-browser-790.md).
+[slice 790 task](../../internal-docs/docs/plan/tasks/native-engine-browser-790.md).
 
 Slice 791 reports exceptions thrown by SharedWorker `onconnect` and registered
 `connect` listeners at the shared worker global before continuing dispatch.
@@ -1165,8 +1165,8 @@ error/WPT conformance. The exploratory post-error echo then lacked a
 worker-side MessagePort receiver, so its absence did not establish a delivery
 failure. Slice 792 adds that receiver and verifies post-error request/reply,
 SharedWorker-global MessagePort callback error reporting, and port recovery;
-see the [slice 791 task](tasks/native-engine-browser-791.md) and
-[slice 792 task](tasks/native-engine-browser-792.md).
+see the [slice 791 task](../../internal-docs/docs/plan/tasks/native-engine-browser-791.md) and
+[slice 792 task](../../internal-docs/docs/plan/tasks/native-engine-browser-792.md).
 
 Slice 793 reports DedicatedWorker MessagePort callback exceptions at the
 worker global before continuing port listeners. Exact-`true` worker `onerror`
@@ -1176,7 +1176,7 @@ process-backed transferred-port test verifies handler/listener order, owner
 event fields, replies, and later port use. SharedWorker, Service Worker, page,
 and BroadcastChannel behavior remains unchanged. This does not claim full
 worker or MessagePort WPT conformance; see the
-[slice 793 task](tasks/native-engine-browser-793.md).
+[slice 793 task](../../internal-docs/docs/plan/tasks/native-engine-browser-793.md).
 
 Slice 794 reports Service Worker MessagePort callback exceptions at
 ServiceWorkerGlobalScope, applies exact-`true` global `onerror` cancellation,
@@ -1184,7 +1184,7 @@ and does not forward those errors to clients. A process-backed transferred-port
 regression verifies later listener delivery, replies, subsequent port use,
 active worker state, and absence of client-side error events. This focused
 slice is not complete Service Worker, MessagePort, or WPT conformance; see the
-[slice 794 task](tasks/native-engine-browser-794.md).
+[slice 794 task](../../internal-docs/docs/plan/tasks/native-engine-browser-794.md).
 
 Slice 795 reports exceptions from a Service Worker global `onmessage` handler
 or registered `message` listener at that global, without forwarding them to
@@ -1192,7 +1192,7 @@ clients. Global `onerror` exact-`true` cancellation, later listener execution,
 client replies, a later healthy message, active worker state, and absence of
 client error events are covered by a process-backed controlled-page regression.
 This focused slice is not complete Service Worker or WPT conformance; see the
-[slice 795 task](tasks/native-engine-browser-795.md).
+[slice 795 task](../../internal-docs/docs/plan/tasks/native-engine-browser-795.md).
 
 Slice 796 reports synchronous exceptions thrown by Service Worker `onfetch`
 and registered `fetch` callbacks at the Service Worker global and continues
@@ -1201,7 +1201,7 @@ listener responds, the normal network fallback remains available. Its
 process-backed regression verifies error-event cancellation state, callback
 order, fallback, worker survival, and a later healthy controlled fetch. This
 focused slice does not establish complete Service Worker Fetch or WPT
-conformance; see the [slice 796 task](tasks/native-engine-browser-796.md).
+conformance; see the [slice 796 task](../../internal-docs/docs/plan/tasks/native-engine-browser-796.md).
 
 Slice 797 reports registered Service Worker `install` and `activate` callback
 exceptions at the worker global, continues later listeners, and leaves
@@ -1210,7 +1210,7 @@ process-backed HTTP regression checks global error-event state/order, both
 fulfilled lifecycle actions, activation and control, and absence of page error
 events. It does not add `oninstall`/`onactivate` handler attributes or certify
 rejected-lifetime, full lifecycle, or WPT conformance; see the
-[slice 797 task](tasks/native-engine-browser-797.md).
+[slice 797 task](../../internal-docs/docs/plan/tasks/native-engine-browser-797.md).
 
 Slice 798 exposes callable `oninstall` and `onactivate` handlers on the
 Service Worker global and runs them in listener-registration order. Replacing
@@ -1221,7 +1221,7 @@ ordering transitions, non-callable-object no-op conversion, global error
 reporting/continuation, fulfilled install/activate waits, worker activation,
 page control, and no page error event. Full Web IDL/EventTarget, rejected
 lifetime, platform, remote-CI, and WPT conformance remain open; see the
-[slice 798 task](tasks/native-engine-browser-798.md).
+[slice 798 task](../../internal-docs/docs/plan/tasks/native-engine-browser-798.md).
 
 Slice 799 converts direct worker-global structured-clone decode failures into
 `messageerror` delivery, adds the ordered `onmessageerror` EventHandler slot,
@@ -1232,7 +1232,7 @@ Service Worker case reused the generic `MessageEvent` shell; Slice 800 now
 provides the required `ExtendableMessageEvent`, source/origin metadata, and
 extendable lifetime. MessagePort and page-side Worker proxy decode failures
 are also outside this slice; see
-[slice 799](tasks/native-engine-browser-799.md).
+[slice 799](../../internal-docs/docs/plan/tasks/native-engine-browser-799.md).
 
 Slice 800 implements native page-to-Service-Worker `message` and
 `messageerror` delivery as trusted `ExtendableMessageEvent`s, not
@@ -1243,7 +1243,7 @@ promises. Rejections are drained without becoming a synchronous
 `postMessage()` exception or client error event. Focused local regressions
 pass; this does not certify all Client/WindowClient Web IDL, other message
 source kinds, remote CI, or full Service Worker conformance. See
-[slice 800](tasks/native-engine-browser-800.md).
+[slice 800](../../internal-docs/docs/plan/tasks/native-engine-browser-800.md).
 
 Slice 801 implements receive-side MessagePort recovery for host-delivered
 clone envelopes that fail structured deserialization: deliver `messageerror`
@@ -1251,7 +1251,7 @@ without exposing partial data or ports, and preserve local and cross-realm
 ports for later valid delivery. The process-backed regression passes with
 transfer-free malformed input; transferred-resource rollback and complete
 MessagePort/EventTarget/WPT conformance remain open. See
-[slice 801](tasks/native-engine-browser-801.md).
+[slice 801](../../internal-docs/docs/plan/tasks/native-engine-browser-801.md).
 
 Slice 802 implements page-side Dedicated Worker message recovery: a
 host-delivered clone envelope that fails structured deserialization dispatches
@@ -1259,7 +1259,7 @@ host-delivered clone envelope that fails structured deserialization dispatches
 while allowing a later valid Worker message. The focused process-backed
 regression passes; transfer rollback and complete Worker/EventTarget/WPT
 conformance remain open. See
-[slice 802](tasks/native-engine-browser-802.md).
+[slice 802](../../internal-docs/docs/plan/tasks/native-engine-browser-802.md).
 
 Slice 803 implements Service Worker-to-page client-message recovery:
 malformed host-delivered clone data dispatches a `MessageEvent` named
@@ -1267,7 +1267,7 @@ malformed host-delivered clone data dispatches a `MessageEvent` named
 without partial data or ports. Process-backed coverage verifies the handler
 and listener plus a later real client message. Transfer rollback and complete
 Service Worker/EventTarget/WPT conformance remain open; see
-[slice 803](tasks/native-engine-browser-803.md).
+[slice 803](../../internal-docs/docs/plan/tasks/native-engine-browser-803.md).
 
 Slice 804 implements cleanup of receiver-side `MessagePort` bridge proxies
 created during a transfer-containing envelope whose object graph then fails
@@ -1276,7 +1276,7 @@ removed, preexisting endpoints survive, and later valid messages continue. It
 does not restore the sender's already-transferred object. Host-route
 retirement, remote-peer close notification, other transferables, and complete
 MessagePort/WPT conformance remain open; see
-[slice 804](tasks/native-engine-browser-804.md).
+[slice 804](../../internal-docs/docs/plan/tasks/native-engine-browser-804.md).
 
 Slice 805 implements explicit `MessagePort.close()` for same-realm channel
 pairs: the initiating endpoint closes, both peer references are removed, and
@@ -1284,7 +1284,7 @@ the still-open peer receives one generic `close` Event through its listener
 and `onclose` handler. Process-backed coverage verifies one-shot delivery and
 no later cross-pair messages. Cross-realm bridge teardown, GC-driven close,
 and full MessagePort/EventTarget/WPT conformance remain open; see
-[slice 805](tasks/native-engine-browser-805.md).
+[slice 805](../../internal-docs/docs/plan/tasks/native-engine-browser-805.md).
 
 Slice 806 implements Page-to-Dedicated/Shared-Worker `MessagePort.close()`
 across the Rust-owned route: owner-validated commands retire the route and
@@ -1300,7 +1300,7 @@ outside the slice and explicitly returned an owner-specific error rather than
 crossing registry ownership; Slice 807 now implements that separate route.
 GC-driven close, full task-source/EventTarget behavior, WPT, remote CI, and
 cross-platform certification remain open; see
-[slice 806](tasks/native-engine-browser-806.md).
+[slice 806](../../internal-docs/docs/plan/tasks/native-engine-browser-806.md).
 
 Slice 807 implements `MessagePort.close()` for page-to-Service-Worker bridges
 owned by `NativeServiceWorkerRegistry`: retire only the validated route, purge
@@ -1312,7 +1312,7 @@ post-close suppression, and continued use of an unrelated bridge (1 passed,
 859 filtered; 25.23 seconds). Multi-client scheduling,
 GC/document-destruction close, full task-source and EventTarget/WPT
 conformance, remote CI, and cross-platform certification remain open. See
-[slice 807](tasks/native-engine-browser-807.md).
+[slice 807](../../internal-docs/docs/plan/tasks/native-engine-browser-807.md).
 
 Slice 808 verifies bridge close for three connections to one real HTTP-loaded
 SharedWorker. Page- and SharedWorker-initiated close deliver one generic close
@@ -1324,7 +1324,7 @@ passed, 860 filtered; 29.63 seconds), with no registry code change required.
 This fills the SharedWorker omission in Slice 806's Dedicated Worker fixture.
 SharedWorker lifecycle, cross-page sharing, task-source, full EventTarget/Web
 IDL and WPT conformance, remote CI, and cross-platform certification remain
-open. See the [slice 808](tasks/native-engine-browser-808.md).
+open. See the [slice 808](../../internal-docs/docs/plan/tasks/native-engine-browser-808.md).
 
 Slice 809 implements session-owned SharedWorker reuse for same-origin
 top-level targets in one native browser session. Process-backed pages forward
@@ -1335,9 +1335,9 @@ connections 1 and 2, and cross-target message relay after switching targets
 (1 passed, 861 filtered; 36.22 seconds). This does not establish
 cross-session/process sharing, last-client destruction, complete storage-key
 or agent-cluster matching, or full SharedWorker/WPT conformance. See the
-[slice 809 task](tasks/native-engine-browser-809.md).
+[slice 809 task](../../internal-docs/docs/plan/tasks/native-engine-browser-809.md).
 
-The completed [slice 810 contract](tasks/native-engine-browser-810.md) closes
+The completed [slice 810 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-810.md) closes
 the session-level lifecycle gap: target-owned bridge teardown, correctly
 routed page/worker close Events, survivor isolation, and final-Document-owner
 runtime reaping. Explicitly closing one port while its Document remains active
@@ -1354,7 +1354,7 @@ and no unload event is delivered. Its process-backed regression passed (1
 passed, 864 filtered; 85.59 seconds). Storage partitioning beyond the current
 origin key, agent-cluster policy, credential-aware module-worker fetching,
 retained detached `WindowProxy`, iframe/WPT, and full SharedWorker conformance
-remain open; see the [slice 812 task](tasks/native-engine-browser-812.md) for
+remain open; see the [slice 812 task](../../internal-docs/docs/plan/tasks/native-engine-browser-812.md) for
 exact evidence.
 
 Slice 813 implements SharedWorker reuse by creator storage key, parsed
@@ -1368,7 +1368,7 @@ separate library-test compilation exhausted available host memory. The current
 and [HTML Standard constructor algorithm](https://html.spec.whatwg.org/multipage/workers.html#shared-workers-and-the-sharedworker-interface)
 remain authoritative. Partitioning beyond the current storage-key definition,
 agent-cluster communication policy, and worker lifetime timers remain open.
-See the [slice 813 task](tasks/native-engine-browser-813.md).
+See the [slice 813 task](../../internal-docs/docs/plan/tasks/native-engine-browser-813.md).
 
 Slice 814 applies the module SharedWorker `credentials` option across root,
 static-dependency, and dynamic-import requests; classic SharedWorker fetches
@@ -1380,7 +1380,7 @@ existing dead-code warnings from the legacy HTML parser. Full WPT and
 cross-platform coverage remain open. Cross-context merging/propagation and
 durable persistence of cookies accepted by session-level SharedWorker fetches
 are also not established by this slice. See the
-[slice 814 task](tasks/native-engine-browser-814.md).
+[slice 814 task](../../internal-docs/docs/plan/tasks/native-engine-browser-814.md).
 
 Slice 815 preserves the session SharedWorker loader's accepted response-cookie
 writes and deletions when later worker creations replace its cookie profile
@@ -1391,7 +1391,7 @@ passed with existing legacy HTML parser dead-code warnings. This is bounded to
 the live SharedWorker coordinator and its 128-key change journal; propagation
 to already-live page/frame loaders and durable profile persistence remain
 separate open requirements. See the
-[slice 815 task](tasks/native-engine-browser-815.md).
+[slice 815 task](../../internal-docs/docs/plan/tasks/native-engine-browser-815.md).
 
 Slice 816 synchronizes credential-accepted worker response-cookie changes to
 the owning live page/frame loader and configured native profile. The focused
@@ -1432,20 +1432,20 @@ SharedWorker constructor storage-key metadata and exercises direct worker
 Fetch over HTTP. Four related process-backed tests passed (68.32 seconds), and
 the existing module-import integration test passed separately (18.78 seconds).
 Exact behaviors and unverified credentials-mode boundaries are in the
-[slice 822 task](tasks/native-engine-browser-822.md). See the [slice 821
-task](tasks/native-engine-browser-821.md), the
-[slice 820 task](tasks/native-engine-browser-820.md), the
-[slice 819 task](tasks/native-engine-browser-819.md),
-the [slice 818 task](tasks/native-engine-browser-818.md),
-the [slice 817 task](tasks/native-engine-browser-817.md), and
-[slice 816 task](tasks/native-engine-browser-816.md).
+[slice 822 task](../../internal-docs/docs/plan/tasks/native-engine-browser-822.md). See the [slice 821
+task](../../internal-docs/docs/plan/tasks/native-engine-browser-821.md), the
+[slice 820 task](../../internal-docs/docs/plan/tasks/native-engine-browser-820.md), the
+[slice 819 task](../../internal-docs/docs/plan/tasks/native-engine-browser-819.md),
+the [slice 818 task](../../internal-docs/docs/plan/tasks/native-engine-browser-818.md),
+the [slice 817 task](../../internal-docs/docs/plan/tasks/native-engine-browser-817.md), and
+[slice 816 task](../../internal-docs/docs/plan/tasks/native-engine-browser-816.md).
 
 This is the bounded baseline, not complete focus navigation: shadow scopes,
 flat-tree and modal-dialog inertness, browser/platform sequential-focus
 preferences, focus-chain handoff, and complete focus Web Platform Test
 conformance remain separate profile requirements. See the
-[slice 775 task](tasks/native-engine-browser-775.md) and
-[slice 776 task](tasks/native-engine-browser-776.md) for local evidence and
+[slice 775 task](../../internal-docs/docs/plan/tasks/native-engine-browser-775.md) and
+[slice 776 task](../../internal-docs/docs/plan/tasks/native-engine-browser-776.md) for local evidence and
 exact remaining boundaries.
 
 ### XMLHttpRequest credentials
@@ -1471,9 +1471,9 @@ rejects response cookies, while `include` uses credentialed CORS and accepts
 parent-owned response cookies. The test keeps all cookies HttpOnly and checks
 that they remain absent from `document.cookie`. These are focused local
 regressions, not complete XHR/Web IDL, redirect-chain, or WPT conformance. See
-the [Slice 851 task](tasks/native-engine-browser-851.md), [Slice 852
-task](tasks/native-engine-browser-852.md), and [Slice 852
-review](reviews/native-engine-browser-852-01.md).
+the [Slice 851 task](../../internal-docs/docs/plan/tasks/native-engine-browser-851.md), [Slice 852
+task](../../internal-docs/docs/plan/tasks/native-engine-browser-852.md), and [Slice 852
+review](../../internal-docs/docs/plan/reviews/native-engine-browser-852-01.md).
 Slice 853 adds a process-backed redirect regression for async page XHR,
 synchronous parent-brokered page XHR, and async DedicatedWorker XHR. The
 same-origin starting request and cross-origin redirect target are observed at
@@ -1482,8 +1482,8 @@ response cookie, while `include` sends parent-matched cookies and accepts an
 authorized response cookie for later requests. The test confirms that
 HttpOnly values remain absent from `document.cookie` and the parent remains
 the only cookie authority. This is focused redirect coverage, not full XHR
-redirect, Web IDL, or WPT conformance. See the [Slice 853 task](tasks/native-engine-browser-853.md)
-and [review](reviews/native-engine-browser-853-01.md).
+redirect, Web IDL, or WPT conformance. See the [Slice 853 task](../../internal-docs/docs/plan/tasks/native-engine-browser-853.md)
+and [review](../../internal-docs/docs/plan/reviews/native-engine-browser-853-01.md).
 
 Slice 854 adds process-backed cross-origin XHR preflight evidence. It verifies
 that OPTIONS contains the origin, method, and normalized requested-header
@@ -1495,8 +1495,8 @@ cookies reach later requests. Coverage includes async page XHR, synchronous
 parent-brokered page XHR, and async DedicatedWorker XHR. The parent remains the
 sole cookie authority and `document.cookie` stays filtered. This is focused
 preflight coverage, not full CORS, XHR/Web IDL, or WPT conformance. See the
-[Slice 854 task](tasks/native-engine-browser-854.md) and
-[review](reviews/native-engine-browser-854-01.md).
+[Slice 854 task](../../internal-docs/docs/plan/tasks/native-engine-browser-854.md) and
+[review](../../internal-docs/docs/plan/reviews/native-engine-browser-854-01.md).
 
 Slice 855 adds the negative credentialed-preflight case: both asynchronous
 page and DedicatedWorker XHR send OPTIONS without cookies, and a response with
@@ -1506,8 +1506,8 @@ dispatched, and the rejected preflight's `Set-Cookie` does not alter the
 parent's jar. HttpOnly remains absent from `document.cookie`; cookie selection,
 response-cookie acceptance, and jar ownership remain parent-only. This is a
 focused denial regression, not full CORS/XHR, Web IDL, or WPT conformance. See
-the [Slice 855 task](tasks/native-engine-browser-855.md) and
-[review](reviews/native-engine-browser-855-01.md).
+the [Slice 855 task](../../internal-docs/docs/plan/tasks/native-engine-browser-855.md) and
+[review](../../internal-docs/docs/plan/reviews/native-engine-browser-855-01.md).
 
 Slice 856 adds separate process-backed credentialed-preflight denials for
 page and DedicatedWorker XHR: an exact-origin response that omits POST from
@@ -1517,8 +1517,8 @@ neither rejected preflight's `Set-Cookie` alters the parent jar. OPTIONS
 remains cookie-free; HttpOnly stays absent from `document.cookie`, and the
 parent remains the sole cookie matcher, response-cookie authority, and jar
 owner. This is focused method/header denial coverage, not full CORS/XHR,
-Web IDL, or WPT conformance. See the [Slice 856 task](tasks/native-engine-browser-856.md)
-and [review](reviews/native-engine-browser-856-01.md).
+Web IDL, or WPT conformance. See the [Slice 856 task](../../internal-docs/docs/plan/tasks/native-engine-browser-856.md)
+and [review](../../internal-docs/docs/plan/reviews/native-engine-browser-856-01.md).
 
 Slice 857 adds process-backed XHR preflight-cache coverage at one exact
 cross-origin URL/method/header key. A successful default-credentials preflight
@@ -1530,8 +1530,8 @@ receives the parent-accepted HttpOnly response cookie. Preflight
 `document.cookie` remains filtered. The current exact-mode cache key is
 conservative and may perform extra preflights when switching from `include` to
 a less-privileged mode. This is focused cache-boundary evidence, not full
-Fetch/CORS/XHR or WPT conformance. See the [Slice 857 task](tasks/native-engine-browser-857.md)
-and [review](reviews/native-engine-browser-857-01.md).
+Fetch/CORS/XHR or WPT conformance. See the [Slice 857 task](../../internal-docs/docs/plan/tasks/native-engine-browser-857.md)
+and [review](../../internal-docs/docs/plan/reviews/native-engine-browser-857-01.md).
 
 Slice 858 adds separate credentialed page and DedicatedWorker XHR preflight
 wildcard denials. Even with exact-origin CORS and
@@ -1542,8 +1542,8 @@ custom header. Neither actual POST is dispatched, both OPTIONS requests remain
 cookie-free, and the rejected responses' `Set-Cookie` values do not alter the
 parent jar. HttpOnly stays absent from `document.cookie`; the parent remains
 the sole cookie authority. This is focused wildcard-denial evidence, not full
-CORS/XHR, Web IDL, or WPT conformance. See the [Slice 858 task](tasks/native-engine-browser-858.md)
-and [review](reviews/native-engine-browser-858-01.md).
+CORS/XHR, Web IDL, or WPT conformance. See the [Slice 858 task](../../internal-docs/docs/plan/tasks/native-engine-browser-858.md)
+and [review](../../internal-docs/docs/plan/reviews/native-engine-browser-858-01.md).
 
 ### XHR document responses
 
@@ -1577,21 +1577,21 @@ independent fragment identity, inert owner-document association, and
 top-level/frame persistence. Slice 755 implements target-aware `importNode()`
 for live top-level, same-origin-frame, and inert template-owner Documents,
 including boolean/dictionary depth options and destination inert ownership for
-nested template content. The [slice 756 contract](tasks/native-engine-browser-756.md)
+nested template content. The [slice 756 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-756.md)
 implements bounded same-context adoption with identity preservation,
 detachment, nested template-owner reassignment, and preflight bounds.
 Slice 757 implements identity-preserving transfer among same-origin
 top-level/frame Documents in one context tree, including destination-routed
-mutations after realm refresh. The [slice 757 task](tasks/native-engine-browser-757.md)
+mutations after realm refresh. The [slice 757 task](../../internal-docs/docs/plan/tasks/native-engine-browser-757.md)
 records local verification; worker-loss rollback lacks fault-injection
 evidence. Independent top-level/popup transfer and custom-element adoption
 callbacks remain open. See the
-[slice 751 contract](tasks/native-engine-browser-751.md),
-[slice 752 contract](tasks/native-engine-browser-752.md), and
-[slice 753 contract](tasks/native-engine-browser-753.md) and
-[slice 754 contract](tasks/native-engine-browser-754.md), and
-[slice 755 contract](tasks/native-engine-browser-755.md).
-The [slice 758 contract](tasks/native-engine-browser-758.md) is complete
+[slice 751 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-751.md),
+[slice 752 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-752.md), and
+[slice 753 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-753.md) and
+[slice 754 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-754.md), and
+[slice 755 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-755.md).
+The [slice 758 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-758.md) is complete
 locally: autonomous custom-element registry and lifecycle code is implemented,
 and template-content identity preservation now passes its focused process-backed
 regression after cached fragments are refreshed during snapshot hydration. A
@@ -1610,11 +1610,11 @@ typed invalid/unsupported registry failures. A frame-projected template
 hydration fix preserves imported `.content` across the next script call; its
 cross-document regression passes locally. Scoped registries are not yet
 implemented.
-The [slice 758 contract](tasks/native-engine-browser-758.md) completes the
+The [slice 758 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-758.md) completes the
 autonomous global registry and lifecycle slice locally, with inline and
 process-backed coverage, including same-origin frame registries and
 `adoptedCallback` across top-level/frame ownership. The [slice 759
-contract](tasks/native-engine-browser-759.md) implements
+contract](../../internal-docs/docs/plan/tasks/native-engine-browser-759.md) implements
 customized built-ins for the HTML interfaces represented by the native
 element-interface table. It distinguishes the built-in local name and
 interface from the custom registry name and internal `is` value; an `is`
@@ -1623,13 +1623,13 @@ Process-backed coverage exercises parser and DOM creation, direct construction,
 serialization, clone/import, lifecycle, selected frame registries, and native
 button behavior. Unmapped built-in interfaces, scoped registries, custom
 states, and full Web Platform Tests remain profile requirements.
-The [slice 760 contract](tasks/native-engine-browser-760.md) implements
+The [slice 760 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-760.md) implements
 bounded form-associated autonomous custom elements: `attachInternals()`,
 `setFormValue()`, and ordered `FormData(form)` construction. In-process and
 content-process regressions pass, including script-refresh persistence. It
 explicitly does not claim form lifecycle callbacks, native HTML form-navigation
 submission, custom validity, accessibility semantics, or custom states.
-The [slice 761 contract](tasks/native-engine-browser-761.md) implements
+The [slice 761 contract](../../internal-docs/docs/plan/tasks/native-engine-browser-761.md) implements
 `formAssociatedCallback` and `formDisabledCallback`, with in-process and
 content-process coverage for upgrade, owner/disabled transitions, and refresh.
 Reset and state-restore callbacks were fail-closed until slice 762 added the
@@ -1643,28 +1643,28 @@ implements native activation of form-associated reset buttons through semantic c
 JavaScript `.click()`, and same-origin frame routing. Local tests cover event
 cancellation, form-owner changes, and no submit/validation/navigation.
 Process-backed keyboard-generated button activation is implemented in
-[slice 764](tasks/native-engine-browser-764.md), with inline/local parity in
-[slice 765](tasks/native-engine-browser-765.md). Together these bounded slices
+[slice 764](../../internal-docs/docs/plan/tasks/native-engine-browser-764.md), with inline/local parity in
+[slice 765](../../internal-docs/docs/plan/tasks/native-engine-browser-765.md). Together these bounded slices
 cover Enter/Space phases, cancellation, reset and submit defaults, and native
 button target eligibility across Glass action paths. Slice 765's local form
 navigation evidence uses configured `fixture://` URLs and the existing
 `NativeResourceLoader` form-action policy; it does not establish external
 HTTP(S) navigation or full keyboard conformance. See the
-[slice 762](tasks/native-engine-browser-762.md) and
-[slice 763](tasks/native-engine-browser-763.md) contracts.
+[slice 762](../../internal-docs/docs/plan/tasks/native-engine-browser-762.md) and
+[slice 763](../../internal-docs/docs/plan/tasks/native-engine-browser-763.md) contracts.
 Slice 766 implements Enter activation for focused native `<a href>` hyperlinks
 through the existing click and navigation owners in local, process-backed, and
 same-origin frame paths. Regressions cover cancellation, live post-click
 `href`, event order, and Space non-activation. The profile remains unsatisfied
 for link modifier gestures, image-map areas, complete keyboard conformance, and
-the broader Core Web Profile; see the [slice 766 task](tasks/native-engine-browser-766.md).
+the broader Core Web Profile; see the [slice 766 task](../../internal-docs/docs/plan/tasks/native-engine-browser-766.md).
 Slice 767 verifies that Enter activation preserves native hyperlink default
 actions: local and process-backed `_blank` links keep the opener active and
 create an opener-owned target, canceled clicks suppress that target, and
 download links retain their suggested filename and bytes without navigating
 the opener. Target initialization runs in a separate Tokio task so popup
 layout does not inherit the initiating action's stack. See the
-[slice 767 task](tasks/native-engine-browser-767.md). Modifier gestures,
+[slice 767 task](../../internal-docs/docs/plan/tasks/native-engine-browser-767.md). Modifier gestures,
 image-map areas, and complete keyboard conformance remain open.
 
 For primary-button hyperlink activation, GCWP adopts a Glass-owned modifier
@@ -1679,7 +1679,7 @@ rather than desktop windows/tabs, Shift uses the same background-target model
 as Control and Meta. Right/middle-button gestures remain outside this slice.
 Slice 770 implements the modifier-aware action path across local,
 process-backed, and same-origin-frame behavior; focused local tests pass. See
-[`native-engine-browser-770`](tasks/native-engine-browser-770.md) for exact
+[`native-engine-browser-770`](../../internal-docs/docs/plan/tasks/native-engine-browser-770.md) for exact
 evidence. This is not complete pointer-input conformance.
 
 Slice 771 brings client-side `<img usemap>` regions into native point hit
@@ -1688,14 +1688,14 @@ topmost-area selection, click cancellation, live link defaults, downloads,
 background targets, and `alt`-derived accessible names follow the existing
 document and navigation owners across local, HTTP(S) content-process, and
 same-origin-frame paths; see
-[`native-engine-browser-771`](tasks/native-engine-browser-771.md). Complete
+[`native-engine-browser-771`](../../internal-docs/docs/plan/tasks/native-engine-browser-771.md). Complete
 area keyboard, WPT, platform, and remote-CI conformance remain open.
 
 Slice 772 completes linked image-map sequential focus and Enter activation
 through per-image DOM focus anchors and the ordinary cancelable area-click/
 link-default path. Local, HTTP(S) content-process, and same-origin-frame
 evidence is tracked in
-[`native-engine-browser-772`](tasks/native-engine-browser-772.md). Complete
+[`native-engine-browser-772`](../../internal-docs/docs/plan/tasks/native-engine-browser-772.md). Complete
 focus-chain, keyboard, WPT, platform, and remote-CI conformance remain open.
 
 Slice 773 extends the current light-DOM focus scope to rendered elements with
@@ -1704,7 +1704,7 @@ values precede natural order; negative values permit programmatic focus but
 remain outside sequential navigation. Supported native disabled controls and
 non-rendered targets stay excluded, and image-map areas keep their image-anchor
 path. Local, HTTP(S) content-process, and same-origin-frame evidence is tracked
-in [`native-engine-browser-773`](tasks/native-engine-browser-773.md). This does
+in [`native-engine-browser-773`](../../internal-docs/docs/plan/tasks/native-engine-browser-773.md). This does
 not complete focus-chain, shadow-DOM, inertness, keyboard, WPT, platform, or
 remote-CI conformance.
 
@@ -1713,7 +1713,7 @@ projection. Explicit signed-long values are read from `tabindex`; absent,
 invalid, and out-of-range values use the element-specific HTML default. The
 setter converts to Web IDL `long` and writes through the existing live
 attribute-mutation path. Local, HTTP(S) content-process, and same-origin-frame
-evidence is in [`native-engine-browser-774`](tasks/native-engine-browser-774.md).
+evidence is in [`native-engine-browser-774`](../../internal-docs/docs/plan/tasks/native-engine-browser-774.md).
 Full focus navigation and Web IDL conformance remain open.
 
 Slice 768 implements the bounded keyboard-input contract: unmodified
@@ -1724,7 +1724,7 @@ non-toggle/group semantics, and bubbling input/change effects for accepted
 activation across local, process-backed, and same-origin-frame paths. The
 scoped package check passed; the task records the focused test setup correction
 and exact rerun alongside the initial group results. See the
-[slice 768 task](tasks/native-engine-browser-768.md). This remains a narrow
+[slice 768 task](../../internal-docs/docs/plan/tasks/native-engine-browser-768.md). This remains a narrow
 checkpoint, not complete keyboard or form conformance.
 
 For native radio inputs, the profile adopts the WAI-ARIA Authoring Practices
@@ -1737,15 +1737,15 @@ and activation events but not directional-key mapping. Slice 769 implements
 this behavior through the shared key-default owner across local,
 process-backed, and same-origin-frame routes. It does not cover
 toolbar-specific or ARIA-authored radio widgets; see
-[slice 769](tasks/native-engine-browser-769.md).
+[slice 769](../../internal-docs/docs/plan/tasks/native-engine-browser-769.md).
 Slice 764 implements keyboard activation for focused native button controls
 in process-backed network documents: Enter activates on keydown and Space on
 keyup after an uncanceled keydown. The shared click/default path handles reset
 and submit controls in top-level and same-origin child Documents. Slice 765
 adds matching in-process/local action routing and fixture-backed form
 navigation evidence. Exact process-backed and local boundaries are recorded
-in the [slice 764 task](tasks/native-engine-browser-764.md) and
-[slice 765 task](tasks/native-engine-browser-765.md).
+in the [slice 764 task](../../internal-docs/docs/plan/tasks/native-engine-browser-764.md) and
+[slice 765 task](../../internal-docs/docs/plan/tasks/native-engine-browser-765.md).
 ### Synchronous JavaScript dialog contract
 
 The native page realm implements the HTML Standard's modal user-prompt
@@ -1832,7 +1832,7 @@ restriction to a newly active child Document. Changing the iframe's attribute
 does not retroactively change the current Document; its next cross-document
 navigation computes the replacement's restriction from the current token set
 and inherited ancestor restrictions. A nested `allow-modals` token cannot
-clear an inherited restriction. [Slice 743](tasks/native-engine-browser-743.md)
+clear an inherited restriction. [Slice 743](../../internal-docs/docs/plan/tasks/native-engine-browser-743.md)
 implements and locally verifies the shared-tree behavior for its specified
 native navigation routes. Remote CI and cross-platform certification remain
 open. This modal contract does not imply promotion of the rest of iframe
@@ -1896,14 +1896,14 @@ sandbox token contract].
   runtime callback captures a connected head policy before a later
   same-evaluation inline script, and the document ledger applies it to later
   resource checks. See
-  [task 722](tasks/native-engine-browser-722.md).
+  [task 722](../../internal-docs/docs/plan/tasks/native-engine-browser-722.md).
 - Slice 723 extends that file-document contract to initial and dynamic
   external stylesheet links and recursive local CSS imports. It applies the
   style-source fallback, same-root `'self'`, link nonce metadata, and pre-read
   rejection. Focused loader and process-backed tests plus the existing local
   stylesheet regressions pass. Inline style sources were a separate gap at the
   end of slice 723 and are now covered by slice 724; other file resource
-  classes remain separate. See [task 723](tasks/native-engine-browser-723.md).
+  classes remain separate. See [task 723](../../internal-docs/docs/plan/tasks/native-engine-browser-723.md).
 - Rooted-file inline style enforcement uses separate `style-src-elem` and
   `style-src-attr` fallback chains, each falling back through `style-src` to
   `default-src`. Element nonces/hashes and attribute `'unsafe-hashes'` follow
@@ -1912,14 +1912,14 @@ sandbox token contract].
   and remains conjunctive across policies. Slice 724 implements this contract;
   changed style blocks rebuild from authorized sources. Dynamic CSP meta
   insertion and report-only file policies remain separate; see
-  [task 724](tasks/native-engine-browser-724.md).
+  [task 724](../../internal-docs/docs/plan/tasks/native-engine-browser-724.md).
 - For rooted-file Documents, runtime `Content-Security-Policy` meta elements
   connected under `head` append their captured `content` policy to the active
   policy container. Subsequent content checks use the additional conjunctive
   policy; changing or removing the meta element cannot relax it. Meta elements
   outside `head` are ignored. Slice 725 wires this contract into the direct
   local-document mutation path; report-only file policies and complete CSP
-  conformance remain open. See [task 725](tasks/native-engine-browser-725.md).
+  conformance remain open. See [task 725](../../internal-docs/docs/plan/tasks/native-engine-browser-725.md).
 - For rooted-file Documents, `img-src`, `font-src`, and `media-src` govern
   file-backed image, font, and media subresources, respectively, with
   `default-src` fallback. `'self'` is scoped to the Document's
@@ -1929,7 +1929,7 @@ sandbox token contract].
   checks, including same-evaluation runtime policy delivery; other resource
   classes, file-origin data/blob policy, report-only file policies, and
   complete CSP conformance remain open. See
-  [task 726](tasks/native-engine-browser-726.md).
+  [task 726](../../internal-docs/docs/plan/tasks/native-engine-browser-726.md).
 - Slice 727 implements and tests the rooted-file contract for embedded frame
   navigations.
   The current enforced policy container is checked before selecting the child
@@ -1942,7 +1942,7 @@ sandbox token contract].
   remains an allowed initial empty document ([WPT coverage][wpt-about-blank]).
   This slice does not claim report-only file policy or complete CSP
   conformance. See
-  [task 727](tasks/native-engine-browser-727.md).
+  [task 727](../../internal-docs/docs/plan/tasks/native-engine-browser-727.md).
 - Local implementation evidence: slices 713–717 cover runtime-valued imports
   in page classic/module scripts, dedicated classic/module Workers, and
   classic/module SharedWorkers, including nested computed imports through their
@@ -1968,16 +1968,16 @@ sandbox token contract].
   invocation-driven literal and runtime-valued imports, dynamic JSON options,
   typed identity, and spec-ordered option conversion across those owners.
   Other module types and complete module scheduling remain unverified. See
-  [task 713](tasks/native-engine-browser-713.md),
-  [task 714](tasks/native-engine-browser-714.md),
-  [task 715](tasks/native-engine-browser-715.md),
-  [task 716](tasks/native-engine-browser-716.md),
-  [task 717](tasks/native-engine-browser-717.md),
-  [task 718](tasks/native-engine-browser-718.md), and
-  [task 719](tasks/native-engine-browser-719.md),
-  [task 720](tasks/native-engine-browser-720.md),
-  [task 721](tasks/native-engine-browser-721.md), and
-  [task 722](tasks/native-engine-browser-722.md).
+  [task 713](../../internal-docs/docs/plan/tasks/native-engine-browser-713.md),
+  [task 714](../../internal-docs/docs/plan/tasks/native-engine-browser-714.md),
+  [task 715](../../internal-docs/docs/plan/tasks/native-engine-browser-715.md),
+  [task 716](../../internal-docs/docs/plan/tasks/native-engine-browser-716.md),
+  [task 717](../../internal-docs/docs/plan/tasks/native-engine-browser-717.md),
+  [task 718](../../internal-docs/docs/plan/tasks/native-engine-browser-718.md), and
+  [task 719](../../internal-docs/docs/plan/tasks/native-engine-browser-719.md),
+  [task 720](../../internal-docs/docs/plan/tasks/native-engine-browser-720.md),
+  [task 721](../../internal-docs/docs/plan/tasks/native-engine-browser-721.md), and
+  [task 722](../../internal-docs/docs/plan/tasks/native-engine-browser-722.md).
 - Supported dynamic-import options (`type: "json"`) and bounded nested
   imports follow the selected ECMAScript and HTML host algorithms. Unsupported
   module types reject explicitly. Promise/microtask ordering and module

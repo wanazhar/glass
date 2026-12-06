@@ -10,7 +10,7 @@ untrusted network or untrusted automation.
 
 Security fixes target the latest published 0.x release. The repository may
 contain a newer release candidate; its status is recorded in
-[`docs/release-evidence.md`](docs/release-evidence.md) and does not make it a
+the changelog and release notes and does not make it a
 published supported release.
 
 ## Trust boundaries
@@ -141,7 +141,7 @@ shutdown behavior, see [`docs/daemon.md`](docs/daemon.md).
 3. Use incognito plus hardened host and capability policy for untrusted sites.
 4. Review project commands and agent authority before enabling mutations.
 5. Bound retained sessions and artifacts; delete sensitive state when done.
-6. Verify the exact release and platform status in the release evidence.
+6. Verify the exact release and platform status in the [release notes](docs/releases/0.3.14.md) and [release checklist](docs/release-checklist.md).
 
 ## Report a vulnerability
 

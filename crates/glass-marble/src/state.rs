@@ -1647,7 +1647,7 @@ impl ProductState {
                     .iter()
                     .find(|task| task.id == entry.task_id && settled(&task.status))
                     .map(|task| {
-                        let reply = self
+                        let (reply, attachments) = self
                             .transcript
                             .iter()
                             .rev()
@@ -1656,13 +1656,13 @@ impl ProductState {
                                     && e.kind == "assistant"
                                     && e.conversation_id != crate::everyone::EVERYONE_CONVERSATION
                             })
-                            .map(|e| e.text.clone())
+                            .map(|e| (e.text.clone(), e.attachments.clone()))
                             .unwrap_or_default();
-                        (task.id.clone(), task.status.clone(), reply)
+                        (task.id.clone(), task.status.clone(), reply, attachments)
                     })
             })
             .collect();
-        for (task, status, reply) in settled_slots {
+        for (task, status, reply, attachments) in settled_slots {
             crate::everyone::claim(self, &task, &task);
             crate::everyone::mirror_settlement(
                 self,
@@ -1673,6 +1673,7 @@ impl ProductState {
                 } else {
                     "failed"
                 },
+                &attachments,
             );
         }
         self.presence.recovered_tasks = recovered.len() as u64;
@@ -2374,12 +2375,14 @@ mod tests {
                     "task-after-restart",
                     "one reply",
                     "completed",
+                    &[],
                 );
                 crate::everyone::mirror_settlement(
                     &mut reloaded,
                     "task-after-restart",
                     "duplicate",
                     "completed",
+                    &[],
                 );
                 assert_eq!(
                     reloaded

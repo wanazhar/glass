@@ -363,6 +363,13 @@ def run_turn(identifier, task, text, conversation, request):
         target, _, instruction = ask_text.partition(":")
         tool_name = "glass.marble.ask"
         tool_args = {"to": target.strip(), "instruction": instruction.strip() or "help"}
+    elif "CHART" in stripped.upper():
+        tool_name = "glass.chart.create"
+        tool_args = {
+            "kind": "bar",
+            "title": "Researcher chart",
+            "series": [{"name": "Results", "points": [{"x": "A", "y": 2}, {"x": "B", "y": 3}]}],
+        }
     attempt_tool(turn, task, tool_name, tool_args)
     if "--transient-error-after-tool-once" in sys.argv and STORAGE_DIR:
         marker = os.path.join(STORAGE_DIR, "fixture-transient-error-after-tool")

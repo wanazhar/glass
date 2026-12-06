@@ -361,10 +361,10 @@ mod tests {
         state
             .everyone_pending
             .insert("task:later".into(), "marble".into());
-        crate::everyone::mirror_settlement(&mut state, "later", "buffered", "completed");
+        crate::everyone::mirror_settlement(&mut state, "later", "buffered", "completed", &[]);
         bus.publish_replies(&state);
         assert!(bus.since(0).is_empty());
-        crate::everyone::mirror_settlement(&mut state, "lead", "", "cancelled");
+        crate::everyone::mirror_settlement(&mut state, "lead", "", "cancelled", &[]);
         bus.publish_replies(&state);
         bus.publish_replies(&state);
         let replies = bus.since(0);

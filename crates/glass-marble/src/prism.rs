@@ -2854,6 +2854,7 @@ impl PrismPool {
                             &reply.task_id,
                             &reply.text,
                             status,
+                            &attachments,
                         );
                     }
                     state.settle_knowledge(&reply, &marble.id, text);
@@ -2947,7 +2948,7 @@ impl PrismPool {
                             state.set_task_status(task_id, "failed");
                             state.record_failure(conversation_id, task_id, &error.to_string());
                         }
-                        crate::everyone::mirror_settlement(&mut state, task_id, "", "failed");
+                        crate::everyone::mirror_settlement(&mut state, task_id, "", "failed", &[]);
                         state.conversation_mut(conversation_id).updated_at = now;
                     }
                     state
@@ -3050,7 +3051,7 @@ impl PrismPool {
             } else if !crate::everyone::is_group_session(&conversation_id) {
                 crate::everyone::claim(&mut state, &format!("marble:{}", marble.id), &task_id);
             }
-            crate::everyone::mirror_settlement(&mut state, &task_id, "", "failed");
+            crate::everyone::mirror_settlement(&mut state, &task_id, "", "failed", &[]);
             state
                 .prism
                 .note_settled(&marble.id, "failed", crate::failure::MESSAGE);

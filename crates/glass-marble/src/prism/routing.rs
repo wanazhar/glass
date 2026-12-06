@@ -915,7 +915,7 @@ fn attach_target(
     artifacts: Option<&Path>,
     path: &str,
 ) -> Result<(PathBuf, PathBuf), AttachError> {
-    let chat = chat.and_then(|base| base.canonicalize().ok());
+    let chat = chat.and_then(|base| base.join("workspace").canonicalize().ok());
     let workspace = workspace.and_then(|base| base.canonicalize().ok());
     let artifacts = artifacts.and_then(|base| base.canonicalize().ok());
     let bases: Vec<_> = chat
@@ -930,6 +930,9 @@ fn attach_target(
         if !file.is_file() {
             return Err(AttachError::Missing);
         }
+        if is_core_private_path(&file) {
+            return Err(AttachError::Outside);
+        }
         return bases
             .into_iter()
             .find(|base| file.starts_with(base))
@@ -939,12 +942,7 @@ fn attach_target(
     let mut outside = false;
     let searches: Vec<_> = chat
         .iter()
-        .flat_map(|base| {
-            [
-                (base.join("workspace"), base.clone()),
-                (base.clone(), base.clone()),
-            ]
-        })
+        .map(|base| (base.clone(), base.clone()))
         .chain(
             workspace
                 .iter()
@@ -960,6 +958,10 @@ fn attach_target(
         if !file.is_file() {
             continue;
         }
+        if is_core_private_path(&file) {
+            outside = true;
+            continue;
+        }
         if file.starts_with(&base) {
             return Ok((file, base));
         }
@@ -969,6 +971,24 @@ fn attach_target(
         AttachError::Outside
     } else {
         AttachError::Missing
+    })
+}
+
+fn is_core_private_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        let component = component.as_os_str().to_string_lossy();
+        component == ".core-data"
+            || component == ".core-config"
+            || component.starts_with(".core-config-")
+            || matches!(
+                component.as_ref(),
+                "credentials"
+                    | "credentials.toml"
+                    | ".credentials"
+                    | "secret"
+                    | "secrets"
+                    | ".secrets"
+            )
     })
 }
 
@@ -1044,7 +1064,7 @@ mod tests {
             outside_workspace_message(file.to_str().unwrap(), "Researcher"),
             format!("{} is outside Researcher's workspace", file.display())
         );
-        let capture = current.join("captures/screen.png");
+        let capture = current.join("workspace/captures/screen.png");
         std::fs::create_dir_all(capture.parent().unwrap()).unwrap();
         std::fs::write(&capture, b"capture").unwrap();
         assert!(
@@ -1068,6 +1088,50 @@ mod tests {
                 Err(AttachError::Outside)
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn attaching_core_private_session_data_is_refused_even_inside_workspace() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-attach-core-private-{}", std::process::id()));
+        let chat = dir.join("conversation-sessions/current");
+        let workspace = chat.join("workspace");
+        let artifacts = dir.join("attachments/current");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&artifacts).unwrap();
+        for relative in [
+            ".core-config-123/glass-core/config.toml",
+            ".core-data/glass-core/chat.json",
+            "credentials/token",
+            "secrets/provider-key",
+        ] {
+            let file = workspace.join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"private").unwrap();
+            assert_eq!(
+                attach_target(Some(&chat), None, Some(&artifacts), relative),
+                Err(AttachError::Outside),
+                "{relative}"
+            );
+            assert_eq!(
+                attach_target(Some(&chat), None, Some(&artifacts), file.to_str().unwrap()),
+                Err(AttachError::Outside),
+                "{relative}"
+            );
+        }
+        let session_config = chat.join(".core-config-123/glass-core/config.toml");
+        std::fs::create_dir_all(session_config.parent().unwrap()).unwrap();
+        std::fs::write(&session_config, b"private").unwrap();
+        assert_eq!(
+            attach_target(
+                Some(&chat),
+                None,
+                Some(&artifacts),
+                session_config.to_str().unwrap()
+            ),
+            Err(AttachError::Outside)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -3,7 +3,8 @@
 The dependency-free TypeScript client starts `glass --mcp`. It provides typed
 helpers for navigation, actions, verification, batches, workflows, waits,
 semantic observations, knowledge, targets, frames, storage, checkpoints,
-diagnostics, browser controls, and the complete local Development Runtime.
+diagnostics, and browser controls. The current Development Runtime contract is
+the negotiated `glass.*` catalog through the generic `call<T>()` boundary.
 
 The client does not include Chrome, Chromium, or another browser runtime.
 It is a repository client for the `0.3.14` source line and is not currently
@@ -87,8 +88,12 @@ a substitute for negotiation.
 
 Glass 0.3.14 development operations use the negotiated `glass.*` catalog. Use
 the generic typed `call<T>()` boundary with the schema returned by
-`listTools()`; retired `project.*` cockpit schemas are not negotiated by the
-new Glass Dev runtime:
+`listTools()`. The legacy `project*` convenience methods predate that catalog
+and are not the complete runtime API. Only these compatibility routes are
+currently negotiated: `project.read`, `project.edit`, `project.mkdir`,
+`project.rename`, `project.delete`, `project.diagnostics`, `project.run`, and
+`project.process.stop`. Other `project.*` helper names, and the `agent.*`
+helpers, are absent from the current inventory:
 
 ```typescript
 const runtime = await glass.call<{ project: { root: string } }>("glass.runtime.inspect");

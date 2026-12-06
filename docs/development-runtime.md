@@ -36,7 +36,7 @@ for approval. Human-initiated operations retain their explicit confirmation
 semantics. Root confinement, protocol limits, timeouts, and result bounds still
 apply.
 
-The one-shot CLI opens and closes a workspace for one request. A resident TUI owns one workspace until exit. A stdio MCP server keeps a bounded registry for its process. The daemon shares workspaces between authenticated local clients. Registries hold at most eight projects and evict an idle project after 30 minutes. Closing a workspace terminates owned services and processes; it never deletes project files.
+The one-shot CLI opens and closes a workspace for one request. A resident TUI owns one workspace until exit. The full-product stdio MCP server opens the selected project workspace for its process. The daemon shares workspaces between authenticated local clients and holds at most eight workspace actors. The separate local compatibility session registry also holds at most eight projects; it evicts an idle project after 30 minutes unless that project owns a running process. Closing a workspace terminates owned services and processes; it never deletes project files.
 
 ## Ownership and lifecycle
 
@@ -191,7 +191,7 @@ glass project delete docs/drafts/notes.txt --yes --root .
 |---|---|
 | One file read or write | 512 KiB; valid UTF-8 for reads |
 | Editor or existing-file buffer | 1 MiB |
-| Tree inventory | 2,048 entries; result reports `truncated`, ignored directories, and skipped symlinks |
+| Tree inventory | At most 2,048 files and at most 4,096 traversed file/directory entries; result reports `truncated`, ignored directories, and skipped symlinks |
 | Relative path | 512 bytes; parent traversal, absolute paths, and symlink escape fail |
 | Timeline | 512 retained events with bounded payloads |
 | Workspace actors | 64 actor identities |

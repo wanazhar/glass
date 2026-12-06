@@ -30,14 +30,14 @@ person touches.
 - **Routines**: saved prompts on a schedule that fire through the same queue,
   count the runs a sleeping host missed, and catch up once on wake.
 - **Notifications**: a JSON webhook and APNs push, with retries, duplicate
-  suppression, quiet hours, and re-alerts until an approval is answered.
+  suppression, quiet hours, and up to five re-alerts for an unanswered approval.
 - **Voice, on device only**: the host shapes a reply for speech and never sees
   audio.
 - **Model choice**: the model new conversations use, visible and changeable
   without restarting the service.
 - **History you can read and keep**: lean state plus a cursor-paged transcript,
-  transcript search, conversation rename/delete, JSON export, and one daily
-  backup beside the state file.
+  transcript search, conversation rename/delete, JSON export, and one backup per
+  UTC day under `backups/` beside the state file, with seven daily backups kept.
 - **Durable product state**: a revisioned `product-state.json` written
   atomically, `fsync`ed, and renamed under the data directory, with bounded
   history; an unreadable document is recovered from the newest daily backup
@@ -114,7 +114,7 @@ systemctl --user cat dev.glass.marble.service
 plutil -p "$HOME/Library/LaunchAgents/dev.glass.marble.plist"
 ```
 
-From the checkout, on `fix/marble-round2`, for a service using `target/debug`:
+From the checkout, for a service using `target/debug`:
 
 ```sh
 git pull --rebase
@@ -147,9 +147,11 @@ curl -sS http://127.0.0.1:4783/healthz | python3 -c 'import json,sys; print(json
 git rev-parse HEAD
 ```
 
-`build` is `{ "version": "0.3.14", "gitCommit": "<full SHA>",
-"gitCommitShort": "<12-character SHA>" }`; compare `gitCommit` to the checkout's
-HEAD. `/healthz` needs no token and includes the build even when health is 503.
+`build` always includes `version`, `gitCommit`, and `gitCommitShort`; builds
+from this checkout normally add `sourceTree` and may add `equivalentGitCommit`.
+`gitCommit` is the full SHA and `gitCommitShort` its first 12 characters; compare
+`gitCommit` to the checkout's HEAD. `/healthz` needs no token and includes the
+build even when health is 503.
 The authenticated SSE `hello` event adds the same `build` object next to its
 existing `cursor`. `glass-marble --version` prints the version and both SHAs,
 but checks the executable on disk, not the running service. Git metadata is
@@ -177,24 +179,26 @@ rather than risk executing the message twice.
 ## Structural text blocks and live replies
 
 Marble requests Core protocol v2 with
-`optionalCapabilities: ["textBlockBoundaries"]`. It streams visible text live
-only when Core acknowledges `capabilities.textBlockBoundaries: true`; an older
-Core retains the existing buffered behavior. Core's internal `text_block_start`
-notifications do not pass through to Marble clients.
+`optionalCapabilities: ["textBlockBoundaries"]`. When Core acknowledges
+`capabilities.textBlockBoundaries: true`, Marble treats a `text_block_start`
+event with a nonempty `blockId` as an authoritative block boundary. Without that
+acknowledgement, or when the event has no usable block ID, Marble ignores the
+boundary event. Core's `text_block_start` notifications do not pass through to
+Marble clients as `text_block_start` events.
 
-At each new block (or tool boundary), the host publishes `text_reset` with
-`data: {"text":""}` under the same `conversationId` and `taskId`, followed by
-existing `reasoning` deltas containing the previous block. Paragraphs are
-separated with `\n\n`. Subsequent `text` deltas append the new current block;
-the final `reply.data.text` and assistant entry contain only the final block.
-Empty or failed final blocks never fall back to an earlier planning block.
+Marble does not stream visible answer text incrementally. It
+accumulates visible text during a turn. At a block or tool boundary it moves the
+preceding commentary into the live `reasoning` stream, separating blocks with
+`\n\n`, and starts a new visible block. Reasoning and tool events are published
+live; the final visible block is published as a `text` event when the turn
+settles. The final `reply.data.text` and assistant transcript entry contain only
+that final block. Empty or failed final blocks never fall back to an earlier
+planning block.
 
-Clients must handle `text_reset` by clearing the matching task's visible live
-text and streamed reply, without clearing reasoning, tools or task identity.
-The bundled web client implements this. Marble iOS needs the equivalent handler
-in `MarbleStore.handle`; its existing `reasoning` handling remains unchanged and
-collapsed by default. Until that handler ships, its append-only live buffer can
-retain earlier block text until the authoritative final `reply` arrives.
+The bundled web client and Marble iOS both accept `text_reset` and clear the
+matching task's visible live text without clearing reasoning, tools, or task
+identity. The current Rust host does not emit `text_reset`; clients should treat
+the final `reply` event and transcript entry as authoritative.
 
 ## Everyone settlement
 

@@ -29,17 +29,21 @@ gc agent --session MAIN_ID list
 gc agent --session MAIN_ID transcript review
 ```
 
-Reviewers default to read-only; `--write` permits edits under the remaining
-applicable policy. CLI workers created explicitly by the human do not trigger
-unsolicited main-model turns. Model-created children return completion reports
-to their owning parent.
+Workers inherit the parent agent's enabled tools by default. Use `--read-only`
+for an explicit inspection-only worker; `--write` records explicit write intent
+under the remaining applicable policy. A read-only parent cannot create a
+writing child. A role selects its configured workspace model; its retained numeric preset does
+not currently impose a cumulative token ceiling. It does not by itself make the
+worker read-only. CLI workers created explicitly
+by the human do not trigger unsolicited main-model turns. Model-created
+children return completion reports to their owning parent.
 
-## Read-only capabilities and verification
+## Inspection-only capabilities and verification
 
-Read-only teammates receive `inspect` with `list`, `read`, `search`,
-`git_status`, and `system` actions. They do not receive `bash` or file mutation
-tools. `git_status` runs fixed Git verification/status operations with optional
-index writes, hooks, and filesystem monitors disabled. A `.git` entry alone is
+Teammates created with `--read-only` (or `write: false`) receive `inspect` with
+`list`, `read`, `search`, `git_status`, and `system` actions. They do not
+receive `bash` or file mutation tools. `git_status` runs fixed Git
+verification/status operations with optional index writes, hooks, and filesystem monitors disabled. A `.git` entry alone is
 not repository evidence. `system` returns UTC time, Unix time, OS, architecture,
 and workspace from host APIs. Neither action requires a desktop or write access.
 Writing workers use the advertised native file and execution tools instead.
@@ -62,19 +66,23 @@ longer work remains available through the persistent session interface.
 
 Each tree permits four active workers, 32 retained workers, and three child
 levels. Automatic continuations allow at most 16 activations across the tree
-and eight per worker. Delegated requests and automatic root follow-ups share a
-200,000-token allowance, including reservations and conservative estimates when
-usage is unavailable. Ordinary human-requested root turns retain their normal
-session budget. Automatic root follow-ups also have a 24-round and 16,000-output-
-token ceiling. The shared cost ledger remains authoritative.
+and eight per worker. Shared tree token accounting is unlimited by default;
+usage, reservations, and conservative estimates are still metered. A worker's
+cumulative tokens are also unlimited unless `--tokens` or `budget` sets
+0-for-unlimited or 1,024–10,000,000 tokens. Worker output and reasoning inherit
+the parent configuration by default, rounds have no default ceiling, and
+`limits` can set output (256–128,000), reasoning (0–128,000, with zero meaning
+provider default), and rounds (1–128). The shared cost ledger remains
+authoritative.
 
 Admission estimates include the system prompt, tool schemas, and repeated
-context. A request must leave at least the smaller of its configured output
-limit and 1,024 output tokens after input; otherwise it is refused before the
-provider call. Receipts expose the latest input estimate, estimated minimum
-next-request allowance, and a suggested allowance for two bounded requests.
-These are estimates, not promises about task completion. The host never
-silently raises the allowance or replays tools to recover from exhaustion.
+context. When a worker has an explicit cumulative allowance, a request must
+leave at least the smaller of its configured output limit and 1,024 output
+tokens after input; otherwise it is refused before the provider call. Receipts
+expose the latest input estimate, estimated minimum next-request allowance, and
+a suggested allowance for two bounded requests. These are estimates, not
+promises about task completion. The host never silently raises the allowance
+or replays tools to recover from exhaustion.
 
 A nonempty checklist with no pending or in-progress tasks stops automatic work.
 Human interruption stops the tree. Hitting an allowance prevents further
@@ -89,15 +97,17 @@ gc agent --session MAIN_ID workflow resume
 gc agent --session MAIN_ID workflow resume 300000
 ```
 
-Resume resets activation allowances and retains token accounting and history.
-In the TUI, use `/agents status`, `/agents stop`, or `/agents resume`. The agents
-panel shows when delegation is paused and offers R to resume. These controls
-are handled directly as human input and do not increase token allowances.
+Human workflow resume clears the stopped state and resets automatic activation
+counters while retaining token accounting and history. Supplying a token count
+also sets the shared tree allowance; omitting it leaves the allowance unchanged.
+In the TUI, use `/agents status`, `/agents stop`, or `/agents resume`. The
+agents panel shows when delegation is paused and offers R to resume. These
+controls are handled directly as human input and do not increase token
+allowances unless a new allowance is explicitly entered.
 
 Only the human can resume the workflow. Resume a parked worker separately with
-an explicit assignment when needed. Restart stops automatic continuation until explicit human workflow resume,
-restores saved records, and parks
-uncertain work rather than replaying tools or pending automatic activations.
+an explicit assignment when needed. Restart stops automatic continuation until explicit human workflow
+resume, restores saved records, and parks uncertain work rather than replaying tools or pending automatic activations.
 Idle workers hold no provider request. Local viewers make no model requests;
 transcripts load in bounded pages rather than filling the parent's prompt.
 
@@ -109,8 +119,8 @@ historical records; this guide is the current ownership and behavior reference.
 The optional `subagent` extension accepts one to eight independent tasks. Up to
 four run concurrently in a batch, and reports return in request order. Each task
 gets a fresh session/state and either the applicable base prompt or a saved persona.
-Writing tasks receive the native tools available to their configured model;
-read-only tasks receive inspection tools. Delegated tasks have no interactive
+Writing tasks receive the native file, shell, and state tools; read-only tasks
+receive inspection tools. Delegated tasks have no interactive
 question or approval channel.
 Parent conversation history is not copied automatically.
 

@@ -103,18 +103,8 @@
         },
         {
           "level": "3",
-          "title": "Added",
-          "anchor": "added-1"
-        },
-        {
-          "level": "3",
           "title": "Fixed",
           "anchor": "fixed"
-        },
-        {
-          "level": "3",
-          "title": "Changed",
-          "anchor": "changed-1"
         },
         {
           "level": "2",
@@ -124,12 +114,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-2"
+          "anchor": "added-1"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-2"
+          "anchor": "changed-1"
         },
         {
           "level": "3",
@@ -144,12 +134,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-3"
+          "anchor": "added-2"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-3"
+          "anchor": "changed-2"
         },
         {
           "level": "3",
@@ -164,7 +154,7 @@
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-4"
+          "anchor": "changed-3"
         },
         {
           "level": "3",
@@ -179,7 +169,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-4"
+          "anchor": "added-3"
         },
         {
           "level": "3",
@@ -229,12 +219,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-5"
+          "anchor": "added-4"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-5"
+          "anchor": "changed-4"
         },
         {
           "level": "3",
@@ -254,12 +244,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-6"
+          "anchor": "added-5"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-6"
+          "anchor": "changed-5"
         },
         {
           "level": "3",
@@ -274,12 +264,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-7"
+          "anchor": "added-6"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-7"
+          "anchor": "changed-6"
         },
         {
           "level": "3",
@@ -294,12 +284,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-8"
+          "anchor": "added-7"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-8"
+          "anchor": "changed-7"
         },
         {
           "level": "2",
@@ -309,12 +299,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-9"
+          "anchor": "added-8"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-9"
+          "anchor": "changed-8"
         },
         {
           "level": "3",
@@ -359,7 +349,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-10"
+          "anchor": "added-9"
         },
         {
           "level": "2",
@@ -369,7 +359,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-11"
+          "anchor": "added-10"
         },
         {
           "level": "2",
@@ -379,17 +369,17 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-12"
+          "anchor": "added-11"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-10"
+          "anchor": "changed-9"
         },
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-13"
+          "anchor": "added-12"
         },
         {
           "level": "2",
@@ -399,12 +389,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-14"
+          "anchor": "added-13"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-11"
+          "anchor": "changed-10"
         },
         {
           "level": "3",
@@ -419,12 +409,12 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-15"
+          "anchor": "added-14"
         },
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-12"
+          "anchor": "changed-11"
         },
         {
           "level": "2",
@@ -434,7 +424,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-16"
+          "anchor": "added-15"
         },
         {
           "level": "2",
@@ -444,7 +434,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-17"
+          "anchor": "added-16"
         },
         {
           "level": "2",
@@ -539,7 +529,7 @@
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-13"
+          "anchor": "changed-12"
         },
         {
           "level": "2",
@@ -549,7 +539,7 @@
         {
           "level": "3",
           "title": "Changed",
-          "anchor": "changed-14"
+          "anchor": "changed-13"
         },
         {
           "level": "2",
@@ -559,7 +549,7 @@
         {
           "level": "3",
           "title": "Added",
-          "anchor": "added-18"
+          "anchor": "added-17"
         }
       ]
     },
@@ -806,8 +796,8 @@
         },
         {
           "level": "3",
-          "title": "Glass MCP adapter",
-          "anchor": "glass-mcp-adapter"
+          "title": "Glass MCP adapter diagnostic",
+          "anchor": "glass-mcp-adapter-diagnostic"
         },
         {
           "level": "3",
@@ -1057,28 +1047,23 @@
         },
         {
           "level": "2",
-          "title": "Install",
-          "anchor": "install"
+          "title": "Runtime selection",
+          "anchor": "runtime-selection"
         },
         {
           "level": "2",
-          "title": "Observe, act, verify",
-          "anchor": "observe-act-verify"
-        },
-        {
-          "level": "3",
-          "title": "Standalone terminal presentation",
-          "anchor": "standalone-terminal-presentation"
+          "title": "Rust library example",
+          "anchor": "rust-library-example"
         },
         {
           "level": "2",
-          "title": "Rust quick start",
-          "anchor": "rust-quick-start"
+          "title": "Command-line executable",
+          "anchor": "command-line-executable"
         },
         {
           "level": "2",
-          "title": "Major contracts",
-          "anchor": "major-contracts"
+          "title": "MCP server",
+          "anchor": "mcp-server"
         },
         {
           "level": "2",
@@ -1087,18 +1072,13 @@
         },
         {
           "level": "2",
-          "title": "MCP",
-          "anchor": "mcp"
+          "title": "Safety and privacy",
+          "anchor": "safety-and-privacy"
         },
         {
           "level": "2",
-          "title": "Safety and support",
-          "anchor": "safety-and-support"
-        },
-        {
-          "level": "2",
-          "title": "Documentation",
-          "anchor": "documentation"
+          "title": "Development",
+          "anchor": "development"
         }
       ]
     },
@@ -3469,52 +3449,67 @@
       ],
       "dependencies": [],
       "topicRoute": "docs/INDEX.md#glass-documentation",
-      "route": "docs/daemon.md#local-daemon",
+      "route": "docs/daemon.md#local-daemons",
       "sections": [
         {
           "level": "1",
-          "title": "Local daemon",
-          "anchor": "local-daemon"
+          "title": "Local daemons",
+          "anchor": "local-daemons"
         },
         {
           "level": "2",
-          "title": "Start and stop",
-          "anchor": "start-and-stop"
+          "title": "Glass Dev workspace daemon",
+          "anchor": "glass-dev-workspace-daemon"
         },
         {
-          "level": "2",
-          "title": "Access control",
-          "anchor": "access-control"
-        },
-        {
-          "level": "2",
-          "title": "Reuse one live MCP session",
-          "anchor": "reuse-one-live-mcp-session"
-        },
-        {
-          "level": "2",
-          "title": "Status and recovery",
-          "anchor": "status-and-recovery"
-        },
-        {
-          "level": "2",
-          "title": "Mutation leases",
-          "anchor": "mutation-leases"
-        },
-        {
-          "level": "2",
+          "level": "3",
           "title": "Project-session registry",
           "anchor": "project-session-registry"
         },
         {
-          "level": "2",
+          "level": "3",
+          "title": "Start and stop",
+          "anchor": "start-and-stop"
+        },
+        {
+          "level": "3",
+          "title": "Access control",
+          "anchor": "access-control"
+        },
+        {
+          "level": "3",
+          "title": "Workspace protocol",
+          "anchor": "workspace-protocol"
+        },
+        {
+          "level": "3",
           "title": "Recoverable operations",
           "anchor": "recoverable-operations"
         },
         {
+          "level": "3",
+          "title": "Workspace events",
+          "anchor": "workspace-events"
+        },
+        {
           "level": "2",
-          "title": "Bounded workspace events",
-          "anchor": "bounded-workspace-events"
+          "title": "Browser-only MCP daemon",
+          "anchor": "browser-only-mcp-daemon"
+        },
+        {
+          "level": "3",
+          "title": "Reuse one live MCP session",
+          "anchor": "reuse-one-live-mcp-session"
+        },
+        {
+          "level": "3",
+          "title": "Status and recovery",
+          "anchor": "status-and-recovery"
+        },
+        {
+          "level": "3",
+          "title": "Mutation leases",
+          "anchor": "mutation-leases"
         },
         {
           "level": "2",
@@ -5295,8 +5290,8 @@
         },
         {
           "level": "3",
-          "title": "Project runtime tools",
-          "anchor": "project-runtime-tools"
+          "title": "Development workspace tools",
+          "anchor": "development-workspace-tools"
         },
         {
           "level": "3",
@@ -5537,7 +5532,9 @@
         "docs/releases/0.3.7.md",
         "docs/releases/0.3.8.md"
       ],
-      "dependencies": [],
+      "dependencies": [
+        "docs/migration/pi-sdk-runtime.md"
+      ],
       "topicRoute": "docs/INDEX.md#historical-generated-and-evidence-records",
       "route": "docs/migration/0.3.14.md#migrate-from-0313-to-0314",
       "sections": [
@@ -5795,7 +5792,8 @@
       "recommendationReason": "Keep historical evidence discoverable in its scoped record area; do not rewrite it as current guidance.",
       "canonicalSuccessor": null,
       "consumers": [
-        "docs/INDEX.md"
+        "docs/INDEX.md",
+        "docs/migration/0.3.14.md"
       ],
       "dependencies": [
         "docs/glass-core-harness.md",
@@ -6766,8 +6764,13 @@
       ],
       "dependencies": [],
       "topicRoute": "docs/INDEX.md#historical-generated-and-evidence-records",
-      "route": "docs/releases/0.3.5.md#major-features",
+      "route": "docs/releases/0.3.5.md#glass-035",
       "sections": [
+        {
+          "level": "1",
+          "title": "Glass 0.3.5",
+          "anchor": "glass-035"
+        },
         {
           "level": "2",
           "title": "Major features",
@@ -8019,8 +8022,8 @@
         },
         {
           "level": "2",
-          "title": "Read-only capabilities and verification",
-          "anchor": "read-only-capabilities-and-verification"
+          "title": "Inspection-only capabilities and verification",
+          "anchor": "inspection-only-capabilities-and-verification"
         },
         {
           "level": "2",
@@ -8182,7 +8185,8 @@
       "dependencies": [
         "products/glass-core/docs/INDEX.md",
         "products/glass-core/docs/getting-started.md",
-        "products/glass-core/docs/reference/checklist.md"
+        "products/glass-core/docs/reference/checklist.md",
+        "products/glass-core/docs/tools.md"
       ],
       "topicRoute": "docs/INDEX.md#product-and-package-boundaries",
       "route": "products/glass-core/docs/connect.md#remote-workspace",
@@ -9448,6 +9452,7 @@
         "docs/development-runtime.md",
         "products/glass-core/README.md",
         "products/glass-core/docs/INDEX.md",
+        "products/glass-core/docs/connect.md",
         "products/glass-core/docs/integrations.md",
         "products/glass-core/docs/reference/checklist.md",
         "products/glass-core/docs/sessions.md",

@@ -56,16 +56,13 @@ scripts/ci-local.sh --build-core smokes
 Run the full certification before merging or releasing:
 
 ```console
-cargo test --all-targets --locked
-cargo fmt --all -- --check
-python3 scripts/check-feature-parity.py
-cargo clippy --all-targets --all-features --locked -- -D warnings
+scripts/release-certify.sh
 ```
 
 Run the browser test only when a supported browser is available:
 
 ```console
-GLASS_E2E=1 cargo test --test browser_smoke -- --nocapture
+GLASS_E2E=1 cargo test -p glass-browser --test browser_smoke -- --nocapture
 ```
 
 The test uses a local fixture. It does not use a public site.

@@ -104,7 +104,7 @@ Branch on typed fields. Do not match display text.
 | `stale_revision` | The expected revision is not current. | Observe again. Use the new revision. |
 | `ambiguous_target` | More than one target matches. | Refine the locator. |
 | `target_not_found` | No target matches. | Check the locator and current page. |
-| `denied` | Policy blocks the operation. | Change fixed policy or operation. |
+| `policy_denied` | Policy blocks the operation. | Change fixed policy or operation. |
 | `confirmation_required` | Policy requires approval. | Supply the configured token. |
 | `transport` | CDP or protocol failed. | Check browser health. |
 | `verification_failed` | The action ran but the postcondition failed. | Inspect the page before retry. |

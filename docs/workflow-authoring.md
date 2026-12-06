@@ -14,8 +14,10 @@ Use these commands with a source file:
 | `glass workflow validate FILE` | Print the compiled document and diagnostics. |
 | `glass workflow lint FILE` | Print diagnostics and fail on error findings. |
 | `glass workflow preview FILE` | Print a value-free execution shape. |
-| `glass workflow diff BEFORE AFTER` | Compare validated definitions. |
+| `glass workflow diff BEFORE AFTER` | Compare validated definitions and print migration guidance. |
 | `glass workflow record` | Import semantic events and write a reviewable draft. |
+| `glass workflow templates [NAME]` | List reviewable starter templates or write one when `--output` is present. |
+| `glass workflow init NAME` | Write one named starter template. |
 
 Add `--warnings-as-errors` to `lint` when warnings must fail the command.
 The `record` command reads the event envelope from stdin when `--input` is

@@ -35,8 +35,9 @@ A checklist belongs to the current task in its conversation. Continue its IDs
 when resuming unfinished work on that same task. For a distinct new task or an
 already-finished plan, initialize a fresh set of tasks; `init` replaces the
 current board while earlier snapshots remain in the conversation history.
-Reading or changing durable notes with `state` does not initialize, resume, or
-move a checklist. Read-only checklist inspection does not reopen finished work.
+Reading durable notes with `state` does not initialize, resume, or move a
+checklist. Read-only checklist inspection does not reopen finished work. Checklist
+operations use the same tool in their own namespace.
 
 The WebUI hides plans whose tasks are all completed or abandoned. It does not
 mark unfinished or blocked work complete merely because an agent turn ends.

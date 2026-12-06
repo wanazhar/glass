@@ -40,7 +40,8 @@ glass --profile work import-cookies ./work-cookies.json
 ```
 
 Cookie export and import require the persistent-profile capability. Imports are
-limited to 256 cookies and 512 KiB.
+limited to 512 KiB. The Chromium/CDP path accepts at most 256 cookies; the
+native runtime profile store accepts at most 128.
 
 Cookie files are secret material. Keep them out of source control. Do not pass
 them through untrusted input.
@@ -112,7 +113,7 @@ The `persistent_profile` capability is denied by the `untrusted-mcp` policy.
 | profile name rejected | use 1–64 ASCII letters, digits, `_`, or `-` |
 | profile did not retain newest state | confirm the prior owned session closed cleanly; do not copy a live Chrome directory |
 | attached browser has unexpected state | inspect the Chrome process/profile that was launched externally |
-| cookie import rejected | verify the 512 KiB/256-cookie bounds and canonical JSON fields |
+| cookie import rejected | verify the 512 KiB file bound, the runtime cookie-count bound, and canonical JSON fields |
 
 Deleting the Cargo packages does not delete profiles. Use the explicit
 [complete uninstall procedure](installation.md#fully-uninstall-glass) when the

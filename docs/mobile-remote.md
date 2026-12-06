@@ -56,7 +56,7 @@ The phone layout uses the same keyboard and authority rules as desktop:
 | `d` on Git | queue and display the inline diff |
 | `Alt-1`…`Alt-5` / `Ctrl-Tab` | switch primary workspace surfaces; `/` offers an accessible menu |
 | `Ctrl-K` on Browser | open Start, Navigate, Observe, Targets, or View actions |
-| `H` / `G` on Browser | take human control / reconcile Glass control |
+| Browser `human` / `reconcile` commands | take human control / reconcile Glass control |
 | `Esc` | close the active menu, composer, palette, editor, diff, recovery sheet, or confirmation |
 | `Ctrl-L` | open the shared composer dock |
 | `Ctrl-C` | open Glass quit confirmation, including from the editor |
@@ -221,10 +221,11 @@ implemented surface contract is documented in
 
 ## Open the full application from a phone
 
-For the stable application-server iPhone workflow, use a private SSH local
-port forward. For the scoped current browser-session view, use the Browser
-actions for Open/Status/Close SSH browser view. Remote View remains loopback-only and does not
-expose Chrome CDP.
+The implemented web view is scoped to the current browser session. Use the
+Browser actions for Open/Status/Close SSH browser view and connect only through
+a private SSH local-port forward. Glass does not provide a public full-workspace
+application server in this checkout. Remote View remains loopback-only and does
+not expose Chrome CDP.
 
 ## Further reading
 

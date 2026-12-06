@@ -142,7 +142,7 @@ NODE_PATH="$tmp_dir/node_modules" \
   node benchmarks/adapters/playwright-scorecard.mjs > playwright-scorecard.json
 ```
 
-### Glass MCP adapter
+### Glass MCP adapter diagnostic
 
 The `glass-scorecard.mjs` adapter drives Glass through its own MCP server
 interface (`glass --mcp`), exercising the same JSON-RPC stdio transport that
@@ -173,33 +173,30 @@ JSON-RPC. The required MCP tools are `navigate`, `click`, `evaluate`, `fillForm`
 `getText`, `observe`, `clickExpectPopup`, `listFrames`, `selectFrame`,
 `acceptDialog`, `download`, and `wait`.
 
-**Checkpoint support:** When run through the acceptance runner, the adapter
-receives `GLASS_SCORECARD_CHECKPOINT_PATH` and writes revision-bound partial
-evidence after every iteration using the same checkpoint schema as the other MCP
-adapters.
-
-**E2E gate:** Set `GLASS_E2E=1` to enable opt-in Glass-through-its-own-MCP
-validation as part of the acceptance run. The acceptance runner distinguishes
-this adapter (`tool.name: "glass-mcp"`) from the native Rust scorecard
-(`tool.name: "glass"`).
+When `GLASS_SCORECARD_CHECKPOINT_PATH` is supplied, the adapter writes
+revision-bound partial evidence after every iteration using the same checkpoint
+schema as the other MCP adapters. It is currently a standalone diagnostic only:
+`run-acceptance.mjs` does not run the `glass-mcp` adapter, no `GLASS_E2E` gate
+enables it there, and its final report omits the schema-required
+`metrics.compact_observe_bytes` object, so its output is not valid competitive
+acceptance evidence.
 
 ### Adapter comparison
 
-| Adapter | `tool.name` | Transport | Required tools | Checkpoint | RSS scope |
-|---------|-------------|-----------|----------------|------------|-----------|
-| Rust scorecard | `glass` | Direct Rust API | — | — | Primary runner process |
-| Glass MCP | `glass-mcp` | JSON-RPC stdio | 12 MCP tools | Yes | MCP server process |
-| Playwright | `playwright` | Direct Playwright API | — | — | Primary runner process |
-| Playwright MCP | `playwright-mcp` | JSON-RPC stdio | 6 MCP tools | Yes | MCP server process |
-| Agent Browser | `agent-browser` | JSON-RPC stdio | 5 MCP tools | Yes | MCP server process |
-| Codex Browser | `codex-browser` | — | — | — | Unsupported |
+| Adapter | `tool.name` | Transport | Required tools | Checkpoint | RSS scope | Acceptance status |
+|---------|-------------|-----------|----------------|------------|-----------|-------------------|
+| Rust scorecard | `glass` | Direct Rust API | — | — | Primary runner process | Run by `run-acceptance.mjs` |
+| Glass MCP | `glass-mcp` | JSON-RPC stdio | 12 MCP tools | Yes, when its checkpoint path is supplied | MCP server process | Standalone diagnostic; not acceptance evidence |
+| Playwright | `playwright` | Direct Playwright API | — | — | Primary runner process | Run by `run-acceptance.mjs` |
+| Playwright MCP | `playwright-mcp` | JSON-RPC stdio | 6 MCP tools | Yes | MCP server process | Run by `run-acceptance.mjs` |
+| Agent Browser | `agent-browser` | JSON-RPC stdio | 5 MCP tools | Yes | MCP server process | Run by `run-acceptance.mjs` |
+| Codex Browser | `codex-browser` | — | — | — | — | Unsupported |
 
 The Rust scorecard adapter remains the primary Glass acceptance vehicle because
 it reports `primary-non-browser-runner-process-rss-v1` and enables the declared
-efficiency gate. The Glass MCP adapter provides independent validation that
-Glass's own MCP surface can drive the full v1 adversarial corpus.
-
-
+efficiency gate. The standalone Glass MCP diagnostic can exercise the complete
+v1 corpus through Glass's own MCP surface, but it is not currently wired into
+the acceptance runner or schema-valid acceptance evidence.
 
 ### Popup completion diagnostic
 
@@ -254,8 +251,9 @@ The benchmark uses the local fixture and reports:
 - compact, deep-DOM, and screenshot `PageContext` JSON payload byte counts;
 - Glass's own RSS where the operating system exposes it, excluding Chrome child
   processes; and
-- the supplied Glass binary size, or `null` if no executable is available at
-  `GLASS_BINARY_PATH` or `target/release/glass`.
+- the supplied Glass binary size from `GLASS_BINARY_PATH`; without that variable
+  the compile-time fallback is `crates/glass-browser/target/release/glass`, which
+  is normally absent in this workspace, so the field is `null`.
 
 The additive `session_modes` object makes lifecycle comparisons explicit:
 `cold_isolated` starts and closes a new owned incognito session for every
@@ -330,7 +328,7 @@ The `cold_start` result preserves the scalar `chrome_launch_ms` and
 `cold_first_observe`, `cold_full_observation`, and `cold_post_verification`
 summaries report bounded repeated-sample distributions; the established
 startup and first-observe summaries are also emitted as top-level `results`
-operations. Startup timing ends after `BrowserSession::start` establishes CDP,
+operations. Startup timing ends after `CdpBrowserSession::start` establishes CDP,
 and navigation is awaited before evidence timers start, so network/navigation
 latency is not charged to startup or evidence checkpoints.
 
@@ -511,10 +509,10 @@ selection are not yet stabilised.
 
 ## MCP Schema Budget
 
-The current 0.3.5 `glass` source binary negotiates browser, semantic, and
-Development Runtime tools. The reproducible probe measures the serialized
-`tools` array at 129,444 UTF-8 bytes, or 32,361 tokens using the documented
-four-bytes-per-token estimate. JSON-RPC framing is excluded.
+The current 0.3.14 source checkout negotiates browser, semantic, and
+Development Runtime tools. The reproducible probe measures the full `glass`
+serialized `tools` array at 190,741 UTF-8 bytes, or 47,686 tokens using the
+documented four-bytes-per-token estimate. JSON-RPC framing is excluded.
 
 ```console
 cargo build --workspace --all-features --locked
@@ -523,15 +521,18 @@ GLASS_BINARY_PATH=target/debug/glass node benchmarks/schema-scoreboard.mjs
 
 This value belongs to the measured checkout; it is not a fixed product promise
 or a comparison with another server. The report includes each input schema's
-byte size so growth can be attributed. The full `glass` product advertises 284
-merged tools while `glass-browser` retains its 133-tool browser-only registry;
-their effective capability agreements still determine which optional tools are
-usable.
+byte size so growth can be attributed. The full `glass` product advertises 346
+merged tools while `glass-browser` advertises its 104-tool browser-only
+registry (34,531 bytes, or 8,633 estimated tokens); their effective capability
+agreements still determine which optional tools are usable.
 
 The review ceilings are 160 KiB for the merged development product and 64 KiB
-for the browser-only product. Changes must retain bounded inputs, stable typed
-verbs, explicit heavy payloads, capability negotiation, and the before/after
-report. Tool count alone is insufficient because schema sizes vary widely.
+for the browser-only product. The measured merged catalog is 26,901 bytes above
+its ceiling on this checkout; treat that as an active budget exception rather
+than evidence that the catalog is within budget. Changes must retain bounded
+inputs, stable typed verbs, explicit heavy payloads, capability negotiation, and
+the before/after report. Tool count alone is insufficient because schema sizes
+vary widely.
 
 See [docs/mcp-schema-budget.md](../docs/mcp-schema-budget.md) for the full
 methodology, current high-cost schemas, client rules, and rejection criteria.

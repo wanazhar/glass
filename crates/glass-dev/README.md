@@ -1,7 +1,9 @@
 # glass-dev
 
-`glass-dev` installs `glass` and `glass-browser`, the full terminal-native Glass
-coding environment. The coding workspace is the primary surface: it combines a
+`glass-dev` installs the user-facing `glass` and `glass-browser` commands, plus
+the `glass-native-content-worker` helper used by the native browser engine. It
+is the full terminal-native Glass coding environment. The coding workspace is
+the primary surface: it combines a
 bounded project runtime, Ratatui editor, local agent harness, MCP server, PTYs,
 tests, diagnostics, Git diff, and a phone-oriented remote cockpit. The browser
 control plane is an integrated optional app surface for UI work and verification.
@@ -28,8 +30,8 @@ glass-browser --help
 For subsequent Cargo registry releases, preview and apply an ownership-aware
 update with `glass update --dry-run` and `glass update`. Invoking
 `glass-browser update` from this package updates the same `glass-dev` owner;
-it does not install the core-only package. Use `--version VERSION` to pin a
-release and `--force` only for an intentional reinstall.
+it does not install the separate browser-only package. Use `--version VERSION`
+to pin a release and `--force` only for an intentional reinstall.
 
 `glass-dev` is the umbrella package and owns both installed commands. Do not
 also install `glass-browser` into the same Cargo home unless you intentionally
@@ -43,9 +45,10 @@ checkout. Published docs.rs pages match the crate version they were built from
 that published API page.
 
 
-Chrome or Chromium is needed only for browser-backed operations. Project
-inspection, files, search, local harness, Task Protocol/Web IR operations,
-policy preflight, and many diagnostics are browser-free.
+Chrome or Chromium is needed only for explicit Chromium/CDP browser operations;
+the default native browser engine does not require Chrome. Project inspection,
+files, search, local harness, Task Protocol/Web IR operations, policy
+preflight, and many diagnostics are browser-free.
 
 ## Terminal workspace
 
@@ -129,9 +132,12 @@ explicit selection.
 On the Browser surface, `Ctrl-K` opens browser actions; from Agent, filter the
 `/` catalogue by `glass browser`. `browser targets` opens a searchable picker; type a
 redacted title, URL, or target ID, use arrows, and press `Enter` to queue one
-explicit selection. `browser start` from `Ctrl-K` is headed/persistent by
-default; `browser start --incognito --headless` is disposable. Startup collisions keep
-the TUI alive and offer attach, free-port, retry, or dismiss recovery.
+explicit selection. `browser start` uses the native engine by default. It uses
+persistent native storage unless the invoking CLI or command selects
+`--incognito`; `browser start --incognito` is disposable. Native startup has no
+CDP endpoint or Chrome window. Chromium attach/startup is explicit, and its
+startup collisions keep the TUI alive with attach, free-port, retry, or dismiss
+recovery.
 
 The resident process owns editor buffers, PTYs, language services, browser,
 agent, and timeline state. Browser recovery replaces only browser state.
@@ -216,11 +222,12 @@ or PyPI in the `0.3.14` line.
 
 The deterministic local harness supports hello, prompt, steering, and bounded
 tool calls. Resident agents use Glass Core by default. Glass starts
-`glass-core runtime`, registers the session's tool catalog, and executes each
-tool call in the workspace. Glass Core provides model selection, thinking
-levels, follow-up messages, abort, persistent sessions, resume, fork, compact,
-and event streaming. It starts without built-in tools and is the sole resident
-agent engine.
+`glass-core runtime` in mixed tool mode, registers the session's Glass
+integration catalog, and executes each host integration call in the workspace.
+Glass Core owns and executes its native coding tools. It provides model
+selection, reasoning controls, follow-up messages, abort, persistent sessions,
+resume, fork, compaction, and event streaming. It is the sole resident agent
+engine.
 
 The same workspace exposes an informational external-harness catalog to the
 CLI and the Glass `/` actions. `glass harness list` and `/` → Glass → Harness
@@ -237,7 +244,9 @@ does not download an engine when it starts. Provider setup and credentials are
 managed by Glass Core; readiness output never prints credential values.
 
 Prompt text, authored task values, and tool arguments are not stored in raw
-audit events. Mutating tools require authority and explicit confirmation.
+audit events. Mutating tools require the authority rules of their owning Core
+or Glass integration path; single-use approval remains tied to the exact call
+where approval is required.
 
 Glass Core owns native coding permissions. Glass records workspace activity
 and applies revision and confirmation rules to browser, Git, and other Glass
@@ -253,10 +262,14 @@ skipped by grep rather than copied into the model context.
 ## Browser usage
 
 ```console
-glass --incognito navigate https://example.com
+glass navigate https://example.com
 glass observe --level interactive
 glass click r7:b42 --expected-revision 7
 ```
+
+These one-shot commands use the native runtime in a default build and are
+stateless. Use `--browser-runtime chromium` explicitly when a Chromium/CDP
+session is required.
 
 Observation is structured-first. Screenshots, full DOM, form values, PDFs, and
 JavaScript evaluation are explicit and policy-sensitive.

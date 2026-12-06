@@ -62,9 +62,12 @@ DevelopmentWorkspace (survives browser loss)
       └─ optional embedded-only RemoteView
 ```
 
-The session starts its page revision at 1. Browser events and guarded actions
-advance/invalidate it. A new target, navigation, reload, or page mutation makes
-prior semantic references unsafe until a fresh observation is published.
+The Chromium migration session starts its page-revision counter at 1; the
+native engine starts a new context at revision 0 and advances it as navigation
+and page effects are committed. Browser events and guarded actions
+advance/invalidate the active revision. A new target, navigation, reload, or
+page mutation makes prior semantic references unsafe until a fresh observation
+is published.
 
 ## Connection states
 

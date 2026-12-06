@@ -18,10 +18,11 @@ the [CLI reference](cli.md#alternative-browser-runtimes).
 
 Validate browser behavior in the environment where you deploy Glass.
 
-The release line runs browser-free Windows CI. Native Windows browser, PTY,
-and TUI behavior is not certified. A successful build does not prove that
-these features work on Windows. Glass does not install Playwright, Firefox,
-Safari, or another browser runtime.
+Windows CI includes the native named-pipe daemon lifecycle certification. The
+release line still does not certify native Windows browser rendering or the
+interactive Windows TUI as a complete product surface. A successful build does
+not prove that uncertified features work on Windows. Glass does not install
+Playwright, Firefox, Safari, or another browser runtime.
 
 ## Install from source
 
@@ -69,9 +70,13 @@ which is performance-oriented (`opt-level = 3`, no LTO). Use
 faster local compiles, install `mold` and `sccache` and see
 `scripts/cargo-config.local.toml.example` and `scripts/ci-local.sh`.
 
-The fastest way to get the official size-optimized binaries is
-[cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which
-downloads the GitHub Release archive for your target:
+No published Glass release currently has binary archives; `v0.3.14` is
+source-only, so `cargo binstall` cannot install Glass yet. Compile the current
+release from crates.io with `cargo install` as above.
+
+Starting with the first tagged release built by the Release binaries workflow,
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) will be the
+fastest way to get the official size-optimized binaries:
 
 ```console
 cargo binstall glass-dev
@@ -85,9 +90,6 @@ same as with `cargo install`. Archives are named
 `glass-<target>.tar.gz` (`.zip` on Windows) and include a matching
 `.sha256` file plus a combined `SHA256SUMS` on the Release. Verify a
 manual download with `sha256sum -c glass-x86_64-unknown-linux-gnu.tar.gz.sha256`.
-Prebuilt archives are attached starting with the first tagged release
-after the Release binaries workflow lands; `v0.3.14` remains source-only.
-To compile from source, use `cargo install` as above.
 
 Official GNU Linux prebuilt archives require **glibc 2.34 or newer**.
 Check your host with `ldd --version` before installing an archive. Older
@@ -291,7 +293,8 @@ $glassPaths | ForEach-Object {
 Also remove Glass MCP entries from Claude Code, Codex, or other clients that
 were created from `glass mcp-config`; uninstalling a binary cannot edit those
 external client configurations. Experiments may have Git worktrees under a
-sibling `.glass-worktrees/REPOSITORY` directory. Inspect them with
+sibling `.glass-REPOSITORY-experiments` directory. Managed task worktrees may
+also exist under `.glass/worktrees` inside a project. Inspect them with
 `git worktree list` and remove each unwanted worktree with
 `git worktree remove /exact/worktree` before deleting the empty directory.
 Glass does not automatically remove experiment branches.
@@ -386,22 +389,40 @@ require the `unzip` program.
 
 ## Start a session
 
-By default, Glass discovers Chrome/Chromium, starts it headlessly on its managed
-CDP port, and uses the persistent profile `default`. Users do not need to launch
-Chrome, select an executable, or attach to a port for an ordinary owned session.
+The default browser runtime is Glass's native engine. It does not require a
+separate browser process. Bare one-shot native commands are stateless; use a
+named native session for multiple commands that share page state:
 
-Use these options:
+```console
+glass-browser --browser-runtime native session start work
+glass-browser --browser-runtime native --session work navigate https://example.com
+glass-browser --browser-runtime native --session work observe
+glass-browser --browser-runtime native session stop work
+```
+
+The Chromium/CDP runtime is explicit. In that mode Glass discovers
+Chrome/Chromium, starts it headlessly on its managed CDP port, and uses the
+persistent profile `default` unless options say otherwise. Users do not need to
+launch Chrome, select an executable, or attach to a port for an ordinary owned
+Chromium session:
+
+```console
+glass --browser-runtime chromium navigate https://example.com
+```
+
+Native sessions use `--profile NAME` for persistent native storage and
+`--incognito` for in-memory storage. Chromium uses the same options for its
+browser profile. Profile names may contain ASCII letters, digits, `_`, and `-`.
+
+These options are specific to Glass-owned Chromium/CDP startup and are rejected
+by the native engine:
 
 | Option | Result |
 |---|---|
-| `--profile NAME` | Use persistent cookies and browser storage. |
-| `--incognito` | Use a disposable profile and remove it when Glass exits. |
-| `--headed` | Show the browser window. |
+| `--headed` | Show the Chromium window. |
 | `--port PORT` | Use another local CDP port. |
 
-Profile names may contain ASCII letters, digits, `_`, and `-`.
-
-List and manage profiles:
+List and manage browser profiles:
 
 ```console
 glass profiles

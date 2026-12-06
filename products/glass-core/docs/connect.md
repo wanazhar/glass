@@ -463,9 +463,8 @@ relative path to inspect one.
 AT-SPI (Assistive Technology Service Provider Interface) bus. It does not use
 the host's accessibility bus. A whole-desktop
 observation visits at most 160 nodes across at most 12 levels and has a
-three-second time budget. When a multiword query identifies an application,
-the focused search can visit up to 768 nodes across 16 levels and has an
-eight-second budget. Large or slow application trees can still be truncated or
+three-second time budget. A focused query of one to eight words
+can search up to 768 nodes across 16 levels and has a 12-second budget. Large or slow application trees can still be truncated or
 time out. Text values are capped at 160 characters,
 password values are withheld, and queries search application and control names,
 roles, and supported actions, not editable values. An incomplete or ambiguous
@@ -480,12 +479,15 @@ stale-target error. A successful click call does not prove that the application
 changed; check its returned fresh observation or take another observation
 before continuing.
 
-`desktop_input` sends bounded raw keyboard, pointer, or scroll events when an
-accessible action is not available. Pointer coordinates are normalized from 0
-to 1. Scroll values use browser pixels and each request is limited to 800 pixels
-per axis. Text accepts at most 512 UTF-8 bytes. The tool is bound to the current
-Connect session and does not take a `sessionId` argument. It is rejected while
-the human holds the input lease.
+`desktop_input` sends one bounded raw keyboard, pointer, text, paste, or scroll event when an
+accessible action is not available. It requires the current `sessionId` from
+`desktop_status` and is rejected while the human holds the input lease. Pointer
+coordinates are normalized from 0 to 1. In addition to movement, button, click,
+and scroll actions, it supports double-click, triple-click, drag, held keys,
+key taps, and ordered key chords. Scroll values use browser pixels and each
+request is limited to 800 pixels per axis. Typed text accepts at most 512 UTF-8
+bytes. `paste` accepts at most 4096 UTF-8 bytes, writes the desktop clipboard,
+and presses Control+V.
 
 `desktop_launch_app` lists installed desktop entry IDs and can launch only an
 ID returned by that list. Send the `sessionId` from current desktop status and
@@ -493,6 +495,14 @@ the exact `desktopEntryId` from the list. It does not accept a command line, a
 URI (Uniform Resource Identifier), or launch arguments. Launch requires the
 agent lease. A launch request is not proof that an application opened; use
 `desktop_observe` to confirm the window.
+
+The managed session also exposes `desktop_clipboard` for bounded clipboard
+read/write, `desktop_windows` for listing, focusing, or closing X11 windows,
+`desktop_files` for bounded transfers with the desktop Downloads folder,
+`desktop_wait` for screen-change or visible-text waits, and `desktop_record`
+for bounded MP4 capture. These writable operations use the current session and
+applicable lease. See [Native tools](tools.md#compact-native-tools) for their
+exact inputs and limits.
 
 Some applications do not register with the private accessibility bus. Their
 controls are unavailable to semantic desktop actions. XFCE's D-Bus-activated
@@ -641,7 +651,7 @@ after trimming. Oversized records are reported; use the paged reader or
 
 Requests are capped at 64 KiB. Text file previews are capped at 512 KiB; supported
 images and PDFs at 8 MiB. Image dimensions are limited to 16 million pixels. PDF previews accept at most 500 pages and render a single
-canvas capped at four million pixels. Diagram input is capped at 64 KiB and 200
+canvas capped at four million pixels. Diagram input is capped at 64 KiB and 500
 edges. These limits bound presentation, not the task's model or tool-call budget.
 
 The PWA caches static application assets only. Thread content, credentials,

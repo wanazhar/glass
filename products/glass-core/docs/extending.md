@@ -83,10 +83,12 @@ extension or tool names, including native tool replacements, are rejected.
 ## TypeScript extensions
 
 The [TypeScript SDK](../packages/extension-sdk/README.md) provides typed tools,
-commands, hooks, host calls, session state, previews, and diagnostics. Build the
-[starter](../extensions/typescript/README.md) with `npm ci --ignore-scripts` and
-`npm run build`, then configure its compiled entry point with Node. The SDK is
-available in this source checkout and has not been published to npm.
+commands, hooks, host calls, session state, previews, and diagnostics. From the
+repository root, build the [starter](../extensions/typescript/README.md) with
+`npm --prefix products/glass-core ci --ignore-scripts` and
+`npm --prefix products/glass-core run build`,
+then configure its compiled entry point with Node. The SDK is available in this
+source checkout and has not been published to npm.
 
 GC starts the extension's small handshake process once. Tool implementation
 modules can load on the first call and remain cached. Node and extension

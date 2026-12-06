@@ -1,10 +1,10 @@
 # Security policy
 
 Glass is a local development environment and browser control plane. Its trust
-boundary includes project files, child processes, agent tool calls, Chrome
-DevTools Protocol (CDP), browser profiles, MCP clients, and optional remote
-views. Installing Glass does not make those resources safe to expose to an
-untrusted network or untrusted automation.
+boundary includes project files, child processes, agent tool calls, the native
+browser engine, Chrome DevTools Protocol (CDP), browser profiles, MCP clients,
+and optional remote views. Installing Glass does not make those resources safe
+to expose to an untrusted network or untrusted automation.
 
 ## Supported versions
 
@@ -18,18 +18,18 @@ published supported release.
 Glass is collaboration-first: the resident agent is a teammate with the same
 tools the human has, and the boundaries below exist so both collaborators stay
 legible and reconcilable, not so the agent is throttled. The resident engine is
-started in host tool mode, which gives it no built-in filesystem, shell, or
-network tools of its own; the complete catalog it can call is the one Glass
-registered, and Glass executes every call against the live workspace revision.
-Approvals, where a session's authority requires one, are single-use and tied to
-the exact serialized call.
+normally started in mixed tool mode. Glass Core owns and executes its native
+coding tools under Core's permission policy; Glass supplies workspace, Git,
+browser, and other integrations. Glass executes every host integration call
+against the live workspace revision. Approvals, where a session's authority
+requires one, are single-use and tied to the exact serialized call.
 
 | Boundary | Authority it carries | Safe default | Primary risk |
 |---|---|---|---|
 | Project root | read and bounded mutation below one canonical directory | canonicalize every path; reject escapes and conflicting edits | source or secret disclosure, unintended writes |
 | PTY/process manager | execute commands with the current OS user's privileges | bounded resident sessions and explicit stop/detach | arbitrary local command execution |
 | Agent gateway | native coding tools and workspace integrations | Glass Core owns native coding tools and their permissions; Glass validates its integration calls and records their revisions | prompt-driven local or browser mutation |
-| Browser/CDP | inspect and control the selected Chrome profile | locally owned endpoint, dedicated profile, structured observation | cookies, authenticated pages, downloads, arbitrary page script |
+| Browser runtime/CDP | inspect and control the selected browser page or Chromium profile | locally owned runtime or endpoint, dedicated profile, structured observation | cookies, authenticated pages, downloads, arbitrary page script |
 | MCP stdio/socket | invoke the negotiated CLI-equivalent tool surface | local transport, initialization, capability checks, daemon mutation leases | confused-deputy calls from an untrusted client |
 | Remote View/application server | display current local state and accept bounded control | loopback-only listener, short-lived token, SSH forwarding | session observation or control by another network peer |
 | Profiles and evidence | persist browser state, events, reports, screenshots, and diagnostics | bounded retention and explicit capture | recovery of secrets after the interactive session |
@@ -41,31 +41,43 @@ minimum access required when the project or automation input is untrusted.
 
 ## Browser and network safety
 
-CDP can read page data, execute JavaScript, navigate, capture screenshots, and
-reuse authenticated sessions. Keep the debugging port on loopback. Never
-publish it through a firewall, reverse proxy, public SSH bind, or shared tunnel.
-Glass requires `--attach` before adopting an occupied CDP endpoint; this avoids
-accidental takeover but does not authenticate the endpoint.
+The default native runtime is Glass-owned and does not expose a CDP debugging
+port. It still executes page script and can read page data, navigate, capture
+screenshots, evaluate JavaScript, and return sensitive page state. Treat native
+observations, storage, cookies, PDFs, screenshots, downloads, evaluated results,
+and browser diagnostics as sensitive.
 
-Prefer a dedicated profile. Use `--incognito` when persistence is unnecessary.
-An owned persistent session should close through `Browser.close` so Chrome can
-flush state; attach mode never owns or closes the external browser. Treat
-profile directories, cookies, storage, DOM/AX output, PDFs, screenshots,
-downloads, evaluated results, and browser diagnostics as sensitive.
+For the explicit Chromium runtime, CDP can also reuse authenticated profiles.
+Keep the debugging port on loopback. Never publish it through a firewall,
+reverse proxy, public SSH bind, or shared tunnel. Glass requires `--attach`
+before adopting an occupied CDP endpoint; this avoids accidental takeover but
+does not authenticate the endpoint.
+
+For Chromium, prefer a dedicated profile. Use `--incognito` when persistence is
+unnecessary. An owned persistent Chromium session should close through
+`Browser.close` so Chrome can flush state; attach mode never owns or closes the
+external browser. Chromium profile directories and cookies remain sensitive
+after the interactive session.
 
 For untrusted navigation, start with hardened policy:
 
 ```console
-glass --policy hardened --incognito \
+glass --browser-runtime chromium --policy hardened --incognito \
   --policy-allow-host example.com \
   navigate https://example.com
 ```
 
-Hardened startup requires exact `--policy-allow-host` values. Glass resolves
-each host, rejects non-public addresses, pins the accepted address in an owned
-Chrome resolver, and checks document navigations, redirects, popups, and
-attached frames before they continue. This reduces server-side request forgery
-risk; it is not a general network sandbox for processes launched from a project.
+Hardened Chromium startup requires exact `--policy-allow-host` values. Glass
+resolves each host, rejects non-public addresses, pins the accepted address in
+an owned Chrome resolver, and checks document navigations, redirects, popups,
+and attached frames before they continue. This reduces server-side request
+forgery risk; it is not a general network sandbox for processes launched from a
+project.
+
+This resolver pinning and interception contract is specific to the full
+Chromium session. Firefox and Safari reject hardened and untrusted-mcp network
+modes. The native runtime has a separate bounded network implementation; do not
+treat it as equivalent host-pinning or network isolation.
 
 Hardened mode denies attach, persistent profiles, JavaScript evaluation,
 uploads, downloads, screenshots, and raw CDP by default. Enable only the exact
@@ -74,8 +86,8 @@ capability needed with `--policy-allow CAPABILITY`, or require confirmation with
 one-use authorization. These flags are trusted deployment configuration and
 must not be copied from model output, page content, or another untrusted input.
 
-Raw CDP exposes unrestricted protocol authority. It cannot use a one-use token
-and requires an explicit `raw-cdp` grant.
+Raw CDP exposes unrestricted Chromium protocol authority. It cannot use a
+one-use token and requires an explicit `raw-cdp` grant.
 
 ## Project, process, and agent safety
 

@@ -6,8 +6,8 @@ native Markdown previews with diagnostics. They do not change files.
 Build from the repository root:
 
 ```sh
-npm ci --ignore-scripts
-npm run build
+npm --prefix products/glass-core ci --ignore-scripts
+npm --prefix products/glass-core run build
 ```
 
 Configure an absolute path:

@@ -35,15 +35,17 @@ requires a new verification step, stop and complete the approved flow.
 
 ## Consent controls
 
-Glass has bounded helpers for recognized OneTrust and Cookiebot controls.
+Glass has bounded helpers for recognized consent controls.
 
 | Framework | Control |
 |---|---|
-| OneTrust | A recognized visible consent button. |
-| Cookiebot | A recognized visible consent button. |
+| OneTrust | The documented visible accept or reject-all control. |
+| Cookiebot | The documented visible accept or decline control. |
+| Generic cookie/consent/GDPR notice | An exact accept, agree, decline, or reject control inside a visibly named consent container. |
 
 The helper returns `dismissed`, `no_consent_found`, or
-`unrecognized_framework`. It does not click generic text matches.
+`unrecognized_framework`. It inspects at most twenty visible named containers
+and does not click arbitrary page buttons outside a recognized consent context.
 
 A consent helper is a page interaction. It is not a bot-protection bypass.
 

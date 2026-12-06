@@ -192,16 +192,19 @@ denials are typed and distinguishable from browser failures.
 
 Failures return bounded structured diagnostics rather than raw unbounded DOM or
 logs. Optional diagnostic subscriptions expose console errors, failed network
-requests, dialogs, downloads, and recent lifecycle events. Secret-bearing
+requests, and recent lifecycle events. Dialog and download evidence
+is exposed through their dedicated bounded operation surfaces. Secret-bearing
 request bodies, cookies, headers, typed text, and evaluated source are redacted
 by default.
 
 Diagnostic capture is an explicit, time-bounded scope rather than permanent
 session state. A scope has one owner, a maximum 30-second lifetime, and bounded
-buffers of 128 console entries, 128 network entries, 16 dialogs, and 32
-download transitions. Runtime/Log and Network are enabled on the selected
-target only while at least one scope leases them; the final lease disables the
-domains and drops retained evidence.
+buffers of 128 console entries and 128 network entries. The diagnostic report
+also carries bounded startup and lifecycle metadata; dialog and download
+evidence remain on their dedicated bounded operation surfaces rather than in
+this report. Runtime/Log and Network are enabled on the selected target only
+while at least one scope leases them; the final lease disables the domains and
+drops retained evidence.
 
 Every entry carries the immutable target/frame route and a monotonic timestamp.
 Text fields are UTF-8 bounded to 2 KiB and URLs to 4 KiB. URL query values,
@@ -210,11 +213,10 @@ typed or evaluated source are never retained. Network evidence is metadata
 only: method, redacted URL, status or failure class, redirect count, and bounded
 safe header names. Broadcast lag increments an explicit dropped-event counter.
 
-Dialogs are reported even without a diagnostic scope because they block page
-progress, but only bounded metadata is retained until accept or dismiss.
-Downloads require an explicit scoped destination and return lifecycle evidence
-from will-begin through progress or completion; Glass never captures response
-bodies as diagnostic evidence.
+Dialogs are reported through their dedicated bounded pending-dialog surface
+because they block page progress. Downloads require an explicit scoped
+destination and return lifecycle evidence from will-begin through progress or
+completion; Glass never captures response bodies as diagnostic evidence.
 
 ## Visual evidence
 

@@ -123,8 +123,7 @@ page, section, anchor, and body-only changes against a base commit.
   [`glass-browser-core`](../crates/glass-browser-core/README.md),
   [`glass-marble`](../crates/glass-marble/README.md),
   [`glass-runtime-client`](../crates/glass-runtime-client/README.md),
-  [`glass-mod-api`](../crates/glass-mod-api/README.md),
-  [`glass-marble`](../crates/glass-marble/README.md), and
+  [`glass-mod-api`](../crates/glass-mod-api/README.md), and
   [`glass-tui`](../crates/glass-tui/README.md). These are Cargo workspace
   members, not additional user-facing Glass products.
 
@@ -396,11 +395,12 @@ and are not routed as public documentation.
 - [Migrate 0.3.4 to 0.3.5](migration/0.3.5.md) — previous package, trust,
   runtime, and tooling transition.
 - [30-second demo](demo.md) — short operator demonstration.
+
 ## Historical, generated, and evidence records
 
 - [Migration records](migration/0.3.14.md) — current upgrade contract and
   links to previous versioned migration records. These records document
-  historical changes; they do not describe supported compatibility routes.
+  historical changes; only the current versioned migration guide describes the active upgrade path.
 - [Legacy resident runtime migration archive](migration/pi-sdk-runtime.md) —
   historical implementation record only; Glass Dev has no Pi runtime or
   compatibility selector.

@@ -116,37 +116,19 @@ cargo run -p glass-browser --features native-engine -- \
 The CLI accepts `about:blank`, bounded percent-decoded `data:text/html`, and
 external HTTP(S) documents through the native content worker. Registered
 `fixture://` documents remain available through the Rust `NativeEngineConfig`
-constructor; the CLI does not read fixture files. Native currently supports
-this semantic command set:
+constructor; the CLI does not read fixture files. Native currently supports these command families; exact flags and positional
+syntax remain the `--help` contract:
 
 ```text
-navigate URL
-recover [--expected-revision N]
-click SEMANTIC_LOCATOR_OR_POINT
-type TEXT --target SEMANTIC_LOCATOR
-clear SEMANTIC_LOCATOR
-check SEMANTIC_LOCATOR
-uncheck SEMANTIC_LOCATOR
-select SEMANTIC_LOCATOR VALUE
-key KEY
-key-down KEY
-key-up KEY
-shortcut MODIFIER+KEY
-preflight SEMANTIC_LOCATOR [--action click|hover|type|check|select]
-text
-observe
-targets
-dom
-evaluate EXPRESSION
-scroll --dy DY
-screenshot --output PATH --format png [--scale 0.1..4.0] [--full-page]
-  [--clip X,Y,WIDTH,HEIGHT | --target LOCATOR]
-inspect-page
-extract-web-ir [REQUEST]
-find-target INPUT
-verify PREDICATE_JSON [--timeout-ms MS]
-wait CONDITION [--timeout-ms MS]
-act-and-verify INPUT [--predicate PREDICATE_JSON] [--timeout-ms MS]
+navigate, recover, click, click-at, double-click, hover, drag,
+click-expect-popup, type, clear, check, uncheck, select, fill-form, upload,
+key, key-down, key-up, shortcut, accept-dialog, dismiss-dialog,
+dismiss-consent, preflight, text, observe, targets, archive-targets,
+new-target, select-target, close-target, frames, select-frame, dom, evaluate,
+scroll, screenshot, pdf, clipboard-read, clipboard-write, download, cookies,
+export-cookies, import-cookies, snapshot create, batch, script, task execute,
+workflow, workflow-resume, inspect-page, extract-web-ir, find-target,
+reconcile-refs, verify, wait, and act-and-verify.
 ```
 
 Native locators use `ref`, `id`, `role`, `name`, or `text` forms, plus the
@@ -334,22 +316,22 @@ The following forms are the public Clap routes. `FILE`, `PATH`, `ID`, and
 |---|---|
 | `certify` | `run --scenario FILE --fixture FILE --url URL [--workflow-root DIR] [--inputs FILE] [-o FILE]`; `plan --scenario FILE --fixture FILE`; `release --version VERSION --scenarios FILE --observations FILE [--replays FILE]`; `replay --scenario FILE --input FILE`; `replay-diff --scenario FILE --before FILE --after FILE` |
 | `workspace` | `list`; `inspect ID`; `suspend ID`; `resume ID`; `delete ID` |
-| `project` | `inspect|files [--root .]`; `search QUERY [--limit 64] [--root .]`; `read PATH [--root .]`; `edit PATH (--content TEXT \| --input FILE) [--root .]`; `mkdir PATH [--root .]`; `rename FROM TO [--root .]`; `delete PATH [--yes] [--root .]`; `diagnostics PATH [--root .]`; `run NAME [--command COMMAND] [--wait] [--root .]`; `test|lint [--root .]`; `process [--root .] SUBCOMMAND`; `diff|timeline [--root .]`; `link ENTITY PATH --start-line N --end-line N [--provenance explicit-marker] [--confidence 1.0] [--detail TEXT] [--root .]`; `graph [--root .] SUBCOMMAND`; `breakpoint KIND ENTITY BEFORE AFTER [--root .]`; `replay [--start 0] [--limit 64] [--root .]`; `neovim [--root .] SUBCOMMAND`; `experiment [--root .] create NAME --port PORT`; `attach ACTOR [--root .]`; `git [--root .] SUBCOMMAND`; `github [--root .] SUBCOMMAND` |
-| `project process` | `list`; `start NAME COMMAND [--wait]`; `stop|restart|remove NAME`; `input NAME INPUT`; `resize NAME COLS ROWS`; `output NAME` |
+| `project` | `inspect\|files [--root .]`; `search QUERY [--limit 64] [--root .]`; `read PATH [--root .]`; `edit PATH (--content TEXT \| --input FILE) [--root .]`; `mkdir PATH [--root .]`; `rename FROM TO [--root .]`; `delete PATH [--yes] [--root .]`; `diagnostics PATH [--root .]`; `run NAME [--command COMMAND] [--wait] [--root .]`; `test\|lint [--root .]`; `process [--root .] SUBCOMMAND`; `diff\|timeline [--root .]`; `link ENTITY PATH --start-line N --end-line N [--provenance explicit-marker] [--confidence 1.0] [--detail TEXT] [--root .]`; `graph [--root .] SUBCOMMAND`; `breakpoint KIND ENTITY BEFORE AFTER [--root .]`; `replay [--start 0] [--limit 64] [--root .]`; `neovim [--root .] SUBCOMMAND`; `experiment [--root .] create NAME --port PORT`; `attach ACTOR [--root .]`; `git [--root .] SUBCOMMAND`; `github [--root .] SUBCOMMAND` |
+| `project process` | `list`; `start NAME COMMAND [--wait]`; `stop\|restart\|remove NAME`; `input NAME INPUT`; `resize NAME COLS ROWS`; `output NAME` |
 | `project graph` | `discover`; `entity ENTITY`; `source PATH [--line N]` |
 | `replay` | `inspect SCENARIO INPUT`; `diff SCENARIO BEFORE AFTER`; `attach SCENARIO INPUT` |
 | `agent` | `doctor`; `status`; `delegate HARNESS PROMPT [--root .] [--sandbox read-only\|workspace-write] [--timeout-secs 600] [--allow-mutation] [--yes]`; `hello [--root .]`; `prompt TEXT [--root .]`; `steer TEXT [--root .]` |
 | `harness` | `list`; `start NAME [--root .]` |
-| `memory` | `status`; `inspect|explain|forget RECORD_ID`; `export [PATH]`; `prune`; `reindex` |
-| `surfaces` | `inspect|coverage FILE` |
-| `backend` | `status|capabilities|test FILE` |
+| `memory` | `status`; `inspect\|explain\|forget RECORD_ID`; `export [PATH]`; `prune`; `reindex` |
+| `surfaces` | `inspect\|coverage FILE` |
+| `backend` | `status\|capabilities\|test FILE` |
 | `profiles` | `list`; `create NAME`; `delete NAME`; omitting the subcommand lists profiles |
-| `knowledge` | `list`; `show|explain RECORD_ID`; `stats`; `export [PATH]`; `import FILE`; `invalidate RECORD_ID stale\|contradicted\|quarantined [--reason TEXT] [--observed-at RFC3339]`; `purge ORIGIN` |
+| `knowledge` | `list`; `show\|explain RECORD_ID`; `stats`; `export [PATH]`; `import FILE`; `invalidate RECORD_ID stale\|contradicted\|quarantined [--reason TEXT] [--observed-at RFC3339]`; `purge ORIGIN` |
 | `result` | `show RESULT_ID [--section NAME]`; `purge --older-than AGE` (for example `7d` or `24h`) |
-| `workflow` | `FILE` executes; `compile|format FILE [-o FILE]`; `preview|validate FILE`; `diff BEFORE AFTER`; `record [--input FILE] [-o FILE]`; `lint FILE [--warnings-as-errors]`; `templates [NAME] [-o FILE]`; `init NAME [-o FILE]` |
+| `workflow` | `FILE` executes; `compile\|format FILE [-o FILE]`; `preview\|validate FILE`; `diff BEFORE AFTER`; `record [--input FILE] [-o FILE]`; `lint FILE [--warnings-as-errors]`; `templates [NAME] [-o FILE]`; `init NAME [-o FILE]` |
 | `task` | `validate FILE`; `compile FILE IR [-o FILE] [--explain]`; `execute FILE --expected-revision N [--confirm]` |
-| `ir` | `validate|inspect|canonical FILE`; `diff BEFORE AFTER [--summary]`; `continuity BEFORE AFTER ENTITY_ID` |
-| `daemon` | `start|status|stop|doctor [--socket PATH] [--status PATH]`; `logs [--status PATH]`; `acknowledge-recovery --request-id ID... [--status PATH]` |
+| `ir` | `validate\|inspect\|canonical FILE`; `diff BEFORE AFTER [--summary]`; `continuity BEFORE AFTER ENTITY_ID` |
+| `daemon` | `start\|status\|stop\|doctor [--socket PATH] [--status PATH]`; `logs [--status PATH]`; `acknowledge-recovery --request-id ID... [--status PATH]` |
 | `checkpoint` | `export`; `import [FILE]` (stdin when omitted) |
 | `snapshot` | `create`; `list`; `inspect SNAPSHOT_ID`; `diff FROM TO`; `purge` |
 
@@ -365,8 +347,8 @@ The following forms are the public Clap routes. `FILE`, `PATH`, `ID`, and
 | `mcp-config` | `[--client generic\|claude-code\|codex]` (default `generic`), `[--print]` |
 | `delete-profile` | `NAME` |
 | `browser` | optional `tui` |
-| `session` | `start|status|stop|open [NAME]` (default `default`) |
-| `script` | `[JSON_FILE|-]` runs an ordered browser action script |
+| `session` | `start\|status\|stop\|open [NAME]` (default `default`) |
+| `script` | `[JSON_FILE\|-]` runs an ordered browser action script |
 | `help` | `[TOPIC]` |
 | `tui` | no positional arguments |
 

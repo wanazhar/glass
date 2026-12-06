@@ -4,11 +4,12 @@ Status: Current repository process
 
 ## Canonical release procedure (mandatory)
 
-This is the only supported release path. Copy these gates into the next
-versioned release section before starting. Do not mark a gate complete from
-intent: every checked box must have command output, a workflow URL, or a
-registry/GitHub record in the internal release evidence record. A pushed commit, pushed
-tag, dry run, or green partial job is not publication proof.
+This is the only supported release path. Copy these gates into a new
+versioned section of the [internal release checklist] before starting. Do not
+mark a gate complete from intent: every checked box must have command output,
+a workflow URL, or a registry/GitHub record in the [internal release
+evidence]. A pushed commit, pushed tag, dry run, or green partial job is not
+publication proof.
 
 ### Gate 0 — approval and one candidate version
 
@@ -17,8 +18,8 @@ tag, dry run, or green partial job is not publication proof.
 - [ ] Choose one stable `VERSION` and release date. Do not reuse a failed
       candidate tag or silently change the version during the run.
 - [ ] Update the workspace/package versions, `Cargo.lock`, Rust client metadata,
-      changelog, release notes, internal release evidence, feature-parity metadata, and
-      every current-version assertion in the validation scripts.
+      changelog, release notes, [internal release evidence], feature-parity
+      metadata, and every current-version assertion in the validation scripts.
 - [ ] Confirm the release notes contain the required headings and no
       pre-publication wording such as “unpublished”, “candidate”, “not ready”,
       or “do not publish”. Run the release-note generator and validator before
@@ -49,8 +50,8 @@ python3 scripts/check-release-documentation.py \
       evidence. Every historical hit must be visibly scoped and must not be
       phrased as the current/latest release.
 - [ ] Preserve the complete JSON report and its `semantic_audit_hit_count` in
-      the release evidence or as an attached audit artifact. A truncated
-      terminal excerpt, an unreviewed pager result, or “no matches” is not
+      the [internal release evidence] or as an attached audit artifact. A
+      truncated terminal excerpt, an unreviewed pager result, or “no matches” is not
       evidence that the audit was completed.
 - [ ] Compare user-facing shortcut/key tables and help text against the
       implementation and tests (`crates/glass-dev/src/tui/`), including
@@ -67,8 +68,8 @@ python3 scripts/check-release-documentation.py \
       list.
 - [ ] Record the exact source set, search command, hit count, classifications,
       unresolved count (`0`), and validator output in
-      the internal release evidence record before Gate 1. “No matches” is not evidence
-      unless the searched file set and exclusions are recorded.
+      the [internal release evidence] before Gate 1. “No matches” is not
+      evidence unless the searched file set and exclusions are recorded.
 
 ### Gate 1 — validate the candidate source before any tag
 
@@ -81,8 +82,8 @@ cargo deny check
 cargo audit
 ```
 
-- [ ] Run the recorded live-browser and PTY suites where the release evidence
-      requires them; record the target, architecture, browser, Rust toolchain,
+- [ ] Run the recorded live-browser and PTY suites where the [internal release
+      evidence] requires them; record the target, architecture, browser, Rust toolchain,
       and exact commands.
 - [ ] Inspect the two package archives produced by `scripts/release-certify.sh`
       and review their file lists; do not package the same candidate a second
@@ -186,7 +187,7 @@ gh run view "$RELEASE_RUN_ID" --json status,conclusion,headSha,jobs
 
 - [ ] Add the source SHA, signed tag, CI run, release run, publication
       timestamps, crate states, clean-install result, native run, fuzz run, and
-      GitHub Release URL to the internal release evidence record.
+      GitHub Release URL to the [internal release evidence].
 - [ ] Mark the versioned checklist section complete only after every Gate 0–5
       proof is recorded.
 - [ ] Run `python3 scripts/check-github-releases.py` and the documentation
@@ -205,8 +206,8 @@ gh run view "$RELEASE_RUN_ID" --json status,conclusion,headSha,jobs
   GitHub has a public release for it.
 - **Exact-tag validation failure before publication:** never delete or move the
   tag and never claim the version released. The next candidate must use a new
-  version; update the changelog, internal release evidence, and checklist before
-  restarting Gate 0.
+  version; update the changelog, [internal release evidence], and checklist
+  before restarting Gate 0.
 - **Partial publication or registry/API ambiguity:** do not bump the version
   merely to hide the state and do not issue an independent duplicate publish.
   Query both registry endpoints and the GitHub Release, then rerun the
@@ -242,3 +243,6 @@ Every versioned section must contain these non-empty fields:
 | Closure | Final clean tree and issue/update record |
 
 The release is incomplete while any required field or gate is blank.
+
+[internal release checklist]: ../internal-docs/docs/release-checklist.md
+[internal release evidence]: ../internal-docs/docs/release-evidence.md

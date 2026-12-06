@@ -1,7 +1,6 @@
 # Connection-aware browser presentation
 
-Status: Current source checkout (workspace version `0.3.14`). See the
-the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
+Status: Current source checkout (workspace version `0.3.14`). See the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
 
 The source retains profile names from the 0.3.3 design as API labels; that
 historical naming does not make the design-era behavior part of the published

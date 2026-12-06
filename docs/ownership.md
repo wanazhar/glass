@@ -6,22 +6,22 @@ interfaces does not transfer lifecycle or mutation authority between layers.
 
 | Surface | Owner | Contract |
 | --- | --- | --- |
-| CDP transport and Chrome lifecycle | `src/browser/cdp.rs`, `chrome.rs` | typed transport errors and bounded deadlines |
-| Browser state and guarded actions | `src/browser/session/` | revision-scoped references and policy gates |
-| Native modal JavaScript dialog control | `src/browser/native_engine/dialog.rs`, `src/browser/runtime.rs` | explicit modal-enabled construction and exact-ID out-of-band resolution; no page-operation lock acquisition |
-| Agent operations | `src/browser/session/agent.rs` | inspect, target, act-and-verify, extraction, recovery |
-| Extraction engine | `src/extraction.rs`, `src/browser/session/observe.rs` | strict request scopes, live source acquisition, explicit omissions, and resource budgets |
-| Glass Web IR v1 | `src/web_ir.rs` | deterministic evidence reconciliation, bounded entity metadata, and graph invariants |
-| Workflow contract and execution | `src/browser/session/workflow.rs` | validated steps, bounded execution, output proofs |
-| Workflow recording | `src/browser/session/workflow/recorder.rs` | redacted semantic drafts and review-required evidence |
-| Workflow checkpoints | `src/browser/session/workflow/checkpoint.rs` | bounded resume state and reconciliation |
-| Redacted state artifacts | `src/browser/session/snapshot.rs` | versioned, bounded, secret-safe snapshots |
-| MCP envelope and tool registry | `src/mcp/` | JSON-RPC framing and stable tool schemas |
-| CLI dispatch | `src/cli/` | deterministic command parsing and output projections |
-| Protocol compatibility | `src/protocol.rs`, `src/capabilities.rs` | additive fields and negotiated schemas |
-| Development Runtime | `src/development/` | canonical project roots, bounded files, PTYs, events, actors, graphs, replay, and experiments |
-| TUI presentation | `src/tui/` | responsive views and input routing; no independent mutation semantics |
-| Local daemon | `src/daemon/` | resident session ownership, local transport, mutation leases, and shutdown |
+| CDP transport and Chrome lifecycle | `crates/glass-browser/src/browser/cdp.rs`, `crates/glass-browser/src/browser/chrome.rs` | typed transport errors and bounded deadlines |
+| Browser state and guarded actions | `crates/glass-browser/src/browser/session/` | revision-scoped references and policy gates |
+| Native modal JavaScript dialog control | `crates/glass-browser-core/src/native_engine/dialog.rs`, `crates/glass-browser/src/browser/runtime.rs` | explicit modal-enabled construction and exact-ID out-of-band resolution; no page-operation lock acquisition |
+| Agent operations | `crates/glass-browser/src/browser/session/agent.rs` | inspect, target, act-and-verify, extraction, recovery |
+| Extraction engine | `crates/glass-browser/src/extraction.rs`, `crates/glass-browser/src/browser/session/observe.rs` | strict request scopes, live source acquisition, explicit omissions, and resource budgets |
+| Glass Web IR v1 | `crates/glass-browser/src/web_ir.rs` | deterministic evidence reconciliation, bounded entity metadata, and graph invariants |
+| Workflow contract and execution | `crates/glass-browser/src/browser/session/workflow.rs` | validated steps, bounded execution, output proofs |
+| Workflow recording | `crates/glass-browser/src/browser/session/workflow/recorder.rs` | redacted semantic drafts and review-required evidence |
+| Workflow checkpoints | `crates/glass-browser/src/browser/session/workflow/checkpoint.rs` | bounded resume state and reconciliation |
+| Redacted state artifacts | `crates/glass-browser/src/browser/session/snapshot.rs` | versioned, bounded, secret-safe snapshots |
+| MCP envelope and tool registry | `crates/glass-browser/src/mcp/` | JSON-RPC framing and stable tool schemas |
+| CLI dispatch | `crates/glass-browser/src/cli/` | deterministic command parsing and output projections |
+| Protocol compatibility | `crates/glass-browser/src/protocol.rs`, `crates/glass-browser/src/capabilities.rs` | additive fields and negotiated schemas |
+| Development Runtime | `crates/glass-dev/src/development/` | canonical project roots, bounded files, PTYs, events, actors, graphs, replay, and experiments |
+| TUI presentation | `crates/glass-dev/src/tui/`, `crates/glass-browser/src/tui/` | responsive views and input routing; no independent mutation semantics |
+| Local daemon | `crates/glass-dev/src/daemon.rs`, `crates/glass-browser/src/daemon.rs` | resident session ownership, local transport, mutation leases, and shutdown |
 | Repository clients | `clients/typescript/`, `clients/python/` | typed convenience projections over negotiated MCP; no server authority |
 
 ## Change rules
@@ -60,4 +60,4 @@ caller may retry only after the canonical result says whether an external
 effect remains possible and after it refreshes the relevant state.
 
 Focused tests live beside the owning module. Cross-interface compatibility is
-validated by `tests/protocol_conformance.rs` and the checked-in fixtures.
+validated by `crates/glass-browser/tests/protocol_conformance.rs` and the checked-in fixtures.

@@ -1,7 +1,6 @@
 # Glass Dev TUI
 
-Status: Current source checkout (workspace version `0.3.14`). See the
-the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
+Status: Current source checkout (workspace version `0.3.14`). See the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
 
 This document is the architecture contract for the `glass`/Glass Dev terminal
 workspace. The standalone browser-only TUI is a different product and reducer;
@@ -1161,7 +1160,8 @@ session references are labelled `recovery pending`, while work queued or
 stopped before initialization is `unavailable`. Both reject sends. This
 checkpoint does not reattach to Core, replay prompts, or persist transcripts.
 Durable editable follow-up queues, with explicit run destinations and no
-automatic restart replay.
+automatic restart replay, are tracked in the
+[follow-up queue task](../../internal-docs/docs/plan/tasks/issue63-durable-followup-queue-001.md).
 On Unix, each submitted prompt, follow-up, or steer also has a durable send
 attempt tied to its engine request ID. Exact engine responses settle or fail
 that attempt; run-level waiting or settled events cannot settle an ambiguous

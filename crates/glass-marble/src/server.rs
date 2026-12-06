@@ -1620,16 +1620,31 @@ impl MarbleServer {
                 }
             }
         };
+        // A send to a marble with no chat yet is scoped to the marble, and its
+        // first turn gives the marble a chat; a retry arriving after that must
+        // still find the first send, so marble sends also match by marble.
+        let marble_scope = (path != "/api/everyone")
+            .then(|| {
+                parsed.get("marbleId").and_then(Value::as_str).or_else(|| {
+                    parsed
+                        .get("marbles")
+                        .and_then(Value::as_array)
+                        .and_then(|ids| ids.first())
+                        .and_then(Value::as_str)
+                })
+            })
+            .flatten()
+            .map(|id| format!("marble:{id}"));
+        let mut scopes = vec![scope.clone()];
+        scopes.extend(marble_scope.filter(|marble| marble != &scope));
         // A client retry of a send that is still being accepted waits for
         // that first send's answer instead of failing.
         let retry_deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             let state = self.lock_state();
-            let Some(previous) = state
-                .client_sends
-                .iter()
-                .find(|send| send.message.id == id && send.scopes.contains(&scope))
-            else {
+            let Some(previous) = state.client_sends.iter().find(|send| {
+                send.message.id == id && scopes.iter().any(|s| send.scopes.contains(s))
+            }) else {
                 break;
             };
             if let Some(response) = &previous.response {
@@ -1649,7 +1664,7 @@ impl MarbleServer {
             let mut state = self.lock_state();
             state.client_sends.push(crate::state::ClientSend {
                 message: client.clone(),
-                scopes: vec![scope.clone()],
+                scopes: scopes.clone(),
                 status: 202,
                 response: None,
             });

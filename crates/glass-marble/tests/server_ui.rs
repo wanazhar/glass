@@ -10467,7 +10467,7 @@ fn forked_conversation_seeds_copied_transcript_into_first_turn() {
 }
 
 #[test]
-fn a_message_from_another_chat_waits_for_a_busy_marble() {
+fn a_message_from_another_chat_starts_while_the_marble_is_busy() {
     if !python3_available() {
         return;
     }
@@ -10492,37 +10492,39 @@ fn a_message_from_another_chat_waits_for_a_busy_marble() {
     let other = chat["conversation"]["id"].as_str().unwrap().to_owned();
     assert_ne!(other, started.conversation_id);
 
-    let (status, queued) = fixture.post(
+    let (status, accepted) = fixture.post(
         "/api/turns",
         json!({"conversationId": other, "marbleId": fixture.marble_id, "text": "From the other chat"}),
     );
-    assert_eq!(status, 202, "{queued}");
-    assert_eq!(queued["queued"], true);
-    assert_eq!(queued["conversationId"], other);
-
-    let (status, _) = fixture.post(
-        "/api/turns/steer",
-        json!({"conversationId": started.conversation_id, "taskId": started.task_id, "text": "Finish"}),
-    );
-    assert_eq!(status, 202);
-    fixture.completed("First long turn");
+    assert_eq!(status, 202, "{accepted}");
+    assert_ne!(accepted["queued"], true, "{accepted}");
+    // The other chat starts while the first turn is still running.
     let next = loop {
         let event = events
             .recv_timeout(Duration::from_secs(5))
-            .expect("the waiting message starts");
+            .expect("the other chat starts at once");
         if event.kind == "turn_start" && event.task_id != started.task_id {
             break event;
         }
     };
     assert_eq!(next.conversation_id, other);
-    let (status, _) = fixture.post(
-        "/api/turns/steer",
-        json!({"conversationId": other, "taskId": next.task_id, "text": "Finish"}),
-    );
-    assert_eq!(status, 202);
+    for (conversation, task) in [
+        (&started.conversation_id, &started.task_id),
+        (&next.conversation_id, &next.task_id),
+    ] {
+        let (status, _) = fixture.post(
+            "/api/turns/steer",
+            json!({"conversationId": conversation, "taskId": task, "text": "Finish"}),
+        );
+        assert_eq!(status, 202);
+    }
     assert_eq!(
         fixture.completed("From the other chat").conversation_id,
         other
+    );
+    assert_eq!(
+        fixture.completed("First long turn").conversation_id,
+        started.conversation_id
     );
 }
 

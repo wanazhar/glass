@@ -232,12 +232,22 @@ the cancel table, and the control layer. What is per marble is identity,
 conversation, workspace root, and the engine process: Core's runtime protocol
 serialises turns inside one process and tells hosts to use separate processes
 for concurrent agents, so Prism starts an engine per marble on the first
-dispatch and leaves a host that never swarms paying nothing.
+dispatch and leaves a host that never swarms paying nothing. A marble has up to
+four engine slots, each started on first use: slot zero keeps the store under
+`sessions/prism/<marble>/`, and later slots keep theirs under `lanes/<n>` inside
+it. A chat records the slot its first turn ran on and always returns to it,
+because its Core session lives in that slot's store.
 
 Discipline that keeps a swarm legible:
 
-- A marble takes one turn at a time. Asking a busy marble answers `409` with
-  its name instead of parking the work out of sight.
+- A marble takes one turn at a time in each chat, and works in up to four chats
+  at once. A message for a chat that already has a turn running, or for a
+  marble with all four engines busy, waits visibly as `Queued` and starts when
+  that turn ends; a dispatch that cannot queue answers `409` with its name
+  instead of parking the work out of sight.
+- A hand-off, ask or delegation to a marble that is already working in its own
+  chat starts at once in a new chat of that marble rather than waiting behind
+  the other turn.
 - A dispatch is refused while admission is paused, because a swarm would
   otherwise be the one kind of work that ignores the switch.
 - Every dispatched turn lands in the same durable task table and cancel table as

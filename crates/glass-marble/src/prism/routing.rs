@@ -491,8 +491,9 @@ impl PrismPool {
         ToolOutcome::refused(reason)
     }
 
-    /// Start a routed turn on its own thread; the target's engine lock queues
-    /// it behind any turn already running there.
+    /// Start a routed turn on its own thread. A turn for the same chat waits for
+    /// the one running there; a busy marble's own chat is left alone and the
+    /// turn starts in a new chat of that marble.
     pub(crate) fn spawn_routed(
         self: &Arc<Self>,
         target: PrismMarble,
@@ -514,6 +515,8 @@ impl PrismPool {
                     target
                         .conversation_id
                         .clone_from(&ticket.asker_conversation);
+                } else {
+                    pool.open_chat_if_busy(&mut target);
                 }
                 pool.run_marble(
                     &target,
@@ -533,6 +536,26 @@ impl PrismPool {
         if let Err(error) = spawned {
             tracing::error!(%error, "could not start a routed turn");
         }
+    }
+
+    /// A routed turn for a marble already working in its own chat starts in a
+    /// new chat of that marble instead of waiting for the other turn to end.
+    fn open_chat_if_busy(&self, target: &mut PrismMarble) {
+        let mut state = self.lock_state();
+        let current = state
+            .prism
+            .get(&target.id)
+            .map(|marble| marble.conversation_id.clone())
+            .unwrap_or_default();
+        if !state.prism.chat_running(&target.id, &current) || self.store.is_none() {
+            return;
+        }
+        let id = format!("chat-{}", crate::next_request_id());
+        let record = state.conversation_mut(&id);
+        record.needs_engine_session = true;
+        record.marble_id = Some(target.id.clone());
+        record.updated_at = crate::worker::now_millis();
+        target.conversation_id = id;
     }
 
     /// Deliver one routed turn's outcome: a hand-off reply lands in the

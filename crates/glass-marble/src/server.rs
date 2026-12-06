@@ -7351,6 +7351,62 @@ mod tests {
     }
 
     #[test]
+    fn browser_sign_in_state_matches_approval_event_metadata() {
+        let server = test_server(None);
+        let sign_in = crate::state::ApprovalSignIn::Browser {
+            origin: "https://login.example".into(),
+            fields: vec![
+                crate::state::ApprovalSignInField {
+                    id: "email".into(),
+                    label: "Email".into(),
+                    secret: false,
+                },
+                crate::state::ApprovalSignInField {
+                    id: "password".into(),
+                    label: "Password".into(),
+                    secret: true,
+                },
+            ],
+        };
+        let receiver = server.approvals.register(
+            "host:sign-in",
+            "call-sign-in",
+            "glass.browser.click",
+            Value::Null,
+            None,
+            crate::conversation::ApprovalContext {
+                risk: Some(crate::control::BrowserActionRisk {
+                    category: "sign_in".into(),
+                    detail: "Sign in to the site.".into(),
+                }),
+                rememberable: true,
+                sign_in: Some(sign_in.clone()),
+                scope_kind: crate::control::GrantScopeKind::Origin,
+                scope_value: "https://login.example".into(),
+            },
+        );
+        let event = server.events.publish(
+            "chat-1",
+            "task-1",
+            "approval_pending",
+            json!({
+                "signIn": sign_in,
+                "rememberable": true,
+            }),
+        );
+
+        let (status, body) = server.handle("GET", "/api/state", "");
+        assert_eq!(status, 200);
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["approvals"][0]["signIn"], event.data["signIn"]);
+        assert_eq!(
+            state["approvals"][0]["rememberable"],
+            event.data["rememberable"]
+        );
+        drop(receiver);
+    }
+
+    #[test]
     fn imported_agent_cards_drop_retired_core_desktop_tools_but_keep_host_access() {
         let parsed = json!({
             "card": {

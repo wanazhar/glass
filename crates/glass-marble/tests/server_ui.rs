@@ -74,6 +74,8 @@ fn test_state() -> ProductState {
         conversation_id: None,
         category: None,
         detail: None,
+        rememberable: false,
+        sign_in: None,
         scope_kind: None,
         scope_value: None,
     });
@@ -298,6 +300,8 @@ fn allowing_an_approval_with_remember_leaves_a_revocable_grant() {
         None,
         glass_marble::conversation::ApprovalContext {
             risk: None,
+            rememberable: true,
+            sign_in: None,
             scope_kind: glass_marble::control::GrantScopeKind::Path,
             scope_value: "docs/notes.md".into(),
         },

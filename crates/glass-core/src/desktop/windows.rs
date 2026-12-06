@@ -172,13 +172,7 @@ fn popup_process_id(
     if let Some(pid) = pid(&output) {
         return Ok(Some(pid));
     }
-    let leader = output.lines().find_map(|line| {
-        let (property, value) = line.split_once('#')?;
-        if property.trim() != "WM_CLIENT_LEADER(WINDOW): window id" {
-            return None;
-        }
-        u64::from_str_radix(value.trim().strip_prefix("0x")?, 16).ok()
-    });
+    let leader = window_property_id(&output, "WM_CLIENT_LEADER(WINDOW): window id");
     match leader.filter(|leader| *leader != 0 && *leader != id) {
         Some(leader) => Ok(pid(&properties(leader)?)),
         None => Ok(None),
@@ -272,6 +266,20 @@ fn property_numbers(output: &str, name: &str) -> Vec<i64> {
             })
         })
         .unwrap_or_default()
+}
+
+fn window_property_id(output: &str, name: &str) -> Option<u64> {
+    output.lines().find_map(|line| {
+        let (property, value) = line.split_once('#')?;
+        if property.trim() != name {
+            return None;
+        }
+        u64::from_str_radix(value.trim().strip_prefix("0x")?, 16).ok()
+    })
+}
+
+fn active_window_id(output: &str) -> Option<u64> {
+    window_property_id(output, "_NET_ACTIVE_WINDOW(WINDOW): window id").filter(|id| *id != 0)
 }
 
 fn apply_stack_metadata(
@@ -507,12 +515,7 @@ fn run(
         &["-root", "_NET_ACTIVE_WINDOW"],
     )
     .ok()
-    .and_then(|output| {
-        property_numbers(&output, "_NET_ACTIVE_WINDOW")
-            .first()
-            .copied()
-            .and_then(|id| u64::try_from(id).ok())
-    });
+    .and_then(|output| active_window_id(&output));
     for window in &mut windows {
         let is_focused = focused.is_some_and(|id| window_number(window) == Some(id));
         window["focused"] = json!(is_focused);
@@ -540,6 +543,17 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_window_hex_id_matches_zero_padded_list_id() {
+        let active = active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1a00007\n");
+        let listed = json!({"id":"0x01a00007"});
+        assert_eq!(active, window_number(&listed));
+        assert_eq!(
+            active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n"),
+            None
+        );
+    }
 
     #[test]
     fn window_operations_hold_the_lease_and_only_mutations_invalidate_targets() {

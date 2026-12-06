@@ -1,9 +1,12 @@
 //! Durable conversation lifecycle over the Glass host runtime client.
 
 use crate::{
-    Approval, MarbleError, TURN_TIMEOUT, control::Verdict, events::EventBus, host::HostPolicy,
-    state::PendingApproval, state::ProductState, tools::AgentTools, tools::ToolRouter,
-    tools::ToolScope,
+    Approval, MarbleError, TURN_TIMEOUT,
+    control::Verdict,
+    events::EventBus,
+    host::HostPolicy,
+    state::{ApprovalSignIn, ApprovalSignInField, PendingApproval, ProductState},
+    tools::{AgentTools, ToolRouter, ToolScope},
 };
 use glass_runtime_client::{
     Incoming, RuntimeClient, RuntimeEvent, SessionOptions, TurnInput, json, protocol::ToolRequest,
@@ -493,6 +496,8 @@ pub struct ApprovalInbox {
 #[derive(Debug, Clone, Default)]
 pub struct ApprovalContext {
     pub risk: Option<crate::control::BrowserActionRisk>,
+    pub rememberable: bool,
+    pub sign_in: Option<ApprovalSignIn>,
     pub scope_kind: crate::control::GrantScopeKind,
     pub scope_value: String,
 }
@@ -532,6 +537,8 @@ impl ApprovalInbox {
                 conversation_id: None,
                 category: context.risk.as_ref().map(|risk| risk.category.clone()),
                 detail: context.risk.map(|risk| risk.detail),
+                rememberable: context.rememberable,
+                sign_in: context.sign_in,
                 scope_kind: Some(context.scope_kind),
                 scope_value: Some(context.scope_value),
             },
@@ -3129,10 +3136,16 @@ impl Conversation {
         ) {
             path = desktop_app.clone().unwrap_or_default();
         }
-        let snapshot = self.router.last_browser_snapshot();
+        let browser_act = crate::browser::is_act_tool(&call.name);
+        let snapshot = if browser_act {
+            self.router.browser_snapshot_for_control().ok()
+        } else {
+            self.router.last_browser_snapshot()
+        };
+        let browser_snapshot_failed = browser_act && snapshot.is_none();
         let risk = self
             .router
-            .browser_workflow_risk(&call.arguments)
+            .browser_workflow_risk(&call.arguments, snapshot.as_deref())
             .or_else(|| {
                 crate::control::classify_browser_action(
                     &call.name,
@@ -3140,6 +3153,16 @@ impl Conversation {
                     snapshot.as_deref(),
                 )
             });
+        let risk = if browser_snapshot_failed && risk.is_none() {
+            Some(crate::control::BrowserActionRisk {
+                category: "irreversible".into(),
+                detail:
+                    "The browser page could not be inspected; approval is required before acting."
+                        .into(),
+            })
+        } else {
+            risk
+        };
         let desktop_requires_approval = matches!(
             call.name.as_str(),
             crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
@@ -3148,7 +3171,7 @@ impl Conversation {
                 let state = product.lock().unwrap_or_else(|error| error.into_inner());
                 desktop_scope_requires_approval(&state.control, &call.name, desktop_app.as_deref())
             }));
-        let verdict = if desktop_requires_approval {
+        let verdict = if browser_snapshot_failed || desktop_requires_approval {
             Verdict::Ask
         } else {
             self.verdict(&call.name, &path, &call.arguments, risk.as_ref())
@@ -3173,12 +3196,21 @@ impl Conversation {
             }
             Verdict::Ask => {
                 if !self.host.prompts() {
-                    let decision = self.host.decision();
+                    let decision = if browser_snapshot_failed {
+                        Approval::Deny
+                    } else {
+                        self.host.decision()
+                    };
                     let (decision_label, reason) = match decision {
                         Approval::Approve => ("allowed", "host policy approves governed tools"),
                         Approval::SignedIn => ("allowed", "The person signed in."),
                         Approval::CredentialsFilled => ("allowed", "The person signed in."),
                         Approval::Deny => ("denied", "host policy declines governed tools"),
+                    };
+                    let reason = if browser_snapshot_failed {
+                        "browser page could not be inspected; refusing to act without approval"
+                    } else {
+                        reason
                     };
                     self.record(&call.name, &path, decision_label, reason);
                     (decision, decision_label, reason.to_string())
@@ -3193,6 +3225,11 @@ impl Conversation {
                         .as_ref()
                         .filter(|risk| risk.category == "sign_in")
                         .map(|_| approval_sign_in_details(&call.name, &path, snapshot.as_deref()));
+                    let rememberable = !browser_snapshot_failed
+                        && (!matches!(
+                            call.name.as_str(),
+                            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+                        ) || desktop_app.is_some());
                     self.publish(
                         "approval_pending",
                         value!({
@@ -3202,11 +3239,8 @@ impl Conversation {
                             "arguments": self.approval_event_arguments(&call.name, &call.arguments),
                             "category": risk.as_ref().map(|risk| risk.category.as_str()),
                             "detail": risk.as_ref().map(|risk| risk.detail.as_str()),
-                            "signIn": sign_in,
-                            "rememberable": !matches!(
-                                call.name.as_str(),
-                                crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-                            ) || desktop_app.is_some(),
+                            "signIn": sign_in.clone(),
+                            "rememberable": rememberable,
                             "conflict": conflict_note.clone(),
                             "conversationId": scope.conversation_id,
                         }),
@@ -3219,6 +3253,8 @@ impl Conversation {
                         conflict_note,
                         ApprovalContext {
                             risk: risk.clone(),
+                            rememberable,
+                            sign_in,
                             scope_kind: if call.name.starts_with("glass.browser.") {
                                 crate::control::GrantScopeKind::Origin
                             } else if matches!(
@@ -3550,14 +3586,26 @@ fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str
     }
 }
 
-fn approval_sign_in_details(tool: &str, origin: &str, snapshot: Option<&str>) -> Value {
+fn approval_sign_in_details(tool: &str, origin: &str, snapshot: Option<&str>) -> ApprovalSignIn {
     if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
-        return value!({"kind":"desktop"});
+        return ApprovalSignIn::Desktop;
     }
     let fields = snapshot
         .map(crate::browser::browser_sign_in_fields)
-        .unwrap_or_default();
-    value!({"kind":"browser","origin":origin,"fields":fields})
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|field| {
+            Some(ApprovalSignInField {
+                id: field["id"].as_str()?.to_owned(),
+                label: field["label"].as_str()?.to_owned(),
+                secret: field["secret"].as_bool()?,
+            })
+        })
+        .collect();
+    ApprovalSignIn::Browser {
+        origin: origin.to_owned(),
+        fields,
+    }
 }
 
 fn is_shell_or_code_tool(name: &str) -> bool {
@@ -4198,6 +4246,8 @@ mod tests {
             None,
             ApprovalContext {
                 risk: None,
+                rememberable: true,
+                sign_in: None,
                 scope_kind: crate::control::GrantScopeKind::Path,
                 scope_value: String::new(),
             },
@@ -4222,7 +4272,7 @@ mod tests {
             Some(snapshot),
         );
         assert_eq!(
-            browser,
+            serde_json::to_value(&browser).unwrap(),
             value!({
                 "kind":"browser",
                 "origin":"https://login.example",
@@ -4233,7 +4283,12 @@ mod tests {
             })
         );
         assert_eq!(
-            approval_sign_in_details(crate::desktop::DESKTOP_ACT, "", None),
+            serde_json::to_value(approval_sign_in_details(
+                crate::desktop::DESKTOP_ACT,
+                "",
+                None
+            ))
+            .unwrap(),
             value!({"kind":"desktop"})
         );
 
@@ -4249,6 +4304,8 @@ mod tests {
                     category: "sign_in".into(),
                     detail: "Sign in to the site.".into(),
                 }),
+                rememberable: true,
+                sign_in: Some(browser),
                 scope_kind: crate::control::GrantScopeKind::Origin,
                 scope_value: "https://login.example".into(),
             },
@@ -4303,6 +4360,218 @@ mod tests {
             wait_for_approval(&receiver, Duration::ZERO, None),
             Some(Approval::Deny)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payment_risk_uses_the_refreshed_snapshot_after_a_browser_act() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-payment-snapshot-refresh-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = root.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+snapshots = 0
+calls = {calls:?}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            snapshots += 1
+            if snapshots == 3:
+                result = {{"isError":True,"content":[{{"type":"text","text":"snapshot unavailable"}}]}}
+            else:
+                label = "Continue" if snapshots == 1 else "Place order"
+                page = {{"url":"https://shop.example/checkout","role":"button","name":label}}
+                result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let browser = Arc::new(crate::browser::BrowserPool::new(binary).unwrap());
+        let router = ToolRouter::new(&workspace)
+            .unwrap()
+            .with_browser(Arc::clone(&browser));
+        assert!(
+            !router
+                .execute("glass.browser.snapshot", &serde_json::json!({}))
+                .is_error
+        );
+        assert!(
+            !router
+                .execute(
+                    "glass.browser.click",
+                    &serde_json::json!({"target":"ref=continue"}),
+                )
+                .is_error
+        );
+        assert!(browser.last_snapshot(&workspace).is_none());
+
+        let approvals = ApprovalInbox::default();
+        let events = EventBus::default();
+        let mut state = ProductState::default();
+        state.control.profile = crate::control::ControlProfile::Workspace;
+        let product = Arc::new(Mutex::new(state));
+        let mut runtime_command = Command::new("sh");
+        runtime_command.arg("-c").arg("cat >/dev/null");
+        let client = RuntimeClient::spawn_command(runtime_command).unwrap();
+        let mut conversation = Conversation {
+            text_block_boundaries: false,
+            speaker: "Marble".into(),
+            knowledge_owner: "marble".into(),
+            engine_id: 1,
+            client,
+            cwd: workspace.clone(),
+            host: HostPolicy::asking(),
+            approvals: approvals.clone(),
+            router,
+            suppress_tools: false,
+            agent_tools: None,
+            autonomy: None,
+            stale_runtime: false,
+            routed: false,
+            roster: Vec::new(),
+            is_lead: false,
+            read_only_posture: false,
+            events: events.clone(),
+            model: None,
+            card_model: None,
+            max_tokens: None,
+            reasoning_budget: None,
+            image_input: true,
+            approval_timeout: Duration::from_secs(5),
+            active_conversation: "chat-1".into(),
+            active_task: "task-1".into(),
+            product: Some(product),
+            store: None,
+            steering: None,
+            respawn: None,
+            storage_dir: root.join(".runtime"),
+            device_time_zone: None,
+            transport_failed: false,
+            stopped: false,
+            restarts: 0,
+            outstanding: Vec::new(),
+            buffered: VecDeque::new(),
+            instructions: None,
+            instructions_fn: None,
+        };
+        let resolver_approvals = approvals.clone();
+        let resolver = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if !resolver_approvals.pending().is_empty() {
+                    assert!(resolver_approvals.resolve("host:payment", Approval::Approve));
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "payment approval was not requested"
+                );
+                std::thread::yield_now();
+            }
+        });
+        let call = ToolRequest {
+            session_id: "session-1".into(),
+            turn_id: value!("turn-1"),
+            call_id: "call-1".into(),
+            name: "glass.browser.click".into(),
+            arguments: value!({"target":"ref=btn-2"}),
+        };
+        let scope = ToolScope::new("chat-1", "task-1");
+        let (approval, _) = conversation.decide("host:payment", &call, &scope, None);
+        resolver.join().unwrap();
+        assert_eq!(approval, Approval::Approve);
+        let event = events
+            .since(0)
+            .into_iter()
+            .find(|event| event.kind == "approval_pending")
+            .expect("payment click should request approval");
+        assert_eq!(event.data["category"], "payment");
+        assert!(event.data["detail"].as_str().unwrap().contains("payment"));
+        assert_eq!(event.data["rememberable"], true);
+        assert!(
+            browser
+                .last_snapshot(&workspace)
+                .unwrap()
+                .contains("Place order")
+        );
+
+        assert!(
+            !conversation
+                .router
+                .execute(
+                    "glass.browser.click",
+                    &serde_json::json!({"target":"ref=btn-2"}),
+                )
+                .is_error
+        );
+        assert!(browser.last_snapshot(&workspace).is_none());
+        let resolver_approvals = approvals.clone();
+        let resolver = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if !resolver_approvals.pending().is_empty() {
+                    assert!(resolver_approvals.resolve("host:failed-snapshot", Approval::Approve));
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "fail-closed approval was not requested"
+                );
+                std::thread::yield_now();
+            }
+        });
+        let failed_snapshot_call = ToolRequest {
+            call_id: "call-2".into(),
+            arguments: value!({"target":"ref=btn-3"}),
+            ..call
+        };
+        let (failed_snapshot_approval, _) =
+            conversation.decide("host:failed-snapshot", &failed_snapshot_call, &scope, None);
+        resolver.join().unwrap();
+        assert_eq!(failed_snapshot_approval, Approval::Approve);
+        let fail_closed_event = events
+            .since(0)
+            .into_iter()
+            .filter(|event| event.kind == "approval_pending")
+            .nth(1)
+            .expect("unavailable snapshot should request approval");
+        assert_eq!(fail_closed_event.data["category"], "irreversible");
+        assert_eq!(fail_closed_event.data["rememberable"], false);
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls.matches("browser_snapshot").count(), 3);
+        assert_eq!(calls.matches("browser_click").count(), 2);
+        drop(conversation);
+        drop(browser);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

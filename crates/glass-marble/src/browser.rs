@@ -224,7 +224,7 @@ impl BrowserPool {
         }
     }
 
-    fn snapshot_for_sensitive_entry(
+    pub(crate) fn snapshot_for_sensitive_entry(
         &self,
         workspace: &Path,
         allowed_hosts: &[String],

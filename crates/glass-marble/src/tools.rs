@@ -902,6 +902,14 @@ impl ToolRouter {
             .and_then(|browser| browser.last_snapshot(&self.root))
     }
 
+    pub(crate) fn browser_snapshot_for_control(&self) -> Result<String, String> {
+        self.browser
+            .as_ref()
+            .ok_or("browser session is unavailable")?
+            .snapshot_for_sensitive_entry(&self.root, &self.browser_hosts)
+            .ok_or_else(|| "browser page could not be inspected".into())
+    }
+
     pub(crate) fn last_browser_origin(&self) -> Option<String> {
         self.browser
             .as_ref()
@@ -911,11 +919,11 @@ impl ToolRouter {
     pub(crate) fn browser_workflow_risk(
         &self,
         arguments: &Value,
+        snapshot: Option<&str>,
     ) -> Option<crate::control::BrowserActionRisk> {
-        let snapshot = self.last_browser_snapshot();
         self.browser
             .as_ref()?
-            .workflow_risk(&self.root, arguments, snapshot.as_deref())
+            .workflow_risk(&self.root, arguments, snapshot)
     }
 
     pub(crate) fn focused_desktop_app(&self) -> Option<String> {

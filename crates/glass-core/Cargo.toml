@@ -25,6 +25,7 @@ toml = "0.9"
 toml_edit = "0.25.15"
 encoding_rs = { version = "0.8.42", default-features = false, features = ["alloc"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 
 base64 = "0.22"
 ring = "0.17"

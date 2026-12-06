@@ -11,13 +11,17 @@
 pub mod activity;
 pub mod attachments;
 pub mod build_info;
+pub mod capture;
+pub mod chart;
 pub mod control;
 pub mod conversation;
+pub mod core_ops;
 pub mod crates;
 pub mod events;
 pub mod everyone;
 pub mod failure;
 pub mod host;
+pub mod human;
 pub mod live;
 pub mod lock;
 pub mod memory;
@@ -33,6 +37,7 @@ pub mod state;
 pub mod store;
 pub mod threads;
 pub mod tls;
+pub mod toolbook;
 pub mod tools;
 pub mod turn;
 pub mod voice;
@@ -71,7 +76,7 @@ pub use state::{
 };
 pub use store::{StateStore, default_data_dir, sessions_dir};
 pub use tools::{ToolOutcome, ToolRouter};
-pub use turn::{DEFAULT_TURN_TIMEOUT, MarbleReply, MarbleTurn, TurnOptions, run_turn};
+pub use turn::{MarbleReply, MarbleTurn, TurnOptions, run_turn};
 pub use voice::{VoiceSettings, spoken_form};
 pub use worker::{
     AcceptedTurn, CancelRegistry, LaneFactory, SteerSink, TurnCommand, TurnInbox, TurnLane,

@@ -10,9 +10,27 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// How long one durable turn may run before it is reported as timed out.
-pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(120);
-pub(crate) const DEFAULT_TOOL_LIMIT: usize = 8;
+/// The same tool with the same arguments this many times in a row is a loop.
+pub(crate) const REPEAT_LIMIT: usize = 3;
+/// This many failed tool calls in a row, with none succeeding, is no progress.
+pub(crate) const NO_PROGRESS_LIMIT: usize = 6;
+/// Rounds of calls that all failed before a failure run counts as no
+/// progress, so the model can react to the errors it was shown first.
+pub(crate) const NO_PROGRESS_ROUNDS: usize = 3;
+
+/// What the model is told about how long it may work, every turn.
+pub fn budget_note() -> String {
+    format!(
+        "Working time: there is no tool-call or time limit. Keep going on your own through routine steps without asking permission. Finish only when the goal is met and you have checked the result yourself (re-read what you wrote, re-run the command, open the file or page); never report success you have not verified. A check counts only if it could have shown you were wrong: for anything \"latest\" or \"current\", read a source that would list a newer item, not one scoped to the answer you already have. If you are blocked on something only the person can give, say exactly what it is, ask once, clearly, and stop; if you repeat the same call {REPEAT_LIMIT} times or {NO_PROGRESS_LIMIT} calls in a row fail over {NO_PROGRESS_ROUNDS} rounds, the turn pauses, so change approach instead. If the provider rate-limits you, the turn waits and resumes by itself. Keep your plan and progress in your state notes and todo: long work is compacted in the background and they carry over. Asking, handing off and delegating return at once and never wait.\n"
+    )
+}
+
+/// Turns have no wall-clock limit; this only fills waits that need an instant.
+fn no_deadline() -> Instant {
+    let now = Instant::now();
+    now.checked_add(Duration::from_secs(u64::from(u32::MAX)))
+        .unwrap_or(now)
+}
 
 /// Durable turn submitted to a Glass conversation.
 #[derive(Debug, Clone)]
@@ -55,29 +73,16 @@ impl MarbleReply {
 pub type AcceptedHook<'a> = &'a mut dyn FnMut(&str, &str);
 
 /// Per-turn execution controls.
+#[derive(Default)]
 pub struct TurnOptions<'a> {
     pub group: bool,
     pub cancel: Option<&'a AtomicBool>,
     pub round_cancel: Option<&'a AtomicBool>,
-    pub timeout: Duration,
     /// Called once the durable task id exists, before the model runs.
     pub on_accepted: Option<AcceptedHook<'a>>,
     /// Where to journal the turn while it runs, so a crash keeps the partial
     /// reply instead of losing everything written since admission.
     pub live: Option<&'a mut LiveTurn>,
-}
-
-impl<'a> Default for TurnOptions<'a> {
-    fn default() -> Self {
-        Self {
-            group: false,
-            cancel: None,
-            round_cancel: None,
-            timeout: DEFAULT_TURN_TIMEOUT,
-            on_accepted: None,
-            live: None,
-        }
-    }
 }
 
 /// Run one durable turn, streaming every runtime event to the product bus.
@@ -223,7 +228,8 @@ fn run_with_retry(
     let product = conversation.product_state();
     let mut next = turn.clone();
     let mut logical_task: Option<String> = None;
-    for attempt in 0..=1 {
+    let mut attempt: u32 = 0;
+    loop {
         let mut accepted = None;
         let mut on_accepted = |conversation_id: &str, task_id: &str| {
             accepted = Some((conversation_id.to_string(), task_id.to_string()));
@@ -239,7 +245,6 @@ fn run_with_retry(
                 group: options.group,
                 cancel: options.cancel,
                 round_cancel: options.round_cancel,
-                timeout: options.timeout,
                 on_accepted: Some(&mut on_accepted),
                 live: options.live.as_deref_mut(),
             },
@@ -247,14 +252,17 @@ fn run_with_retry(
         let Err(error) = &result else {
             return result;
         };
-        if attempt == 1
-            || !crate::failure::transient(&error.to_string())
-            || error.to_string().contains("waiting for runtime response")
-            || options
+        let cancelled = || {
+            options
                 .cancel
                 .into_iter()
                 .chain(options.round_cancel)
                 .any(|cancel| cancel.load(Ordering::Relaxed))
+        };
+        let error = error.to_string();
+        if !crate::failure::transient(&error)
+            || error.contains("waiting for runtime response")
+            || cancelled()
         {
             return result;
         }
@@ -263,29 +271,187 @@ fn run_with_retry(
         };
         {
             let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+            if !task_tool_rows_allow_retry(&state, &conversation_id, &task_id) {
+                return result;
+            }
             if !state
-                .everyone_pending
-                .contains_key(&format!("task:{task_id}"))
-                || state
-                    .transcript
-                    .iter()
-                    .any(|e| e.task_id == task_id && e.kind == "tool")
-                || !state
-                    .conversation_mut(&conversation_id)
-                    .checkpoints
-                    .contains_key(&task_id)
+                .conversation_mut(&conversation_id)
+                .checkpoints
+                .contains_key(&task_id)
             {
                 return result;
             }
             state.conversation_mut(&conversation_id).retry_task_id = task_id.clone();
         }
-        conversation.publish("task_retry", serde_json::json!({"attempt":1,"phase":"generation","reason":"transient_failure","taskId":task_id}));
+        attempt += 1;
+        let delay = provider_backoff(attempt);
+        let limited = crate::failure::provider_limited(&error);
+        conversation.publish(
+            "task_retry",
+            serde_json::json!({
+                "attempt": attempt,
+                "phase": "generation",
+                "reason": if limited { "provider_limit" } else { "transient_failure" },
+                "delaySeconds": delay.as_secs(),
+                "taskId": task_id,
+            }),
+        );
+        conversation.events().publish(
+            &conversation_id,
+            &task_id,
+            "working",
+            serde_json::json!({"text": format!(
+                "{} Resuming in {} s.",
+                if limited {
+                    "Paused by the model provider's rate limit."
+                } else {
+                    "The model provider is not responding."
+                },
+                delay.as_secs()
+            )}),
+        );
+        let resume_at = Instant::now() + delay;
+        while Instant::now() < resume_at {
+            if cancelled() {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
         conversation.ensure_runtime()?;
         next.conversation_id = Some(conversation_id);
-        next.request_id = format!("{}-retry-1", turn.request_id);
+        next.request_id = format!("{}-retry-{attempt}", turn.request_id);
         logical_task = Some(task_id);
     }
-    unreachable!()
+}
+
+fn task_tool_rows_allow_retry(
+    state: &crate::state::ProductState,
+    conversation_id: &str,
+    task_id: &str,
+) -> bool {
+    const READ_ONLY_BROWSER_TOOLS: &[&str] = &[
+        "browser_snapshot",
+        "browser_get_text",
+        "browser_screenshot",
+        "browser_find",
+        "browser_extract",
+        "browser_verify",
+        "browser_console",
+        "browser_network",
+        "browser_wait_for",
+        "glass.browser.snapshot",
+        "glass.browser.get_text",
+        "glass.browser.screenshot",
+        "glass.browser.find",
+        "glass.browser.extract",
+        "glass.browser.verify",
+        "glass.browser.observe",
+    ];
+    const READ_ONLY_HOST_TOOLS: &[&str] = &[
+        "glass.screen.capture",
+        crate::tools::TOOLS_LIST,
+        crate::tools::TOOLS_DESCRIBE,
+        "glass.workspace.list",
+        "glass.workspace.read",
+        "glass.workspace.search",
+        "glass.marble.list",
+    ];
+
+    state
+        .transcript
+        .iter()
+        .filter(|entry| {
+            entry.conversation_id == conversation_id
+                && entry.task_id == task_id
+                && entry.kind == "tool"
+        })
+        .all(|entry| {
+            let Some((tool, _)) = entry.text.split_once(" · ") else {
+                return false;
+            };
+            let status = entry.text.rsplit(" · ").next().unwrap_or_default();
+            if !matches!(status, "ok" | "failed" | "refused") {
+                return false;
+            }
+            if crate::tools::CORE_WRITE_TOOLS.contains(&tool)
+                || matches!(tool, "edit" | "write" | crate::tools::WORKSPACE_WRITE)
+                || (tool.starts_with("glass.desktop.") && tool != "glass.desktop.windows")
+                || (tool.starts_with("glass.")
+                    && !READ_ONLY_HOST_TOOLS.contains(&tool)
+                    && !tool.starts_with("glass.tools."))
+            {
+                return false;
+            }
+            if (tool.starts_with("browser_") || tool.starts_with("glass.browser."))
+                && !READ_ONLY_BROWSER_TOOLS.contains(&tool)
+            {
+                return false;
+            }
+            true
+        })
+}
+
+/// How long a provider pause waits before the same task resumes. Core has
+/// already backed off inside the request, so the first resume is immediate;
+/// later ones wait 15 s, doubling to at most five minutes. Pauses never end
+/// the task.
+fn provider_backoff(attempt: u32) -> Duration {
+    match attempt {
+        0 | 1 => Duration::ZERO,
+        n => Duration::from_secs((15u64 << (n - 2).min(5)).min(300)),
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use crate::state::{ProductState, TranscriptEntry};
+
+    #[test]
+    fn provider_pauses_back_off_without_a_final_attempt() {
+        let waits: Vec<u64> = (1..=9)
+            .map(|n| super::provider_backoff(n).as_secs())
+            .collect();
+        assert_eq!(waits, [0, 15, 30, 60, 120, 240, 300, 300, 300]);
+    }
+
+    #[test]
+    fn automatic_retry_is_refused_after_a_completed_bash_tool_row() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "bash · cargo test · ok".into(),
+            ..Default::default()
+        });
+        assert!(!super::task_tool_rows_allow_retry(&state, "chat", "task"));
+    }
+
+    #[test]
+    fn automatic_retry_is_allowed_after_only_read_only_tool_rows() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "web_search · glass marble · ok".into(),
+            ..Default::default()
+        });
+        assert!(super::task_tool_rows_allow_retry(&state, "chat", "task"));
+    }
+
+    #[test]
+    fn automatic_retry_is_refused_when_a_tool_outcome_is_unknown() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "web_search · glass marble · running".into(),
+            ..Default::default()
+        });
+        assert!(!super::task_tool_rows_allow_retry(&state, "chat", "task"));
+    }
 }
 
 fn run_attempt(
@@ -320,8 +486,8 @@ fn run_attempt(
     {
         let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
         let record = state.conversation_mut(&conversation_id);
-        if let Some(checkpoint) = record.checkpoints.get(&engine_task_id).copied() {
-            record.checkpoints.insert(task_id.clone(), checkpoint);
+        if let Some(at) = record.checkpoint_at(&engine_task_id) {
+            record.set_checkpoint(task_id.clone(), at);
         }
     }
     conversation.set_active(&conversation_id, &task_id);
@@ -332,7 +498,7 @@ fn run_attempt(
         turn.note_task(&conversation_id, &task_id);
     }
     let run_id = conversation.start(&engine_task_id)?;
-    let deadline = Instant::now() + options.timeout;
+    let deadline = no_deadline();
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut announced_replying = false;
@@ -357,9 +523,9 @@ fn run_attempt(
         requested: options.cancel.unwrap_or(&uncancelled),
         round_cancel: options.round_cancel,
         task_id: &engine_task_id,
-        deadline: Some(deadline),
+        deadline: None,
     };
-    let mut budget = RunBudget::new(conversation.tool_limit());
+    let mut budget = RunBudget::new();
     let outcome =
         conversation.pump_run(
             &run_id,
@@ -446,13 +612,15 @@ fn run_attempt(
                     publish_reasoning(&commentary);
                     reasoning_boundary = true;
                 }
-                "usage" => usage = Some(event.data.clone()),
+                "usage" => usage = Some(add_usage(usage.take(), &event.data)),
                 _ => {}
             },
         );
     let limit_reply = budget.reply();
+    let routed = conversation.take_routed();
     if let Err(error) = outcome
         && limit_reply.is_none()
+        && !routed
         && !cancel.is_requested()
     {
         if let Some(turn) = live.as_deref_mut() {
@@ -487,7 +655,8 @@ fn run_attempt(
     } else {
         (None, text)
     };
-    let (knowledge_action, text) = crate::memory::extract_action(text);
+    let (knowledge_action, mut text) = crate::memory::extract_action(text);
+    reasoning = crate::memory::strip_controls(&reasoning);
     if matches!(group_action, Some(crate::threads::GroupAction::Pass)) {
         reasoning.clear();
     }
@@ -498,7 +667,10 @@ fn run_attempt(
         conversation.publish("text", serde_json::json!({"text": text}));
     }
     let cancelled = cancel.is_requested();
-    if !cancelled && text.trim().is_empty() && group_action.is_none() {
+    if routed {
+        text.clear();
+    }
+    if !cancelled && !routed && text.trim().is_empty() && group_action.is_none() {
         return Err(MarbleError::Protocol(
             "provider returned an empty reply".into(),
         ));
@@ -513,6 +685,7 @@ fn run_attempt(
         group_action,
         knowledge_action,
     };
+    conversation.record_usage(&reply.task_id, reply.usage.as_ref());
     conversation.publish(
         "settled",
         serde_json::json!({
@@ -522,6 +695,16 @@ fn run_attempt(
         }),
     );
     Ok(reply)
+}
+
+/// Core reports usage once per model call; a turn's usage is their sum.
+fn add_usage(total: Option<Value>, call: &Value) -> Value {
+    let mut total = total.unwrap_or_else(|| serde_json::json!({}));
+    for key in ["input", "output", "cacheRead", "cacheWrite"] {
+        let sum = total[key].as_u64().unwrap_or(0) + call[key].as_u64().unwrap_or(0);
+        total[key] = serde_json::json!(sum);
+    }
+    total
 }
 
 fn has_visible_reply_text(text: &str) -> bool {
@@ -603,9 +786,40 @@ fn remove_working_lines(text: &str, status: &mut Option<String>) -> String {
                 _ => cursor += 1,
             }
         }
-        result.push_str(line);
+        if start >= inline_end && line.contains("<working>") && !line.contains('`') {
+            result.push_str(&strip_inline_working(line, status));
+        } else {
+            result.push_str(line);
+        }
     }
     result
+}
+
+/// Remove `<working>…</working>` lines a model ran into the reply text
+/// without a line break, keeping the last one as the live status.
+fn strip_inline_working(line: &str, status: &mut Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find("<working>") {
+        let after = &rest[open + "<working>".len()..];
+        let Some(close) = after.find("</working>") else {
+            break;
+        };
+        let content = after[..close].trim();
+        if content.contains(['<', '>']) {
+            break;
+        }
+        out.push_str(&rest[..open]);
+        if content.ends_with('…')
+            && (1..=6).contains(&content.split_whitespace().count())
+            && content.chars().count() <= 100
+        {
+            *status = Some(content.to_owned());
+        }
+        rest = &after[close + "</working>".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn working_fence(
@@ -694,7 +908,7 @@ fn append_reasoning(reasoning: &mut String, boundary: &mut bool, delta: &str) ->
 }
 
 fn take_commentary(text: &mut String, reasoning: &mut String) -> String {
-    let segment = std::mem::take(text);
+    let segment = crate::memory::strip_controls(&std::mem::take(text));
     if segment.trim().is_empty() {
         return String::new();
     }
@@ -770,6 +984,20 @@ pub(crate) fn separate_stored_reasoning(state: &mut crate::ProductState) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn working_lines_run_into_the_reply_are_removed() {
+        let mut status = None;
+        let text = "I'll check the calendars.<working>Cross-checking exchange notices…</working><working>Checking small tickers…</working>\n\nFound two.";
+        let clean = crate::turn::remove_working_lines(text, &mut status);
+        assert_eq!(clean, "I'll check the calendars.\n\nFound two.");
+        assert_eq!(status.as_deref(), Some("Checking small tickers…"));
+        let mut none = None;
+        assert_eq!(
+            crate::turn::remove_working_lines("Use `<working>x…</working>` literally.", &mut none),
+            "Use `<working>x…</working>` literally."
+        );
+    }
+
     use super::ThinkSplitter;
 
     #[test]

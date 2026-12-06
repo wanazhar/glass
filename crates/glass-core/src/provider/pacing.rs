@@ -155,6 +155,7 @@ fn duration(value: &str) -> Option<Duration> {
     }
     (total.is_finite() && (0.0..=86400.0).contains(&total)).then(|| Duration::from_secs_f64(total))
 }
+const HEALTHY_TO_RELAX: u8 = 2;
 pub(super) fn observe(key: [u8; 32], status: u16, header: impl Fn(&str) -> Option<String>) {
     let retry = header("retry-after").and_then(|v| {
         duration(&v).or_else(|| {
@@ -187,7 +188,9 @@ pub(super) fn observe(key: [u8; 32], status: u16, header: impl Fn(&str) -> Optio
         );
     } else if (200..300).contains(&status) {
         state.healthy = state.healthy.saturating_add(1);
-        if state.healthy >= 8 {
+        // Back off fast on pressure and recover almost as fast: an isolated
+        // 429 must not leave a long task paced 30 s apart for minutes.
+        if state.healthy >= HEALTHY_TO_RELAX {
             state.gap /= 2;
             state.healthy = 0;
             if state.gap < Duration::from_millis(100) {
@@ -287,10 +290,22 @@ mod tests {
         let k = key("test-pressure", "test");
         observe(k, 429, |_| None);
         assert_eq!(states().lock().unwrap()[&k].gap, Duration::from_secs(2));
-        for _ in 0..8 {
+        for _ in 0..HEALTHY_TO_RELAX {
             observe(k, 200, |_| None);
         }
         assert_eq!(states().lock().unwrap()[&k].gap, Duration::from_secs(1));
+    }
+    #[test]
+    fn a_long_gap_relaxes_within_a_few_healthy_replies() {
+        let k = key("test-relax", "test");
+        for _ in 0..5 {
+            observe(k, 429, |_| None);
+        }
+        assert_eq!(states().lock().unwrap()[&k].gap, Duration::from_secs(32));
+        for _ in 0..20 {
+            observe(k, 200, |_| None);
+        }
+        assert_eq!(states().lock().unwrap()[&k].gap, Duration::ZERO);
     }
 }
 

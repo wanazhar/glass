@@ -13,7 +13,7 @@
         errors: new Map(), open: new Set(), loaded: false, busy: false, tools: null, crates: null, approvalChats: new Map(),
     };
     const events = ['hello', 'turn_start', 'waiting', 'text', 'text_reset', 'reasoning', 'tool', 'tool_start', 'tool_end', 'tool_progress',
-        'tool_cancel', 'usage', 'compacted', 'steered', 'queued', 'notice', 'error', 'settled', 'cancel_requested',
+        'tool_cancel', 'usage', 'steered', 'queued', 'notice', 'error', 'settled', 'cancel_requested',
         'approval', 'approval_pending', 'approval_resolved', 'state', 'control_denied', 'control', 'memory',
         'memory_suggestion', 'routine', 'retention', 'steer_queued', 'steer_rejected', 'conversation', 'prism', 'everyone', 'handoff', 'runtime'];
     function el(tag, cls, ...children) {

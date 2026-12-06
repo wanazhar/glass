@@ -44,8 +44,8 @@ fn supported() -> bool {
 
 #[cfg(test)]
 fn with_term(term: Option<&str>, f: impl FnOnce()) {
-    // SAFETY: tests are single-threaded around env access; the TEST_LOCK
-    // below serializes anything that touches TERM.
+    // SAFETY: tests are single-threaded around env access; `serial()` in the
+    // tests serializes anything that touches TERM.
     unsafe {
         match term {
             Some(t) => std::env::set_var("TERM", t),
@@ -98,8 +98,15 @@ fn push_link(out: &mut String, url: &str) {
 mod tests {
     use super::*;
 
+    /// Every test here sets the process-wide OSC8 mode, so they run one at a time.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn unsupported_terminals_get_byte_identical_output() {
+        let _serial = serial();
         OSC8.store(1, Ordering::Relaxed);
         let text = "see https://example.com/x and http://a.b\nwrapped";
         assert_eq!(link_urls(text), text, "fallback must be byte-clean");
@@ -107,6 +114,7 @@ mod tests {
 
     #[test]
     fn supported_terminals_link_urls_with_escapes() {
+        let _serial = serial();
         OSC8.store(2, Ordering::Relaxed);
         let out = link_urls("read https://example.com/next");
         assert!(out.starts_with("read \x1b]8;;https://example.com/next\x1b\\"));
@@ -128,6 +136,7 @@ mod tests {
 
     #[test]
     fn configure_follows_the_setting_and_term() {
+        let _serial = serial();
         assert!(configure("on"));
         assert_eq!(OSC8.load(Ordering::Relaxed), 2);
         assert!(!configure("off"));

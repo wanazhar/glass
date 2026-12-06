@@ -1,4 +1,5 @@
-//! Validation and bounded feedback for model-issued calls. No execution or coercion.
+//! Validation and bounded feedback for model-issued calls. No execution, and no
+//! coercion beyond unwrapping a JSON-encoded object or array argument.
 use glass_mod_api::ToolCall;
 use serde_json::Value;
 pub const MAX_REPAIRS: usize = 2;
@@ -9,6 +10,40 @@ pub fn wire_arguments(raw: &str) -> String {
     match serde_json::from_str::<Value>(raw) {
         Ok(value @ Value::Object(_)) => value.to_string(),
         _ => "{}".into(),
+    }
+}
+
+/// Models sometimes send an object or array argument JSON-encoded as a string
+/// (`{"todo":"{\"ops\":[...]}"}`). When the schema wants an object or array
+/// there and the string parses as exactly that, use the parsed value. Anything
+/// else is left for `validate` to reject.
+pub fn unwrap_encoded_arguments(call: &mut ToolCall, tools: &[(String, Value)]) {
+    let Some((_, schema)) = tools.iter().find(|(name, _)| name == &call.name) else {
+        return;
+    };
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return;
+    };
+    let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(&call.arguments) else {
+        return;
+    };
+    let mut changed = false;
+    for (key, value) in &mut args {
+        let Some(text) = value.as_str() else { continue };
+        let wanted = properties
+            .get(key)
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str);
+        let decoded = match (wanted, serde_json::from_str::<Value>(text)) {
+            (Some("object"), Ok(decoded @ Value::Object(_)))
+            | (Some("array"), Ok(decoded @ Value::Array(_))) => decoded,
+            _ => continue,
+        };
+        *value = decoded;
+        changed = true;
+    }
+    if changed {
+        call.arguments = Value::Object(args).to_string();
     }
 }
 
@@ -28,7 +63,26 @@ pub fn validate(call: &ToolCall, tools: &[(String, Value)]) -> Result<(), String
     if !args.is_object() {
         return Err("arguments must be a JSON object".into());
     }
-    check(&schema.1, &args, "$", 0)
+    check(&schema.1, &args, "$", 0).map_err(|error| {
+        if call.name == "state" && error.starts_with("$.todo") {
+            format!("{error}. {}", crate::todo::CHECKLIST_USAGE)
+        } else {
+            error
+        }
+    })
+}
+
+/// The one advertised tool a call meant when it only swapped `.` and `_` in
+/// the name (`glass_marble.ask` for `glass.marble.ask`).
+pub fn separator_match(name: &str, tools: &[(String, Value)]) -> Option<String> {
+    if tools.iter().any(|(tool, _)| tool == name) {
+        return None;
+    }
+    let fold = |name: &str| name.replace('_', ".");
+    let wanted = fold(name);
+    let mut matches = tools.iter().filter(|(tool, _)| fold(tool) == wanted);
+    let only = matches.next()?;
+    matches.next().is_none().then(|| only.0.clone())
 }
 
 fn unknown_tool_feedback(name: &str, tools: &[(String, Value)]) -> String {
@@ -221,6 +275,11 @@ fn check(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), 
                     "{path}: expected a JSON boolean (true or false), not a string"
                 ));
             }
+            if matches!(types.as_str(), Some("object" | "array")) && value.is_string() {
+                return Err(format!(
+                    "{path}: expected a JSON {types}, not a string; send the {types} itself, unquoted"
+                ));
+            }
             return Err(format!("{path}: expected {types}"));
         }
     }
@@ -344,12 +403,49 @@ pub fn feedback(error: &str, attempt: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn call(name: &str, args: &str) -> ToolCall {
         ToolCall {
             id: "c".into(),
             name: name.into(),
             arguments: args.into(),
         }
+    }
+    #[test]
+    fn a_name_with_swapped_separators_resolves_to_the_one_tool_it_meant() {
+        let tools = vec![
+            ("glass.marble.ask".to_string(), json!({})),
+            ("web_fetch".to_string(), json!({})),
+        ];
+        assert_eq!(
+            separator_match("glass_marble.ask", &tools).as_deref(),
+            Some("glass.marble.ask")
+        );
+        assert_eq!(
+            separator_match("web.fetch", &tools).as_deref(),
+            Some("web_fetch")
+        );
+        assert_eq!(separator_match("web_fetch", &tools), None);
+        assert_eq!(separator_match("glass.marble.list", &tools), None);
+    }
+    #[test]
+    fn a_misshapen_todo_is_told_the_correct_shape() {
+        let tools = vec![(
+            "state".to_string(),
+            json!({"type":"object","properties":{"todo":crate::todo::schema()}}),
+        )];
+        let error = validate(
+            &call(
+                "state",
+                r#"{"todo":{"ops":[{"op":"init","items":[{"id":"1","title":"Look"}]}]}}"#,
+            ),
+            &tools,
+        )
+        .unwrap_err();
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(error.contains("Core assigns ids"), "{error}");
+        let error = validate(&call("state", r#"{"todo":"{\"ops\":["}"#), &tools).unwrap_err();
+        assert!(error.contains("not a string; send the"), "{error}");
     }
     #[test]
     fn malformed_advertised_schemas_fail_closed() {
@@ -498,6 +594,40 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_json_encoded_object_argument_is_unwrapped_and_nothing_else() {
+        let tools: Vec<_> = crate::provider::builtin_tools()
+            .into_iter()
+            .map(|(n, _, s)| (n, serde_json::from_str(&s).unwrap()))
+            .collect();
+        let mut encoded = call(
+            "state",
+            r#"{"todo":"{\"ops\":[{\"op\":\"update\",\"id\":\"T1\",\"status\":\"completed\"}]}"}"#,
+        );
+        unwrap_encoded_arguments(&mut encoded, &tools);
+        assert!(validate(&encoded, &tools).is_ok(), "{}", encoded.arguments);
+        assert_eq!(
+            serde_json::from_str::<Value>(&encoded.arguments).unwrap()["todo"]["ops"][0]["id"],
+            "T1"
+        );
+        for raw in [
+            r#"{"todo":"not json"}"#,
+            r#"{"todo":"[1]"}"#,
+            r#"{"command":"{\"a\":1}"}"#,
+        ] {
+            let mut kept = call(
+                if raw.contains("todo") {
+                    "state"
+                } else {
+                    "bash"
+                },
+                raw,
+            );
+            unwrap_encoded_arguments(&mut kept, &tools);
+            assert_eq!(kept.arguments, raw);
+        }
     }
 
     #[test]

@@ -121,9 +121,12 @@ enum MarbleMentions {
 /// One plain sentence for a handoff row, as it reads in chat.
 enum MarbleHandoffLine {
     static func render(_ handoff: MarbleHandoff) -> String {
-        switch handoff.status {
+        if handoff.status == "asked", !handoff.note.isEmpty {
+            return "\(handoff.note) \(handoff.instruction)"
+        }
+        return switch handoff.status {
         case "asked":
-            "\(handoff.fromName) asked \(handoff.toName) to \(handoff.instruction)."
+            askedLine(handoff)
         case "finished":
             "\(handoff.toName) finished: \(handoff.summary)"
         case "refused":
@@ -133,10 +136,22 @@ enum MarbleHandoffLine {
         }
     }
 
+    /// "Ada asked Ben to check the tests." for a lowercase brief, or
+    /// "Ada asked Ben: What is 2+2?" for a full sentence, with one end mark.
+    private static func askedLine(_ handoff: MarbleHandoff) -> String {
+        let text = handoff.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instruction = text.last.map { ".?!".contains($0) } == true ? text : text + "."
+        let joiner = text.first?.isLowercase == true ? " to " : ": "
+        return "\(handoff.fromName) asked \(handoff.toName)\(joiner)\(instruction)"
+    }
+
     /// The quiet row's two parts: who did what, then the instruction or
     /// the reply it brought back.
     static func title(_ handoff: MarbleHandoff) -> String {
-        switch handoff.status {
+        if handoff.status == "asked" || handoff.status == "refused", !handoff.note.isEmpty {
+            return handoff.note
+        }
+        return switch handoff.status {
         case "asked": "\(handoff.fromName) asked \(handoff.toName)"
         case "finished": "\(handoff.toName) replied to \(handoff.fromName)"
         case "refused": "\(handoff.toName) couldn't take it"
@@ -146,6 +161,22 @@ enum MarbleHandoffLine {
 
     static func detail(_ handoff: MarbleHandoff) -> String {
         handoff.status == "asked" ? handoff.instruction : handoff.summary
+    }
+
+    /// The collapsed row's one plain line: the reply's first prose line,
+    /// without Markdown markers or table rows.
+    static func preview(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && !$0.hasPrefix("|") && !$0.hasPrefix("```") } ?? ""
+        var plain = Substring(line)
+        while let first = plain.first, "#>-+ ".contains(first) || (first == "*" && !plain.hasPrefix("**")) {
+            plain.removeFirst()
+        }
+        return plain
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
     }
 
     /// A finished ask expands to the whole reply it brought back.

@@ -36,7 +36,14 @@ struct MarbleThreadSummary: Codable, Hashable, Sendable {
         lastActivityAt = try values.required("last_activity_at", "lastActivityAt")
     }
 
-    var replyLabel: String { replyCount == 1 ? "1 reply" : "\(replyCount) replies" }
+    /// A thread whose answer went to the main chat keeps only the working steps.
+    var replyLabel: String {
+        switch replyCount {
+        case 0: "Working steps"
+        case 1: "1 reply"
+        default: "\(replyCount) replies"
+        }
+    }
 }
 
 let marbleGroupConversationId = "group-chats"

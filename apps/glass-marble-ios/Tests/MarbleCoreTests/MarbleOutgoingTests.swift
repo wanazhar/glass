@@ -3,6 +3,16 @@ import XCTest
 @testable import MarbleCore
 
 final class MarbleOutgoingTests: XCTestCase {
+    func testTypedSlashRunsOnlyAnOfferedCommand() {
+        let offered = [MarbleCommand(name: "stats"), MarbleCommand(name: "models")]
+        XCTAssertEqual(MarbleCommand.typed("/stats", offered: offered)?.name, "stats")
+        XCTAssertEqual(MarbleCommand.typed("  /Models\n", offered: offered)?.name, "models")
+        XCTAssertNil(MarbleCommand.typed("/foo", offered: offered))
+        XCTAssertNil(MarbleCommand.typed("/stats please", offered: offered))
+        XCTAssertNil(MarbleCommand.typed("stats", offered: offered))
+        XCTAssertNil(MarbleCommand.typed("/stats", offered: []))
+    }
+
     func testOnlyOneUnresolvedDraftSendCanStart() {
         let draft = MarbleSendTarget.conversation(nil)
         let resolved = MarbleSendTarget.conversation("created-chat")

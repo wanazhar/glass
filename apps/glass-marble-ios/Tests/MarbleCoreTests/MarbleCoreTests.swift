@@ -1345,6 +1345,36 @@ final class MarbleHandoffLineTests: XCTestCase {
         XCTAssertEqual(MarbleHandoffLine.title(handoff("failed")), "Ben couldn't finish")
     }
 
+    func testAQuestionPromptDecodesAndBuildsItsAnswers() throws {
+        let json = #"{"ticket":"s/human-1","kind":"question","purpose":"","destination":"","questions":[{"question":"Which account?","options":[{"label":"Work"},{"label":"Personal"}]},{"question":"Which days?","multiSelect":true,"options":[{"label":"Mon"},{"label":"Tue"}]}]}"#
+        let request = try JSONDecoder().decode(MarbleHumanInputRequest.self, from: Data(json.utf8))
+        XCTAssertTrue(request.isQuestion)
+        let questions = try XCTUnwrap(request.questions)
+        XCTAssertEqual(questions[0].answers(chosen: ["Personal"], typed: ""), ["Personal"])
+        XCTAssertEqual(questions[0].answers(chosen: [], typed: " Shared "), ["Shared"])
+        XCTAssertEqual(questions[1].answers(chosen: ["Tue", "Mon"], typed: "Fri"), ["Mon", "Tue", "Fri"])
+        XCTAssertEqual(questions[1].answers(chosen: [], typed: ""), [])
+    }
+
+    func testEmphasisNextToCJKPunctuationStillParses() {
+        XCTAssertEqual(
+            MarbleMarkdown.flankingFixed("**GoGo (GOGAF)**也在"),
+            "**GoGo (GOGAF)**\u{200A}也在"
+        )
+        XCTAssertEqual(
+            MarbleMarkdown.flankingFixed("也**(GOGAF)**"),
+            "也\u{200A}**(GOGAF)**"
+        )
+        XCTAssertEqual(MarbleMarkdown.flankingFixed("**Five** splits"), "**Five** splits")
+    }
+
+    func testCollapsedPreviewIsOnePlainLine() {
+        let reply = "**Answer: five splits** today.\n\n| Ticker | Ratio |\n|---|---|\n| CHSN | 1:100 |"
+        XCTAssertEqual(MarbleHandoffLine.preview(reply), "Answer: five splits today.")
+        XCTAssertEqual(MarbleHandoffLine.preview("| a | b |\n## Summary of `x`"), "Summary of x")
+        XCTAssertEqual(MarbleHandoffLine.preview("- **CHSN** 1-for-100"), "CHSN 1-for-100")
+    }
+
     func testRefusedAndFailed() {
         XCTAssertEqual(
             MarbleHandoffLine.render(handoff("refused", summary: "busy with another task")),

@@ -109,6 +109,10 @@ def tool_schema():
                     "context can do it: goal, paths, and the expected result."
                 ),
             },
+            "title": {
+                "type": "string",
+                "description": "Optional short label for this task.",
+            },
             "worktree": {
                 "type": "boolean",
                 "description": (
@@ -232,7 +236,7 @@ def handle_run_tool(req):
     # Ask the host to run the batch. This blocks until every task finishes:
     # the host runs them concurrently and writes one report per task back,
     # so there is nothing to poll.
-    send({"type": "run_subagents", "tasks": payload})
+    send({"type": "run_subagents", "call_id": req.get("call_id"), "tasks": payload})
     outputs = None
     for _ in range(1000):
         reply = read_line()
@@ -273,9 +277,15 @@ def main():
             send({"id": req.get("id"), "text": MANIFEST.get("system_prompt", "")})
         elif kind == "authorize":
             send({"id": req.get("id"), "allow": True})
+        elif kind == "tool_result":
+            # No rewrite: hand the result back unchanged so Core never waits.
+            send({"id": req.get("id"), "body": req.get("body", "")})
         elif kind == "run_tool":
             output = handle_run_tool(req)
-            send({"id": req.get("id"), "output": output})
+            reply = {"id": req.get("id"), "output": output}
+            if output.startswith("subagent: "):
+                reply["is_error"] = True
+            send(reply)
         elif kind == "command":
             if req.get("name") == "agents":
                 if AGENTS:

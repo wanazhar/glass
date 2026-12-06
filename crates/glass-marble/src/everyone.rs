@@ -42,6 +42,33 @@ pub(crate) fn reserve(
     });
 }
 
+pub(crate) fn reserve_routed_reply(
+    state: &mut ProductState,
+    task_id: &str,
+    speaker: &str,
+    name: &str,
+    thread: Option<&str>,
+) {
+    ensure_conversation(state);
+    if state
+        .everyone_pending
+        .insert(format!("task:{task_id}"), speaker.into())
+        .is_some()
+    {
+        return;
+    }
+    state.push_transcript(TranscriptEntry {
+        conversation_id: EVERYONE_CONVERSATION.into(),
+        task_id: task_id.into(),
+        kind: "pending".into(),
+        speaker: speaker.into(),
+        speaker_name: name.into(),
+        thread_id: thread.map(str::to_string),
+        at: crate::worker::now_millis(),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn rekey(state: &mut ProductState, source: &str, target: &str) {
     if let Some(speaker) = state.everyone_pending.remove(source) {
         state.everyone_pending.insert(target.into(), speaker);
@@ -185,11 +212,21 @@ pub(crate) fn plan(state: &ProductState, text: &str) -> Route {
             mode: RoutingMode::Mentioned,
         };
     }
+    // Lead reads the request with its model and hands it off or splits it
+    // across the roster; the keyword scorer only serves rosters without Lead.
+    if !is_small_talk(&lowered) && roster.iter().any(|marble| marble.id == LEAD) {
+        return Route {
+            ids: vec![LEAD.into()],
+            mode: RoutingMode::Automatic,
+        };
+    }
     Route {
         ids: automatic_targets(&roster, &lowered),
         mode: RoutingMode::Automatic,
     }
 }
+
+const LEAD: &str = "lead";
 
 fn explicitly_asks_everyone(text: &str) -> bool {
     let text = text.trim_start();
@@ -638,7 +675,13 @@ pub fn settle_mirror(state: &mut ProductState, task_id: &str) -> Option<String> 
 }
 
 /// Mirror one settled turn's outcome into the shared timeline.
-pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, status: &str) {
+pub fn mirror_settlement(
+    state: &mut ProductState,
+    task_id: &str,
+    reply: &str,
+    status: &str,
+    attachments: &[crate::attachments::AttachmentRecord],
+) {
     let Some(speaker) = settle_mirror(state, task_id) else {
         return;
     };
@@ -656,8 +699,17 @@ pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, s
         "completed" => ("assistant", reply.to_string()),
         _ => ("system", format!("{name} could not finish: {}", status)),
     };
-    if !text.trim().is_empty() {
+    if !text.trim().is_empty() || (kind == "assistant" && !attachments.is_empty()) {
         mirror(state, &speaker, &name, kind, text, task_id, None);
+        if kind == "assistant"
+            && let Some(entry) = state.transcript.iter_mut().rev().find(|entry| {
+                entry.conversation_id == EVERYONE_CONVERSATION
+                    && entry.task_id == task_id
+                    && entry.kind == "assistant"
+            })
+        {
+            entry.attachments = attachments.to_vec();
+        }
     }
     let reasoning: Vec<_> = state
         .transcript
@@ -701,13 +753,38 @@ pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, s
 /// One plain sentence for a handoff entry, as it appears in chat.
 pub fn handoff_line(entry: &HandoffEntry) -> String {
     match entry.status.as_str() {
-        "asked" => format!(
-            "{} asked {} to {}.",
-            entry.from_name, entry.to_name, entry.instruction
-        ),
+        "asked" => {
+            let instruction = sentence(&entry.instruction);
+            match entry.mode.as_str() {
+                "handoff" => format!(
+                    "{} handed this to {}: {instruction}",
+                    entry.from_name, entry.to_name
+                ),
+                "delegate" => format!(
+                    "{} sent {} part of the work: {instruction} {} will combine the replies.",
+                    entry.from_name, entry.to_name, entry.from_name
+                ),
+                _ if entry.instruction.trim().starts_with(char::is_lowercase) => format!(
+                    "{} asked {} to {instruction}",
+                    entry.from_name, entry.to_name
+                ),
+                _ => format!("{} asked {}: {instruction}", entry.from_name, entry.to_name),
+            }
+        }
+        "finished" if entry.summary.is_empty() => format!("{} replied.", entry.to_name),
         "finished" => format!("{} finished: {}", entry.to_name, entry.summary),
         "refused" => format!("{} couldn't take it: {}.", entry.to_name, entry.summary),
         _ => format!("{} couldn't finish: {}.", entry.to_name, entry.summary),
+    }
+}
+
+/// The instruction as one sentence, ending in exactly one mark.
+fn sentence(instruction: &str) -> String {
+    let text = instruction.trim();
+    if text.ends_with(['.', '?', '!']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
     }
 }
 
@@ -719,7 +796,13 @@ pub fn record_handoff(
     entry: &HandoffEntry,
 ) {
     let text = handoff_line(entry);
-    if !asker_conversation.is_empty() && asker_conversation != EVERYONE_CONVERSATION {
+    // A finished hand-off's reply sits right under the hand-off line, so the
+    // chat needs no second card saying it replied.
+    let replied_in_chat = entry.mode == "handoff" && entry.status == "finished";
+    if !asker_conversation.is_empty()
+        && asker_conversation != EVERYONE_CONVERSATION
+        && !replied_in_chat
+    {
         state.push_transcript(TranscriptEntry {
             conversation_id: asker_conversation.to_string(),
             kind: "handoff".to_string(),
@@ -747,6 +830,75 @@ pub fn record_handoff(
 mod tests {
     use super::*;
     use crate::prism::PrismState;
+
+    #[test]
+    fn handoff_line_names_the_route_mode_in_plain_words() {
+        let entry = |mode: &str| HandoffEntry {
+            from_name: "Lead".into(),
+            to_name: "Researcher".into(),
+            instruction: "find today's ex-dates".into(),
+            status: "asked".into(),
+            mode: mode.into(),
+            ..HandoffEntry::default()
+        };
+        assert_eq!(
+            handoff_line(&entry("handoff")),
+            "Lead handed this to Researcher: find today's ex-dates."
+        );
+        assert_eq!(
+            handoff_line(&entry("delegate")),
+            "Lead sent Researcher part of the work: find today's ex-dates. Lead will combine the replies."
+        );
+        assert_eq!(
+            handoff_line(&entry("ask")),
+            "Lead asked Researcher to find today's ex-dates."
+        );
+        let question = HandoffEntry {
+            to_name: "Finance".into(),
+            instruction: "What is 2+2?".into(),
+            ..entry("ask")
+        };
+        assert_eq!(handoff_line(&question), "Lead asked Finance: What is 2+2?");
+        let brief = HandoffEntry {
+            instruction: "For a comparison, list three sources.".into(),
+            ..entry("ask")
+        };
+        assert_eq!(
+            handoff_line(&brief),
+            "Lead asked Researcher: For a comparison, list three sources."
+        );
+    }
+
+    #[test]
+    fn a_finished_hand_off_adds_no_second_card_to_the_askers_chat() {
+        let mut state = ProductState::default();
+        let mut entry = HandoffEntry {
+            from: "lead".into(),
+            from_name: "Lead".into(),
+            to_name: "Researcher".into(),
+            instruction: "find today's ex-dates".into(),
+            status: "asked".into(),
+            mode: "handoff".into(),
+            ..HandoffEntry::default()
+        };
+        record_handoff(&mut state, "chat-lead", "t-1", &entry);
+        entry.status = "finished".into();
+        record_handoff(&mut state, "chat-lead", "t-1", &entry);
+        let cards = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
+            .count();
+        assert_eq!(cards, 1);
+        entry.mode = "ask".into();
+        record_handoff(&mut state, "chat-lead", "t-2", &entry);
+        let cards = state
+            .transcript
+            .iter()
+            .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
+            .count();
+        assert_eq!(cards, 2);
+    }
 
     fn roster() -> ProductState {
         let mut state = ProductState::default();
@@ -840,6 +992,14 @@ mod tests {
     fn automatic_routing_picks_clear_specialists_and_honors_explicit_requests() {
         let mut state = ProductState::default();
         state.prism.install_template();
+        // Without Lead in Everyone, the keyword scorer picks the specialists.
+        if let Some(card) = state
+            .prism
+            .find_mut("lead")
+            .and_then(|lead| lead.card.as_mut())
+        {
+            card.in_everyone = false;
+        }
         let horticulturist = state
             .prism
             .add("Fern", "Botany and horticulture", "moon", 76, "", "")
@@ -870,7 +1030,7 @@ mod tests {
         assert_eq!(route("@Shopper find a warranty").ids, ["shopper"]);
         assert_eq!(route("Everyone, what should we do?").mode, RoutingMode::All);
         let all = route("@everyone debug the Rust code");
-        assert_eq!(all.ids.len(), 9);
+        assert_eq!(all.ids.len(), 8);
         assert!(all.ids.iter().any(|id| id == "finance"));
         assert!(all.ids.iter().any(|id| id == "shopper"));
     }
@@ -890,9 +1050,9 @@ mod tests {
             .insert("marble:next".into(), state.prism.marbles[0].id.clone());
         claim(&mut state, "marble:lead", "first");
         claim(&mut state, "marble:next", "second");
-        mirror_settlement(&mut state, "second", "Second answer", "completed");
+        mirror_settlement(&mut state, "second", "Second answer", "completed", &[]);
         assert!(state.transcript.is_empty());
-        mirror_settlement(&mut state, "first", "Lead answer", "completed");
+        mirror_settlement(&mut state, "first", "Lead answer", "completed", &[]);
         assert_eq!(
             state
                 .transcript
@@ -922,10 +1082,10 @@ mod tests {
             state
                 .everyone_pending
                 .insert("task:last".into(), state.prism.marbles[1].id.clone());
-            mirror_settlement(&mut state, "last", "Last answer", "completed");
-            mirror_settlement(&mut state, "next", "Next answer", "completed");
+            mirror_settlement(&mut state, "last", "Last answer", "completed", &[]);
+            mirror_settlement(&mut state, "next", "Next answer", "completed", &[]);
             assert!(state.transcript.is_empty());
-            mirror_settlement(&mut state, "lead", "", status);
+            mirror_settlement(&mut state, "lead", "", status, &[]);
             let answers: Vec<_> = state
                 .transcript
                 .iter()
@@ -940,6 +1100,51 @@ mod tests {
             assert!(state.everyone_orders.is_empty());
             assert!(state.everyone_ready.is_empty());
         }
+    }
+
+    #[test]
+    fn routed_reply_reservation_is_idempotent_for_one_task() {
+        let mut state = roster();
+        reserve_routed_reply(&mut state, "routed-task", "researcher", "Researcher", None);
+        let first_id = state
+            .transcript
+            .iter()
+            .find(|entry| entry.kind == "pending")
+            .unwrap()
+            .id
+            .clone();
+        reserve_routed_reply(&mut state, "routed-task", "researcher", "Researcher", None);
+        let pending: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "pending" && entry.task_id == "routed-task")
+            .collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, first_id);
+    }
+
+    #[test]
+    fn routed_reply_mirrors_attachments_without_text() {
+        let mut state = roster();
+        reserve_routed_reply(&mut state, "chart-task", "researcher", "Researcher", None);
+        let attachment = crate::attachments::AttachmentRecord {
+            id: "chart".into(),
+            media_type: "application/json".into(),
+            ..Default::default()
+        };
+        mirror_settlement(
+            &mut state,
+            "chart-task",
+            "",
+            "completed",
+            std::slice::from_ref(&attachment),
+        );
+        let reply = state
+            .transcript
+            .iter()
+            .find(|entry| entry.task_id == "chart-task" && entry.kind == "assistant")
+            .unwrap();
+        assert_eq!(reply.attachments, [attachment]);
     }
 
     #[test]
@@ -962,7 +1167,7 @@ mod tests {
             .everyone_pending
             .insert(format!("marble:{marble}"), marble.clone());
         assert!(claim(&mut state, &format!("marble:{marble}"), "task-1"));
-        mirror_settlement(&mut state, "task-1", "done it", "completed");
+        mirror_settlement(&mut state, "task-1", "done it", "completed", &[]);
         assert_eq!(state.transcript.len(), 1);
         assert_eq!(state.transcript[0].speaker_name, "Ada");
         assert!(
@@ -1059,6 +1264,28 @@ mod claim_tests {
             assert_eq!(state.transcript[0].task_id, "task-1");
             assert!(state.transcript[1].task_id.is_empty());
         }
+    }
+
+    #[test]
+    fn everyone_sends_open_requests_to_lead_when_lead_is_on_the_roster() {
+        let mut state = ProductState::default();
+        for (name, role) in [("Lead", "Routes work"), ("Finance", "Financial analysis")] {
+            let added = state.prism.add(name, role, "circle", 180, "", "").unwrap();
+            let id = added.id.clone();
+            if let Some(m) = state.prism.find_mut(&id) {
+                m.id = name.to_lowercase();
+                m.card = Some(crate::prism::AgentCard {
+                    in_everyone: true,
+                    ..Default::default()
+                });
+            }
+        }
+        let route = plan(&state, "what's AAPL's dividend yield?");
+        assert_eq!(route.mode, RoutingMode::Automatic);
+        assert_eq!(route.ids, vec!["lead"]);
+        let route = plan(&state, "@Finance what's AAPL's dividend yield?");
+        assert_eq!(route.ids, vec!["finance"]);
+        assert_eq!(plan(&state, "hi").ids, vec![DEFAULT_SPEAKER]);
     }
 
     #[test]

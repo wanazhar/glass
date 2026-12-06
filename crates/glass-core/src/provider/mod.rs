@@ -177,6 +177,8 @@ pub struct Request<'a> {
 
 pub trait Provider {
     fn set_session_identity(&mut self, _identity: Option<&str>) {}
+    /// Override the model's context window, from `context_window` in config.
+    fn set_context_window(&mut self, _tokens: Option<u32>) {}
     /// Exact billing card supplied by the provider wrapper, when available.
     fn rate_card(&self) -> Option<crate::pricing::RateCard> {
         None

@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// How many chats can be worked on at the same time. Each lane is an engine
-/// process, so the number is a product choice rather than a pool size: three
-/// chats in parallel covers a person working a question, a fix, and a review
+/// process started on first use, so the number is a product choice rather than
+/// a pool size: turns have no time cap, so a long task holds its lane, and one
+/// lane per default Marble lets a hand-off or a second chat start at once
 /// without letting one host spawn engines without bound.
-const CHAT_LANES: usize = 3;
+const CHAT_LANES: usize = 8;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -61,7 +62,7 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         token_file: Option<PathBuf>,
         /// Per-turn wall clock budget in seconds.
-        #[arg(long, default_value_t = 900)]
+        #[arg(long, default_value_t = 1800)]
         timeout_secs: u64,
         /// Marble's control posture: observe, workspace, or unattended.
         #[arg(long, default_value = "workspace")]
@@ -436,8 +437,19 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             lane_root.join("lanes").join(index.to_string())
         };
         std::fs::create_dir_all(&sessions).map_err(MarbleError::Io)?;
-        let mut command = Command::new(&binary);
-        command.arg("runtime");
+        // Core's shell may only write inside its own directories, so the
+        // system temp dir is off limits; give each lane a writable one.
+        let scratch = sessions.join(".tmp");
+        std::fs::create_dir_all(&scratch).map_err(MarbleError::Io)?;
+        let lane_command = move |binary: &PathBuf| {
+            let mut command = Command::new(binary);
+            command.arg("runtime");
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                command.env(key, &scratch);
+            }
+            command
+        };
+        let command = lane_command(&binary);
         let respawn_binary = binary.clone();
         let conversation = Conversation::spawn_with_router(
             command,
@@ -445,13 +457,14 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             &sessions,
             HostPolicy::asking(),
             lane_approvals.clone(),
-            ToolRouter::new(&lane_cwd)?.with_ask({
+            ToolRouter::new(&lane_cwd)?.with_marble({
                 let pool = lane_prism.clone();
-                move |scope, arguments| {
+                let root = lane_cwd.clone();
+                move |scope, name, arguments| {
                     let Some(pool) = pool.upgrade() else {
                         return glass_marble::tools::ToolOutcome::error("the marble pool is gone");
                     };
-                    pool.ask(scope, arguments)
+                    pool.marble_tool("marble", &root, scope, name, arguments)
                 }
             }),
             lane_events.clone(),
@@ -469,11 +482,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
                 };
                 glass_marble::default_assistant_instructions(&persona, cwd)
             })
-            .with_respawn(move || {
-                let mut command = Command::new(&respawn_binary);
-                command.arg("runtime");
-                command
-            })
+            .with_respawn(move || lane_command(&respawn_binary))
             .with_approval_timeout(Duration::from_secs(approval_wait)))
     });
     let pool = spawn_turn_pool(
@@ -483,7 +492,6 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         Some(Arc::clone(&store)),
         live.clone(),
         events.clone(),
-        timeout,
         cancels.clone(),
     )?;
     let turn_tx = pool.sender.clone();
@@ -514,7 +522,8 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     })
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
-    .with_crates(crate_map);
+    .with_crates(crate_map)
+    .with_core_binary(core_binary(cli));
     prism.resume_held();
     let server = match (tls_cert, tls_key) {
         (Some(cert), Some(key)) => {

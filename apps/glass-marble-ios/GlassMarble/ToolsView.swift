@@ -1,17 +1,5 @@
 import SwiftUI
 
-enum MarbleAgentTools {
-    static let choices = [
-        ("List workspace", "glass.workspace.list"),
-        ("Read files", "glass.workspace.read"),
-        ("Search files", "glass.workspace.search"),
-        ("Write files", "glass.workspace.write"),
-        ("Ask another agent", "glass.marble.ask"),
-        ("List repository crates", "glass.crates.list"),
-    ]
-
-}
-
 struct ConfiguredAgentToolsView: View {
     var agentName: String
     var tools: MarbleAgentCard.Tools?
@@ -20,9 +8,15 @@ struct ConfiguredAgentToolsView: View {
         List {
             if let tools {
                 Section {
-                    ConfiguredToolStateRow(title: "Native tools", isOn: tools.native, onLabel: "Enabled")
+                    ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
+                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.native.contains(tool))
+                            .accessibilityIdentifier("agent.native.\(tool)")
+                    }
+                    MarbleValueRow("Pebbles at once", value: "\(tools.pebbleLimit)")
+                } header: {
+                    MarbleSectionHeader("Core tools")
                 } footer: {
-                    Text("Core’s native tools are enabled or disabled as a group.")
+                    Text("Workspace posture applies here too: a read-only posture removes the Core tools that change files or the computer.")
                 }
                 .marbleRowBackground()
                 Section {
@@ -30,8 +24,10 @@ struct ConfiguredAgentToolsView: View {
                         ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
                             .accessibilityIdentifier("agent.tool.\(tool)")
                     }
-                    ForEach(tools.allowed.filter { allowed in !MarbleAgentTools.choices.contains { $0.1 == allowed } }, id: \.self) { tool in
-                        ConfiguredToolStateRow(title: LocalizedStringKey(tool), isOn: true)
+                    ForEach(tools.allowed.filter { allowed in
+                        !(MarbleAgentTools.choices + MarbleAgentTools.alwaysHeld).contains { $0.1 == allowed }
+                    }, id: \.self) { tool in
+                        ConfiguredToolStateRow(title: LocalizedStringKey(MarbleAgentTools.label(for: tool)), isOn: true)
                     }
                 } header: {
                     MarbleSectionHeader("Workspace actions")
@@ -178,6 +174,62 @@ private struct ToolRow: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// The lessons one agent saved about its tools, shown so a person can see
+/// what it learned and clear it.
+struct MarbleToolTipsView: View {
+    var marbleId: String
+    @EnvironmentObject private var store: MarbleStore
+    @State private var confirmClear = false
+
+    private var tips: [MarbleToolTip] {
+        (store.prism.toolTips?[marbleId] ?? []).sorted { ($0.at ?? 0) > ($1.at ?? 0) }
+    }
+
+    private var name: String {
+        store.prism.marbles.first { $0.id == marbleId }?.name ?? "This agent"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if tips.isEmpty {
+                    Text("No tips yet. When \(name) learns how to use a tool better, the lesson shows here.")
+                        .foregroundStyle(MarbleTheme.muted)
+                } else {
+                    ForEach(tips, id: \.self) { tip in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(MarbleAgentTools.label(for: tip.tool))
+                                .font(.subheadline.weight(.semibold))
+                            Text(tip.tip)
+                                .font(.subheadline)
+                                .foregroundStyle(MarbleTheme.muted)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            } footer: {
+                Text("\(name) reads these at the start of each chat.")
+            }
+            .marbleRowBackground()
+            if !tips.isEmpty {
+                Section {
+                    Button("Clear tool tips", role: .destructive) { confirmClear = true }
+                        .accessibilityIdentifier("agent.tips.clear")
+                }
+                .marbleRowBackground()
+            }
+        }
+        .marbleFormBackground()
+        .navigationTitle("Tool tips")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Clear \(name)’s tool tips?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear tool tips", role: .destructive) {
+                Task { await store.clearToolTips(marbleId) }
             }
         }
     }

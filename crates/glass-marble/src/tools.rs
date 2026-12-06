@@ -20,16 +20,132 @@ pub const WORKSPACE_LIST: &str = "glass.workspace.list";
 pub const WORKSPACE_READ: &str = "glass.workspace.read";
 pub const WORKSPACE_WRITE: &str = "glass.workspace.write";
 pub const WORKSPACE_SEARCH: &str = "glass.workspace.search";
-/// Ask another marble to take part of a job and bring back the result.
+/// Ask another marble a question in its area and get a follow-up turn with
+/// its answer.
 pub const MARBLE_ASK: &str = "glass.marble.ask";
+/// The roster: who else exists, what each is for, and whether it is free.
+pub const MARBLE_LIST: &str = "glass.marble.list";
+/// Lead only: pass the whole request to another Marble, which replies to the
+/// person directly.
+pub const MARBLE_HANDOFF: &str = "glass.marble.handoff";
+/// Lead only: send parts of a request to several Marbles and resume with their
+/// replies.
+pub const MARBLE_DELEGATE: &str = "glass.marble.delegate";
+/// This Marble's real tools, with when and how to use each.
+pub const TOOLS_LIST: &str = "glass.tools.list";
+/// One tool's manual entry: purpose, input example and output delivery.
+pub const TOOLS_DESCRIBE: &str = "glass.tools.describe";
+/// Save a short lesson about using a tool for later sessions.
+pub const TOOLS_TIP: &str = "glass.tools.tip";
+/// Attach a workspace image or file to the reply as a native chat card.
+pub const REPLY_ATTACH: &str = "glass.reply.attach";
+/// Draw a chart that renders natively in the reply.
+pub const CHART_CREATE: &str = "glass.chart.create";
+/// Capture the host's screen as an image attached to the reply.
+pub const SCREEN_CAPTURE: &str = "glass.screen.capture";
 
+/// Tools the Marble host answers itself; none of them touches the workspace
+/// beyond its own reply artifacts, so they need no approval card.
+pub const MARBLE_TOOLS: &[&str] = &[
+    TOOLS_LIST,
+    TOOLS_DESCRIBE,
+    TOOLS_TIP,
+    MARBLE_LIST,
+    MARBLE_ASK,
+    MARBLE_HANDOFF,
+    MARBLE_DELEGATE,
+    REPLY_ATTACH,
+    CHART_CREATE,
+    SCREEN_CAPTURE,
+];
+
+/// Tools only the Lead holds: delegation and orchestration.
+pub const LEAD_TOOLS: &[&str] = &[MARBLE_HANDOFF, MARBLE_DELEGATE];
+
+/// Core's own tools a Marble can be given, one by one.
+pub const CORE_TOOLS: &[&str] = &[
+    "bash",
+    "state",
+    "web_search",
+    "web_fetch",
+    "checkpoint",
+    "rewind",
+    "wait",
+    "subagent",
+    "desktop_status",
+    "desktop_screenshot",
+    "desktop_observe",
+    "desktop_act",
+    "desktop_input",
+    "desktop_launch_app",
+    "desktop_clipboard",
+    "desktop_windows",
+    "desktop_files",
+    "desktop_wait",
+    "desktop_record",
+];
+
+/// Core tools that can change the workspace, the machine or the desktop.
+pub const CORE_WRITE_TOOLS: &[&str] = &[
+    "bash",
+    "checkpoint",
+    "rewind",
+    "desktop_act",
+    "desktop_input",
+    "desktop_launch_app",
+    "desktop_clipboard",
+    "desktop_files",
+    "desktop_record",
+];
+
+/// The `browser_*` tools come from the installed glass-browser; access to
+/// them is one switch because their catalog is versioned with that binary.
+pub const BROWSER_TOOLS: &str = "browser";
+
+/// Which tools one Marble holds: each Core tool by name, and each host tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTools {
-    #[serde(default)]
-    pub native: bool,
+    /// Core tools by name, plus `browser` for the glass-browser catalog.
+    /// Older cards stored `true`/`false` for all-or-nothing access.
+    #[serde(default, deserialize_with = "native_tools")]
+    pub native: Vec<String>,
     #[serde(default)]
     pub allowed: Vec<String>,
+    /// Pebbles (Core subagents) this Marble may run at once; 0 disables them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pebbles: Option<u8>,
+}
+
+/// Default number of Pebbles a Marble may run at once.
+pub const DEFAULT_PEBBLES: u8 = 3;
+/// Core runs at most this many subagents concurrently.
+pub const MAX_PEBBLES: u8 = 4;
+
+fn native_tools<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Native {
+        All(bool),
+        Some(Vec<String>),
+    }
+    Ok(match Native::deserialize(deserializer)? {
+        Native::All(true) => all_native_tools(),
+        Native::All(false) => Vec::new(),
+        Native::Some(names) => names,
+    })
+}
+
+/// Every Core tool plus the browser catalog.
+pub fn all_native_tools() -> Vec<String> {
+    CORE_TOOLS
+        .iter()
+        .copied()
+        .chain([BROWSER_TOOLS])
+        .map(str::to_owned)
+        .collect()
 }
 
 impl AgentTools {
@@ -42,14 +158,64 @@ impl AgentTools {
         {
             return Err("unknown Marble tool".into());
         }
+        if self
+            .native
+            .iter()
+            .any(|name| name != BROWSER_TOOLS && !CORE_TOOLS.contains(&name.as_str()))
+        {
+            return Err("unknown Core tool".into());
+        }
+        if self.pebbles.is_some_and(|limit| limit > MAX_PEBBLES) {
+            return Err(format!(
+                "a Marble can run at most {MAX_PEBBLES} pebbles at once"
+            ));
+        }
         self.allowed.sort_unstable();
         self.allowed.dedup();
+        self.native.sort_unstable();
+        self.native.dedup();
         Ok(())
     }
 
     pub(crate) fn allows(&self, name: &str) -> bool {
         self.allowed.iter().any(|tool| tool == name)
     }
+
+    /// Whether this card holds the named Core tool.
+    pub fn has_native(&self, name: &str) -> bool {
+        self.native.iter().any(|tool| tool == name)
+    }
+
+    pub fn browser(&self) -> bool {
+        self.has_native(BROWSER_TOOLS)
+    }
+
+    /// How many Pebbles this Marble may run at once.
+    pub fn pebble_limit(&self) -> u8 {
+        if !self.has_native("subagent") {
+            return 0;
+        }
+        self.pebbles.unwrap_or(DEFAULT_PEBBLES).min(MAX_PEBBLES)
+    }
+}
+
+/// Whether an error came from calling a tool wrongly rather than from the
+/// world, so the model is told how to call it.
+pub fn is_misuse(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        " is required",
+        "required",
+        "missing",
+        "invalid",
+        "must be",
+        "expected",
+        "unknown field",
+        "not a string",
+        "needs ",
+    ]
+    .iter()
+    .any(|marker| error.contains(marker))
 }
 
 /// Whether one governed tool changes the workspace.
@@ -383,6 +549,11 @@ fn search_skips(name: &str) -> bool {
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
+    /// A Marble guard turned the call down (a looping or self ask); nothing
+    /// broke, so the chat says it was not asked rather than that it failed.
+    pub refused: bool,
+    /// Images the model sees with the result, as (media type, base64).
+    pub images: Vec<(String, String)>,
 }
 
 impl ToolOutcome {
@@ -390,6 +561,8 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: false,
+            refused: false,
+            images: Vec::new(),
         }
     }
 
@@ -397,12 +570,220 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: true,
+            refused: false,
+            images: Vec::new(),
         }
+    }
+
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::error(text)
+        }
+    }
+
+    /// Show the model an image with this result. Core takes inline images up
+    /// to 512 KiB encoded; a larger one stays in the reply only.
+    pub fn with_image(mut self, media: &str, bytes: &[u8]) -> Self {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        if data.len() <= 512 * 1024 {
+            self.images.push((media.to_owned(), data));
+        }
+        self
     }
 }
 
-/// A marble-ask handler: the scope asks, the handler answers.
-pub type AskHandler = std::sync::Arc<dyn Fn(&ToolScope, &Value) -> ToolOutcome + Send + Sync>;
+/// Answers the Marble-owned tools ([`MARBLE_TOOLS`]) for the host that wires a
+/// roster behind the router.
+pub type MarbleHandler =
+    std::sync::Arc<dyn Fn(&ToolScope, &str, &Value) -> ToolOutcome + Send + Sync>;
+
+fn marble_schema(roster: &[String], description: &str) -> Value {
+    if roster.is_empty() {
+        json!({"type": "string", "description": description})
+    } else {
+        json!({"type": "string", "enum": roster, "description": description})
+    }
+}
+
+/// Schemas for the tools the Marble host answers itself.
+fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
+    let to = marble_schema(
+        roster,
+        "Exactly one Marble from the roster, never yourself.",
+    );
+    vec![
+        ToolDefinition {
+            name: TOOLS_LIST.into(),
+            description: "List every tool you hold right now: what it does, when to use it, an \
+                 input example and how its output reaches the person. Check this before saying \
+                 you cannot do something."
+                .into(),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        ToolDefinition {
+            name: TOOLS_DESCRIBE.into(),
+            description: "Show the full manual entry for one of your tools, including a worked \
+                 example and how to put its result in your reply."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "Tool name from glass.tools.list."}},
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: TOOLS_TIP.into(),
+            description: "Save one short lesson about using a tool well, so your later sessions \
+                 start with it. Use it after you recover from a tool mistake."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string", "description": "The tool the lesson is about."},
+                    "tip": {"type": "string", "description": "The lesson in one sentence, at most 200 characters."}
+                },
+                "required": ["tool", "tip"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: MARBLE_LIST.into(),
+            description: "List the other Marbles: name, role, whether each is free, and what \
+                 tools each has."
+                .into(),
+            input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        ToolDefinition {
+            name: MARBLE_ASK.into(),
+            description: "Ask another Marble one question in its area. Returns at once with a \
+                 ticket; end your turn, and you continue in a new step with its answer. Use it \
+                 only when that Marble's expertise or tools are needed."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": to,
+                    "question": {"type": "string", "description": "The question, with the context it needs."}
+                },
+                "required": ["to", "question"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: MARBLE_HANDOFF.into(),
+            description: "Lead only. Hand the whole request to one Marble, which replies to the \
+                 person directly. Your turn ends right after; do not answer it yourself."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": marble_schema(roster, "The Marble that will answer the person."),
+                    "brief": {"type": "string", "description": "What to do, with the context it needs."}
+                },
+                "required": ["to", "brief"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: MARBLE_DELEGATE.into(),
+            description: "Lead only. Send parts of a request to several Marbles at once, then \
+                 end your turn. You continue in a new step with all their replies to combine."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "to": marble_schema(roster, "The Marble doing this part."),
+                                "brief": {"type": "string", "description": "This part of the work."}
+                            },
+                            "required": ["to", "brief"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "plan": {"type": "string", "description": "One line on how you will combine the replies."}
+                },
+                "required": ["tasks"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: REPLY_ATTACH.into(),
+            description: "Attach a workspace image or file (PNG, JPEG, PDF, CSV, ...) to your \
+                 reply. It shows in the chat as an inline image or a file card."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File relative to the workspace root."},
+                    "caption": {"type": "string", "description": "Optional short caption."}
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: CHART_CREATE.into(),
+            description: "Draw a bar, line or pie chart from numbers. The chart renders natively \
+                 in your reply."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["bar", "line", "pie"]},
+                    "title": {"type": "string"},
+                    "xLabel": {"type": "string"},
+                    "yLabel": {"type": "string"},
+                    "series": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "points": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 200,
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {"x": {"type": "string"}, "y": {"type": "number"}},
+                                        "required": ["x", "y"],
+                                        "additionalProperties": false
+                                    }
+                                }
+                            },
+                            "required": ["name", "points"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["kind", "title", "series"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: SCREEN_CAPTURE.into(),
+            description: "Take a screenshot of the computer Marble runs on and attach it to your \
+                 reply as an inline image. You also see the image."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"caption": {"type": "string", "description": "Optional short caption."}},
+                "additionalProperties": false
+            }),
+        },
+    ]
+}
 
 /// Workspace-scoped tool executor owned by the marble host.
 #[derive(Clone)]
@@ -410,8 +791,8 @@ pub struct ToolRouter {
     root: PathBuf,
     /// Paths other chats are working in, shared by every lane in this process.
     leases: PathLeases,
-    /// Runs `glass.marble.ask` when the host wires a roster behind it.
-    ask: Option<AskHandler>,
+    /// Runs the Marble-owned tools when the host wires a roster behind it.
+    ask: Option<MarbleHandler>,
 }
 
 impl std::fmt::Debug for ToolRouter {
@@ -437,9 +818,9 @@ impl ToolRouter {
     }
 
     /// Wire the marble-ask handler for this session.
-    pub fn with_ask(
+    pub fn with_marble(
         mut self,
-        handler: impl Fn(&ToolScope, &Value) -> ToolOutcome + Send + Sync + 'static,
+        handler: impl Fn(&ToolScope, &str, &Value) -> ToolOutcome + Send + Sync + 'static,
     ) -> Self {
         self.ask = Some(std::sync::Arc::new(handler));
         self
@@ -457,6 +838,18 @@ impl ToolRouter {
 
     /// Tool schemas registered with the runtime for a mixed session.
     pub fn catalog() -> Vec<ToolDefinition> {
+        Self::catalog_for(&[])
+    }
+
+    /// The catalog with the Marble names other Marbles can be asked, so the
+    /// model picks a real one instead of guessing.
+    pub fn catalog_for(roster: &[String]) -> Vec<ToolDefinition> {
+        let mut tools = Self::workspace_catalog();
+        tools.extend(marble_definitions(roster));
+        tools
+    }
+
+    fn workspace_catalog() -> Vec<ToolDefinition> {
         vec![
             ToolDefinition {
                 name: WORKSPACE_LIST.into(),
@@ -516,22 +909,6 @@ impl ToolRouter {
                 }),
             },
             ToolDefinition {
-                name: MARBLE_ASK.into(),
-                description: "Ask another Marble to take part of the job and bring back its \
-                     answer. Use it when another Marble's personality or memory fits the work \
-                     better. You cannot ask yourself, and a Marble that is busy declines."
-                    .into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "to": {"type": "string", "description": "The Marble's name."},
-                        "instruction": {"type": "string", "description": "What to do, in plain words."}
-                    },
-                    "required": ["to", "instruction"],
-                    "additionalProperties": false
-                }),
-            },
-            ToolDefinition {
                 name: CRATES_TOOL.into(),
                 description: "List the Rust crates in this workspace with their packages, the \
                      binaries they ship, the siblings they depend on, and how this host can reach \
@@ -563,12 +940,14 @@ impl ToolRouter {
             WORKSPACE_SEARCH => self.search(arguments),
             WORKSPACE_WRITE => self.write(scope, arguments),
             CRATES_TOOL => self.crates(arguments),
-            MARBLE_ASK => self
+            name if MARBLE_TOOLS.contains(&name) => self
                 .ask
                 .as_ref()
-                .map(|handler| handler(scope, arguments))
+                .map(|handler| handler(scope, name, arguments))
                 .unwrap_or_else(|| {
-                    ToolOutcome::error("asking another Marble is not available here")
+                    ToolOutcome::error(format!(
+                        "{name} needs a Marble roster, and this host has none; answer directly"
+                    ))
                 }),
             other => ToolOutcome::error(format!("host has no tool named {other}")),
         }

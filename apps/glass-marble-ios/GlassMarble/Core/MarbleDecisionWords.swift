@@ -30,6 +30,10 @@ enum MarbleDecisionWords {
         case "glass.workspace.search": return "Search workspace"
         case "glass.crates.list": return "List workspace crates"
         case "glass.marble.ask": return "Ask another Marble"
+        case "glass.marble.handoff": return "Hand off to another Marble"
+        case "glass.reply.attach": return "Attach to the reply"
+        case "state": return "Update notes"
+        case "ask_user_question": return "Ask you"
         default:
             var name = tool
             if name.hasPrefix("glass.") { name = String(name.dropFirst("glass.".count)) }

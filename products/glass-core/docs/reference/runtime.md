@@ -42,6 +42,10 @@ required capabilities:
 ```
 
 The response must report protocol version `2` and capability `mixedTools`.
+A host that also requires `maskedSecretInput` and serves its own secret prompt
+over HTTPS may add `"secureTransport":true`; Core then offers its secret tools
+without a Glass Connect HTTPS endpoint of its own. The host is then responsible
+for accepting secret answers only over that HTTPS connection.
 Package version is informational; compatibility follows the negotiated
 protocol and capability. There is no automatic downgrade. A v2 session uses `toolMode: "mixed"` and
 may register only host names in the `glass.*` namespace. Core adds and executes

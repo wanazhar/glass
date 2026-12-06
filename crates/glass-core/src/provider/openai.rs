@@ -35,6 +35,7 @@ pub struct OpenAiCompat {
     pub api_key: Option<String>,
     pub model: String,
     session_identity: Option<String>,
+    context_override: Option<u32>,
     /// Wire flavour. `/chat/completions` is universal; `/responses` is the
     /// newer API some providers require for reasoning models.
     pub flavour: Flavour,
@@ -58,6 +59,7 @@ impl OpenAiCompat {
             api_key,
             model: model.into(),
             session_identity: None,
+            context_override: None,
             flavour: Flavour::ChatCompletions,
         }
     }
@@ -300,6 +302,9 @@ impl Provider for OpenAiCompat {
     fn set_session_identity(&mut self, identity: Option<&str>) {
         self.session_identity = identity.map(str::to_owned);
     }
+    fn set_context_window(&mut self, tokens: Option<u32>) {
+        self.context_override = tokens.filter(|tokens| *tokens > 0);
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -311,7 +316,8 @@ impl Provider for OpenAiCompat {
         super::default_estimate_for(messages, self.flavour == Flavour::ChatCompletions)
     }
     fn context_window(&self) -> u32 {
-        Self::window_for(&self.model)
+        self.context_override
+            .unwrap_or_else(|| Self::window_for(&self.model))
     }
 
     fn stream(&self, req: &Request<'_>) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {
@@ -1365,6 +1371,16 @@ mod shape_tests {
     }
 
     /// The request built for a real call must carry the flat shape.
+    #[test]
+    fn a_configured_context_window_overrides_the_known_model_size() {
+        let mut p = OpenAiCompat::new("https://x", None, "deepseek/deepseek-v4");
+        assert_eq!(p.context_window(), 128_000);
+        p.set_context_window(Some(24_000));
+        assert_eq!(p.context_window(), 24_000);
+        p.set_context_window(None);
+        assert_eq!(p.context_window(), 128_000);
+    }
+
     #[test]
     fn request_body_shape_is_flat() {
         let p = OpenAiCompat::new("https://x", None, "gpt-5");

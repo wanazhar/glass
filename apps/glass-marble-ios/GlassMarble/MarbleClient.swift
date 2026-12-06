@@ -5,6 +5,8 @@ import Security
 final class MarbleClient: @unchecked Sendable {
     let endpoint: MarbleEndpoint
     private let session: URLSession
+    /// Answers to the person's prompts, including secrets, never touch a disk cache.
+    private let answerSession: URLSession
     private let decoder = JSONDecoder()
 
     init(endpoint: MarbleEndpoint) {
@@ -15,12 +17,23 @@ final class MarbleClient: @unchecked Sendable {
         configuration.httpShouldSetCookies = true
         configuration.httpCookieAcceptPolicy = .always
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
         let delegate: URLSessionDelegate? =
             endpoint.baseURL.scheme == "https"
                 ? MarblePinnedSessionDelegate() : nil
         session = URLSession(
             configuration: configuration,
             delegate: delegate,
+            delegateQueue: nil
+        )
+        let ephemeral = URLSessionConfiguration.ephemeral
+        ephemeral.timeoutIntervalForRequest = 60
+        ephemeral.urlCache = nil
+        ephemeral.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        ephemeral.httpShouldSetCookies = false
+        answerSession = URLSession(
+            configuration: ephemeral,
+            delegate: endpoint.baseURL.scheme == "https" ? MarblePinnedSessionDelegate() : nil,
             delegateQueue: nil
         )
     }
@@ -166,8 +179,7 @@ final class MarbleClient: @unchecked Sendable {
                 conversationId: conversationId,
                 threadId: threadId,
                 clientMessageId: clientMessageId,
-                attachmentIds: attachmentIds,
-                client: .marbleIOS
+                attachmentIds: attachmentIds
             )
         )
         return try await fetch(
@@ -263,6 +275,84 @@ final class MarbleClient: @unchecked Sendable {
     func renameConversation(id: String, title: String) async throws {
         struct Body: Encodable { var title: String }
         try await post("/api/conversations/\(encoded(id))/rename", body: Body(title: title))
+    }
+
+    func conversationStats(id: String) async throws -> MarbleConversationStats {
+        try await fetch(try makeRequest(path: "/api/conversations/\(encoded(id))/stats", method: "GET", body: nil))
+    }
+
+    /// Fork a chat, optionally from one message; Core forks the context.
+    func forkConversation(id: String, entryId: String?) async throws -> MarbleConversation {
+        struct Body: Encodable { let entryId: String? }
+        struct Reply: Decodable { let conversation: MarbleConversation }
+        let reply: Reply = try await postJSON("/api/conversations/\(encoded(id))/fork", body: Body(entryId: entryId))
+        return reply.conversation
+    }
+
+    /// Rewind the chat's context to a message; later rows stay visible.
+    func rewindConversation(id: String, entryId: String) async throws {
+        struct Body: Encodable { let entryId: String }
+        try await post("/api/conversations/\(encoded(id))/rewind", body: Body(entryId: entryId))
+    }
+
+    func models() async throws -> MarbleModelList {
+        try await fetch(try makeRequest(path: "/api/models", method: "GET", body: nil))
+    }
+
+    func commands() async throws -> [MarbleCommand] {
+        struct Reply: Decodable { let commands: [MarbleCommand] }
+        let reply: Reply = try await fetch(try makeRequest(path: "/api/commands", method: "GET", body: nil))
+        return reply.commands
+    }
+
+    func humanInputRequests() async throws -> [MarbleHumanInputRequest] {
+        struct Reply: Decodable { let requests: [MarbleHumanInputRequest] }
+        let reply: Reply = try await fetch(try makeRequest(path: "/api/human-input", method: "GET", body: nil))
+        return reply.requests
+    }
+
+    /// Send the person's secret or answers, or decline when both are nil.
+    func answerHumanInput(ticket: String, secret: String?, answers: [[String]]? = nil) async throws {
+        var object: [String: Any] = ["ticket": ticket]
+        if let answers {
+            object["answers"] = answers
+        } else if let secret {
+            object["secret"] = secret
+        } else {
+            object["cancel"] = true
+        }
+        var request = try makeRequest(
+            path: "/api/human-input", method: "POST",
+            body: try JSONSerialization.data(withJSONObject: object))
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let (data, response) = try await answerSession.data(for: request)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
+            let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            throw MarbleHumanInputError(reason: reply?["error"] as? String ?? "status \(status)")
+        }
+    }
+
+    /// Run a command in a chat and return its outcome as plain text.
+    func runCommand(name: String, conversationId: String) async throws -> String {
+        let body = try JSONSerialization.data(withJSONObject: ["name": name, "conversationId": conversationId])
+        var request = try makeRequest(path: "/api/commands/execute", method: "POST", body: body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.data(for: request)
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let result = object["result"] as? [String: Any] ?? object
+        for key in ["text", "output", "message", "summary"] {
+            if let text = result[key] as? String, !text.isEmpty { return text }
+        }
+        if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
+            return (object["error"] as? String).map { "Couldn't run /\(name): \($0.replacingOccurrences(of: "_", with: " "))." }
+                ?? "Couldn't run /\(name)."
+        }
+        return "/\(name) finished."
+    }
+
+    func authStatus() async throws -> MarbleAuthStatus {
+        try await fetch(try makeRequest(path: "/api/auth/status", method: "GET", body: nil))
     }
 
     func deleteConversation(id: String) async throws {
@@ -651,9 +741,15 @@ final class MarbleClient: @unchecked Sendable {
             conversationId: nil,
             threadId: threadId,
             clientMessageId: clientMessageId,
-            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds,
-            client: .marbleIOS
+            attachmentIds: attachmentIds?.isEmpty == true ? nil : attachmentIds
         ))
+    }
+
+    func clearToolTips(id: String) async throws {
+        let _: OkReply = try await postJSON(
+            "/api/prism/marbles/\(encoded(id))/tips/clear",
+            body: Optional<String>.none
+        )
     }
 
     func removeMarble(id: String) async throws {

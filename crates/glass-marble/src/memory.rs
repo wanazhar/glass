@@ -283,15 +283,49 @@ pub(crate) struct KnowledgeTurn<'a> {
 }
 
 pub(crate) fn extract_action(text: String) -> (Option<AgentKnowledgeAction>, String) {
-    if let Some((line, answer)) = text.trim_start().split_once('\n')
-        && let Some(payload) = line
-            .strip_prefix("[[KNOWLEDGE ")
-            .and_then(|line| line.strip_suffix("]]"))
-        && let Ok(action) = serde_json::from_str(payload)
-    {
-        return (Some(action), answer.trim().to_owned());
+    // The control line is meant to lead the reply. A control written after
+    // the answer ends it: models sometimes follow it with a second copy of
+    // the answer, often translated, which is never shown to the person.
+    let mut action = None;
+    let mut found = false;
+    let mut kept: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let Some(payload) = line.trim().strip_prefix("[[KNOWLEDGE ") else {
+            kept.push(line);
+            continue;
+        };
+        found = true;
+        if action.is_none() {
+            action = payload
+                .strip_suffix("]]")
+                .and_then(|payload| serde_json::from_str(payload).ok());
+        }
+        if kept.iter().any(|line| !line.trim().is_empty()) {
+            break;
+        }
     }
-    (None, text)
+    if !found {
+        return (None, text);
+    }
+    (action, kept.join("\n").trim().to_owned())
+}
+
+/// Text with every knowledge control taken out, for rows such as reasoning
+/// where a control is never acted on and never shown.
+pub(crate) fn strip_controls(text: &str) -> String {
+    if !text.contains("[[KNOWLEDGE ") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[KNOWLEDGE ") {
+        out.push_str(&rest[..start]);
+        rest = rest[start..]
+            .find("]]")
+            .map_or("", |end| &rest[start + end + 2..]);
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
 }
 
 /// Something Marble noticed and wants permission to keep.
@@ -525,7 +559,7 @@ impl MemoryState {
         prompt: &str,
     ) -> String {
         let mut instructions = String::from(
-            "\nIf you identify a lasting fact or reusable method in this conversation, save it by starting your final reply with one [[KNOWLEDGE <JSON>]] line, followed by your normal answer. Use {\"action\":\"remember\",\"text\":\"one lasting fact\"} or {\"action\":\"saveSkill\",\"name\":\"name\",\"whenToUse\":\"use case\",\"steps\":[\"step and why it matters\"]}. Never keep secrets, temporary details or private facts inside a skill. Do not repeat these controls in the answer.\n",
+            "\nIf you identify a lasting fact or reusable method in this conversation, save it by starting your final reply with one [[KNOWLEDGE <JSON>]] line, followed by your normal answer. Use {\"action\":\"remember\",\"text\":\"one lasting fact\"} or {\"action\":\"saveSkill\",\"name\":\"name\",\"whenToUse\":\"use case\",\"steps\":[\"step and why it matters\"]}. Never keep credentials (passwords, API keys, tokens), temporary details or private facts inside a skill. A codeword, name or other detail the person explicitly asks you to remember is a fact to remember, not a credential. Do not repeat these controls in the answer, and never mention memory, saving or whether you saved anything; the answer is only for the person's request.\n",
         );
         if shared_chat {
             instructions.push_str("You cannot access private memories here. If asked to use one, first ask permission without guessing or disclosing the fact and use {\"action\":\"askToShare\"}.\n");
@@ -1121,6 +1155,34 @@ pub fn detect(text: &str) -> Option<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_knowledge_line_anywhere_in_the_reply_is_taken_out() {
+        let reply = "Answer first.\n\n[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"likes tables\"}]]\nWant more?";
+        let (action, text) = extract_action(reply.into());
+        assert!(matches!(
+            action,
+            Some(AgentKnowledgeAction::Remember { .. })
+        ));
+        assert_eq!(text, "Answer first.");
+        let translated = "Two splits today.\n[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"x\"}]]\n# 回答\n今天有两次拆股。";
+        let (action, text) = extract_action(translated.into());
+        assert!(action.is_some());
+        assert_eq!(text, "Two splits today.");
+        let (_, text) =
+            extract_action("[[KNOWLEDGE {\"action\":\"remember\",\"text\":\"x\"}]]\nLeads.".into());
+        assert_eq!(text, "Leads.");
+        assert_eq!(
+            strip_controls("Checking. [[KNOWLEDGE {\"a\":1}]] Done."),
+            "Checking.  Done."
+        );
+        let (action, text) = extract_action("[[KNOWLEDGE {broken]]\nHi".into());
+        assert!(action.is_none());
+        assert_eq!(text, "Hi");
+        let (action, text) = extract_action("No controls here.".into());
+        assert!(action.is_none());
+        assert_eq!(text, "No controls here.");
+    }
 
     #[test]
     fn context_scopes_shared_and_owned_facts_to_the_speaker() {

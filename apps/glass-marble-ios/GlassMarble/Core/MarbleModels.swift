@@ -76,6 +76,13 @@ struct MarbleTask: Decodable, Identifiable, Equatable {
     var isRunning: Bool { status == "running" }
 }
 
+extension Array where Element == MarbleTask {
+    /// Paused with nothing running in this chat, so its queued messages are only waiting.
+    func heldByPause(_ paused: Bool, in conversationId: String?) -> Bool {
+        paused && !contains { $0.isRunning && $0.conversationId == conversationId }
+    }
+}
+
 struct MarbleApproval: Decodable, Identifiable, Equatable {
     var requestId: String
     var callId: String
@@ -83,6 +90,8 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var arguments: MarbleJSON
     /// Set when another chat also has work in this call's path.
     var conflict: String?
+    /// The chat whose turn waits on this decision.
+    var conversationId: String? = nil
 
     var id: String { requestId }
 
@@ -92,6 +101,107 @@ struct MarbleToolDetails: Codable, Equatable {
     var command: String
     var output: String
     var elapsedMs: UInt64?
+}
+
+/// Usage for one chat, from `/api/conversations/{id}/stats`.
+struct MarbleConversationStats: Decodable, Equatable {
+    var model: String?
+    var turns: Int?
+    var messages: Int?
+    var toolCalls: Int?
+    var attachments: Int?
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var cacheReadTokens: Int?
+}
+
+/// Models Core reports for the configured provider.
+struct MarbleModelList: Decodable, Equatable {
+    struct Model: Decodable, Equatable, Identifiable {
+        var id: String
+        var active: Bool?
+        var imageInput: Bool?
+    }
+    var activeModel: String?
+    var models: [Model] = []
+}
+
+/// Provider credential status, as Core sees it.
+/// A command the host can run in a chat, from Core's catalogue or Marble's own.
+/// A question Core asks the person mid-turn. Today it is always a masked
+/// secret for one HTTPS destination.
+struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
+    var ticket: String
+    var conversationId: String?
+    var kind: String?
+    var purpose: String
+    var destination: String
+    var tool: String?
+    var operation: String?
+    var expiresAtMs: Double?
+    var maxBytes: Int?
+    var questions: [MarbleHumanQuestion]?
+    var id: String { ticket }
+    var host: String { URLComponents(string: destination)?.host ?? destination }
+    var isQuestion: Bool { kind == "question" }
+}
+
+/// One question a Marble asks the person through Core's `ask_user_question`.
+struct MarbleHumanQuestion: Decodable, Equatable {
+    struct Option: Decodable, Equatable {
+        var label: String
+        var description: String?
+    }
+    var question: String
+    var header: String?
+    var multiSelect: Bool?
+    var options: [Option]?
+
+    /// The answers to send: chosen options, then any typed answer.
+    func answers(chosen: Set<String>, typed: String) -> [String] {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        var picked = (options ?? []).map(\.label).filter(chosen.contains)
+        if !text.isEmpty { picked.append(text) }
+        return multiSelect == true ? Array(picked.prefix(5)) : Array(picked.suffix(1))
+    }
+}
+
+struct MarbleHumanInputError: LocalizedError {
+    var reason: String
+    var errorDescription: String? {
+        switch reason {
+        case "unknown_request": "This request already ended."
+        case "invalid_secret": "That secret is empty or too long."
+        default: reason.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+}
+
+struct MarbleCommand: Decodable, Identifiable, Equatable {
+    var name: String
+    var description: String?
+    var source: String?
+    var id: String { name }
+
+    /// The offered command a composer message is, such as `/stats`. Anything
+    /// else, including an unknown `/foo`, stays ordinary text for the agent.
+    static func typed(_ text: String, offered: [MarbleCommand]) -> MarbleCommand? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(where: \.isWhitespace) else { return nil }
+        let name = trimmed.dropFirst()
+        return offered.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+}
+
+struct MarbleAuthStatus: Decodable, Equatable {
+    struct Core: Decodable, Equatable {
+        var credentialReady: Bool?
+        var provider: String?
+        var model: String?
+        var source: String?
+    }
+    var ready: Bool?
+    var core: Core?
 }
 
 struct MarbleEntry: Codable, Identifiable, Equatable {
@@ -275,6 +385,27 @@ struct MarbleFollowUpPresentation {
             }
         }
     }
+
+    /// A follow-up to the default Marble waits as a `queued` task rather than a
+    /// control-queue entry. Label the row the person sent; a task with no row
+    /// yet is listed on its own.
+    mutating func markQueued(_ tasks: [MarbleTask]) {
+        for task in tasks where task.status == "queued" {
+            let prompt = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else { continue }
+            let row = entries.lastIndex { $0.kind == "user" && $0.taskId == task.id }
+                ?? entries.lastIndex {
+                    $0.kind == "user" && $0.taskId.isEmpty
+                        && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == prompt
+                        && !queuedRowIDs.contains($0.rowID)
+                }
+            if let row {
+                queuedRowIDs.insert(entries[row].rowID)
+            } else if !unmatched.contains(where: { $0.id == task.id }) {
+                unmatched.append(.init(id: task.id, text: task.prompt, position: nil))
+            }
+        }
+    }
 }
 
 /// One executable a crate ships, and whether the host can run it.
@@ -397,8 +528,36 @@ struct MarbleAgentCard: Codable, Equatable {
     }
 
     struct Tools: Codable, Equatable {
-        var native = false
+        /// Core tools by name, plus `browser` for the browser catalog.
+        var native: [String] = []
         var allowed: [String] = []
+        /// Pebbles this agent may run at once; nil uses the host default.
+        var pebbles: Int?
+
+        static let defaultPebbles = 3
+        static let maxPebbles = 4
+
+        init(native: [String] = [], allowed: [String] = [], pebbles: Int? = nil) {
+            self.native = native
+            self.allowed = allowed
+            self.pebbles = pebbles
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let list = try? container.decodeIfPresent([String].self, forKey: .native) {
+                native = list
+            } else if let all = try? container.decodeIfPresent(Bool.self, forKey: .native) {
+                // Cards saved before per-tool access stored one switch.
+                native = all ? MarbleAgentTools.nativeChoices.map(\.1) : []
+            }
+            allowed = try container.decodeIfPresent([String].self, forKey: .allowed) ?? []
+            pebbles = try container.decodeIfPresent(Int.self, forKey: .pebbles)
+        }
+
+        var pebbleLimit: Int {
+            native.contains("subagent") ? min(pebbles ?? Self.defaultPebbles, Self.maxPebbles) : 0
+        }
     }
 
     var voice = ""
@@ -406,8 +565,6 @@ struct MarbleAgentCard: Codable, Equatable {
     var whenToSpeak = Speaking.relevant
     var tools = Tools()
     var inEveryone = false
-    var toolCallLimit: Int?
-    var turnTimeoutSecs: Int?
 }
 
 struct MarblePrismMarble: Codable, Identifiable, Equatable {
@@ -518,6 +675,8 @@ struct MarblePrism: Codable, Equatable {
     var dispatched: UInt64?
     var working: Int?
     var engine: Bool?
+    /// Lessons each agent saved about using its tools, by agent id.
+    var toolTips: [String: [MarbleToolTip]]? = nil
 
     static let empty = MarblePrism(
         marbles: [],
@@ -527,6 +686,13 @@ struct MarblePrism: Codable, Equatable {
         working: nil,
         engine: nil
     )
+}
+
+/// One lesson an agent saved about using a tool, fed into its later chats.
+struct MarbleToolTip: Codable, Equatable, Hashable {
+    var tool: String
+    var tip: String
+    var at: UInt64?
 }
 
 /// A Core-native tool the host has seen the engine use.
@@ -692,6 +858,10 @@ struct MarbleEventData: Decodable, Equatable {
     var cancelled: Bool?
     var requestId: String?
     var approved: Bool?
+    /// A stop request or budget ended the call; it was not denied.
+    var stopped: Bool? = nil
+    /// A Marble guard turned the call down, such as an ask that would loop.
+    var refused: Bool? = nil
     var failure: MarbleFailureInfo? = nil
     /// On an `everyone` event, how many entries a clear removed.
     var cleared: Int? = nil
@@ -701,7 +871,7 @@ struct MarbleEventData: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case thread, text, tool, name, title, callId, arguments, isError, message, status, revision
-        case taskId, reason, cancelled, requestId, approved, cleared, deleted, restored, sender, failure
+        case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
         case threadId = "thread_id"
         case entryId = "id"
         case toolEntryId = "entry_id"
@@ -719,9 +889,13 @@ struct MarbleHandoff: Codable, Equatable {
     /// `asked`, `finished`, `refused`, or `failed`.
     var status: String
     var summary: String
+    /// `ask`, `handoff`, `delegate` or `followUp`; empty on older rows.
+    var mode: String = ""
+    /// The host's plain sentence for the route, such as "Lead handed this to Researcher."
+    var note: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case from, fromName, to, toName, instruction, status, summary
+        case from, fromName, to, toName, instruction, status, summary, mode, note
     }
 
     init(from decoder: Decoder) throws {
@@ -733,6 +907,8 @@ struct MarbleHandoff: Codable, Equatable {
         instruction = try container.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 
     init(
@@ -1187,14 +1363,6 @@ public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct MarbleClientRenderCapability: Encodable, Equatable, Sendable {
-    public var schema: Int = 1
-    public var name: String = "glass-marble-ios"
-    public var components: [String] = ["keyValue", "table", "callout", "checklist"]
-
-    public static let marbleIOS = MarbleClientRenderCapability()
-}
-
 public enum MarbleActivityFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "all"
     case approvals = "approvals"
@@ -1295,22 +1463,80 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
     public var threadId: String?
     public var clientMessageId: UUID?
     public var attachmentIds: [String]?
-    public var client: MarbleClientRenderCapability?
 
     enum CodingKeys: String, CodingKey {
-        case text, conversationId, attachmentIds, client
+        case text, conversationId, attachmentIds
         case threadId = "thread_id"
         case clientMessageId = "client_message_id"
     }
 
     public init(text: String, conversationId: String?, threadId: String? = nil,
-                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil,
-                client: MarbleClientRenderCapability? = nil) {
+                clientMessageId: UUID? = nil, attachmentIds: [String]? = nil) {
         self.text = text
         self.conversationId = conversationId
         self.threadId = threadId
         self.clientMessageId = clientMessageId
         self.attachmentIds = attachmentIds?.isEmpty == false ? attachmentIds : nil
-        self.client = client
+    }
+}
+
+enum MarbleAgentTools {
+    static let choices = [
+        ("List workspace", "glass.workspace.list"),
+        ("Read files", "glass.workspace.read"),
+        ("Search files", "glass.workspace.search"),
+        ("Write files", "glass.workspace.write"),
+        ("Ask another agent", "glass.marble.ask"),
+        ("Hand off to an agent", "glass.marble.handoff"),
+        ("Send work to agents", "glass.marble.delegate"),
+        ("Make charts", "glass.chart.create"),
+        ("Capture the screen", "glass.screen.capture"),
+        ("List repository crates", "glass.crates.list"),
+    ]
+
+    static let nativeChoices = [
+        ("Search the web", "web_search"),
+        ("Read web pages", "web_fetch"),
+        ("Run shell commands", "bash"),
+        ("Keep notes", "state"),
+        ("Run Pebbles", "subagent"),
+        ("Save checkpoints", "checkpoint"),
+        ("Rewind to a checkpoint", "rewind"),
+        ("Wait", "wait"),
+        ("Browser", "browser"),
+        ("Desktop status", "desktop_status"),
+        ("Desktop screenshot", "desktop_screenshot"),
+        ("Observe the desktop", "desktop_observe"),
+        ("Act on the desktop", "desktop_act"),
+        ("Type and click", "desktop_input"),
+        ("Open apps", "desktop_launch_app"),
+        ("Clipboard", "desktop_clipboard"),
+        ("Windows", "desktop_windows"),
+        ("Desktop files", "desktop_files"),
+        ("Wait for the desktop", "desktop_wait"),
+        ("Record the screen", "desktop_record"),
+    ]
+
+    /// Tools every agent holds: finding its tools and attaching results.
+    static let alwaysHeld = [
+        ("List my tools", "glass.tools.list"),
+        ("Describe a tool", "glass.tools.describe"),
+        ("Save a tool tip", "glass.tools.tip"),
+        ("List agents", "glass.marble.list"),
+        ("Attach to reply", "glass.reply.attach"),
+    ]
+
+    /// A readable name for any tool id; raw ids never reach the screen.
+    static func label(for tool: String) -> String {
+        if let match = (choices + nativeChoices + alwaysHeld).first(where: { $0.1 == tool }) {
+            return match.0
+        }
+        if tool.hasPrefix("browser_") || tool.hasPrefix("browser.") {
+            return "Browser: " + tool.dropFirst(8).replacingOccurrences(of: "_", with: " ")
+        }
+        let words = tool.split(whereSeparator: { $0 == "." || $0 == "_" })
+            .filter { $0 != "glass" }
+            .joined(separator: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
     }
 }

@@ -108,10 +108,10 @@ The current measurement identifies these larger input schemas:
 | `resolveIntentWithKnowledge` | 1,133 | intent plus scoped knowledge controls |
 | `glass.eval.start` | 1,076 | kernel kind, bounded capability allowlist, and explicit mutation grant |
 | `glass.lsp.code_actions` | 1,019 | path, range, bounded action identifiers, and workspace revision |
-| `glass.browser.start` | 991 | explicit native or Chromium backend and browser startup options |
+| `glass.browser.start` | 1,034 | explicit native or Chromium backend and browser startup options |
 | `glass.lsp.range_formatting` | 962 | path, range, formatting options, and workspace revision |
 | `glass.agent.send` | 930 | bounded agent message and Core execution controls |
-| `glass.browser.attach` | 850 | existing Chromium/CDP attach options |
+| `glass.browser.attach` | 893 | existing Chromium/CDP attach options |
 | `executeIntent` | 826 | revision-bound executable intent |
 | `glass.debug.start` | 779 | debugger adapter and bounded launch configuration |
 | `executeTask` | 767 | validated Task Protocol execution controls |

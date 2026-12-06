@@ -1,6 +1,6 @@
 # Semantic execution
 
-Glass `0.3.0` uses a deterministic pipeline for high-level browser tasks:
+Glass uses a deterministic pipeline for high-level browser tasks:
 
 ```text
 bounded PageContext -> extraction evidence -> Glass Web IR v1

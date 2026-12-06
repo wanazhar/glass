@@ -24,7 +24,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `crates/glass-mod-api/README.md` | 13 | verified-accurate | Checked crate has zero dependencies, is a workspace API package rather than executable, src/lib.rs exists, and extension/customization guide links resolve; no change needed.|
 | `crates/glass-runtime-client/README.md` | 72 | pending | Read fully. Verified RuntimeClient uses newline JSON-RPC, 1 MiB frames, protocol constants 1 and mixed 2, drop kills child, spawn/runtime interface. Need verify example protocolVersion=1 remains valid (it is accepted), typed protocol methods, resume_session ToolMode requirement, core-release test path, and Python host link.|
 | `crates/glass-tui/README.md` | 12 | verified-accurate | Checked crate role/dependencies, internal workspace status, editor/layout/transcript/Markdown/syntax/terminal modules, and linked architecture/product docs; no change needed.|
-| `docs/INDEX.md` | 429 | pending | — |
+| `docs/INDEX.md` | 429 | pending | Read fully. Checked package-role diagram, route tables, release/history classification, generated-catalog explanation, workspace-member links, Core/Glass boundary text, and major topic routes. Confirmed a concrete defect: glass-marble is linked twice in the workspace implementation package list, making the list internally inconsistent. Several feature claims depend on destination guides and require targeted code verification before this index can be closed.|
 | `docs/action-contract.md` | 104 | pending | — |
 | `docs/actions.md` | 180 | pending | — |
 | `docs/architecture/README.md` | 112 | pending | — |

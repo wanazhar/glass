@@ -18,9 +18,9 @@ the integrated acceptance gates pass. Existing task identities remain intact.
 ## Context
 
 - [Coordination design](../analysis/task-agent-coordination.md)
-- [Existing task DAG](../../task-dag.md)
-- [Core session checklist](../../../products/glass-core/docs/reference/checklist.md)
-- [Core host runtime protocol](../../../products/glass-core/docs/reference/runtime.md)
+- [Existing task DAG](../../../../docs/task-dag.md)
+- [Core session checklist](../../../../products/glass-core/docs/reference/checklist.md)
+- [Core host runtime protocol](../../../../products/glass-core/docs/reference/runtime.md)
 - [Plan workflow](../README.md)
 
 Source contracts to inspect include `crates/glass-core/src/todo.rs`,

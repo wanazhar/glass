@@ -17,9 +17,9 @@ do not limit this feature to newly created chats.
 ## Context
 
 - [Design](../analysis/shared-chat-resumption.md)
-- [Core runtime](../../../products/glass-core/docs/reference/runtime.md)
-- [Glass runtime](../../development-runtime.md)
-- [Glass TUI](../../architecture/development-tui.md)
+- [Core runtime](../../../../products/glass-core/docs/reference/runtime.md)
+- [Glass runtime](../../../../docs/development-runtime.md)
+- [Glass TUI](../../../../docs/architecture/development-tui.md)
 - [Exact session recovery](../analysis/issue63-core-session-resume.md)
 
 The main branch already contains the false-approval status fix in `c590a537`.

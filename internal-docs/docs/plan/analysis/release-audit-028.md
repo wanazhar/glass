@@ -26,9 +26,9 @@ annotated tags, crates.io publication, and source-only GitHub Release records
 remain in scope; native GitHub release binaries, checksum manifests, and
 Sigstore bundles do not.
 
-The machine-readable [feature parity inventory](../../feature-parity.json)
+The machine-readable [feature parity inventory](../../../../docs/feature-parity.json)
 records the current implementation and target status for this release
-baseline. Its contract is [feature-parity-v1.schema.json](../../schema/feature-parity-v1.schema.json).
+baseline. Its contract is [feature-parity-v1.schema.json](../../../../docs/schema/feature-parity-v1.schema.json).
 
 This audit compares the seven open remote epics with the current checkout. An
 open remote issue is not treated as completed only because local code exists.

@@ -1,6 +1,6 @@
 # Full roadmap delivery ledger
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Source: [43-item roadmap](../../../research/t3code-parity-2026-10-10.md).
 
@@ -159,7 +159,7 @@ was verified independently and again on the integrated tree.
   write checks iterate every written path under stated file-count and
   wall-clock bounds. Code actions and renames carry the SHA-256 revision of
   every target and refuse to apply when any revision moved, reusing the
-  revision-checked edit path. [Smoke](../../../scripts/smoke-lsp.py) PASS.
+  revision-checked edit path. [Smoke](../../../../../../products/glass-core/scripts/smoke-lsp.py) PASS.
 - `77bd85a` (item 24): recovery inspector — one durable attempt record per
   retry (attempt number, applied backoff, caller-safe cause, session record
   index, provider request id when one came back); per-failure class to one
@@ -167,7 +167,7 @@ was verified independently and again on the integrated tree.
   appends exactly one marker and preserves the session log; navigable
   `/recovery` with the raw JSON export kept, and the shareable bundle still
   omits ids, prompts, credentials and endpoints while the local inspector
-  shows them. [Smoke](../../../scripts/smoke-recovery.py) both phases PASS.
+  shows them. [Smoke](../../../../../../products/glass-core/scripts/smoke-recovery.py) both phases PASS.
 - `50f407a` (item 32): extension lifecycle — a cancel token outlives the
   startup handshake so a cancel reaches a running call within one poll
   interval; `CallOutcome` separates completed, unavailable, cancelled (with
@@ -181,7 +181,7 @@ was verified independently and again on the integrated tree.
   and the same id with different content fails loudly; receipts are written
   only after the log append succeeds; legacy receipt-free logs restore
   unchanged; the revision read-back reports computed ownership instead of a
-  hardcoded string. [Smoke](../../../scripts/smoke-state-receipts.py) PASS.
+  hardcoded string. [Smoke](../../../../../../products/glass-core/scripts/smoke-state-receipts.py) PASS.
 
 Integrated verification on master at a fresh release build: 629 + 13 + 91
 tests pass, 0 fail; strict Clippy clean; smoke-lsp, smoke-recovery and
@@ -203,27 +203,27 @@ suite before merge. Commit per wave:
   staleness hints, sticky routing, cache affinity.
 - `3e8fc78` (wave B; six-codebase candidates 7, 9, 10): process hardening (ctor hardening
   strip), admin `requirements.toml` layer, egress policy proxy with per-
-  permission-profile allow/deny. [Smoke](../../../scripts/smoke-egress.py) PASS.
+  permission-profile allow/deny. [Smoke](../../../../../../products/glass-core/scripts/smoke-egress.py) PASS.
 - `06ba3b2` (wave C; six-codebase candidates 11–14): model-invoked checkpoint/rewind with the
   durable `Record::Checkpoint` marker and projection drop; extension-tool
   `wait` on the attention rows; prewalk cheap-model handoff with a headless
   `gc prewalk --check` gate; branch summarization past the 60-record gap.
-  [checkpoint/rewind](../../../scripts/smoke-checkpoint-rewind.py) and
-  [wait](../../../scripts/smoke-wait.py) PASS.
+  [checkpoint/rewind](../../../../../../products/glass-core/scripts/smoke-checkpoint-rewind.py) and
+  [wait](../../../../../../products/glass-core/scripts/smoke-wait.py) PASS.
 - `1b8ea54` (wave D; six-codebase candidates 5, 6, 20, 21): bounded mermaid flowchart
   renderer gated by `mermaid = true` (caps fall back to source); bounded
   fs-scan walk cache for plugins/skills with counters in `gc usage`;
   content-addressed spill blobs (`blob:<sha256>`, atomic rename, dedup);
   OSC 8 hyperlinks behind a conservative TERM gate.
-  [mermaid](../../../scripts/smoke-mermaid.py) and
-  [blob addressing](../../../scripts/smoke-blob-addressing.py) PASS.
+  [mermaid](../../../../../../products/glass-core/scripts/smoke-mermaid.py) and
+  [blob addressing](../../../../../../products/glass-core/scripts/smoke-blob-addressing.py) PASS.
 - `74bb707` (wave E; six-codebase candidates 4, 8, 16, 25): pre-tool-use shell hook (exit 2
   block with stdout as the refusal body, 49 cancels the turn, others
   warn-and-allow, 3 s bounded, process-group killed, sequential, never in
   read-only mode); typed `TurnEvent` publish from the turn boundaries with
   sequences unchanged; codemode parity audit recorded in the task file
   (deltas listed; no engine swap).
-  [Smoke](../../../scripts/smoke-hooks-shell.py) PASS.
+  [Smoke](../../../../../../products/glass-core/scripts/smoke-hooks-shell.py) PASS.
 
 Integrated verification on master: 684 unit + 13 doc + 93 integration tests
 pass, 0 fail; strict Clippy (`-D warnings`) clean; all five new smoke

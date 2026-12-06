@@ -15,8 +15,8 @@ conversation while a different conversation remains selected.
 
 ## Context
 
-- [Glass documentation index](../../INDEX.md)
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Glass documentation index](../../../../docs/INDEX.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Project-local thread picker](issue64-project-thread-picker-001.md)
 - [Glass delivery plan](../README.md)
 

@@ -1,6 +1,6 @@
 # Coding workflow delivery
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Status: functional v1 delivered and verified locally on 2026-10-10. All twenty items are implemented with performance and consistent presentation as delivery requirements. See [verification and limitations](reviews/workflow-next-20-001.md).
 

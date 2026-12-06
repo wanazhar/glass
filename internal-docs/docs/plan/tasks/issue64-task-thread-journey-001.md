@@ -16,7 +16,7 @@ journey from the manual-agent three-thread journey.
 
 ## Context
 
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Task identity in the Project Threads picker](issue64-task-thread-labels-001.md)
 - [Three-thread homespace journey](issue64-three-thread-journey-001.md)
 - [Glass delivery plan](../README.md)

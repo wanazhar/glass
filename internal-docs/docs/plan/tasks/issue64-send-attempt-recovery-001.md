@@ -20,7 +20,7 @@ or a run-level settled event.
 - [Durable worker phase recovery](issue63-run-phase-recovery-001.md)
 - [Durable thread/session recovery](issue63-core-session-resume-001.md)
 - [Attention inbox](issue63-attention-inbox-001.md)
-- [Development Runtime](../../development-runtime.md)
+- [Development Runtime](../../../../docs/development-runtime.md)
 
 `RunId` identifies a worker incarnation. A separate attempt ID identifies each
 submitted prompt, follow-up, or steering request. Runtime request IDs correlate

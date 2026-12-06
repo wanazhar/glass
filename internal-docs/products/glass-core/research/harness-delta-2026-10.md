@@ -1,6 +1,6 @@
 # Harness delta survey — August–October 2026
 
-Research snapshot. External project details describe the cited collection period; use the [current guides](../docs/INDEX.md) for glass-core behavior.
+Research snapshot. External project details describe the cited collection period; use the [current guides](../../../../products/glass-core/docs/INDEX.md) for glass-core behavior.
 
 Follow-up to `harness-features-2026.md`. Compiled 2026-10-08 from primary sources: vendor changelogs,
 GitHub release bodies and API metadata, official docs, and protocol specifications, all fetched

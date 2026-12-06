@@ -1,6 +1,6 @@
 # Twenty-item final verification
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Date: 2026-10-09
 Source checkpoint: `1890e59` (subsequent changes are verification documentation only).
@@ -67,7 +67,7 @@ Permission profiles and extension confinement are opt-in; the unrestricted defau
 and existing motion/theme remain. Strict confinement refuses unsupported policies.
 Network declarations bound outbound TCP ports, not hosts, UDP or Unix sockets;
 process creation itself is not denied, and children inherit the applicable jail.
-See [the enforcement contract](../../security-confinement.md).
+See [the enforcement contract](../../../../../../products/glass-core/docs/security-confinement.md).
 
 ## Complete smoke inventory
 

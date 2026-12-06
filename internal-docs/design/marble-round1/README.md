@@ -1,6 +1,6 @@
 # Marble iOS · round 1
 
-**Design proposal, not shipped behavior.** This round is for [Marble](../../docs/marble.md), the self-hosted personal companion. It does not change the Marble app, its host, or Glass iOS. [PR draft](PR.md) · [Current app](before/) · [Phone proposals](iphone/) · [iPad proposals](ipad/) · [Sheets](sheets/) · [Splash](splash/)
+**Design proposal, not shipped behavior.** This round is for [Marble](../../../docs/marble.md), the self-hosted personal companion. It does not change the Marble app, its host, or Glass iOS. [PR draft](PR.md) · [Current app](before/) · [Phone proposals](iphone/) · [iPad proposals](ipad/) · [Sheets](sheets/) · [Splash](splash/)
 
 ## Recommendation
 
@@ -81,7 +81,7 @@ The [transcript sheet](sheets/components-light.png) covers avatars, a user bubbl
 
 The [baseline](before/) is the unmodified Marble app from main (`ca3e30c4`), on an iPhone 17 Pro with a seeded local Marble host and the repository's fake Core fixture. The copied prompts and raw operational line are fixture output, not sample copy for the proposal. Compare it with the proposal on the same iOS 26.5 device and status bar. The older PR #131 assets are reference only; the baseline was captured before rendering the proposal.
 
-The prototype used deterministic SwiftUI fixtures, not production host traffic. It was removed when the design moved into the [Marble app](../../apps/glass-marble-ios/). The images here record the original proposal, including the Everyone-first variant that was not selected.
+The prototype used deterministic SwiftUI fixtures, not production host traffic. It was removed when the design moved into the [Marble app](../../../apps/glass-marble-ios). The images here record the original proposal, including the Everyone-first variant that was not selected.
 
 Use the iOS 26+ runtime. Launch with no state argument or with `splash` to see the greeting. The XL captures cover [picker](iphone/picker-xl.png), [chat](iphone/chat-xl.png), [memory](iphone/memory-xl.png) and [creation](iphone/new-marble-xl.png). Layouts scroll instead of shrinking content as text grows. Further checks should include the larger accessibility categories, VoiceOver focus order, Increase Contrast and a real keyboard.
 

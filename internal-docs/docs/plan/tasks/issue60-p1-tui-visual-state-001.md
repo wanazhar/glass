@@ -18,7 +18,7 @@ keeping the live-view toggle enabled.
 
 - [Issue #60](https://github.com/wanazhar/glass/issues/60), finding F9
 - [Source report #42](https://github.com/wanazhar/glass/issues/42), section 9
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Overlay-priority task](issue60-p1-tui-overlay-priority-001.md)
 - [Worker request-coalescing task](issue60-p1-worker-request-coalescing-001.md)
 

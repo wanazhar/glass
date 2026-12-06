@@ -16,9 +16,9 @@ history; all changes belong in new commits.
 # Context
 
 - [Shared workspace design](../analysis/shared-workspace.md)
-- [Glass documentation index](../../INDEX.md)
-- [Maintainer handbook](../../maintainers/README.md)
-- [Imported product guide](../../../products/glass-core/README.md)
+- [Glass documentation index](../../../../docs/INDEX.md)
+- [Maintainer handbook](../../../../docs/maintainers/README.md)
+- [Imported product guide](../../../../products/glass-core/README.md)
 - [Migration evidence](../../migration/glass-core-monorepo.md)
 
 # Paths

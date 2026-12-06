@@ -1,6 +1,6 @@
 # pi durability survey — what to borrow
 
-Research snapshot. External project details describe the cited collection period; use the [current guides](../docs/INDEX.md) for glass-core behavior.
+Research snapshot. External project details describe the cited collection period; use the [current guides](../../../../products/glass-core/docs/INDEX.md) for glass-core behavior.
 
 Compiled 2026-10-08 from primary sources: a clone of `github.com/earendil-works/pi`
 at tag `v1.1.0` (release 2026-10-07), its in-tree docs and packages, and the
@@ -154,7 +154,7 @@ promise.
 ## Native implementation follow-up — 2026-10-15
 
 The earlier decision to skip documents and a task graph is superseded by the
-[native durable runtime](../docs/reference/durable.md). The new implementation
+[native durable runtime](../../../../products/glass-core/docs/reference/durable.md). The new implementation
 uses Rust and GC's existing execution engine. See that reference for atomic
 commits, recovery, ownership, migrations, and observation, including explicit
 storage bounds and differences from Pi's TypeScript/platform APIs.

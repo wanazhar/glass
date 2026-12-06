@@ -114,24 +114,24 @@ event load.
 Status: Current 0.3.14 source behavior for the 2026-08-29 release record.
 The `0.3.13` release notes and migration guide are historical records for the
 earlier tagged release; they are not current-source instructions. The
-[documentation index](../INDEX.md#glass-documentation) is the navigation map
+[documentation index](../../../docs/INDEX.md#glass-documentation) is the navigation map
 for this source line.
 
-The [0.3.14 release notes](../releases/0.3.14.md) and
-[0.3.14 migration guide](../migration/0.3.14.md) route the current release
+The [0.3.14 release notes](../../../docs/releases/0.3.14.md) and
+[0.3.14 migration guide](../../../docs/migration/0.3.14.md) route the current release
 contract. The [0.3.14 release evidence](../release-evidence.md#0314-release-evidence)
 holds the exact-source records and closed publication evidence. The
-historical [0.3.13 release notes](../releases/0.3.13.md) and
-[0.3.13 migration guide](../migration/0.3.13.md) retain their original
+historical [0.3.13 release notes](../../../docs/releases/0.3.13.md) and
+[0.3.13 migration guide](../../../docs/migration/0.3.13.md) retain their original
 version claims.
 
 | Current source area | Status and reference |
 |---|---|
-| TUI onboarding and development-suite launch | 0.3.14; [Development TUI](../architecture/development-tui.md) and [Development Runtime](../development-runtime.md) |
-| Editor source/diff rendering, soft-wrap, cursor synchronization, and review state | 0.3.14; [Development TUI](../architecture/development-tui.md) and [Development Runtime](../development-runtime.md) |
-| Actor-attributed editor collaboration | 0.3.14; [Development Runtime](../development-runtime.md) and [MCP tool catalog](../mcp-tools.md) |
-| Kitty/live browser presentation | 0.3.14; [Mobile and remote](../mobile-remote.md) and [browser connection](../architecture/browser-connection.md) |
-| Pi runtime and external harness workflow | Historical implementation evidence; [retired runtime note](../migration/pi-sdk-runtime.md), [Development Runtime](../development-runtime.md), and [CLI](../cli.md) |
+| TUI onboarding and development-suite launch | 0.3.14; [Development TUI](../../../docs/architecture/development-tui.md) and [Development Runtime](../../../docs/development-runtime.md) |
+| Editor source/diff rendering, soft-wrap, cursor synchronization, and review state | 0.3.14; [Development TUI](../../../docs/architecture/development-tui.md) and [Development Runtime](../../../docs/development-runtime.md) |
+| Actor-attributed editor collaboration | 0.3.14; [Development Runtime](../../../docs/development-runtime.md) and [MCP tool catalog](../../../docs/mcp-tools.md) |
+| Kitty/live browser presentation | 0.3.14; [Mobile and remote](../../../docs/mobile-remote.md) and [browser connection](../../../docs/architecture/browser-connection.md) |
+| Pi runtime and external harness workflow | Historical implementation evidence; [retired runtime note](../../../docs/migration/pi-sdk-runtime.md), [Development Runtime](../../../docs/development-runtime.md), and [CLI](../../../docs/cli.md) |
 
 ## Active plan: Consolidated cross-surface bugs (issue #60)
 

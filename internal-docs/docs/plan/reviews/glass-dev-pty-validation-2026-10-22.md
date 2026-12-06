@@ -84,7 +84,7 @@ bracketed paste was verified by a focused unit test; the PTY editor test verifie
 ordinary typed input and save.
 
 Keyboard and pointer paths were checked against the full key table in the
-[current TUI guide](../../architecture/development-tui.md):
+[current TUI guide](../../../../docs/architecture/development-tui.md):
 
 | Input family | Observed in PTY/tests | Inventory-only or not run |
 |---|---|---|

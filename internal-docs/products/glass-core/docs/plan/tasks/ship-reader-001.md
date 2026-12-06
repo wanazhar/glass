@@ -5,7 +5,7 @@ scope: shared transcript search and reading anchors (items 8-9)
 ---
 # Delivery: reader
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 This task implements roadmap items 8–9 in `transcript.rs`, `layout.rs`,
 `reader.rs`, and `live.rs`. Main-loop integration is handled separately.

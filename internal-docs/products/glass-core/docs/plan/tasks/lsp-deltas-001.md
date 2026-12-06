@@ -7,7 +7,7 @@ depends-on: []
 
 # LSP diagnostic deltas and stale-checked code actions
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Roadmap item 30. This task closes the acceptance gap in
 [research/t3code-parity-2026-10-10.md](../../../research/t3code-parity-2026-10-10.md)

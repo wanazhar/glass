@@ -15,8 +15,8 @@ application exit using the keyboard alone.
 
 ## Context
 
-- [Glass documentation index](../../INDEX.md)
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Glass documentation index](../../../../docs/INDEX.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Attention inbox](issue63-attention-inbox-001.md)
 - [Project-local thread picker](issue64-project-thread-picker-001.md)
 - [Glass delivery plan](../README.md)

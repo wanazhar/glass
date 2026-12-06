@@ -1,6 +1,6 @@
 # Twenty-item shipping round
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Status: all 20 items implemented and verified locally on 2026-10-09.
 

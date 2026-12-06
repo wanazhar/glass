@@ -1,6 +1,6 @@
 # Implementation records
 
-[Documentation](../INDEX.md)
+[Documentation](../../../../../products/glass-core/docs/INDEX.md)
 
 These records preserve source observations, implementation scope, and verification
 at their recorded checkpoint. Consult the current guides for supported behavior.
@@ -155,5 +155,5 @@ External project observations have not been revalidated by this editorial update
 
 ## Previous guide locations
 
-- [Workbench guide](../workbench.md): retained entry point for links written
+- [Workbench guide](../../../../../products/glass-core/docs/workbench.md): retained entry point for links written
   before user guides and detailed references were separated.

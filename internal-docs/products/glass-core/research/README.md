@@ -1,6 +1,6 @@
 # Research snapshots
 
-[Documentation](../docs/INDEX.md)
+[Documentation](../../../../products/glass-core/docs/INDEX.md)
 
 These records preserve source observations, implementation scope, and verification
 at their recorded checkpoint. Consult the current guides for supported behavior.

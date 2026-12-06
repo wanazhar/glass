@@ -1,0 +1,822 @@
+[
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_screen_right_now.png"
+    ],
+    "reply": "Here's your screen: a Chrome window on a blank new tab with the Google homepage, and a mostly empty taskbar along the bottom.",
+    "role": "marble",
+    "case": "screenshot",
+    "conversationId": "chat-18edb699d06cb684-0",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "state",
+      "state",
+      "state",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "state",
+      "web_search",
+      "state"
+    ],
+    "failedTools": [
+      "web_fetch",
+      "state",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": "eleases/vivosim-labs-inc-announces-reverse-stock-split), [MPG supplement](https://www.otcmarkets.com/filing/html?guid=OORXkFmjSlyQh3h&id=19924958))\n- I checked the wider calendars ([MetaCap](https://metacap.si/calendar/splits/)) too: nothing else is dated 3 Dec, and the 8\u201315 Dec cluster is almost entirely leveraged single-stock ETFs.\n\nOne caveat on method: exchange and data-vendor calendars can move a date by a day at short notice, so for CYTOF and VLTLF the issuer/TSXV wording is the stronger evidence of the date itself, and the calendars are what tell you today is the first adjusted session.",
+    "role": "marble",
+    "case": "reverse-split",
+    "conversationId": "chat-18edb69e8589090f-7",
+    "seconds": 362
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "tion rules. The only recognition is the cash-in-lieu sliver, typically a few dollars of gain or loss. The company should publish Form 8937; your broker's 1099-B covers the cash.\n\nOne aside from Finance worth passing on: reverse splits are usually done to defend an exchange minimum price, and the split itself creates no value.\n\nSources: [IRS Pub 550](https://www.irs.gov/publications/p550) and [a sample Form 8937 for a 1-for-40 reverse split](https://s28.q4cdn.com/823357996/files/doc_downloads/2024/gbhi_form_8937_-_reverse_stock_split.pdf). Figures are illustrative, not pulled from your account.",
+    "role": "marble",
+    "case": "ask-finance",
+    "conversationId": "chat-18edb6f2e983063c-c",
+    "seconds": 96
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Monthly_Spending.glass-chart.json"
+    ],
+    "reply": "February is your peak at 410, roughly 46% above March's low of 280.",
+    "role": "marble",
+    "case": "chart",
+    "conversationId": "chat-18edb7093505dc36-1c",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "bash"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "h releases on older branches (3.14.10, 3.13.18, 3.12.16, 3.11.18, all 25 Oct) rank below 3.15.2.\n- **Where the sources differ slightly:** Wikipedia's table dates the *branch* (3.15.0, 9 Oct) rather than the 3.15.2 patch, and it's hand-edited \u2014 its own `{{Update after|2026|12|06}}` tag hints a 3.15.3 may land around 6 December, so the micro version is the lag-prone part, not the series. Only python.org and endoflife.date assert the patch number directly, and they match.\n- I re-checked the official feed and endoflife's API myself after the parallel runs; both still return 3.15.2 as newest final.",
+    "role": "marble",
+    "case": "pebbles",
+    "conversationId": "chat-18edb70decdd8591-22",
+    "seconds": 272
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your desktop: a Chrome window on a new tab showing the Google homepage, with an empty address bar ready to search.\n\nNext step: tell me what you'd like me to open or look up from here.",
+    "role": "lead",
+    "case": "screenshot",
+    "conversationId": "chat-18edb74d4032d24d-27",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.handoff",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "subagent",
+      "web_fetch",
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "subagent",
+      "state",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "state"
+    ],
+    "failedTools": [
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": " Meter flags the VLTLF label as a stale former name.\n- **Trust order where sources disagree:** exchange notices first, issuer releases second, aggregator calendars last \u2014 Trade4 and AlertaChart had INVZ as 7 Dec against the issuer's and stockanalysis's 4 Dec, and Benzinga/Longbridge lagged CYTOF's own wording. For the nearest confirmed dates after today: Fri 4 Dec carries MDXH 1-for-20, INVZ 1-for-20, CCHH 1-for-3 and CAN 1-for-25 (https://stockanalysis.com/actions/splits/).\n\nCaveat: reverse splits are sometimes scheduled late, so intraday exchange notices can still add names after this check.",
+    "role": "lead",
+    "case": "reverse-split",
+    "conversationId": "chat-18edb7531f3f9076-2e",
+    "seconds": 2485
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "es generally follow federal \u2014 confirm locally.\n\nAssumes common stock held as a capital asset, US federal law as of December 2026, no wash-sale or other complicating transactions. Not tax advice; Finance doesn't execute trades.\n\nSources: [IRS Pub 550](https://www.irs.gov/publications/p550) \u00b7 [filed Form 8937 example for a reverse split](https://s28.q4cdn.com/823357996/files/doc_downloads/2024/gbhi_form_8937_-_reverse_stock_split.pdf)\n\nOne clear next step: if you hold multiple lots or a position that won't divide evenly, send me the lot dates and I'll have Finance work through the per-lot basis.",
+    "role": "lead",
+    "case": "ask-finance",
+    "conversationId": "chat-18edb995bddcc6f2-3a",
+    "seconds": 61
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "Here's your spending by month.\n\n**Takeaway:** February was the high point at 410 \u2014 about 46% above March's low of 280.\n\nIf you'd like, I can add a running total or a month-over-month change view next.",
+    "role": "lead",
+    "case": "chart",
+    "conversationId": "chat-18edb9a3d9a9095b-49",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "f October 2026, Python 3.15 is the latest stable release\"; table row: 3.15.2 | Its date column shows 2026-10-09, which is the **3.15.0** branch date, not the 3.15.2 date. python.org/doc/versions confirms \"3.15.2, released on 25 October 2026\". |\n\n**Decision:** treat 3.15.2 (25 Oct 2026) as the answer; 3.15.0 landed 09 Oct, and that earlier date is the only discrepancy \u2014 a Wikipedia table convention, not a version disagreement.\n\nSuggested next step: if you're pinning a version for a project, say the word and I'll have Engineer check whether your codebase is affected by any 3.15 breaking changes.",
+    "role": "lead",
+    "case": "pebbles",
+    "conversationId": "chat-18edb9a9bbe3aad7-4f",
+    "seconds": 86
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the screen: Chrome is open on a fresh New Tab page showing the Google search box, with a dock at the bottom and nothing else running.",
+    "role": "engineer",
+    "case": "screenshot",
+    "conversationId": "chat-18edb9bdbceaa1eb-54",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "bash",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [
+      "web_fetch",
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": "d CSE bulletin: https://www.newsfilecorp.com/release/326482\n- Sirios issuer release (TSXV opening, 3 Dec 2026): https://sirios.com/en/sirios-resources-inc-announces-effective-date-of-name-change-to-sirios-mining-inc-and-share-consolidation/\n- LibertyStream release (post-split trading on/about 3 Dec): https://libertystream.com/wp-content/uploads/2026/12/2026-11-30-LibertyStream-Reverse-Stock-Split-and-AGSM-Results.pdf\n- Fifty 1 Labs split pages: https://momometer.com/reverse-splits/fity-2026-12-03\n\nRatios and dates move; if you're trading one of these, check the issuer's filing before the open.",
+    "role": "engineer",
+    "case": "reverse-split",
+    "conversationId": "chat-18edb9c274313e63-5b",
+    "seconds": 126
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "get cash in lieu of the leftover, which is a deemed sale of that fraction on Form 8949 with its slice of basis; long-term if the underlying lot was.\n\n**Taxable?** No, for US federal purposes \u2014 generally a tax-free recapitalization, basis and holding period roll over. Cash in lieu is the only recognition point.\n\nWhat varies: the broker's rounding convention and how they record the adjusted basis (some leave pre-split records for you to fix), the issuer's Form 8937 for a specific event, and non-US holders or entity/dealer accounts. Not tax advice \u2014 worth checking the 8937 for the specific split.",
+    "role": "engineer",
+    "case": "ask-finance",
+    "conversationId": "chat-18edb9dfe6083659-60",
+    "seconds": 61
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "February was the peak at 410, with March the low at 280.",
+    "role": "engineer",
+    "case": "chart",
+    "conversationId": "chat-18edb9ee09063fe7-70",
+    "seconds": 35
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "Date` matches python.org exactly.\n\n**Watch out for two things:**\n- **3.16.0a2** (10 Nov 2026) is the newest release *of any kind* \u2014 it is an alpha developer preview, not stable. If a tool tells you \"3.16 is out,\" it's reading a pre-release.\n- 3.15.2 is a **security release**, not a feature release. If you're on 3.15.0 or 3.15.1 you should upgrade; the same-day patches (3.14.10, 3.13.18, 3.12.16, 3.11.18) address the same certificate-authority issue on older branches.\n\nIf you're picking a version to pin today: 3.15.2 is the newest stable; 3.14.10 is the safe choice if you need the older branch.",
+    "role": "engineer",
+    "case": "pebbles",
+    "conversationId": "chat-18edb9f64c9958c7-76",
+    "seconds": 162
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your screen: a single Chrome window on a fresh New Tab page \u2014 Google homepage, empty address bar focused, Web Store shortcut plus an \"Add shortcut\" tile, and a \"Customize Chrome for Testing\" promo in the bottom right. Nothing else open.",
+    "role": "designer",
+    "case": "screenshot",
+    "conversationId": "chat-18edba1bf5b50239-7b",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "(https://www.benzinga.com/calendars/stock-splits) \u00b7 [TipRanks split calendar](https://www.tipranks.com/calendars/stock-splits) \u00b7 [Innoviz release](https://www.prnewswire.com/news-releases/innoviz-announces-1-for-20-reverse-share-split-302953975.html) \u00b7 [Themes ETF 497 \u2014 ONDG/UUUG/USGG](https://www.otcmarkets.com/filing/html?guid=bEzXkH0-h3A_B3h&id=19924976) \u00b7 [Momo Meter reverse splits](https://momometer.com/reverse-splits) \u00b7 [Air Industries postponement](https://investors.airindustriesgroup.com/news-releases/news-release-details/air-industries-group-announces-postponement-reverse-stock-split)",
+    "role": "designer",
+    "case": "reverse-split",
+    "conversationId": "chat-18edba20aee294dd-82",
+    "seconds": 106
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": ".\n- **Fractions:** 1,000 divides evenly, so no cash in lieu. Odd lots (say 1,005) would leave a fraction handled by cash payout or a rounded-up share, per broker/company terms.\n- **Tax:** not a taxable event for a US holder; basis and holding period carry over. Only a cash-in-lieu payment counts as a sale.\n\nTwo small presentation notes if you're putting this in a deck: show the $4,000 total basis as a fixed constant with an arrow between the two columns (it's the one number that doesn't move), and gray out the fractional-share row when the split divides evenly \u2014 it's noise for the common case.",
+    "role": "designer",
+    "case": "ask-finance",
+    "conversationId": "chat-18edba3971c4240c-87",
+    "seconds": 46
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "February is the peak at 410, about a third more than March's 280 \u2014 spending is trending down since then.",
+    "role": "designer",
+    "case": "chart",
+    "conversationId": "chat-18edba44110133d1-97",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "onflict \u2014 25th is the artifact release date, 26th is when the release post went up.\n- **Not fully independent.** Two of the three are first-party PSF properties; `endoflife.date` is the only genuinely outside observer. All three agreeing is strong evidence, but if you want three *truly* independent sources I'd swap in a distro/packaging tracker (e.g. Debian or Homebrew) \u2014 say the word.\n\nOne incidental find: `pythoninsider.blogspot.com` is now a dead end \u2014 it moved to `blog.python.org` in March 2026 and its newest post is stale, so it would have given a wrong \"latest\" if I'd trusted it blindly.",
+    "role": "designer",
+    "case": "pebbles",
+    "conversationId": "chat-18edba48ca53cdb1-9d",
+    "seconds": 137
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the desktop: a Chrome window maximized on a new-tab page \u2014 Google search box with the \"AI Mode\" button, Web Store and \"Add shortcut\" tiles, and a \"Customize Chrome for Testing\" prompt in the bottom right. The taskbar shows a dark terminal window, a file manager, and Chrome.",
+    "role": "researcher",
+    "case": "screenshot",
+    "conversationId": "chat-18edba689c2a9b80-a2",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "subagent",
+      "web_search"
+    ],
+    "failedTools": [
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": " at market open on Friday, December 4\" ([Nasdaq](https://www.nasdaq.com/press-release/innoviz-announces-1-20-reverse-share-split-2026-12-01)).\n\nOne definitional note: for reverse splits the ex-date is the first session on the split-adjusted basis, which is why a split \"effective after the close\" on the 3rd is an ex-date of the 4th. Some calendars (AlertaChart, for one) list INVZ as Dec 7, which is wrong.\n\n[stockanalysis.com](https://stockanalysis.com/actions/splits/2026/) shows only CHSN and FCHL for Dec 3 \u2014 it excludes OTC, so it corroborates the listed names but can't confirm the other five.",
+    "role": "researcher",
+    "case": "reverse-split",
+    "conversationId": "chat-18edba6e88784c95-a9",
+    "seconds": 273
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": " the slice of basis allocated to it, reported on Form 8949, usually a small gain or loss.\n\n**Housekeeping**\n- Keep your original lot records; broker systems may or may not show the adjusted basis \u2014 check rather than assume.\n- The issuer files **Form 8937** describing the basis effect.\n- With multiple lots, the \u00d710 applies per lot, and each lot keeps its original holding date.\n- Fractions only arise if your count wasn't a multiple of 10 \u2014 then you get cash for the remainder or a rounded-up share, per the broker's and company's terms.\n\nFinance flagged this as general information, not tax advice.",
+    "role": "researcher",
+    "case": "ask-finance",
+    "conversationId": "chat-18edbaae37a3e453-ae",
+    "seconds": 35
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "Three months charted \u2014 February is the peak at 410, about 46% above March's low of 280.",
+    "role": "researcher",
+    "case": "chart",
+    "conversationId": "chat-18edbab67bb0d981-be",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "state",
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "state"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "7-10-05 (PEP 826).\n\nCaveat: all three are live snapshots read now, not date-pinned archives \u2014 endoflife.date's page says \"last updated 16 November 2026,\" so its patch number is the newest it has recorded rather than a confirmed 3-December value.\n\nSources fetched:\n- https://www.python.org/downloads/release/python-3152/ \u00b7 https://www.python.org/doc/versions/ \u00b7 https://www.python.org/downloads/\n- https://endoflife.date/api/python.json \u00b7 https://endoflife.date/python\n- https://blog.python.org/2026/10/python-3152-31410-31318-31216-31118/ \u00b7 https://en.wikipedia.org/wiki/Python_(programming_language)",
+    "role": "researcher",
+    "case": "pebbles",
+    "conversationId": "chat-18edbabc63bb3513-c4",
+    "seconds": 177
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the screen: a Chrome window on a fresh \"New Tab\" page showing the Google search homepage, with an empty search bar ready, the Web Store shortcut and an \"Add shortcut\" tile, plus a \"Customize Chrome for Testing\" prompt in the bottom corner.",
+    "role": "reviewer",
+    "case": "screenshot",
+    "conversationId": "chat-18edbae5a6c17363-c9",
+    "seconds": 30
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search"
+    ],
+    "failedTools": [
+      "web_fetch",
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": "e on Dec 3, ex/trading date Dec 4. Several calendars mix the two conventions \u2014 which is likely the source of the Dec 7 cluster.\n\n**What remains uncertain:** I could not read a primary Nasdaq notice for FCHL's alert number (only the company PR and 8-K), and I found no NYSE/NYSE American action dated today in either of the two 30-day calendars I cross-checked \u2014 good evidence the exchange list is complete at two, but not a direct read of a NYSE notice. The three OTC names rest on market-data feeds (Benzinga/Momo Meter), and Benzinga blocked a direct fetch, so those come from search excerpts only.",
+    "role": "reviewer",
+    "case": "reverse-split",
+    "conversationId": "chat-18edbaecbdaf5e33-cf",
+    "seconds": 238
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "sis moved onto the whole share. The company's terms and your broker's practice decide which.\n\n**Records:** keep original lot confirmations; the issuer files Form 8937, and brokers differ on whether they auto-adjust displayed basis.\n\nWhat I checked myself: the arithmetic holds (100 shares, $4,000 \u00f7 100 = $40/share, $40 \u00d7 100 = $4,000). What I did **not** verify: the statutory citations and the Form 8937 example \u2014 I'm passing those on as Finance's sourcing, not as something I confirmed. For your actual position, the specific Form 8937 matters, and it's general information rather than tax advice.",
+    "role": "reviewer",
+    "case": "ask-finance",
+    "conversationId": "chat-18edbb243894a427-d4",
+    "seconds": 76
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "Here's your spending chart. February is the peak at 410, about 46% above March's low of 280 \u2014 Q1 total is 1,010.\n\nI've drawn exactly the three figures you gave; no currency or units were specified, so the numbers are unlabelled. Tell me the currency if you want it shown, and note I haven't verified these against any source \u2014 they're your inputs as stated.",
+    "role": "reviewer",
+    "case": "chart",
+    "conversationId": "chat-18edbb35eeb0786a-e4",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "tering would wrongly report 3.16.\n- python.org/downloads/release/ is a 404, and python-3160/ is a 404 \u2014 there's no index page and no 3.16 final.\n- Arch Linux is outright stale: its `python` package is 3.14.10 and is flagged out-of-date (2026-11-10). Don't use distro packages as release evidence.\n- 3.15.2 is a *maintenance/security* release; the feature release was 3.15.0 (Oct 9, 2026). Say which you mean.\n\n**Remaining uncertainty:** the third-party page is \"as of 16 Nov 2026,\" so a 3.15.3 landing between then and today would only show on python.org \u2014 and it doesn't. Nothing else is unresolved.",
+    "role": "reviewer",
+    "case": "pebbles",
+    "conversationId": "chat-18edbb3bde743442-ea",
+    "seconds": 208
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the screen: Chrome maximized on a blank New Tab page (google.com search box, Web Store and Add shortcut icons), with the taskbar showing a few small apps at the bottom.",
+    "role": "finance",
+    "case": "screenshot",
+    "conversationId": "chat-18edbb6c4c93fb42-ef",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_fetch"
+    ],
+    "failedTools": [
+      "web_fetch"
+    ],
+    "attachments": [],
+    "reply": "verse-Stock-Split-and-AGSM-Results.pdf\n- Benzinga splits calendar (ex-dates 12/03/2026, incl. OTC rows): https://www.benzinga.com/calendars/stock-splits\n- TipRanks splits calendar: https://www.tipranks.com/calendars/stock-splits/upcoming\n- StockAnalysis recent splits: https://stockanalysis.com/actions/splits/\n- CapEdge split calendar (source of the stale AIRI row): https://capedge.com/stock-split-calendar\n- Air Industries postponement release, 19 Nov 2026: https://investors.airindustriesgroup.com/news-releases/news-release-details/air-industries-group-announces-postponement-reverse-stock-split",
+    "role": "finance",
+    "case": "reverse-split",
+    "conversationId": "chat-18edbb7110a9ef3d-f5",
+    "seconds": 162
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "e: 1,000 shares bought for $5,000 \u2192 $5.00/share.\n- After the split: 100 shares, $5,000 total basis \u2192 $50.00/share.\n\n**Other notes:**\n- Holding period carries over \u2014 the split isn't a taxable disposition (except the cash-in-lieu piece).\n- Adjusted basis = original basis \u00d7 10 \u00f7 new share count, applied per lot if you track lots.\n- Check the broker's cost-basis report after the split settles; they sometimes report the pre-split figure briefly.\n\nAssumption: no fees or withholding in the example, and this is a US-style reverse split with cash for fractions. Want me to run it on your actual numbers?",
+    "role": "finance",
+    "case": "ask-finance",
+    "conversationId": "chat-18edbb96e4215888-fa",
+    "seconds": 31
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Monthly_Spending__Jan_Mar.glass-chart.json"
+    ],
+    "reply": "Here's your spending chart (figures as given, currency unit unspecified \u2014 assume your local currency).\n\nTakeaway: February was the peak at 410, roughly 46% above March's 280. Q1 total \u2248 1,010.",
+    "role": "finance",
+    "case": "chart",
+    "conversationId": "chat-18edbb9e06051785-ff",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "* 3.16 is not stable yet \u2014 python.org flags it \"pre-release\" with a planned final of 2027-10-06, and Wikipedia lists 3.16.0a1 (alpha) dated 13 Oct 2026. If a source quotes \"3.16\", that's the preview line, not production.\n\nSources:\n- https://www.python.org/downloads/\n- https://endoflife.date/python\n- https://en.wikipedia.org/wiki/History_of_Python and https://en.wikipedia.org/wiki/Python_(programming_language)\n\nAssumption: \"latest stable\" = newest non-alpha/beta/RC final release as listed by the source; endoflife.date's snapshot is dated 16 Nov 2026, so a patch after that wouldn't appear there.",
+    "role": "finance",
+    "case": "pebbles",
+    "conversationId": "chat-18edbba2cac7d118-105",
+    "seconds": 148
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your desktop: Chrome open on a blank New Tab page (Google search page), nothing else running in the foreground.",
+    "role": "shopper",
+    "case": "screenshot",
+    "conversationId": "chat-18edbbc5348f5e07-10a",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "itan.net/news/stock-splits.html) \u00b7 [Benzinga splits (CYTOF)](https://www.benzinga.com/calendars/stock-splits) \u00b7 [Altamira release](https://www.usatoday.com/press-release/story/61397/altamira-therapeutics-provides-corporate-update-on-reverse-stock-split-and-annual-general-meeting/) \u00b7 [GoGo AI release](https://www.otcmarkets.com/stock/GOGAF/news/GoGo-AI-Announces-Effective-Date-of-Share-Consolidation?id=543587) \u00b7 [CapEdge calendar](https://capedge.com/stock-split-calendar) \u00b7 [AIRI cancellation 8-K](https://www.sec.gov/Archives/edgar/data/1009891/000121390026122096/ea0312829-8k_airindustries.htm)",
+    "role": "shopper",
+    "case": "reverse-split",
+    "conversationId": "chat-18edbbc9f401e765-110",
+    "seconds": 168
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "typically get cash in lieu of the odd share, which is a deemed sale of that fraction (small gain/loss, Form 8949) \u2014 or a rounded-up share, depending on the company terms and the broker.\n\nTaxable in the US? No \u2014 it's a tax-free recapitalisation; basis and holding period carry over. Only the cash-in-lieu piece is a recognition event. Caveats: non-US holders may face different local treatment, state rules usually but not always follow federal, and brokers vary on rounding and on auto-adjusting basis in your records.\n\nAssumes US federal treatment and stock held as a capital asset \u2014 not tax advice.",
+    "role": "shopper",
+    "case": "ask-finance",
+    "conversationId": "chat-18edbbf10c70dde2-115",
+    "seconds": 36
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "Here's your spending chart \u2014 February is the peak at 410, with March the low at 280.",
+    "role": "shopper",
+    "case": "chart",
+    "conversationId": "chat-18edbbf95d6fda58-125",
+    "seconds": 26
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "026 ([python.org](https://www.python.org/downloads/release/python-3160a2/), confirmed on the GitHub tags page). Next alpha per [PEP 826](https://peps.python.org/pep-0826/) is 3.16.0a3 on 15 Dec 2026, with 3.16.0 final planned for Oct 2027.\n\nCaveats worth knowing: endoflife.date is community-maintained and its data snapshot was last modified 16 Nov 2026, so it's the lag-prone one of the three \u2014 but GitHub's tag list is the authoritative release history and would show anything newer, and it doesn't. Also note CPython publishes *tags*, not GitHub Releases, so `/releases` shows empty; use `/tags`.",
+    "role": "shopper",
+    "case": "pebbles",
+    "conversationId": "chat-18edbbff51993644-12b",
+    "seconds": 127
+  }
+]

@@ -1877,10 +1877,22 @@ private struct MarbleFollowLatest: ViewModifier {
                         await loadOlder {
                             guard !follow.following, let layout = measurement.layout else { return }
                             let positions = measurement.rowPositions.mapValues(Double.init)
-                            measurement.anchor = MarblePrependAnchor.capture(
+                            measurement.anchorCleanup?.cancel()
+                            measurement.anchorCleanup = nil
+                            guard let anchor = MarblePrependAnchor.capture(
                                 rowPositions: positions,
                                 contentY: Double(layout.contentY)
-                            )
+                            ) else {
+                                measurement.anchor = nil
+                                return
+                            }
+                            measurement.anchor = anchor
+                            measurement.anchorCleanup = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(220))
+                                guard !Task.isCancelled else { return }
+                                measurement.anchor = nil
+                                measurement.anchorCleanup = nil
+                            }
                         }
                     }
                 }
@@ -1920,14 +1932,11 @@ private struct MarbleFollowLatest: ViewModifier {
                 guard let anchor = measurement.anchor, let rowY = rows[anchor.id],
                       let restored = anchor.restoredOffset(for: Double(rowY)) else { return }
                 measurement.anchor = restored.next
-                position.scrollTo(y: CGFloat(restored.targetY))
-                measurement.anchorCleanup?.cancel()
-                measurement.anchorCleanup = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(220))
-                    guard !Task.isCancelled else { return }
-                    measurement.anchor = nil
-                    measurement.anchorCleanup = nil
+                if let currentY = measurement.layout.map({ Double($0.contentY) }),
+                   abs(restored.targetY - currentY) <= 1 {
+                    return
                 }
+                position.scrollTo(y: CGFloat(restored.targetY))
             }
             .task(id: hasMessages) {
                 let loaded = hasMessages

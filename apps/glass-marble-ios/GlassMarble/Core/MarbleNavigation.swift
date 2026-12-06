@@ -330,11 +330,13 @@ public struct MarblePrependAnchor: Sendable, Equatable {
     public let id: String
     public let rowY: Double
     public let offset: Double
+    public let passes: Int
 
-    public init(id: String, rowY: Double, offset: Double) {
+    public init(id: String, rowY: Double, offset: Double, passes: Int = 0) {
         self.id = id
         self.rowY = rowY
         self.offset = offset
+        self.passes = passes
     }
 
     public static func capture(rowPositions: [String: Double], contentY: Double) -> Self? {
@@ -347,9 +349,10 @@ public struct MarblePrependAnchor: Sendable, Equatable {
     }
 
     public func restoredOffset(for updatedRowY: Double) -> (targetY: Double, next: Self)? {
+        guard passes < 3 else { return nil }
         let delta = updatedRowY - rowY
         guard delta > 0.5 else { return nil }
         let targetY = max(0, offset + delta)
-        return (targetY, Self(id: id, rowY: updatedRowY, offset: targetY))
+        return (targetY, Self(id: id, rowY: updatedRowY, offset: targetY, passes: passes + 1))
     }
 }

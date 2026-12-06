@@ -44,10 +44,10 @@ Select the smallest level that answers the question:
 | Level | Data |
 |---|---|
 | `summary` | Page classification and region summaries. |
-| `interactive` | Revision-scoped action references grouped by region. |
-| `structured` | Bounded visible page text. |
-| `detailed` | A bounded compact accessibility projection. |
-| `raw` | The bounded fields and an explicit raw accessibility projection. |
+| `interactive` | Summary data plus revision-scoped action references grouped by region. |
+| `structured` | Interactive data plus bounded visible page text and structured records. |
+| `detailed` | Structured data plus a bounded compact accessibility projection. |
+| `raw` | Detailed data plus an explicit raw accessibility projection. |
 
 Selection guidance:
 

@@ -5926,12 +5926,22 @@ fn everyone_handoff_reply_emits_the_visible_delegate_entry_once() {
     let entries: Vec<TranscriptEntry> = serde_json::from_value(detail["entries"].clone()).unwrap();
     let reply = entries
         .iter()
-        .find(|e| e.task_id == delegate.id && e.kind == "assistant")
+        .find(|e| {
+            e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+        })
         .expect("delegate reply is visible in thread detail");
-    assert_ne!(reply.conversation_id, "everyone");
-    assert!(!disk.transcript.iter().any(|e| e.task_id == delegate.id
+    assert!(disk.transcript.iter().any(|e| e.task_id == delegate.id
         && e.kind == "assistant"
-        && e.conversation_id == "everyone"));
+        && e.conversation_id != "everyone"));
+    assert_eq!(
+        disk.transcript
+            .iter()
+            .filter(|e| {
+                e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+            })
+            .count(),
+        1
+    );
     let replies: Vec<_> = fixture
         .events
         .since(0)
@@ -9387,6 +9397,186 @@ fn an_everyone_mention_routes_to_the_named_marble() {
     assert!(timeline["entries"].as_array().unwrap().len() >= 2);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn assert_everyone_routed_reply(tool: &str, arguments: Value, label: &str, follow_up: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        label,
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--tool-arguments".into(),
+            arguments.to_string(),
+            "--tool-trigger".into(),
+            "ROUTE_RESEARCHER".into(),
+        ],
+    );
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, body) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Routed answer"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    let thread = body["thread"]["id"].as_str().unwrap();
+    let prompt = "@Lead ROUTE_RESEARCHER: Review this request";
+    let (status, body) = fixture.post("/api/everyone", json!({"text":prompt,"thread_id":thread}));
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (target_id, follow_up_id) = loop {
+        let state = fixture.state.lock().unwrap();
+        let target_id = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "researcher" && task.status == "completed")
+            .map(|task| task.id.clone());
+        let follow_up_id = state
+            .tasks
+            .iter()
+            .find(|task| {
+                task.marble_id == "lead"
+                    && task.status == "completed"
+                    && task.prompt.starts_with("[Marble follow-up]")
+            })
+            .map(|task| task.id.clone());
+        let target_visible = target_id.as_ref().is_some_and(|id| {
+            state.transcript.iter().any(|entry| {
+                entry.conversation_id == "everyone"
+                    && entry.task_id == *id
+                    && entry.kind == "assistant"
+                    && entry.speaker == "researcher"
+            })
+        });
+        if target_visible && (!follow_up || follow_up_id.is_some()) {
+            break (target_id.unwrap(), follow_up_id);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "routed Everyone answer did not settle: {:?}",
+            state.tasks
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let (status, body) = fixture.server.handle("GET", "/api/everyone", "");
+    assert_eq!(status, 200, "{body}");
+    let timeline: Value = serde_json::from_str(&body).unwrap();
+    let entries = timeline["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry["taskId"] == target_id
+            && entry["kind"] == "assistant"
+            && entry["speaker"] == "researcher"
+    }));
+    if let Some(follow_up_id) = follow_up_id {
+        assert!(entries.iter().any(|entry| {
+            entry["taskId"] == follow_up_id
+                && entry["kind"] == "assistant"
+                && entry["speaker"] == "lead"
+        }));
+    }
+    assert!(fixture.events.since(0).iter().any(|event| {
+        event.conversation_id == "everyone"
+            && event.task_id == target_id
+            && event.kind == "reply"
+            && event.data["kind"] == "assistant"
+            && event.data["sender"] == "Researcher"
+    }));
+}
+
+#[test]
+fn everyone_lead_handoff_mirrors_researchers_answer_and_event() {
+    assert_everyone_routed_reply(
+        "glass.marble.handoff",
+        json!({"to":"Researcher","brief":"Review the request"}),
+        "everyone-lead-handoff",
+        false,
+    );
+}
+
+#[test]
+fn everyone_lead_delegation_mirrors_researchers_answer_and_combined_follow_up() {
+    assert_everyone_routed_reply(
+        "glass.marble.delegate",
+        json!({"tasks":[{"to":"Researcher","brief":"Review the request"}]}),
+        "everyone-lead-delegation",
+        true,
+    );
+}
+
+fn assert_retry_tool_gate(tool: &str, expected_status: &str, expect_retry: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        &format!("retry-tool-{tool}"),
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--transient-error-after-tool-once".into(),
+        ],
+    );
+    let prompt = format!("Run {tool} before the transient provider failure");
+    assert_eq!(
+        fixture
+            .post(
+                "/api/turns",
+                json!({"text":prompt.clone(),"marbleId":fixture.marble_id}),
+            )
+            .0,
+        202
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        if let Some(task) = state.tasks.iter().find(|task| task.prompt == prompt) {
+            if task.status == expected_status {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "task did not settle after {tool}: {task:?}"
+            );
+        }
+        assert!(Instant::now() < deadline, "task was not accepted");
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = fixture.state.lock().unwrap();
+    let task = state
+        .tasks
+        .iter()
+        .find(|task| task.prompt == prompt)
+        .unwrap();
+    assert_eq!(task.status, expected_status);
+    assert!(
+        state.transcript.iter().any(|entry| {
+            entry.task_id == task.id && entry.kind == "tool" && entry.text.starts_with(tool)
+        }),
+        "the {tool} tool row was not recorded"
+    );
+    assert_eq!(
+        fixture
+            .events
+            .since(0)
+            .iter()
+            .filter(|event| event.kind == "task_retry" && event.task_id == task.id)
+            .count(),
+        if expect_retry { 1 } else { 0 }
+    );
+}
+
+#[test]
+fn automatic_retry_does_not_replay_after_bash() {
+    assert_retry_tool_gate("bash", "failed", false);
+}
+
+#[test]
+fn automatic_retry_replays_after_only_web_search() {
+    assert_retry_tool_gate("web_search", "completed", true);
 }
 
 #[test]

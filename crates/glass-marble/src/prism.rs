@@ -2716,6 +2716,14 @@ impl PrismPool {
                         marble,
                         thread_id.as_deref(),
                     );
+                } else if let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.everyone) {
+                    crate::everyone::reserve_routed_reply(
+                        &mut state,
+                        task_id,
+                        &marble.id,
+                        &marble.name,
+                        ticket.everyone_thread.as_deref(),
+                    );
                 } else if group.is_none() {
                     crate::everyone::claim(&mut state, &format!("marble:{}", marble.id), task_id);
                 }

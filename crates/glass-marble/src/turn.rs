@@ -271,6 +271,9 @@ fn run_with_retry(
         };
         {
             let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+            if !task_tool_rows_allow_retry(&state, &conversation_id, &task_id) {
+                return result;
+            }
             if !state
                 .conversation_mut(&conversation_id)
                 .checkpoints
@@ -282,7 +285,7 @@ fn run_with_retry(
         }
         attempt += 1;
         let delay = provider_backoff(attempt);
-        let limited = error.contains("HTTP 429");
+        let limited = crate::failure::provider_limited(&error);
         conversation.publish(
             "task_retry",
             serde_json::json!({
@@ -321,6 +324,73 @@ fn run_with_retry(
     }
 }
 
+fn task_tool_rows_allow_retry(
+    state: &crate::state::ProductState,
+    conversation_id: &str,
+    task_id: &str,
+) -> bool {
+    const READ_ONLY_BROWSER_TOOLS: &[&str] = &[
+        "browser_snapshot",
+        "browser_get_text",
+        "browser_screenshot",
+        "browser_find",
+        "browser_extract",
+        "browser_verify",
+        "browser_console",
+        "browser_network",
+        "browser_wait_for",
+        "glass.browser.snapshot",
+        "glass.browser.get_text",
+        "glass.browser.screenshot",
+        "glass.browser.find",
+        "glass.browser.extract",
+        "glass.browser.verify",
+        "glass.browser.observe",
+    ];
+    const READ_ONLY_HOST_TOOLS: &[&str] = &[
+        "glass.screen.capture",
+        crate::tools::TOOLS_LIST,
+        crate::tools::TOOLS_DESCRIBE,
+        "glass.workspace.list",
+        "glass.workspace.read",
+        "glass.workspace.search",
+        "glass.marble.list",
+    ];
+
+    state
+        .transcript
+        .iter()
+        .filter(|entry| {
+            entry.conversation_id == conversation_id
+                && entry.task_id == task_id
+                && entry.kind == "tool"
+        })
+        .all(|entry| {
+            let Some((tool, _)) = entry.text.split_once(" · ") else {
+                return false;
+            };
+            let status = entry.text.rsplit(" · ").next().unwrap_or_default();
+            if !matches!(status, "ok" | "failed" | "refused") {
+                return false;
+            }
+            if crate::tools::CORE_WRITE_TOOLS.contains(&tool)
+                || matches!(tool, "edit" | "write" | crate::tools::WORKSPACE_WRITE)
+                || (tool.starts_with("glass.desktop.") && tool != "glass.desktop.windows")
+                || (tool.starts_with("glass.")
+                    && !READ_ONLY_HOST_TOOLS.contains(&tool)
+                    && !tool.starts_with("glass.tools."))
+            {
+                return false;
+            }
+            if (tool.starts_with("browser_") || tool.starts_with("glass.browser."))
+                && !READ_ONLY_BROWSER_TOOLS.contains(&tool)
+            {
+                return false;
+            }
+            true
+        })
+}
+
 /// How long a provider pause waits before the same task resumes. Core has
 /// already backed off inside the request, so the first resume is immediate;
 /// later ones wait 15 s, doubling to at most five minutes. Pauses never end
@@ -334,12 +404,53 @@ fn provider_backoff(attempt: u32) -> Duration {
 
 #[cfg(test)]
 mod backoff_tests {
+    use crate::state::{ProductState, TranscriptEntry};
+
     #[test]
     fn provider_pauses_back_off_without_a_final_attempt() {
         let waits: Vec<u64> = (1..=9)
             .map(|n| super::provider_backoff(n).as_secs())
             .collect();
         assert_eq!(waits, [0, 15, 30, 60, 120, 240, 300, 300, 300]);
+    }
+
+    #[test]
+    fn automatic_retry_is_refused_after_a_completed_bash_tool_row() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "bash · cargo test · ok".into(),
+            ..Default::default()
+        });
+        assert!(!super::task_tool_rows_allow_retry(&state, "chat", "task"));
+    }
+
+    #[test]
+    fn automatic_retry_is_allowed_after_only_read_only_tool_rows() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "web_search · glass marble · ok".into(),
+            ..Default::default()
+        });
+        assert!(super::task_tool_rows_allow_retry(&state, "chat", "task"));
+    }
+
+    #[test]
+    fn automatic_retry_is_refused_when_a_tool_outcome_is_unknown() {
+        let mut state = ProductState::default();
+        state.push_transcript(TranscriptEntry {
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "tool".into(),
+            text: "web_search · glass marble · running".into(),
+            ..Default::default()
+        });
+        assert!(!super::task_tool_rows_allow_retry(&state, "chat", "task"));
     }
 }
 

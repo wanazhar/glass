@@ -869,20 +869,25 @@ fn sandbox_conversation_runtime(
     };
     let rustup = toolchain("RUSTUP_HOME", ".rustup");
     let cargo = toolchain("CARGO_HOME", ".cargo");
+    let cargo_credentials = cargo.join("credentials.toml");
+    let cargo_credentials_legacy = cargo.join("credentials");
     for (key, path) in [
         ("EXECUTABLE", program.as_path()),
         ("GITCONFIG", gitconfig.as_path()),
         ("RUSTUP_HOME", rustup.as_path()),
         ("CARGO_HOME", cargo.as_path()),
+        ("CARGO_CREDENTIALS", cargo_credentials.as_path()),
+        (
+            "CARGO_CREDENTIALS_LEGACY",
+            cargo_credentials_legacy.as_path(),
+        ),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
         parameter.push(path);
         sandbox.arg("-D").arg(parameter);
     }
-    sandbox
-        .args([
-            "-p",
-            r#"(version 1)
+    let profile = sandbox_profile_with_credential_denies(
+        r#"(version 1)
 (allow default)
 (deny file-read*)
 (allow file-read-metadata)
@@ -952,7 +957,10 @@ fn sandbox_conversation_runtime(
         (require-not (subpath (param "SESSION")))
         (require-not (subpath (param "WORKSPACE")))))
 (deny file-read-data file-write* (subpath (param "CORE_CONFIG")))"#,
-        ])
+    );
+    sandbox
+        .arg("-p")
+        .arg(profile)
         .arg(program)
         .args(command.get_args());
     for (key, value) in command.get_envs() {
@@ -972,6 +980,15 @@ fn sandbox_conversation_runtime(
     // Apple's Python writes bytecode under ~/Library/Caches, outside the chat.
     sandbox.env("PYTHONPYCACHEPREFIX", session.join(".tmp").join("pycache"));
     sandbox
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn sandbox_profile_with_credential_denies(profile: &str) -> String {
+    format!(
+        "{profile}\n\
+         (deny file-read-data (literal (param \"CARGO_CREDENTIALS\")))\n\
+         (deny file-read-data (literal (param \"CARGO_CREDENTIALS_LEGACY\")))"
+    )
 }
 
 /// The file where Core keeps a private chat's saved memories (neuralnets):
@@ -3045,6 +3062,16 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn macos_sandbox_denies_current_and_legacy_cargo_credentials() {
+        let profile = super::sandbox_profile_with_credential_denies("(allow default)");
+        assert!(profile.contains(r#"(deny file-read-data (literal (param "CARGO_CREDENTIALS")))"#));
+        assert!(
+            profile
+                .contains(r#"(deny file-read-data (literal (param "CARGO_CREDENTIALS_LEGACY")))"#)
+        );
+    }
+
     #[test]
     fn a_rewind_puts_memories_back_as_they_were_before_the_turn() {
         let dir =

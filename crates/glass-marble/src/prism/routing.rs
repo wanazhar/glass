@@ -57,6 +57,8 @@ pub(crate) struct Ticket {
     /// Marble ids upstream of the routed turn, asker last.
     pub chain: Vec<String>,
     pub device_time_zone: Option<String>,
+    pub everyone: bool,
+    pub everyone_thread: Option<String>,
 }
 
 /// Answers an asker is waiting for before it resumes.
@@ -69,6 +71,8 @@ pub(crate) struct Batch {
     pub asker_conversation: String,
     pub chain: Vec<String>,
     pub device_time_zone: Option<String>,
+    pub everyone: bool,
+    pub everyone_thread: Option<String>,
 }
 
 fn names(list: &[String]) -> String {
@@ -301,6 +305,15 @@ impl PrismPool {
             return ToolOutcome::error(format!("brief at most {MAX_DELEGATES} Marbles at once"));
         }
         let chain = self.chain_of(&scope.task_id);
+        let (everyone, everyone_thread) = {
+            let state = self.lock_state();
+            (
+                state
+                    .everyone_pending
+                    .contains_key(&format!("task:{}", scope.task_id)),
+                state.task_threads.get(&scope.task_id).cloned(),
+            )
+        };
         let mut targets = Vec::new();
         for (to, text) in &tasks {
             let Some(target) = self.marble_by_name(to) else {
@@ -410,6 +423,8 @@ impl PrismPool {
             batch.asker_conversation = scope.conversation_id.clone();
             batch.chain = chain.clone();
             batch.device_time_zone = scope.device_time_zone.clone();
+            batch.everyone = everyone;
+            batch.everyone_thread = everyone_thread.clone();
         }
         for (target, text) in targets {
             let entry = HandoffEntry {
@@ -448,6 +463,8 @@ impl PrismPool {
                 entry,
                 chain: upstream.clone(),
                 device_time_zone: scope.device_time_zone.clone(),
+                everyone,
+                everyone_thread: everyone_thread.clone(),
             };
             self.spawn_routed(target, prompt, thread, ticket);
         }
@@ -680,6 +697,8 @@ impl PrismPool {
             entry: HandoffEntry::default(),
             chain: batch.chain.clone(),
             device_time_zone: batch.device_time_zone.clone(),
+            everyone: batch.everyone,
+            everyone_thread: batch.everyone_thread.clone(),
         };
         self.spawn_routed(asker, prompt, None, follow);
     }
@@ -744,26 +763,35 @@ impl PrismPool {
         else {
             return ToolOutcome::error("path is required");
         };
-        let chat = self
+        let chat_id = crate::everyone::group_session_thread(&scope.conversation_id)
+            .unwrap_or(&scope.conversation_id);
+        let chat_root = self
             .store
             .as_ref()
-            .and_then(|store| {
-                store.conversation_root(
-                    crate::everyone::group_session_thread(&scope.conversation_id)
-                        .unwrap_or(&scope.conversation_id),
-                )
-            })
-            .map(|dir| dir.join("workspace"));
-        let Some((file, base)) = attach_target(chat.as_deref(), root, path) else {
-            return ToolOutcome::error(format!(
-                "{path} does not exist in {}'s workspace",
-                marble.name
-            ));
+            .and_then(|store| store.conversation_root(chat_id));
+        let private = self
+            .lock_state()
+            .conversations
+            .iter()
+            .find(|record| record.id == chat_id)
+            .is_some_and(|record| record.private_storage);
+        let workspace = (!private).then_some(root);
+        let artifacts = self
+            .data_dir()
+            .map(|dir| dir.join("attachments").join(&scope.conversation_id));
+        let target = attach_target(chat_root.as_deref(), workspace, artifacts.as_deref(), path);
+        let (file, _base) = match target {
+            Ok(target) => target,
+            Err(AttachError::Missing) => {
+                return ToolOutcome::error(format!(
+                    "{path} does not exist in {}'s workspace",
+                    marble.name
+                ));
+            }
+            Err(AttachError::Outside) => {
+                return ToolOutcome::refused(outside_workspace_message(path, &marble.name));
+            }
         };
-        let artifacts = self.data_dir().and_then(|dir| dir.canonicalize().ok());
-        if !file.starts_with(&base) && !artifacts.is_some_and(|dir| file.starts_with(dir)) {
-            return ToolOutcome::error(format!("{path} is outside {}'s workspace", marble.name));
-        }
         let bytes = match std::fs::read(&file) {
             Ok(bytes) => bytes,
             Err(error) => return ToolOutcome::error(format!("cannot read {path}: {error}")),
@@ -870,30 +898,77 @@ fn teach(name: &str, outcome: ToolOutcome) -> ToolOutcome {
     outcome
 }
 
-/// Resolve a file to attach and the workspace it must stay inside. Core's
-/// file and shell tools work in the chat's own workspace, so a relative path is
-/// looked up there first, then in the Marble's root.
-fn attach_target(chat: Option<&Path>, root: &Path, path: &str) -> Option<(PathBuf, PathBuf)> {
-    if Path::new(path).is_absolute() {
-        let file = Path::new(path).canonicalize().ok()?;
-        let chat = chat.and_then(|dir| dir.canonicalize().ok());
-        let base = chat
-            .filter(|dir| file.starts_with(dir))
-            .or_else(|| root.canonicalize().ok())?;
-        return Some((file, base));
+/// Resolve a file only inside the current chat or approved workspace/artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachError {
+    Missing,
+    Outside,
+}
+
+fn outside_workspace_message(path: &str, marble: &str) -> String {
+    format!("{path} is outside {marble}'s workspace")
+}
+
+fn attach_target(
+    chat: Option<&Path>,
+    workspace: Option<&Path>,
+    artifacts: Option<&Path>,
+    path: &str,
+) -> Result<(PathBuf, PathBuf), AttachError> {
+    let chat = chat.and_then(|base| base.canonicalize().ok());
+    let workspace = workspace.and_then(|base| base.canonicalize().ok());
+    let artifacts = artifacts.and_then(|base| base.canonicalize().ok());
+    let bases: Vec<_> = chat
+        .iter()
+        .chain(workspace.iter())
+        .chain(artifacts.iter())
+        .cloned()
+        .collect();
+    let requested = Path::new(path);
+    if requested.is_absolute() {
+        let file = requested.canonicalize().map_err(|_| AttachError::Missing)?;
+        if !file.is_file() {
+            return Err(AttachError::Missing);
+        }
+        return bases
+            .into_iter()
+            .find(|base| file.starts_with(base))
+            .map(|base| (file, base))
+            .ok_or(AttachError::Outside);
     }
-    chat.and_then(|dir| {
-        Some((
-            dir.join(path).canonicalize().ok()?,
-            dir.canonicalize().ok()?,
-        ))
-    })
-    .filter(|(file, _)| file.is_file())
-    .or_else(|| {
-        Some((
-            root.join(path).canonicalize().ok()?,
-            root.canonicalize().ok()?,
-        ))
+    let mut outside = false;
+    let searches: Vec<_> = chat
+        .iter()
+        .flat_map(|base| {
+            [
+                (base.join("workspace"), base.clone()),
+                (base.clone(), base.clone()),
+            ]
+        })
+        .chain(
+            workspace
+                .iter()
+                .chain(artifacts.iter())
+                .map(|base| (base.clone(), base.clone())),
+        )
+        .collect();
+    for (search, base) in searches {
+        let candidate = search.join(requested);
+        let Ok(file) = candidate.canonicalize() else {
+            continue;
+        };
+        if !file.is_file() {
+            continue;
+        }
+        if file.starts_with(&base) {
+            return Ok((file, base));
+        }
+        outside = true;
+    }
+    Err(if outside {
+        AttachError::Outside
+    } else {
+        AttachError::Missing
     })
 }
 
@@ -922,15 +997,77 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(chat.join("hello.swift"), "print(1)").unwrap();
         std::fs::write(root.join("notes.md"), "n").unwrap();
-        let (file, base) = attach_target(Some(&chat), &root, "hello.swift").unwrap();
+        let chat_root = dir.join("chat");
+        let (file, base) =
+            attach_target(Some(&chat_root), Some(&root), None, "hello.swift").unwrap();
         assert!(file.ends_with("chat/workspace/hello.swift"));
         assert!(file.starts_with(base));
-        let (file, base) = attach_target(Some(&chat), &root, "notes.md").unwrap();
+        let (file, base) = attach_target(Some(&chat_root), Some(&root), None, "notes.md").unwrap();
         assert!(file.ends_with("root/notes.md") && file.starts_with(base));
         let absolute = chat.join("hello.swift");
-        let (file, base) = attach_target(Some(&chat), &root, absolute.to_str().unwrap()).unwrap();
+        let (file, base) = attach_target(
+            Some(&chat_root),
+            Some(&root),
+            None,
+            absolute.to_str().unwrap(),
+        )
+        .unwrap();
         assert!(file.starts_with(base));
-        assert!(attach_target(Some(&chat), &root, "missing.txt").is_none());
+        assert_eq!(
+            attach_target(Some(&chat_root), Some(&root), None, "missing.txt"),
+            Err(AttachError::Missing)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn attaching_another_chats_stored_file_is_outside_the_workspace() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-attach-private-{}", std::process::id()));
+        let current = dir.join("conversation-sessions/current");
+        let other = dir.join("conversation-sessions/other");
+        let workspace = dir.join("marble-workspace");
+        let artifacts = dir.join("attachments/current");
+        for root in [&current, &other, &workspace, &artifacts] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let file = other.join("artifact.png");
+        std::fs::write(&file, b"private").unwrap();
+        let result = attach_target(
+            Some(&current),
+            None,
+            Some(&artifacts),
+            file.to_str().unwrap(),
+        );
+        assert_eq!(result, Err(AttachError::Outside));
+        assert_eq!(
+            outside_workspace_message(file.to_str().unwrap(), "Researcher"),
+            format!("{} is outside Researcher's workspace", file.display())
+        );
+        let capture = current.join("captures/screen.png");
+        std::fs::create_dir_all(capture.parent().unwrap()).unwrap();
+        std::fs::write(&capture, b"capture").unwrap();
+        assert!(
+            attach_target(
+                Some(&current),
+                None,
+                Some(&artifacts),
+                "captures/screen.png"
+            )
+            .is_ok()
+        );
+        std::fs::write(artifacts.join("chart.png"), b"chart").unwrap();
+        assert!(attach_target(Some(&current), None, Some(&artifacts), "chart.png").is_ok());
+        #[cfg(unix)]
+        {
+            let link = current.join("workspace/link.png");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(
+                attach_target(Some(&current), None, Some(&artifacts), "link.png"),
+                Err(AttachError::Outside)
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

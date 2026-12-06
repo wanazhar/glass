@@ -42,6 +42,29 @@ pub(crate) fn reserve(
     });
 }
 
+pub(crate) fn reserve_routed_reply(
+    state: &mut ProductState,
+    task_id: &str,
+    speaker: &str,
+    name: &str,
+    thread: Option<&str>,
+) {
+    ensure_conversation(state);
+    state
+        .everyone_pending
+        .insert(format!("task:{task_id}"), speaker.into());
+    state.push_transcript(TranscriptEntry {
+        conversation_id: EVERYONE_CONVERSATION.into(),
+        task_id: task_id.into(),
+        kind: "pending".into(),
+        speaker: speaker.into(),
+        speaker_name: name.into(),
+        thread_id: thread.map(str::to_string),
+        at: crate::worker::now_millis(),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn rekey(state: &mut ProductState, source: &str, target: &str) {
     if let Some(speaker) = state.everyone_pending.remove(source) {
         state.everyone_pending.insert(target.into(), speaker);

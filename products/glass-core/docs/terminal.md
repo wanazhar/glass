@@ -59,7 +59,7 @@ expanding restores the original content.
 | `ctrl-t` | live provider reasoning or public summary |
 | `esc` in a viewer | close it and restore the draft and main view |
 | `/` on an empty prompt or `ctrl-p` | command palette |
-| `ctrl-c` | interrupt |
+| `ctrl-c` | cancel active work; when idle, open exit confirmation |
 | `ctrl-d` | open exit confirmation; Enter exits, Esc stays |
 | `up` / `down` | prompt history (line motion in a multi-line draft) |
 | `enter` | steer the running turn |
@@ -349,7 +349,7 @@ to 32 rows and 16 columns. It renders Unicode text rather than typeset graphics.
 Unsupported commands retain their source. Parsing is limited to 16 KiB and 16
 nesting levels; TeX packages, macros, shell commands, and file access never run.
 
-Ctrl+D opens a compact centered confirmation over the conversation. Enter exits;
+Ctrl+D (or Ctrl+C while idle) opens a compact centered confirmation over the conversation. Enter exits;
 Esc or Ctrl+C returns to the draft. The conversation remains saved. An unsent
 draft is discarded only when exit is confirmed.
 

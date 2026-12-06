@@ -3096,7 +3096,7 @@ final class MarbleStore: ObservableObject {
         case "desktop.control":
             desktopControlsByConversation[event.conversationId] = MarbleDesktopStatus(
                 available: true,
-                holder: event.data.holder,
+                holder: MarbleDesktopHolder.normalized(event.data.holder),
                 queue: event.data.queue ?? [],
                 needsUser: event.data.needsUser
             )

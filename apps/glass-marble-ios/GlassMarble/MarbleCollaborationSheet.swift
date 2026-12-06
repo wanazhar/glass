@@ -128,20 +128,22 @@ struct MarbleCollaborationSheet: View {
     }
 
     private var hasDesktopContent: Bool {
-        !desktopActivities.isEmpty || desktopControl?.holder != nil || desktopControl?.queue.isEmpty == false
+        !desktopActivities.isEmpty
+            || desktopControl?.visibleHolder != nil
+            || desktopControl?.visibleQueue.isEmpty == false
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if let desktopControl, let holder = desktopControl.holder {
+                    if let holder = desktopControl?.visibleHolder {
                         Text(holder.kind == "user" ? "You’re using the computer" : "\(holder.name ?? "Lead") is using the computer")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(MarbleTheme.muted)
                     }
                     if let desktopControl {
-                        ForEach(desktopControl.queue) { queued in
+                        ForEach(desktopControl.visibleQueue) { queued in
                             HStack(spacing: 8) {
                                 Image(systemName: "clock")
                                 Text(MarbleNeedsYouPresentation.queueLine(name: queued.name))

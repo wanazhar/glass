@@ -5,6 +5,11 @@ struct MarbleDesktopHolder: Decodable, Equatable {
     var kind: String?
     var marble: String?
     var name: String?
+
+    static func normalized(_ holder: MarbleDesktopHolder?) -> MarbleDesktopHolder? {
+        guard let holder, let kind = holder.kind, !kind.isEmpty else { return nil }
+        return holder
+    }
 }
 
 struct MarbleDesktopQueueItem: Decodable, Equatable, Identifiable {
@@ -25,6 +30,9 @@ struct MarbleDesktopStatus: Decodable, Equatable {
     var queue: [MarbleDesktopQueueItem]
     var needsUser: MarbleDesktopNeedsUser?
 
+    var visibleHolder: MarbleDesktopHolder? { available ? holder : nil }
+    var visibleQueue: [MarbleDesktopQueueItem] { available ? queue : [] }
+
     init(
         available: Bool = false,
         reason: String? = nil,
@@ -34,7 +42,7 @@ struct MarbleDesktopStatus: Decodable, Equatable {
     ) {
         self.available = available
         self.reason = reason
-        self.holder = holder
+        self.holder = MarbleDesktopHolder.normalized(holder)
         self.queue = queue
         self.needsUser = needsUser
     }
@@ -45,7 +53,9 @@ struct MarbleDesktopStatus: Decodable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         available = try container.decodeIfPresent(Bool.self, forKey: .available) ?? false
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
-        holder = try container.decodeIfPresent(MarbleDesktopHolder.self, forKey: .holder)
+        holder = MarbleDesktopHolder.normalized(
+            try container.decodeIfPresent(MarbleDesktopHolder.self, forKey: .holder)
+        )
         queue = try container.decodeIfPresent([MarbleDesktopQueueItem].self, forKey: .queue) ?? []
         needsUser = try container.decodeIfPresent(MarbleDesktopNeedsUser.self, forKey: .needsUser)
     }

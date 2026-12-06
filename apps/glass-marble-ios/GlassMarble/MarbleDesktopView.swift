@@ -9,11 +9,13 @@ struct MarbleDesktopControlRow: View {
     let open: () -> Void
 
     private var holderName: String {
-        status.holder?.name ?? status.holder?.marble.map { $0 == "lead" ? "Lead" : $0.capitalized } ?? "Lead"
+        status.visibleHolder?.name
+            ?? status.visibleHolder?.marble.map { $0 == "lead" ? "Lead" : $0.capitalized }
+            ?? "Lead"
     }
 
     private var title: String {
-        status.holder?.kind == "user" ? "You’re using the computer" : "\(holderName) is using the computer"
+        status.visibleHolder?.kind == "user" ? "You’re using the computer" : "\(holderName) is using the computer"
     }
 
     var body: some View {
@@ -207,8 +209,9 @@ struct MarbleDesktopLiveView: View {
     }
 
     private var controlTitle: String {
+        if let status, !status.available { return status.reason ?? "No desktop on this host" }
         if canSendInput { return "You’re in control" }
-        if let name = status?.holder?.name, !name.isEmpty { return "\(name) is in control" }
+        if let name = status?.visibleHolder?.name, !name.isEmpty { return "\(name) is in control" }
         return "Lead is in control"
     }
 

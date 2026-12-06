@@ -158,7 +158,7 @@ struct TranscriptView: View {
                         }
                     }
                     if let desktop = store.desktopControl(for: conversationId),
-                       desktop.available, desktop.holder != nil {
+                       desktop.available, desktop.visibleHolder != nil {
                         MarbleDesktopControlRow(status: desktop) {
                             showsDesktop = true
                         }

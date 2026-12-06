@@ -93,10 +93,21 @@ final class MarbleDesktopTests: XCTestCase {
     func testDesktopStatusDecodesUnavailableAndControlQueue() throws {
         let unavailable = try JSONDecoder().decode(
             MarbleDesktopStatus.self,
-            from: Data(#"{"available":false,"reason":"No desktop on this host"}"#.utf8)
+            from: Data(#"{"available":false,"holder":{"kind":null},"queue":[],"reason":"No desktop on this host"}"#.utf8)
         )
         XCTAssertFalse(unavailable.available)
         XCTAssertEqual(unavailable.reason, "No desktop on this host")
+        XCTAssertNil(unavailable.holder)
+        XCTAssertNil(unavailable.visibleHolder)
+        XCTAssertTrue(unavailable.visibleQueue.isEmpty)
+
+        let hiddenControls = MarbleDesktopStatus(
+            available: false,
+            holder: MarbleDesktopHolder(kind: "marble", marble: "lead", name: "Lead"),
+            queue: [MarbleDesktopQueueItem(marble: "engineer", name: "Engineer")]
+        )
+        XCTAssertNil(hiddenControls.visibleHolder)
+        XCTAssertTrue(hiddenControls.visibleQueue.isEmpty)
 
         let status = try JSONDecoder().decode(
             MarbleDesktopStatus.self,
@@ -105,6 +116,18 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(status.holder?.marble, "lead")
         XCTAssertEqual(status.queue.map(\.name), ["Engineer"])
         XCTAssertEqual(status.needsUser?.reason, "sign in")
+    }
+
+    func testDesktopControlEventHolderWithMissingOrEmptyKindIsNormalizedAway() throws {
+        let missingKind = try decodeEvent(
+            #"{"sequence":4,"conversationId":"chat","taskId":"turn","kind":"desktop.control","data":{"holder":{"kind":null},"queue":[]}}"#
+        )
+        XCTAssertNil(MarbleDesktopHolder.normalized(missingKind.data.holder))
+
+        let emptyKind = try decodeEvent(
+            #"{"sequence":5,"conversationId":"chat","taskId":"turn","kind":"desktop.control","data":{"holder":{"kind":""},"queue":[]}}"#
+        )
+        XCTAssertNil(MarbleDesktopHolder.normalized(emptyKind.data.holder))
     }
 
     func testApprovalFlowDecodesHostSignInModesAndOnlyDesktopTakesControl() throws {

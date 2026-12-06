@@ -24,6 +24,12 @@ missing value.
 The acceptance runner supplies bounded deadlines, fixture revision, run ID, and
 checkpoint paths. A partial checkpoint cannot pass the acceptance gate.
 
+
+The standalone `glass-scorecard.mjs` diagnostic is not currently a conforming
+acceptance adapter: its final report lacks `metrics.compact_observe_bytes`, and
+`run-acceptance.mjs` does not execute it. Do not treat its output as competitive
+acceptance evidence until both gaps are closed.
+
 The reference adapters and their exact versions are documented in
 [benchmarks/README.md](../README.md). The current comparison includes Glass,
 Playwright, and other external adapters when their commands and evidence are

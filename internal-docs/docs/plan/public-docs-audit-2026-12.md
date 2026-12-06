@@ -123,16 +123,16 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/workflow-authoring.md` | 94 | pending | — |
 | `docs/workflows.md` | 225 | pending | — |
 | `fuzz/README.md` | 23 | verified-accurate | Checked all six fuzz target filenames (mcp_frame, cdp_message, ax_dom, locator, url_policy, semantic_contracts), pull-request 512-run smoke, and scheduled 120-second workflow in .github/workflows/fuzz.yml; no change needed.|
-| `products/glass-core/README.md` | 155 | pending | Read fully. Verified installer behavior directly: scripts/install.sh installs crates/glass-core with core-release, creates a checked relative gc symlink, preserves glass, and optionally installs web assets under GC_INSTALL_WEB=1. Confirmed README already uses ./scripts/install.sh and explicitly states this directory has no second Cargo workspace; no install edit needed. Checked Rust workspace version/implementation, docs/runtime/web links, command examples, key bindings table, and product asset layout. Remaining crates.io/latest-release/platform claims pending final product-area pass.|
+| `products/glass-core/README.md` | 155 | pending | Read all 155 lines. Pending final verification: installer/workspace ownership matches known install.sh and Cargo facts; need verify Ctrl+P/Ctrl+G/Ctrl+T/Alt+Enter shortcuts, three main destinations, native tool inventory, connect/runtime/client claims, links, and permission defaults before closure.|
 | `products/glass-core/THIRD_PARTY.md` | 38 | pending | — |
-| `products/glass-core/docs/INDEX.md` | 57 | pending | — |
+| `products/glass-core/docs/INDEX.md` | 57 | pending | Read all 57 lines. Pending final verification: page links and connect.md anchors need resolution; command-help claims and per-page summaries need comparison after those pages are audited.|
 | `products/glass-core/docs/agents.md` | 153 | updated | Read all 153 lines. Verified TUI/CLI teammate controls against team.rs, help.rs, command_menus.rs, team/flow.rs, subagent.rs, workspace.rs, advisor.rs, main.rs, and the bundled subagent/oracle extensions. Corrected stale claims that reviewers are read-only by default, that the tree has a 200,000-token allowance, and that automatic root follow-ups have 24-round/16,000-token ceilings: current defaults are parent tool access, unlimited shared/worker token accounting, parent output/reasoning settings, and no round ceiling, with explicit configurable limits. Verified explicit inspection-only capabilities, four active/32 retained/depth 3, 16 tree and 8 per-worker activations, output/reasoning/round ranges, human-only workflow resume semantics, restart parking, one-to-eight/up-to-four one-shot delegation, personas/worktrees, code-review/advisor, and oracle configuration.|
 | `products/glass-core/docs/automation.md` | 122 | pending | — |
-| `products/glass-core/docs/configuration.md` | 182 | pending | — |
+| `products/glass-core/docs/configuration.md` | 182 | pending | Read all 182 lines. Pending final verification: adapter names/openai-compatible examples, XDG config split, image_input behavior, model fallback/cache/pricing/budget/pacing constants (200 ms, 2–60 s, eight successes, five minutes, 24-hour cooldown, five attempts) against config/provider code.|
 | `products/glass-core/docs/connect.md` | 1034 | pending | — |
 | `products/glass-core/docs/development.md` | 131 | pending | — |
 | `products/glass-core/docs/extending.md` | 130 | pending | — |
-| `products/glass-core/docs/getting-started.md` | 106 | pending | — |
+| `products/glass-core/docs/getting-started.md` | 106 | pending | Read all 106 lines. Pending final verification: installer and core-release commands match known facts; CLI help output confirms gc help/run/keys and resume shapes. Need verify Linux/macOS platform claim, unrestricted default, provider adapters/login/storage/retry, image_input behavior, output command inventory, and terminal/no-color claims.|
 | `products/glass-core/docs/integrations.md` | 137 | pending | — |
 | `products/glass-core/docs/knowledge.md` | 142 | pending | — |
 | `products/glass-core/docs/reference/checklist.md` | 155 | pending | — |

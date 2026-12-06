@@ -26,8 +26,13 @@ struct MarbleWorkActivityAttributes: ActivityAttributes {
         var toolLabel: String? = nil
         var concurrentWork: ConcurrentWork? = nil
         var aggregateTaskIDs: [String]? = nil
+        var needsYouReason: String? = nil
+        var conversationId: String? = nil
+        var approvalId: String? = nil
 
-        var listedTaskIDs: [String] { aggregateTaskIDs ?? [taskID] }
+        var listedTaskIDs: [String] {
+            (aggregateTaskIDs ?? [taskID]).filter { !$0.hasPrefix("needs-you:") }
+        }
     }
 
     let hostID: String

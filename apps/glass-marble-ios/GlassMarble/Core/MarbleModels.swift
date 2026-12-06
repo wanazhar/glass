@@ -96,6 +96,8 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var conflict: String?
     /// The chat whose turn waits on this decision.
     var conversationId: String? = nil
+    var category: MarbleNeedsYouCategory? = nil
+    var detail: String? = nil
 
     var id: String { requestId }
 
@@ -539,16 +541,20 @@ struct MarbleAgentCard: Codable, Equatable {
         /// Core tools by name, plus `browser` for the browser catalog.
         var native: [String] = []
         var allowed: [String] = []
+        var nativeConfigured = false
         /// Pebbles this agent may run at once; nil uses the host default.
         var pebbles: Int?
 
         static let defaultPebbles = 3
         static let maxPebbles = 4
 
+        private enum CodingKeys: String, CodingKey { case native, allowed, pebbles }
+
         init(native: [String] = [], allowed: [String] = [], pebbles: Int? = nil) {
             self.native = native
             self.allowed = allowed
             self.pebbles = pebbles
+            nativeConfigured = !native.isEmpty
         }
 
         init(from decoder: Decoder) throws {
@@ -557,10 +563,18 @@ struct MarbleAgentCard: Codable, Equatable {
                 native = list
             } else if let all = try? container.decodeIfPresent(Bool.self, forKey: .native) {
                 // Cards saved before per-tool access stored one switch.
-                native = all ? MarbleAgentTools.nativeChoices.map(\.1) : []
+                native = all ? MarbleAgentTools.allNativeToolIDs : []
             }
+            nativeConfigured = container.contains(.native)
             allowed = try container.decodeIfPresent([String].self, forKey: .allowed) ?? []
             pebbles = try container.decodeIfPresent(Int.self, forKey: .pebbles)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(native, forKey: .native)
+            try container.encode(allowed, forKey: .allowed)
+            try container.encodeIfPresent(pebbles, forKey: .pebbles)
         }
 
         var pebbleLimit: Int {
@@ -572,7 +586,10 @@ struct MarbleAgentCard: Codable, Equatable {
     var model = ""
     var whenToSpeak = Speaking.relevant
     var tools = Tools()
+    var autonomy: MarbleAutonomy? = nil
     var inEveryone = false
+
+    var autonomySettings: MarbleAutonomy { autonomy ?? MarbleAutonomy() }
 }
 
 struct MarblePrismMarble: Codable, Identifiable, Equatable {
@@ -694,6 +711,11 @@ struct MarblePrism: Codable, Equatable {
         working: nil,
         engine: nil
     )
+}
+
+struct MarbleHostSettings: Codable, Equatable {
+    var autonomy: MarbleAutonomy?
+    var autonomySettings: MarbleAutonomy { autonomy ?? MarbleAutonomy() }
 }
 
 /// One lesson an agent saved about using a tool, fed into its later chats.
@@ -881,10 +903,20 @@ struct MarbleEventData: Decodable, Equatable {
     /// Conversation ID on a successful deletion event.
     var deleted: String? = nil
     var restored: String? = nil
+    var marble: String? = nil
+    var origin: String? = nil
+    var app: String? = nil
+    var summary: String? = nil
+    var thumbnailAttachmentId: String? = nil
+    var holder: MarbleDesktopHolder? = nil
+    var queue: [MarbleDesktopQueueItem]? = nil
+    var needsUser: MarbleDesktopNeedsUser? = nil
 
     private enum CodingKeys: String, CodingKey {
         case thread, text, delta, output, tool, name, title, callId, arguments, isError, elapsedMs, durationMs, exitCode, message, status, revision
         case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
+        case marble, origin, app, summary, holder, queue, needsUser
+        case thumbnailAttachmentId
         case threadId = "thread_id"
         case entryId = "id"
         case toolEntryId = "entry_id"
@@ -1511,6 +1543,12 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
 }
 
 enum MarbleAgentTools {
+    static let computerToolIDs = [
+        "desktop_status", "desktop_screenshot", "desktop_observe", "desktop_act", "desktop_input",
+        "desktop_launch_app", "desktop_clipboard", "desktop_windows", "desktop_files", "desktop_wait",
+        "desktop_record",
+    ]
+
     static let choices = [
         ("List workspace", "glass.workspace.list"),
         ("Read files", "glass.workspace.read"),
@@ -1534,18 +1572,27 @@ enum MarbleAgentTools {
         ("Rewind to a checkpoint", "rewind"),
         ("Wait", "wait"),
         ("Browser", "browser"),
-        ("Desktop status", "desktop_status"),
-        ("Desktop screenshot", "desktop_screenshot"),
-        ("Observe the desktop", "desktop_observe"),
-        ("Act on the desktop", "desktop_act"),
-        ("Type and click", "desktop_input"),
-        ("Open apps", "desktop_launch_app"),
-        ("Clipboard", "desktop_clipboard"),
-        ("Windows", "desktop_windows"),
-        ("Desktop files", "desktop_files"),
-        ("Wait for the desktop", "desktop_wait"),
-        ("Record the screen", "desktop_record"),
+        ("Use the computer", "desktop"),
     ]
+
+    static var allNativeToolIDs: [String] {
+        nativeChoices.flatMap { $0.1 == "desktop" ? computerToolIDs : [$0.1] }
+    }
+
+    static func computerAccessEnabled(native: [String], configured: Bool, marbleId: String) -> Bool {
+        if computerToolIDs.contains(where: native.contains) { return true }
+        return !configured && marbleId == "lead"
+    }
+
+    static func nativeTools(_ native: [String], computerAccess enabled: Bool) -> [String] {
+        var result = native.filter { !computerToolIDs.contains($0) }
+        if enabled {
+            for tool in computerToolIDs where !result.contains(tool) {
+                result.append(tool)
+            }
+        }
+        return result
+    }
 
     /// Tools every agent holds: finding its tools and attaching results.
     static let alwaysHeld = [
@@ -1558,6 +1605,7 @@ enum MarbleAgentTools {
 
     /// A readable name for any tool id; raw ids never reach the screen.
     static func label(for tool: String) -> String {
+        if computerToolIDs.contains(tool) { return "Use the computer" }
         if let match = (choices + nativeChoices + alwaysHeld).first(where: { $0.1 == tool }) {
             return match.0
         }

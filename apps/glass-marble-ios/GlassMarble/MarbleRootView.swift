@@ -26,6 +26,8 @@ final class MarbleNavigationModel: ObservableObject {
     func draftResolved(_ id: String) { state.draftResolved(id) }
     func deleted(_ id: String) { state.deleted(id) }
     func notificationTapped(_ id: String) { state.notificationTapped(id) }
+    func openNeedsYou(_ target: MarbleNeedsYouTarget) { state.openNeedsYou(target) }
+    func clearPendingNeedsYou() { state.clearPendingNeedsYou() }
     func queuePendingOpen(_ id: String) { state.queuePendingOpen(id) }
     func drainPendingOpen() -> String? { state.drainPendingOpen() }
     func signOut() { state.signOut() }
@@ -125,6 +127,11 @@ struct MarbleRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .marbleOpenConversation)) { note in
             guard let id = note.object as? String, !store.isDeletedConversation(id) else { return }
             navigation.notificationTapped(id)
+        }
+        .onOpenURL { url in
+            guard let target = MarbleNeedsYouLink.target(from: url),
+                  !store.isDeletedConversation(target.conversationId) else { return }
+            navigation.openNeedsYou(target)
         }
         .onChange(of: store.onboarded) { _, onboarded in
             if !onboarded { navigation.signOut() }
@@ -728,9 +735,19 @@ struct MarbleHumanQuestionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(MarbleTheme.tint)
+            HStack(spacing: 9) {
+                MarbleAvatar(
+                    agent: MarbleAgent(agentName: store.agentName(forConversation: request.conversationId) ?? "Marble")
+                        ?? .marble,
+                    mood: .thinking,
+                    size: .activity,
+                    surface: .card,
+                    isActive: false
+                )
+                Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.tint)
+            }
             ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(question.question)

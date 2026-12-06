@@ -1,0 +1,452 @@
+import Foundation
+import CoreGraphics
+
+struct MarbleDesktopHolder: Decodable, Equatable {
+    var kind: String?
+    var marble: String?
+    var name: String?
+}
+
+struct MarbleDesktopQueueItem: Decodable, Equatable, Identifiable {
+    var marble: String
+    var name: String
+    var id: String { marble }
+}
+
+struct MarbleDesktopNeedsUser: Decodable, Equatable {
+    var reason: String
+    var marble: String?
+}
+
+struct MarbleDesktopStatus: Decodable, Equatable {
+    var available: Bool
+    var reason: String?
+    var holder: MarbleDesktopHolder?
+    var queue: [MarbleDesktopQueueItem]
+    var needsUser: MarbleDesktopNeedsUser?
+
+    init(
+        available: Bool = false,
+        reason: String? = nil,
+        holder: MarbleDesktopHolder? = nil,
+        queue: [MarbleDesktopQueueItem] = [],
+        needsUser: MarbleDesktopNeedsUser? = nil
+    ) {
+        self.available = available
+        self.reason = reason
+        self.holder = holder
+        self.queue = queue
+        self.needsUser = needsUser
+    }
+
+    private enum CodingKeys: String, CodingKey { case available, reason, holder, queue, needsUser }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        available = try container.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        holder = try container.decodeIfPresent(MarbleDesktopHolder.self, forKey: .holder)
+        queue = try container.decodeIfPresent([MarbleDesktopQueueItem].self, forKey: .queue) ?? []
+        needsUser = try container.decodeIfPresent(MarbleDesktopNeedsUser.self, forKey: .needsUser)
+    }
+}
+
+enum MarbleDesktopControlAction: String, Encodable {
+    case take
+    case giveBack = "give_back"
+}
+
+struct MarbleDesktopActivity: Equatable, Identifiable {
+    enum Kind: String { case browser, desktop }
+
+    var id: String
+    var kind: Kind
+    var conversationID: String
+    var taskID: String
+    var sequence: UInt64
+    var at: Date
+    var marble: String
+    var tool: String
+    var origin: String?
+    var app: String?
+    var summary: String
+    var thumbnailAttachmentID: String?
+
+    static func from(_ event: MarbleEvent) -> MarbleDesktopActivity? {
+        let kind: Kind
+        switch event.kind {
+        case "browser.step": kind = .browser
+        case "desktop.step": kind = .desktop
+        default: return nil
+        }
+        guard let marble = event.data.marble, let summary = event.data.summary else { return nil }
+        return MarbleDesktopActivity(
+            id: "\(event.taskId):\(event.sequence)",
+            kind: kind,
+            conversationID: event.conversationId,
+            taskID: event.taskId,
+            sequence: event.sequence,
+            at: .now,
+            marble: marble,
+            tool: event.data.tool ?? "",
+            origin: event.data.origin,
+            app: event.data.app,
+            summary: summary,
+            thumbnailAttachmentID: event.data.thumbnailAttachmentId
+        )
+    }
+
+    static func faviconURL(origin: String?) -> URL? {
+        guard let origin,
+              let host = URLComponents(string: origin)?.host,
+              !host.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = "/favicon.ico"
+        return components.url
+    }
+}
+
+struct MarbleDesktopViewport: Equatable {
+    var container: CGSize
+    var image: CGSize
+    var zoom: CGFloat = 1
+    var pan: CGSize = .zero
+
+    var pictureRect: CGRect {
+        guard image.width > 0, image.height > 0, container.width > 0, container.height > 0 else { return .zero }
+        let scale = min(container.width / image.width, container.height / image.height)
+        let size = CGSize(width: image.width * scale, height: image.height * scale)
+        return CGRect(x: (container.width - size.width) / 2, y: (container.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    private var center: CGPoint { CGPoint(x: container.width / 2, y: container.height / 2) }
+
+    func desktopPoint(at point: CGPoint, clamped: Bool = false) -> CGPoint? {
+        let rect = pictureRect
+        guard rect.width > 0, zoom > 0 else { return nil }
+        let x = ((point.x - center.x - pan.width) / zoom + center.x - rect.minX) / rect.width
+        let y = ((point.y - center.y - pan.height) / zoom + center.y - rect.minY) / rect.height
+        if clamped { return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1)) }
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    func screenPoint(for desktop: CGPoint) -> CGPoint {
+        let rect = pictureRect
+        let content = CGPoint(x: rect.minX + desktop.x * rect.width, y: rect.minY + desktop.y * rect.height)
+        return CGPoint(x: (content.x - center.x) * zoom + center.x + pan.width,
+                       y: (content.y - center.y) * zoom + center.y + pan.height)
+    }
+
+    func clampedPan(_ proposed: CGSize) -> CGSize {
+        let rect = pictureRect
+        let limitX = max(0, (rect.width * zoom - container.width) / 2 + max(0, container.width - rect.width) / 2 * zoom)
+        let limitY = max(0, (rect.height * zoom - container.height) / 2 + max(0, container.height - rect.height) / 2 * zoom)
+        return CGSize(width: min(max(proposed.width, -limitX), limitX),
+                      height: min(max(proposed.height, -limitY), limitY))
+    }
+}
+
+enum MarbleDesktopButton: String, Equatable { case left, middle, right }
+
+enum MarbleDesktopInput: Equatable {
+    case move(x: Double, y: Double)
+    case click(x: Double, y: Double, button: MarbleDesktopButton)
+    case button(x: Double?, y: Double?, button: MarbleDesktopButton, pressed: Bool)
+    case scroll(x: Double, y: Double, deltaX: Double, deltaY: Double)
+    case key(String, pressed: Bool)
+    case keyTap(String)
+    case chord([String])
+    case text(String)
+
+    static let keys: Set<String> = {
+        var keys: Set<String> = ["Enter", "Escape", "Tab", "BackSpace", "Delete", "Home", "End", "PageUp", "PageDown",
+                                 "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Shift", "Control", "Alt", "Meta", "Space"]
+        for number in 1...12 { keys.insert("F\(number)") }
+        return keys
+    }()
+
+    private static func clamp(_ value: Double) -> Double { min(max(value, 0), 1) }
+
+    var body: [String: Any] {
+        switch self {
+        case .move(let x, let y):
+            return ["action": "pointer-move", "x": Self.clamp(x), "y": Self.clamp(y)]
+        case .click(let x, let y, let button):
+            return ["action": "pointer-click", "x": Self.clamp(x), "y": Self.clamp(y), "button": button.rawValue]
+        case .button(let x, let y, let button, let pressed):
+            var body: [String: Any] = ["action": "pointer-button", "button": button.rawValue, "pressed": pressed]
+            if let x, let y { body["x"] = Self.clamp(x); body["y"] = Self.clamp(y) }
+            return body
+        case .scroll(let x, let y, let deltaX, let deltaY):
+            return ["action": "scroll", "x": Self.clamp(x), "y": Self.clamp(y),
+                    "deltaX": min(max(deltaX, -800), 800), "deltaY": min(max(deltaY, -800), 800)]
+        case .key(let key, let pressed):
+            return ["action": "key", "key": key, "pressed": pressed]
+        case .keyTap(let key):
+            return ["action": "key-tap", "key": key]
+        case .chord(let keys):
+            return ["action": "key-chord", "keys": keys]
+        case .text(let text):
+            return ["action": "text", "text": text]
+        }
+    }
+
+    func encoded() throws -> Data { try JSONSerialization.data(withJSONObject: body) }
+}
+
+struct MarbleDesktopFrame: Equatable {
+    var jpeg: Data
+    var sequence: Int
+    var ageMs: Int?
+    var encodeMs: Int?
+    var sendMs: Int?
+}
+
+struct MarbleDesktopStreamParser {
+    enum Failure: Error, Equatable { case malformed, tooLarge }
+    private static let boundary = Data("--glassframe\r\n".utf8)
+    private static let headerEnd = Data("\r\n\r\n".utf8)
+    private static let maxFrame = 8 * 1024 * 1024
+    private var buffer = Data()
+
+    mutating func feed(_ chunk: Data) throws -> [MarbleDesktopFrame] {
+        buffer.append(chunk)
+        var frames: [MarbleDesktopFrame] = []
+        while true {
+            while buffer.starts(with: Data("\r\n".utf8)) { buffer.removeFirst(2) }
+            guard buffer.count >= Self.boundary.count else {
+                guard Self.boundary.starts(with: buffer) else { throw Failure.malformed }
+                break
+            }
+            guard buffer.starts(with: Self.boundary) else { throw Failure.malformed }
+            let afterBoundary = buffer.index(buffer.startIndex, offsetBy: Self.boundary.count)
+            guard let end = buffer.range(of: Self.headerEnd, in: afterBoundary..<buffer.endIndex) else {
+                if buffer.count > 4096 { throw Failure.malformed }
+                break
+            }
+            guard let header = String(data: buffer[afterBoundary..<end.lowerBound], encoding: .utf8) else {
+                throw Failure.malformed
+            }
+            var fields: [String: String] = [:]
+            for line in header.components(separatedBy: "\r\n") {
+                guard let colon = line.firstIndex(of: ":") else { throw Failure.malformed }
+                fields[String(line[..<colon]).lowercased()] =
+                    line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            guard let length = fields["content-length"].flatMap(Int.init), length >= 0 else { throw Failure.malformed }
+            guard length <= Self.maxFrame else { throw Failure.tooLarge }
+            let bodyStart = end.upperBound
+            guard buffer.distance(from: bodyStart, to: buffer.endIndex) >= length + 2 else { break }
+            let bodyEnd = buffer.index(bodyStart, offsetBy: length)
+            if length > 0, fields["x-glass-heartbeat"] == nil {
+                frames.append(MarbleDesktopFrame(
+                    jpeg: Data(buffer[bodyStart..<bodyEnd]),
+                    sequence: fields["x-frame-seq"].flatMap(Int.init) ?? 0,
+                    ageMs: fields["x-frame-age-ms"].flatMap(Int.init),
+                    encodeMs: fields["x-frame-encode-ms"].flatMap(Int.init),
+                    sendMs: fields["x-frame-send-ms"].flatMap(Int.init)
+                ))
+            }
+            buffer = Data(buffer[buffer.index(bodyEnd, offsetBy: 2)...])
+        }
+        return frames
+    }
+}
+
+struct MarbleDesktopUpdate: Decodable, Equatable {
+    struct Tile: Decodable, Equatable {
+        var index: Int
+        var x: Int
+        var y: Int
+        var width: Int
+        var height: Int
+        var hash: String
+        var mime: String?
+        var data: String
+    }
+
+    struct Invalid: Error, Equatable { var reason: String }
+    var version: Int
+    var sessionId: String
+    var frameSeq: Int
+    var frameTimeMs: Double
+    var width: Int
+    var height: Int
+    var tileSize: Int
+    var columns: Int
+    var hashes: [String]?
+    var full: String?
+    var tiles: [Tile]
+
+    static let tileCount = 260
+
+    private static func isHash(_ value: String) -> Bool {
+        value.utf8.count == 16 && value.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    func validate(session: String, after: Int, hasBase: Bool) throws(Invalid) {
+        guard version == 1, sessionId == session, width == 1280, height == 800, tileSize == 64, columns == 20,
+              frameSeq > after, frameTimeMs >= 0, tiles.count <= Self.tileCount else {
+            throw Invalid(reason: "update")
+        }
+        if full != nil {
+            guard let hashes, hashes.count == Self.tileCount, hashes.allSatisfy(Self.isHash), tiles.isEmpty else {
+                throw Invalid(reason: "full frame")
+            }
+            return
+        }
+        guard hasBase else { throw Invalid(reason: "no base frame") }
+        var seen: Set<Int> = []
+        for tile in tiles {
+            guard (0..<Self.tileCount).contains(tile.index), seen.insert(tile.index).inserted,
+                  tile.x == (tile.index % columns) * tileSize, tile.y == (tile.index / columns) * tileSize,
+                  tile.width == min(tileSize, width - tile.x), tile.height == min(tileSize, height - tile.y),
+                  Self.isHash(tile.hash), ["image/png", "image/jpeg"].contains(tile.mime ?? "image/png") else {
+                throw Invalid(reason: "tile")
+            }
+        }
+    }
+}
+
+enum MarbleNeedsYouCategory: String, Codable, Equatable {
+    case signIn = "sign_in"
+    case payment
+    case sendAsUser = "send_as_user"
+    case delete
+    case irreversible
+}
+
+struct MarbleAutonomy: Codable, Equatable {
+    var signIn = true
+    var payment = true
+    var sendAsUser = true
+    var delete = true
+    var irreversible = true
+    var askBeforeEverything = false
+
+    private enum CodingKeys: String, CodingKey {
+        case signIn, payment, sendAsUser, delete, irreversible, askBeforeEverything
+    }
+
+    init(
+        signIn: Bool = true,
+        payment: Bool = true,
+        sendAsUser: Bool = true,
+        delete: Bool = true,
+        irreversible: Bool = true,
+        askBeforeEverything: Bool = false
+    ) {
+        self.signIn = true
+        self.payment = true
+        self.sendAsUser = sendAsUser
+        self.delete = delete
+        self.irreversible = irreversible
+        self.askBeforeEverything = askBeforeEverything
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        signIn = true
+        payment = true
+        sendAsUser = try container.decodeIfPresent(Bool.self, forKey: .sendAsUser) ?? true
+        delete = try container.decodeIfPresent(Bool.self, forKey: .delete) ?? true
+        irreversible = try container.decodeIfPresent(Bool.self, forKey: .irreversible) ?? true
+        askBeforeEverything = try container.decodeIfPresent(Bool.self, forKey: .askBeforeEverything) ?? false
+    }
+}
+
+struct MarbleNeedsYouActions: Equatable {
+    var main: String
+    var secondary: String
+    var mainIsDestructive: Bool
+}
+
+enum MarbleNeedsYouPresentation {
+    static func sentence(category: MarbleNeedsYouCategory, detail: String?) -> String {
+        let subject = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch category {
+        case .signIn:
+            return subject.isEmpty ? "I need you to sign in." : "I need you to sign in to \(subject)."
+        case .payment:
+            return subject.isEmpty ? "Ready to make this payment — confirm?" : "Ready to pay \(subject) — confirm?"
+        case .sendAsUser:
+            return subject.isEmpty ? "Ready to send this as you — confirm?" : "Ready to send \(subject) as you — confirm?"
+        case .delete:
+            return subject.isEmpty ? "Ready to delete this item — confirm?" : "Ready to delete \(subject) — confirm?"
+        case .irreversible:
+            return subject.isEmpty ? "Ready to make this change — confirm?" : "Ready to make \(subject) — confirm?"
+        }
+    }
+
+    static func liveActivityReason(category: MarbleNeedsYouCategory, detail: String?) -> String {
+        let subject = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch category {
+        case .signIn: return subject.isEmpty ? "sign in" : "sign in to \(subject)"
+        case .payment: return subject.isEmpty ? "confirm a payment" : "confirm \(subject)"
+        case .sendAsUser: return subject.isEmpty ? "send a message" : "send \(subject)"
+        case .delete: return subject.isEmpty ? "delete an item" : "delete \(subject)"
+        case .irreversible: return subject.isEmpty ? "confirm a change" : "confirm \(subject)"
+        }
+    }
+
+    static func actions(category: MarbleNeedsYouCategory, detail: String?) -> MarbleNeedsYouActions {
+        switch category {
+        case .signIn:
+            return MarbleNeedsYouActions(main: "Sign in", secondary: "Not now", mainIsDestructive: false)
+        case .payment:
+            let amount = paymentAmount(in: detail)
+            return MarbleNeedsYouActions(main: amount.map { "Pay \($0)" } ?? "Pay",
+                                          secondary: "Cancel", mainIsDestructive: false)
+        case .sendAsUser:
+            return MarbleNeedsYouActions(main: "Send", secondary: "Don’t send", mainIsDestructive: false)
+        case .delete:
+            return MarbleNeedsYouActions(main: "Delete", secondary: "Keep", mainIsDestructive: true)
+        case .irreversible:
+            return MarbleNeedsYouActions(main: "Continue", secondary: "Not now", mainIsDestructive: true)
+        }
+    }
+
+    static func resolvedLine(
+        category: MarbleNeedsYouCategory,
+        detail: String,
+        approved: Bool,
+        time: String
+    ) -> String {
+        guard approved else { return "You declined \(detail) · \(time)" }
+        let action: String
+        switch category {
+        case .signIn: action = "You signed in to \(detail)"
+        case .payment: action = "You paid \(detail)"
+        case .sendAsUser: action = "You sent \(detail)"
+        case .delete: action = "You deleted \(detail)"
+        case .irreversible: action = "You confirmed \(detail)"
+        }
+        return "\(action) · \(time)"
+    }
+
+    static func queueLine(name: String) -> String { "\(name) is waiting for the computer" }
+
+    static func handoffLine(from: String, instruction: String) -> String {
+        let task = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty else { return "\(from) asked Lead for help on the computer" }
+        return "\(from) asked Lead to \(task.prefix(1).lowercased() + task.dropFirst())"
+    }
+
+    static func shouldRefreshThumbnail(isVisible: Bool, appIsActive: Bool) -> Bool {
+        isVisible && appIsActive
+    }
+
+    private static func paymentAmount(in detail: String?) -> String? {
+        guard let detail else { return nil }
+        let components = detail.components(separatedBy: " at ")
+        let candidate = components.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !candidate.isEmpty, candidate.rangeOfCharacter(from: .decimalDigits) != nil else { return nil }
+        return candidate
+    }
+}

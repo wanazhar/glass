@@ -3,20 +3,26 @@ import SwiftUI
 struct ConfiguredAgentToolsView: View {
     var agentName: String
     var tools: MarbleAgentCard.Tools?
+    var marbleId: String? = nil
 
     var body: some View {
         List {
             if let tools {
                 Section {
                     ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
-                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.native.contains(tool))
+                        let isOn = tool == "desktop"
+                            ? MarbleAgentTools.computerAccessEnabled(
+                                native: tools.native, configured: tools.nativeConfigured, marbleId: marbleId ?? ""
+                            )
+                            : tools.native.contains(tool)
+                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: isOn)
                             .accessibilityIdentifier("agent.native.\(tool)")
                     }
                     MarbleValueRow("Pebbles at once", value: "\(tools.pebbleLimit)")
                 } header: {
                     MarbleSectionHeader("Core tools")
                 } footer: {
-                    Text("Workspace posture applies here too: a read-only posture removes the Core tools that change files or the computer.")
+                    Text("Read-only access hides tools that change files or the computer.")
                 }
                 .marbleRowBackground()
                 Section {

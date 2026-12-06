@@ -569,6 +569,7 @@ private struct MarbleAgentTextField: View {
 private struct MarbleAgentCardFields: View {
     @Binding var card: MarbleAgentCard
     @Binding var persona: String
+    var marbleId: String? = nil
 
     var body: some View {
         Section {
@@ -619,16 +620,35 @@ private struct MarbleAgentCardFields: View {
     private var tools: some View {
         Group {
             ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
-                Toggle(label, isOn: Binding(
-                    get: { card.tools.native.contains(tool) },
-                    set: { held in
-                        if held {
-                            card.tools.native.append(tool)
-                        } else {
-                            card.tools.native.removeAll { $0 == tool }
+                if tool == "desktop" {
+                    Toggle(label, isOn: Binding(
+                        get: {
+                            MarbleAgentTools.computerAccessEnabled(
+                                native: card.tools.native,
+                                configured: card.tools.nativeConfigured,
+                                marbleId: marbleId ?? ""
+                            )
+                        },
+                        set: { enabled in
+                            card.tools.native = MarbleAgentTools.nativeTools(
+                                card.tools.native, computerAccess: enabled
+                            )
+                            card.tools.nativeConfigured = true
                         }
-                    }
-                ))
+                    ))
+                    .accessibilityIdentifier("agent.native.desktop")
+                } else {
+                    Toggle(label, isOn: Binding(
+                        get: { card.tools.native.contains(tool) },
+                        set: { held in
+                            if held {
+                                card.tools.native.append(tool)
+                            } else {
+                                card.tools.native.removeAll { $0 == tool }
+                            }
+                        }
+                    ))
+                }
             }
             if card.tools.native.contains("subagent") {
                 Stepper(value: Binding(
@@ -923,7 +943,12 @@ struct MarbleInfoView: View {
                         MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
-                        NavigationLink("Tools") { ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools) }
+                        NavigationLink("Tools") {
+                            ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools, marbleId: marble.id)
+                        }
+                        NavigationLink("What this Marble can do on its own") {
+                            MarbleAutonomySettingsView(marbleId: marble.id)
+                        }
                             .id("workspace-abilities-end")
                     }
                     .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "workspace-abilities-end"))
@@ -966,7 +991,7 @@ struct MarbleInfoView: View {
                     }
                     .marbleRowBackground()
                 }
-                MarbleAgentCardFields(card: $card, persona: $persona)
+                MarbleAgentCardFields(card: $card, persona: $persona, marbleId: marble.id)
                 Section {
                     Button("Duplicate agent") { duplicate = marble }
                     if !marble.isDefault {
@@ -994,6 +1019,10 @@ struct MarbleInfoView: View {
             name = marble.name
             role = marble.role
             card = marble.card ?? .init()
+            if marble.id == "lead", !card.tools.nativeConfigured {
+                card.tools.native = MarbleAgentTools.nativeTools(card.tools.native, computerAccess: true)
+                card.tools.nativeConfigured = true
+            }
             let style = store.rosterStyle(for: marble)
             glyph = style.glyph
             hue = style.hue ?? marble.hue

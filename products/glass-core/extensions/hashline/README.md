@@ -31,7 +31,7 @@ with external writers, which can still race the final write.
 ## Concurrency and access
 
 `hl_read` declares parallel execution and `hl_edit` declares keyed execution in
-the extension manifest. The current host parses those declarations but executes
+the extension manifest. Glass Core parses those declarations but executes
 extension calls inline in request order, so concurrent hashline calls do not
 overlap.
 

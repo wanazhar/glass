@@ -20,25 +20,6 @@ and intends to use [Semantic Versioning](https://semver.org/).
   protocol: session startup, a full turn with a host tool call, a mutation that
   parks on an approval frame and resumes on the human decision, and rejection
   of an unknown approval frame. They need no provider account.
-
-### Changed
-
-- Marble's web UI now uses Everyone, Marbles, Activity, and Settings, with
-  responsive navigation, named chats, identity and memory editors, scheduled
-  activity, and separate connection and engine-health indicators. Markdown
-  replies render safely, and paused messages can be withdrawn before resuming.
-- Glass Core is the sole resident engine. Glass no longer includes the Pi
-  runtime, selector, setup flow, or Pi-specific command surface. Glass retains
-  ownership of browser, Git, review, and workspace integrations while Core
-  owns provider connections and native coding tools.
-- Product positioning is collaboration-first. The README, security policy,
-  positioning guide, and getting-started guide now describe a resident agent as
-  a teammate with the same tools as the human, and describe the remaining
-  boundaries in terms of legibility, revisions, attribution, and reversibility
-  rather than limiting a trusted collaborator.
-
-### Added
-
 - Native content-worker timer and lifetime notifications now wake a bounded
   owner pump that routes page turns by exact context/frame identity and sends
   their effects through the native browser cascade. Parent-frame event and
@@ -75,6 +56,26 @@ and intends to use [Semantic Versioning](https://semver.org/).
   premultiplied BGRA32, monochrome, and grayscale strikes retain selected-face
   offsets and embedded alpha under finite raster budgets; unsupported or
   malformed payloads fall back to existing outline rendering.
+
+### Changed
+
+- Marble's web UI now uses Everyone, Marbles, Activity, and Settings, with
+  responsive navigation, named chats, identity and memory editors, scheduled
+  activity, and separate connection and engine-health indicators. Markdown
+  replies render safely, and paused messages can be withdrawn before resuming.
+- Glass Core is the sole resident engine. Glass no longer includes the Pi
+  runtime, selector, setup flow, or Pi-specific command surface. Glass retains
+  ownership of browser, Git, review, and workspace integrations while Core
+  owns provider connections and native coding tools.
+- Product positioning is collaboration-first. The README, security policy,
+  positioning guide, and getting-started guide now describe a resident agent as
+  a teammate with the same tools as the human, and describe the remaining
+  boundaries in terms of legibility, revisions, attribution, and reversibility
+  rather than limiting a trusted collaborator.
+- Breaking: `BrowserSession::start` now accepts `NativeEngineConfig` and starts
+  the native backend directly. Existing Chrome/CDP callers must migrate to
+  `CdpBrowserSession::start` with `SessionOptions`; the native session never
+  falls back.
 
 ### Fixed
 
@@ -333,15 +334,6 @@ and intends to use [Semantic Versioning](https://semver.org/).
   dedicated signal, so normal content-event wakeups cannot accidentally stop
   the pump; dropping the runtime owner also requests stop while an internal
   pump reference is active.
-
-### Changed
-
-- Breaking: `BrowserSession::start` now accepts `NativeEngineConfig` and starts
-  the native backend directly. Existing Chrome/CDP callers must migrate to
-  `CdpBrowserSession::start` with `SessionOptions`; the native session never
-  falls back.
-- Updated the managed native Pi AgentSession SDK to `0.84.4`; the published
-  `0.3.14` release remains documented with its shipped `0.84.3` pin.
 
 ## [0.3.14] - 2026-08-29
 

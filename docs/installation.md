@@ -417,10 +417,10 @@ browser profile. Profile names may contain ASCII letters, digits, `_`, and `-`.
 These options are specific to Glass-owned Chromium/CDP startup and are rejected
 by the native engine:
 
-|| Option | Result |
+| Option | Result |
 |---|---|
-|| `--headed` | Show the Chromium window. |
-|| `--port PORT` | Use another local CDP port. |
+| `--headed` | Show the Chromium window. |
+| `--port PORT` | Use another local CDP port. |
 
 List and manage browser profiles:
 

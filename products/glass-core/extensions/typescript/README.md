@@ -7,7 +7,7 @@ Build from the repository root:
 
 ```sh
 npm --prefix products/glass-core ci --ignore-scripts
-npm --prefix products/glass-core run build --workspace @glass-core/typescript-starter
+npm --prefix products/glass-core run build
 ```
 
 Configure an absolute path:

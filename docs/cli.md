@@ -127,8 +127,8 @@ dismiss-consent, preflight, text, observe, targets, archive-targets,
 new-target, select-target, close-target, frames, select-frame, dom, evaluate,
 scroll, screenshot, pdf, clipboard-read, clipboard-write, download, cookies,
 export-cookies, import-cookies, snapshot create, batch, script, task execute,
-inspect-page, extract-web-ir, find-target, reconcile-refs, verify, wait, and
-act-and-verify.
+workflow, workflow-resume, inspect-page, extract-web-ir, find-target,
+reconcile-refs, verify, wait, and act-and-verify.
 ```
 
 Native locators use `ref`, `id`, `role`, `name`, or `text` forms, plus the

@@ -114,7 +114,7 @@ systemctl --user cat dev.glass.marble.service
 plutil -p "$HOME/Library/LaunchAgents/dev.glass.marble.plist"
 ```
 
-From the checkout, on `fix/marble-round2`, for a service using `target/debug`:
+From the checkout, for a service using `target/debug`:
 
 ```sh
 git pull --rebase

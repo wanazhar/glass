@@ -64,6 +64,9 @@ enum Commands {
         /// Per-turn wall clock budget in seconds.
         #[arg(long, default_value_t = 1800)]
         timeout_secs: u64,
+        /// Browser MCP executable. Defaults to a sibling of Core, then PATH.
+        #[arg(long, value_name = "PATH")]
+        browser_binary: Option<PathBuf>,
         /// Marble's control posture: observe, workspace, or unattended.
         #[arg(long, default_value = "workspace")]
         profile: String,
@@ -143,19 +146,26 @@ fn core_binary(cli: &Cli) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("glass-core"))
 }
 
-fn runtime_command(cli: &Cli) -> Command {
-    let mut command = Command::new(core_binary(cli));
+fn runtime_command_for(binary: &Path, browser: Option<&Path>) -> Command {
+    let mut command = Command::new(binary);
     command.arg("runtime");
+    if let Some(browser) = browser {
+        command.env("GC_BROWSER_BIN", browser);
+    }
     command
 }
 
+fn runtime_command(cli: &Cli) -> Command {
+    runtime_command_for(&core_binary(cli), None)
+}
+
 /// The recipe the served product uses to replace a dead engine.
-fn runtime_factory(cli: &Cli) -> impl Fn() -> Command + Send + 'static {
-    let binary = core_binary(cli);
+fn runtime_factory(
+    binary: PathBuf,
+    browser: Option<PathBuf>,
+) -> impl Fn() -> Command + Send + Sync + 'static {
     move || {
-        let mut command = Command::new(&binary);
-        command.arg("runtime");
-        command
+        runtime_command_for(&binary, browser.as_deref())
     }
 }
 
@@ -171,6 +181,7 @@ fn run() -> Result<(), MarbleError> {
                 host,
                 token_file,
                 timeout_secs,
+                browser_binary,
                 profile,
                 approval_wait_secs,
                 tls_cert,
@@ -184,6 +195,7 @@ fn run() -> Result<(), MarbleError> {
                     host: &host,
                     token_file,
                     timeout_secs,
+                    browser_binary,
                     approval_wait_secs,
                     tls_cert,
                     tls_key,
@@ -302,6 +314,7 @@ struct ServeOptions<'a> {
     host: &'a str,
     token_file: Option<PathBuf>,
     timeout_secs: u64,
+    browser_binary: Option<PathBuf>,
     approval_wait_secs: u64,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
@@ -316,6 +329,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         host,
         token_file,
         timeout_secs,
+        browser_binary,
         approval_wait_secs,
         tls_cert,
         tls_key,
@@ -405,7 +419,25 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // admitted, so two chats work at the same time instead of queueing. Lane
     // zero keeps the existing `sessions` directory, so a conversation written
     // before lanes existed still opens; later lanes keep their own stores.
-    let binary = core_binary(cli);
+    let launch_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
+    let core_path = core_binary(cli);
+    let binary = glass_marble::browser::resolve_program(
+        &core_path,
+        &launch_cwd,
+        std::env::var_os("PATH").as_deref(),
+    )
+    .unwrap_or(core_path);
+    let browser_binary = glass_marble::browser::resolve_binary(
+        browser_binary.as_deref(),
+        &binary,
+        &launch_cwd,
+        std::env::var_os("PATH").as_deref(),
+    )
+    .map_err(MarbleError::Protocol)?;
+    let browser_tools = browser_binary
+        .as_deref()
+        .map(glass_marble::browser::discover_tools)
+        .unwrap_or_default();
     let lane_model = cli.model.clone();
     let lane_cwd = cwd.to_path_buf();
     let lane_root = sessions_dir(data_dir).to_path_buf();
@@ -416,9 +448,11 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // The Prism roster gets its own engine per marble, started on first use: a
     // host that never swarms pays nothing for it, and each marble keeps a
     // workspace and session of its own.
-    let prism_factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(runtime_factory(cli));
+    let prism_factory: Arc<dyn Fn() -> Command + Send + Sync> =
+        Arc::new(runtime_factory(binary.clone(), browser_binary.clone()));
     let prism = Arc::new(PrismPool::new(glass_marble::prism::PrismPoolParts {
         factory: prism_factory,
+        browser_tools: browser_tools.clone(),
         cwd: cwd.to_path_buf(),
         sessions: sessions_dir(data_dir).join("prism"),
         state: Arc::clone(&state),
@@ -430,6 +464,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         timeout,
     }));
     let lane_prism = Arc::downgrade(&prism);
+    let lane_browser_tools = browser_tools.clone();
     let lane_factory: LaneFactory = Arc::new(move |index| {
         let sessions = if index == 0 {
             lane_root.clone()
@@ -441,9 +476,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         // system temp dir is off limits; give each lane a writable one.
         let scratch = sessions.join(".tmp");
         std::fs::create_dir_all(&scratch).map_err(MarbleError::Io)?;
+        let lane_browser = browser_binary.clone();
         let lane_command = move |binary: &PathBuf| {
-            let mut command = Command::new(binary);
-            command.arg("runtime");
+            let mut command = runtime_command_for(binary, lane_browser.as_deref());
             for key in ["TMPDIR", "TMP", "TEMP"] {
                 command.env(key, &scratch);
             }
@@ -451,6 +486,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         };
         let command = lane_command(&binary);
         let respawn_binary = binary.clone();
+        let respawn_browser = browser_binary.clone();
         let conversation = Conversation::spawn_with_router(
             command,
             &lane_cwd,
@@ -471,6 +507,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         )?;
         let instructions_state = Arc::clone(&lane_state);
         Ok(conversation
+            .with_browser_tools(lane_browser_tools.clone())
             .with_model(lane_model.clone())
             .with_product(Arc::clone(&lane_state))
             .with_instructions_fn(move |cwd| {
@@ -482,7 +519,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
                 };
                 glass_marble::default_assistant_instructions(&persona, cwd)
             })
-            .with_respawn(move || lane_command(&respawn_binary))
+            .with_respawn(move || {
+                runtime_command_for(&respawn_binary, respawn_browser.as_deref())
+            })
             .with_approval_timeout(Duration::from_secs(approval_wait)))
     });
     let pool = spawn_turn_pool(
@@ -523,7 +562,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
     .with_crates(crate_map)
-    .with_core_binary(core_binary(cli));
+    .with_core_binary(binary.clone());
     prism.resume_held();
     let server = match (tls_cert, tls_key) {
         (Some(cert), Some(key)) => {

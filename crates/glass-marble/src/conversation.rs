@@ -592,6 +592,7 @@ pub struct Conversation {
     router: ToolRouter,
     suppress_tools: bool,
     agent_tools: Option<AgentTools>,
+    browser_tools: Vec<crate::browser::BrowserTool>,
     /// A budget stop left the engine busy; replace it before the next turn.
     stale_runtime: bool,
     /// The current turn handed off or delegated and ends without a reply.
@@ -1137,6 +1138,7 @@ impl Conversation {
             router,
             suppress_tools: false,
             agent_tools: None,
+            browser_tools: Vec::new(),
             stale_runtime: false,
             routed: false,
             roster: Vec::new(),
@@ -1599,7 +1601,8 @@ impl Conversation {
             pebbles: None,
         };
         let policy = card.map(|card| &card.tools).unwrap_or(&all);
-        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &[]);
+        let mut tools =
+            crate::toolbook::effective_tools(policy, self.is_lead, &self.browser_tools);
         let group_round = crate::everyone::is_group_session(conversation_id);
         if self.roster.is_empty() {
             tools.retain(|tool| {
@@ -1664,6 +1667,11 @@ impl Conversation {
         instructions: impl Fn(&Path) -> String + Send + Sync + 'static,
     ) -> Self {
         self.instructions_fn = Some(std::sync::Arc::new(instructions));
+        self
+    }
+
+    pub fn with_browser_tools(mut self, tools: Vec<crate::browser::BrowserTool>) -> Self {
+        self.browser_tools = tools;
         self
     }
 

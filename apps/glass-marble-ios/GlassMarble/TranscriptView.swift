@@ -196,10 +196,11 @@ struct TranscriptView: View {
                                     let line = MarbleNeedsYouPresentation.resolvedLine(
                                         category: category,
                                         detail: approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
-                                            category: category, detail: nil
+                                            category: category, detail: nil, origin: approval.signIn?.origin
                                         ),
                                         approved: allow,
-                                        time: Date.now.formatted(date: .omitted, time: .shortened)
+                                        time: Date.now.formatted(date: .omitted, time: .shortened),
+                                        origin: approval.signIn?.origin
                                     )
                                     withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
                                         approvalResponses[approval.id] = line
@@ -2095,7 +2096,11 @@ struct ApprovalCard: View {
             if case .browserApproval(let origin) = flow {
                 let host = origin.flatMap { URLComponents(string: $0)?.host }
                 let fallback = approval.category.map {
-                    MarbleNeedsYouPresentation.sentence(category: $0, detail: approval.detail)
+                    MarbleNeedsYouPresentation.sentence(
+                        category: $0,
+                        detail: approval.detail,
+                        origin: approval.signIn?.origin
+                    )
                 } ?? summary.action
                 let prompt = host.map { "Sign in to \($0)?" } ?? fallback
                 Label(prompt, systemImage: "globe")
@@ -2115,7 +2120,11 @@ struct ApprovalCard: View {
                         Text(store.agentName(forConversation: approval.conversationId) ?? "Marble")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(MarbleTheme.tint)
-                        Text(MarbleNeedsYouPresentation.sentence(category: category, detail: approval.detail))
+                        Text(MarbleNeedsYouPresentation.sentence(
+                            category: category,
+                            detail: approval.detail,
+                            origin: approval.signIn?.origin
+                        ))
                             .font(MarbleFont.body)
                             .foregroundStyle(MarbleTheme.ink)
                             .fixedSize(horizontal: false, vertical: true)

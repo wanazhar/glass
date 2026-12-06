@@ -409,9 +409,18 @@ final class MarbleDesktopTests: XCTestCase {
     }
 
     func testNeedsYouCardAndLiveActivityCopyUsesCategoryAndDetail() {
+        let guidance = "Ask the person to sign in; never type a chat-supplied password or code."
         XCTAssertEqual(
-            MarbleNeedsYouPresentation.sentence(category: .signIn, detail: "Shopee"),
-            "I need you to sign in to Shopee."
+            MarbleNeedsYouPresentation.sentence(
+                category: .signIn,
+                detail: guidance,
+                origin: "https://the-internet.herokuapp.com"
+            ),
+            "I need you to sign in to the-internet.herokuapp.com."
+        )
+        XCTAssertEqual(
+            MarbleNeedsYouPresentation.sentence(category: .signIn, detail: guidance),
+            "I need you to sign in."
         )
         XCTAssertEqual(
             MarbleNeedsYouPresentation.sentence(category: .payment, detail: "RM 42.90 at Grab"),
@@ -430,15 +439,27 @@ final class MarbleDesktopTests: XCTestCase {
             "Ready to make this change — confirm?"
         )
         XCTAssertEqual(
-            MarbleNeedsYouPresentation.liveActivityReason(category: .signIn, detail: "Shopee"),
-            "sign in to Shopee"
+            MarbleNeedsYouPresentation.liveActivityReason(
+                category: .signIn,
+                detail: guidance,
+                origin: "https://the-internet.herokuapp.com"
+            ),
+            "sign in to the-internet.herokuapp.com"
+        )
+        XCTAssertEqual(
+            MarbleNeedsYouPresentation.liveActivityReason(category: .signIn, detail: guidance),
+            "sign in"
         )
     }
 
     func testNeedsYouResolvedNotesQueueAndHandoffCopy() {
         XCTAssertEqual(MarbleNeedsYouPresentation.resolvedLine(
-            category: .signIn, detail: "Shopee", approved: true, time: "9:12 PM"
-        ), "You signed in to Shopee · 9:12 PM")
+            category: .signIn,
+            detail: "Ask the person to sign in; never type a chat-supplied password or code.",
+            approved: true,
+            time: "9:12 PM",
+            origin: "https://the-internet.herokuapp.com"
+        ), "You signed in to the-internet.herokuapp.com · 9:12 PM")
         XCTAssertEqual(MarbleNeedsYouPresentation.resolvedLine(
             category: .payment, detail: "RM 42.90 at Grab", approved: false, time: "9:12 PM"
         ), "You declined RM 42.90 at Grab · 9:12 PM")

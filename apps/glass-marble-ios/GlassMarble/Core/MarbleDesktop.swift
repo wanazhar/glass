@@ -487,11 +487,11 @@ struct MarbleNeedsYouActions: Equatable {
 }
 
 enum MarbleNeedsYouPresentation {
-    static func sentence(category: MarbleNeedsYouCategory, detail: String?) -> String {
+    static func sentence(category: MarbleNeedsYouCategory, detail: String?, origin: String? = nil) -> String {
         let subject = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch category {
         case .signIn:
-            return subject.isEmpty ? "I need you to sign in." : "I need you to sign in to \(subject)."
+            return originHost(origin).map { "I need you to sign in to \($0)." } ?? "I need you to sign in."
         case .payment:
             return subject.isEmpty ? "Ready to make this payment — confirm?" : "Ready to pay \(subject) — confirm?"
         case .sendAsUser:
@@ -503,10 +503,10 @@ enum MarbleNeedsYouPresentation {
         }
     }
 
-    static func liveActivityReason(category: MarbleNeedsYouCategory, detail: String?) -> String {
+    static func liveActivityReason(category: MarbleNeedsYouCategory, detail: String?, origin: String? = nil) -> String {
         let subject = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch category {
-        case .signIn: return subject.isEmpty ? "sign in" : "sign in to \(subject)"
+        case .signIn: return originHost(origin).map { "sign in to \($0)" } ?? "sign in"
         case .payment: return subject.isEmpty ? "confirm a payment" : "confirm \(subject)"
         case .sendAsUser: return subject.isEmpty ? "send a message" : "send \(subject)"
         case .delete: return subject.isEmpty ? "delete an item" : "delete \(subject)"
@@ -535,12 +535,19 @@ enum MarbleNeedsYouPresentation {
         category: MarbleNeedsYouCategory,
         detail: String,
         approved: Bool,
-        time: String
+        time: String,
+        origin: String? = nil
     ) -> String {
-        guard approved else { return "You declined \(detail) · \(time)" }
+        guard approved else {
+            if category == .signIn {
+                let action = originHost(origin).map { "You declined sign in to \($0)" } ?? "You declined sign in"
+                return "\(action) · \(time)"
+            }
+            return "You declined \(detail) · \(time)"
+        }
         let action: String
         switch category {
-        case .signIn: action = "You signed in to \(detail)"
+        case .signIn: action = originHost(origin).map { "You signed in to \($0)" } ?? "You signed in"
         case .payment: action = "You paid \(detail)"
         case .sendAsUser: action = "You sent \(detail)"
         case .delete: action = "You deleted \(detail)"
@@ -550,6 +557,14 @@ enum MarbleNeedsYouPresentation {
     }
 
     static func queueLine(name: String) -> String { "\(name) is waiting for the computer" }
+
+    private static func originHost(_ origin: String?) -> String? {
+        guard let origin = origin?.trimmingCharacters(in: .whitespacesAndNewlines), !origin.isEmpty else {
+            return nil
+        }
+        let candidate = origin.contains("://") ? origin : "https://\(origin)"
+        return URLComponents(string: candidate)?.host
+    }
 
     static func handoffLine(from: String, instruction: String) -> String {
         let task = instruction.trimmingCharacters(in: .whitespacesAndNewlines)

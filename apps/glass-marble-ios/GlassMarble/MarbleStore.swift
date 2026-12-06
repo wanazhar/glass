@@ -526,7 +526,9 @@ final class MarbleStore: ObservableObject {
                 phase: .thinking,
                 startedAt: now,
                 needsYouReason: MarbleNeedsYouPresentation.liveActivityReason(
-                    category: category, detail: approval.detail
+                    category: category,
+                    detail: approval.detail,
+                    origin: approval.signIn?.origin
                 ),
                 conversationId: conversationId,
                 approvalId: approval.id

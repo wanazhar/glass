@@ -54,6 +54,9 @@ conflict changes neither storage nor published state.
 
 | Operation | Required fields beyond `op` |
 | --- | --- |
+| `conversation.create` | `id`, `agent`, `providerIdentity`; optional `owner`, `parent`, `forkAt` |
+| `conversation.configure` | `conversation`, `agent` |
+| `conversation.reset` | `conversation`, `record` |
 | `entry.append` | `conversation`, `record` |
 | `document.put` | `conversation`, `kind`, `version`, `expectedRevision`, `value` |
 | `document.migrate` | `conversation`, `kind`, `version`, `expectedRevision`, `value` |
@@ -61,6 +64,14 @@ conflict changes neither storage nor published state.
 | `task.update` | `id`, `expectedRevision`, `status` |
 | `task.migrate` | `id`, `expectedRevision`, newer `version`, `checkpoint` |
 | `task.abort` | `id`; optional `includeBackground` |
+
+Use the dedicated `durable/create`, `durable/configure`, `durable/reset`, and
+`durable/fork` methods for ordinary lifecycle work. Raw conversation operations
+are accepted only when they satisfy the journal invariants: a unique 32-digit
+hex provider identity, an existing owner or fork boundary, object agent
+metadata, and a settled conversation before reset. The journal may normalize
+`task.abort` with `includeBackground: true` to the internal
+`task.abort.recursive` encoding; use the public `task.abort` form in new input.
 
 Submission creation and consumption, and creation or updates of reserved
 `gc.*` tasks, are runtime-managed and cannot be submitted through

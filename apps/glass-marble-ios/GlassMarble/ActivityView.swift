@@ -12,6 +12,7 @@ struct ActivityView: View {
     @State private var filter: MarbleActivityFilter = .all
     @State private var expandedRunIDs: Set<String> = []
     @State private var confirmStop = false
+    @State private var desktopSignInApproval: MarbleApproval?
     var isRootTab = false
 
     private var runningTasks: [MarbleTask] {
@@ -72,8 +73,16 @@ struct ActivityView: View {
                         sectionHeader("Needs you", count: pendingApprovals.count, accent: MarbleTheme.waiting)
                         VStack(spacing: MarbleSurfaceMetrics.spacing) {
                             ForEach(pendingApprovals) { approval in
-                                ApprovalCard(approval: approval) { allow, remember in
-                                    let succeeded = await store.decide(approval, allow: allow, remember: remember)
+                                ApprovalCard(approval: approval) { allow, remember, credentials in
+                                    let succeeded = await store.decide(
+                                        approval, allow: allow, remember: remember, credentials: credentials
+                                    )
+                                    let needsDesktopSignIn = approval.signIn?.kind == "desktop"
+                                        || (approval.category == .signIn && approval.signIn == nil)
+                                    if succeeded, allow, needsDesktopSignIn {
+                                        try? await store.setDesktopControl(.take)
+                                        desktopSignInApproval = approval
+                                    }
                                     await store.refreshActivity(filter: filter)
                                     return succeeded
                                 }
@@ -146,6 +155,10 @@ struct ActivityView: View {
         .marbleHostNotices()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
+        .fullScreenCover(item: $desktopSignInApproval) { approval in
+            MarbleDesktopLiveView(conversationId: approval.conversationId, signInNote: true)
+                .environmentObject(store)
+        }
         .task(id: filter) {
             await store.refreshActivity(filter: filter)
         }

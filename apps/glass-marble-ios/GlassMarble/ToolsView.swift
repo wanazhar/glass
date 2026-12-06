@@ -23,7 +23,7 @@ struct ConfiguredAgentToolsView: View {
                     ForEach(MarbleAgentTools.accessGroups) { group in
                         ConfiguredToolStateRow(
                             title: LocalizedStringKey(group.title),
-                            isOn: MarbleAgentTools.accessGroupEnabled(group, allowed: tools.allowed)
+                            isOn: MarbleAgentTools.accessGroupEnabled(group, native: tools.native)
                         )
                         .accessibilityIdentifier("agent.allowed.\(group.id)")
                     }
@@ -33,7 +33,8 @@ struct ConfiguredAgentToolsView: View {
                     }
                     ForEach(tools.allowed.filter { allowed in
                         !(MarbleAgentTools.choices + MarbleAgentTools.alwaysHeld).contains { $0.1 == allowed }
-                            && !MarbleAgentTools.accessGroupToolIDs.contains(allowed)
+                            && !allowed.hasPrefix("glass.browser.")
+                            && !allowed.hasPrefix("glass.desktop.")
                     }, id: \.self) { tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(MarbleAgentTools.label(for: tool)), isOn: true)
                     }

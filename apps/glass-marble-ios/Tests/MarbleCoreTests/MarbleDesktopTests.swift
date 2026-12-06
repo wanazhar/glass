@@ -49,6 +49,24 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(body["y"] as? Double, 0)
     }
 
+    func testDesktopGestureMapperProducesDragScrollAndTapInputs() {
+        var mapper = MarbleDesktopGestureMapper()
+        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .began, x: 0.2, y: 0.3), [
+            .button(x: 0.2, y: 0.3, button: .left, pressed: true)
+        ])
+        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .changed, x: 0.4, y: 0.5), [
+            .move(x: 0.4, y: 0.5)
+        ])
+        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .ended, x: 0.4, y: 0.5), [
+            .button(x: 0.4, y: 0.5, button: .left, pressed: false)
+        ])
+        XCTAssertEqual(mapper.inputs(touchCount: 2, phase: .began, x: 0.4, y: 0.5), [])
+        XCTAssertEqual(mapper.inputs(
+            touchCount: 2, phase: .changed, x: 0.4, y: 0.5, deltaX: 1, deltaY: -8
+        ), [.scroll(x: 0.4, y: 0.5, deltaX: 1, deltaY: -8)])
+        XCTAssertEqual(MarbleDesktopGestureMapper.tap(x: 0.7, y: 0.8), .click(x: 0.7, y: 0.8, button: .left))
+    }
+
     func testStreamParserHandlesChunkedFramesAndHeartbeats() throws {
         var parser = MarbleDesktopStreamParser()
         let frame = Data("--glassframe\r\nContent-Length: 4\r\nX-Frame-Seq: 7\r\nX-Frame-Age-Ms: 3\r\n\r\nJPEG\r\n".utf8)
@@ -106,6 +124,28 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertNil(MarbleDesktopActivity.from(try decodeEvent(#"{"sequence":3,"conversationId":"chat","taskId":"turn","kind":"tool_start","data":{}}"#)))
     }
 
+    func testSoloBrowserActivityGroupsStepsAndSettlesInPastTense() throws {
+        let events = try [
+            decodeEvent(#"{"sequence":1,"conversationId":"chat","taskId":"solo-turn","kind":"browser.step","at":"2026-02-03T04:05:06Z","data":{"marble":"researcher","tool":"navigate","origin":"https://example.com","summary":"Opened page"}}"#),
+            decodeEvent(#"{"sequence":2,"conversationId":"chat","taskId":"solo-turn","kind":"browser.step","at":"2026-02-03T04:05:07Z","data":{"marble":"researcher","tool":"find","origin":"https://example.com","summary":"Found the price"}}"#),
+            decodeEvent(#"{"sequence":3,"conversationId":"chat","taskId":"solo-turn","kind":"browser.step","at":"2026-02-03T04:05:08Z","data":{"marble":"researcher","tool":"extract","origin":"https://example.com","summary":"Read the page"}}"#)
+        ]
+        let activities = events.compactMap { MarbleDesktopActivity.from($0) }
+        let running = MarbleTask(
+            id: "solo-turn", conversationId: "chat", status: "running",
+            owner: "Researcher", prompt: "research", at: 1_700_000_000_000, marbleId: "researcher"
+        )
+        let settled = MarbleTask(
+            id: "solo-turn", conversationId: "chat", status: "completed",
+            owner: "Researcher", prompt: "research", at: 1_700_000_000_000, marbleId: "researcher"
+        )
+        let live = MarbleDesktopActivitySummary.groups(activities: activities, tasks: [running])
+        let done = MarbleDesktopActivitySummary.groups(activities: activities, tasks: [settled])
+        XCTAssertEqual(live.count, 1)
+        XCTAssertEqual(live.first?.statusLine(name: "Researcher"), "Researcher is browsing · 3 steps")
+        XCTAssertEqual(done.first?.statusLine(name: "Researcher"), "Researcher browsed · 3 steps")
+    }
+
     func testDesktopControlEventDecodesHolderQueueAndNeedsUser() throws {
         let event = try decodeEvent(#"{"sequence":4,"conversationId":"chat","taskId":"turn","kind":"desktop.control","data":{"holder":{"kind":"user","name":"You"},"queue":[{"marble":"engineer","name":"Engineer"}],"needsUser":{"reason":"sign in","marble":"lead"}}}"#)
         XCTAssertEqual(event.data.holder?.kind, "user")
@@ -132,61 +172,188 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertTrue(attemptedUnlock.sendAsUser)
     }
 
-    func testToolAccessGroupsToggleAsAUnitAndPreserveOtherTools() throws {
+    func testCapabilityTogglesAddAndRemoveOneNativeSwitchWithoutChangingAllowed() throws {
         let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
         let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
-        let otherTools = ["glass.workspace.read", "custom.tool"]
+        let websiteActions = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "website-actions" })
+        var tools = MarbleAgentCard.Tools(
+            native: ["web_fetch", "custom.tool"],
+            allowed: ["glass.workspace.read"]
+        )
+        let originalNative = tools.native
+        let originalAllowed = tools.allowed
 
-        let enabled = MarbleAgentTools.allowedTools(otherTools, group: computer, enabled: true)
-        XCTAssertEqual(Array(enabled.prefix(otherTools.count)), otherTools)
-        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(enabled)))
-        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(computer, allowed: enabled))
-        XCTAssertFalse(MarbleAgentTools.accessGroupEnabled(computer, allowed: Array(enabled.dropLast())))
+        for group in [computer, browse, websiteActions] {
+            XCTAssertFalse(MarbleAgentTools.accessGroupEnabled(group, native: tools.native))
+            tools.native = MarbleAgentTools.nativeTools(tools.native, group: group, enabled: true)
+            XCTAssertEqual(tools.native, originalNative + [group.switchID])
+            XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(group, native: tools.native))
+            XCTAssertEqual(tools.allowed, originalAllowed)
 
-        let bothEnabled = MarbleAgentTools.allowedTools(enabled, group: browse, enabled: true)
-        let computerDisabled = MarbleAgentTools.allowedTools(bothEnabled, group: computer, enabled: false)
-        XCTAssertTrue(computer.toolIDs.allSatisfy { !computerDisabled.contains($0) })
-        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(computerDisabled)))
-        XCTAssertTrue(otherTools.allSatisfy { computerDisabled.contains($0) })
+            tools.native = MarbleAgentTools.nativeTools(tools.native, group: group, enabled: false)
+            XCTAssertEqual(tools.native, originalNative)
+            XCTAssertFalse(MarbleAgentTools.accessGroupEnabled(group, native: tools.native))
+            XCTAssertEqual(tools.allowed, originalAllowed)
+        }
     }
 
-    func testComputerAccessDefaultsOnlyForLeadAndExplicitEmptyStaysOff() throws {
+    func testComputerSwitchDefaultsOnlyForUnconfiguredLead() throws {
         let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
-        let leadDefaults = MarbleAgentTools.allowedWithDefaults([], configured: false, marbleId: "lead")
-        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(leadDefaults)))
-        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(computer, allowed: leadDefaults))
-        XCTAssertEqual(MarbleAgentTools.allowedWithDefaults([], configured: false, marbleId: "researcher"), [])
+        let missing = try JSONDecoder().decode(MarbleAgentCard.Tools.self, from: Data(#"{"allowed":[]}"#.utf8))
+        let leadDefaults = MarbleAgentTools.nativeWithDefaults(
+            missing.native, configured: missing.nativeConfigured, marbleId: "lead"
+        )
+        XCTAssertEqual(leadDefaults, [computer.switchID])
+        XCTAssertEqual(MarbleAgentTools.nativeWithDefaults(
+            missing.native, configured: missing.nativeConfigured, marbleId: "researcher"
+        ), [])
 
-        let explicitEmpty = try JSONDecoder().decode(
-            MarbleAgentCard.Tools.self, from: Data(#"{"allowed":[]}"#.utf8)
-        )
-        XCTAssertTrue(explicitEmpty.allowedConfigured)
-        XCTAssertEqual(
-            MarbleAgentTools.allowedWithDefaults(
-                explicitEmpty.allowed, configured: explicitEmpty.allowedConfigured, marbleId: "lead"
-            ),
-            []
-        )
+        let explicitEmpty = try JSONDecoder().decode(MarbleAgentCard.Tools.self, from: Data(#"{"native":[]}"#.utf8))
+        XCTAssertTrue(explicitEmpty.nativeConfigured)
+        XCTAssertEqual(MarbleAgentTools.nativeWithDefaults(
+            explicitEmpty.native, configured: explicitEmpty.nativeConfigured, marbleId: "lead"
+        ), [])
     }
 
-    func testLegacyDesktopKeysAreRemovedFromNativeTools() throws {
+    func testLegacyBrowserShowsBothGroupsAndSplitsOnChange() throws {
+        let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
+        let websiteActions = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "website-actions" })
         let legacy = try JSONDecoder().decode(
             MarbleAgentCard.Tools.self,
-            from: Data(#"{"native":["desktop_status","desktop_act","desktop","browser","web_fetch"]}"#.utf8)
+            from: Data(#"{"native":["web_fetch","browser"]}"#.utf8)
         )
-        XCTAssertEqual(legacy.native, ["web_fetch"])
-        let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
-        let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
-        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(legacy.allowed)))
-        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(legacy.allowed)))
-        let encoded = String(data: try JSONEncoder().encode(legacy), encoding: .utf8)
-        XCTAssertFalse(try XCTUnwrap(encoded).contains("desktop_"))
+        XCTAssertEqual(legacy.native, ["web_fetch", "browser"])
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(browse, native: legacy.native))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: legacy.native))
 
+        let readDisabled = MarbleAgentTools.nativeTools(legacy.native, group: browse, enabled: false)
+        XCTAssertEqual(readDisabled, ["web_fetch", "browser_act"])
+        XCTAssertFalse(MarbleAgentTools.accessGroupEnabled(browse, native: readDisabled))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: readDisabled))
+
+        let actChanged = MarbleAgentTools.nativeTools(legacy.native, group: websiteActions, enabled: true)
+        XCTAssertEqual(actChanged, ["web_fetch", "browser_read", "browser_act"])
+        XCTAssertFalse(actChanged.contains("browser"))
+    }
+
+    func testLegacyBrowserSurvivesUnrelatedAutonomySave() throws {
+        var shopper = try JSONDecoder().decode(
+            MarbleAgentCard.self,
+            from: Data(#"{"voice":"","model":"","whenToSpeak":"relevant","tools":{"native":["browser"],"allowed":[]},"inEveryone":false}"#.utf8)
+        )
+        let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
+        let websiteActions = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "website-actions" })
+        XCTAssertEqual(shopper.tools.native, ["browser"])
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(browse, native: shopper.tools.native))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: shopper.tools.native))
+
+        shopper.autonomy = MarbleAutonomy(sendAsUser: false)
+        let saved = try JSONDecoder().decode(MarbleAgentCard.self, from: JSONEncoder().encode(shopper))
+
+        XCTAssertEqual(saved.tools.native, ["browser"])
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(browse, native: saved.tools.native))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: saved.tools.native))
+        XCTAssertFalse(saved.autonomySettings.sendAsUser)
+    }
+
+    func testRetiredNativeIDsAreStrippedAndSwitchIDsKept() throws {
+        let retained = ["browser_read", "browser_act", "desktop_control", "browser", "web_fetch", "desktop_future"]
+        let filtered = MarbleAgentTools.filteredNativeTools(
+            Array(MarbleAgentTools.retiredNativeToolIDs) + retained
+        )
+        XCTAssertEqual(filtered, retained)
+
+        let card = try JSONDecoder().decode(
+            MarbleAgentCard.Tools.self,
+            from: Data(#"{"native":["desktop_status","desktop_screenshot","desktop_observe","desktop_act","desktop_input","desktop_launch_app","desktop_clipboard","desktop_windows","desktop_files","desktop_wait","desktop_record","desktop","browser_read","browser_act","desktop_control","browser"],"allowed":["glass.browser.navigate","glass.desktop.act","glass.workspace.read"]}"#.utf8)
+        )
+        XCTAssertEqual(card.native, ["browser_read", "browser_act", "desktop_control", "browser"])
+        XCTAssertEqual(card.allowed, ["glass.workspace.read"])
+        let encoded = String(data: try JSONEncoder().encode(card), encoding: .utf8)
+        XCTAssertFalse(try XCTUnwrap(encoded).contains("glass.browser."))
+        XCTAssertFalse(try XCTUnwrap(encoded).contains("glass.desktop."))
+    }
+
+    func testNativeAllDoesNotGainCapabilitySwitches() throws {
         let allLegacyTools = try JSONDecoder().decode(
             MarbleAgentCard.Tools.self, from: Data(#"{"native":true}"#.utf8)
         )
-        XCTAssertFalse(Set(computer.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
-        XCTAssertFalse(Set(browse.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
+        XCTAssertEqual(allLegacyTools.native, MarbleAgentTools.nativeChoices.map(\.1))
+        XCTAssertTrue(allLegacyTools.nativeConfigured)
+        XCTAssertTrue(MarbleAgentTools.accessSwitchIDs.isDisjoint(with: Set(allLegacyTools.native)))
+        XCTAssertEqual(allLegacyTools.allowed, [])
+    }
+
+    func testApprovalCategoryAndAgentAutonomyDecodeIntoSharedTypes() throws {
+        let approval = try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: Data(#"{"requestId":"approval","callId":"call","tool":"glass.desktop.act","arguments":{},"category":"sign_in","detail":"Shopee"}"#.utf8)
+        )
+        XCTAssertEqual(approval.category, .signIn)
+        XCTAssertEqual(approval.detail, "Shopee")
+
+        let card = try JSONDecoder().decode(
+            MarbleAgentCard.self,
+            from: Data(#"{"voice":"","model":"","whenToSpeak":"relevant","tools":{"native":[],"allowed":[]},"autonomy":{"signIn":false,"payment":false,"sendAsUser":false,"delete":false,"irreversible":false,"askBeforeEverything":true},"inEveryone":false}"#.utf8)
+        )
+        XCTAssertNotNil(card.autonomy)
+        XCTAssertTrue(card.autonomySettings.signIn)
+        XCTAssertTrue(card.autonomySettings.payment)
+        XCTAssertFalse(card.autonomySettings.sendAsUser)
+        XCTAssertFalse(card.autonomySettings.delete)
+        XCTAssertFalse(card.autonomySettings.irreversible)
+        XCTAssertTrue(card.autonomySettings.askBeforeEverything)
+    }
+
+    func testBrowserSignInApprovalDecodesAndBuildsOnlyTransientCredentialsBody() throws {
+        let approval = try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: Data(#"{"requestId":"approval","callId":"call","tool":"browser","arguments":{},"category":"sign_in","signIn":{"kind":"browser","origin":"https://shop.example","fields":[{"id":"email","label":"Username","secret":false},{"id":"otp","label":"Verification code","secret":true}]}}"#.utf8)
+        )
+        XCTAssertEqual(approval.signIn?.kind, "browser")
+        XCTAssertEqual(approval.signIn?.origin, "https://shop.example")
+        XCTAssertEqual(approval.signIn?.fields, [
+            MarbleApprovalSignIn.Field(id: "email", label: "Username", secret: false),
+            MarbleApprovalSignIn.Field(id: "otp", label: "Verification code", secret: true)
+        ])
+        XCTAssertTrue(approval.rememberable)
+
+        let malformed = try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: Data(#"{"requestId":"old","callId":"call","tool":"browser","arguments":{},"signIn":{"kind":"browser","fields":"invalid"}}"#.utf8)
+        )
+        XCTAssertEqual(malformed.signIn?.kind, "browser")
+        XCTAssertEqual(malformed.signIn?.fields, [])
+
+        let body = MarbleApprovalDecisionBody(
+            remember: true,
+            credentials: ["email": "person@example.com", "otp": "123456"]
+        )
+        let encoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any]
+        )
+        XCTAssertEqual(encoded["remember"] as? Bool, true)
+        XCTAssertEqual(encoded["credentials"] as? [String: String], ["email": "person@example.com", "otp": "123456"])
+
+        let credentialsOnly = MarbleApprovalDecisionBody(credentials: ["email": "person@example.com"])
+        let credentialsOnlyBody = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(credentialsOnly)) as? [String: Any]
+        )
+        XCTAssertNil(credentialsOnlyBody["remember"])
+        XCTAssertEqual(credentialsOnlyBody["credentials"] as? [String: String], ["email": "person@example.com"])
+    }
+
+    func testRememberableDefaultsTrueAndCanBeDisabled() throws {
+        let missing = try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: Data(#"{"requestId":"default","callId":"call","tool":"tool","arguments":{}}"#.utf8)
+        )
+        let disabled = try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: Data(#"{"requestId":"no-remember","callId":"call","tool":"tool","arguments":{},"rememberable":false}"#.utf8)
+        )
+        XCTAssertTrue(missing.rememberable)
+        XCTAssertFalse(disabled.rememberable)
     }
 
     func testNeedsYouActionsAndDestructiveRolesByCategory() {
@@ -247,22 +414,30 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertFalse(MarbleNeedsYouPresentation.shouldRefreshThumbnail(isVisible: true, appIsActive: false))
     }
 
-    func testNeedsYouDeepLinkRoundTripsEscapedIdentifiers() throws {
+    func testNeedsYouDeepLinkUsesHostNamesAndAcceptsLegacyNames() throws {
         let url = try XCTUnwrap(MarbleNeedsYouLink.url(
             conversationId: "chat / 1", approvalId: "approval?2"
         ))
+        XCTAssertEqual(
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name),
+            ["conversation", "card"]
+        )
         XCTAssertEqual(MarbleNeedsYouLink.target(from: url), MarbleNeedsYouTarget(
             conversationId: "chat / 1", approvalId: "approval?2"
         ))
+        let hostURL = try XCTUnwrap(URL(string:
+            "glassmarble://needs-you?conversation=chat-18eea5459833ab00-26d&card=approval-1a24b0c939f-5"
+        ))
+        XCTAssertEqual(MarbleNeedsYouLink.target(from: hostURL), MarbleNeedsYouTarget(
+            conversationId: "chat-18eea5459833ab00-26d", approvalId: "approval-1a24b0c939f-5"
+        ))
+        let legacyURL = try XCTUnwrap(URL(string:
+            "glassmarble://needs-you?conversationId=old-chat&approvalId=old-approval"
+        ))
+        XCTAssertEqual(MarbleNeedsYouLink.target(from: legacyURL), MarbleNeedsYouTarget(
+            conversationId: "old-chat", approvalId: "old-approval"
+        ))
         XCTAssertNil(MarbleNeedsYouLink.target(from: URL(string: "https://example.com")!))
-    }
-
-    func testBrowserStepBuildsFaviconURLFromOrigin() throws {
-        XCTAssertEqual(
-            MarbleDesktopActivity.faviconURL(origin: "https://example.com/shop"),
-            URL(string: "https://example.com/favicon.ico")
-        )
-        XCTAssertNil(MarbleDesktopActivity.faviconURL(origin: nil))
     }
 
     private func decodeEvent(_ json: String) throws -> MarbleEvent {

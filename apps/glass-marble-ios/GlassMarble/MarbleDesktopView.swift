@@ -108,7 +108,7 @@ struct MarbleDesktopLiveView: View {
     @State private var zoom: CGFloat = 1
     @State private var settledZoom: CGFloat = 1
     @State private var pan = CGSize.zero
-    @State private var lastDrag = CGSize.zero
+    @State private var gestureMapper = MarbleDesktopGestureMapper()
     @State private var showsKeyboard = false
     @State private var keyboardText = ""
     @State private var secureKeyboardInput = false
@@ -306,24 +306,31 @@ struct MarbleDesktopLiveView: View {
                 SpatialTapGesture().onEnded { value in
                     guard canSendInput, let point = viewport.desktopPoint(at: value.location) else { return }
                     Task {
-                        await send(.click(x: point.x, y: point.y, button: .left))
+                        await send(MarbleDesktopGestureMapper.tap(x: point.x, y: point.y))
                     }
                 }
             )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 3).onChanged { value in
-                    if canSendInput {
-                        if let point = viewport.desktopPoint(at: value.location, clamped: true) {
-                            Task { await send(.move(x: point.x, y: point.y)) }
-                        }
-                    } else if zoom > 1 {
-                        let delta = CGSize(width: value.translation.width - lastDrag.width,
-                                           height: value.translation.height - lastDrag.height)
-                        lastDrag = value.translation
-                        pan = viewport.clampedPan(CGSize(width: pan.width + delta.width, height: pan.height + delta.height))
+            .overlay {
+                MarbleDesktopPanCapture { phase, touches, location, delta in
+                    if canSendInput, let point = viewport.desktopPoint(at: location, clamped: true) {
+                        let inputs = gestureMapper.inputs(
+                            touchCount: touches,
+                            phase: phase,
+                            x: point.x,
+                            y: point.y,
+                            deltaX: delta.width,
+                            deltaY: delta.height
+                        )
+                        for input in inputs { Task { await send(input) } }
+                    } else if touches == 1, zoom > 1, phase == .changed {
+                        pan = viewport.clampedPan(CGSize(
+                            width: pan.width + delta.width,
+                            height: pan.height + delta.height
+                        ))
                     }
-                }.onEnded { _ in lastDrag = .zero }
-            )
+                }
+                .allowsHitTesting(true)
+            }
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
@@ -420,5 +427,60 @@ struct MarbleDesktopLiveView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+private struct MarbleDesktopPanCapture: UIViewRepresentable {
+    var action: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let gesture = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handle(_:)))
+        gesture.minimumNumberOfTouches = 1
+        gesture.maximumNumberOfTouches = 2
+        gesture.delegate = context.coordinator
+        gesture.cancelsTouchesInView = false
+        view.addGestureRecognizer(gesture)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.action = action
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var action: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+        private var lastTouchCount = 1
+
+        init(action: @escaping (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void) {
+            self.action = action
+        }
+
+        @objc func handle(_ gesture: UIPanGestureRecognizer) {
+            let touches = gesture.numberOfTouches > 0 ? gesture.numberOfTouches : lastTouchCount
+            if gesture.numberOfTouches > 0 { lastTouchCount = gesture.numberOfTouches }
+            let phase: MarbleDesktopGesturePhase
+            switch gesture.state {
+            case .began: phase = .began
+            case .changed: phase = .changed
+            case .ended: phase = .ended
+            default: phase = .cancelled
+            }
+            let location = gesture.location(in: gesture.view)
+            let translation = gesture.translation(in: gesture.view)
+            action(phase, touches, location, CGSize(width: translation.x, height: translation.y))
+            gesture.setTranslation(.zero, in: gesture.view)
+            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+                lastTouchCount = 1
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool { true }
     }
 }

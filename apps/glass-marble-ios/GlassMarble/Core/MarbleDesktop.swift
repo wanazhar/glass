@@ -103,16 +103,61 @@ struct MarbleDesktopActivity: Equatable, Identifiable {
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: value)
     }
+}
 
-    static func faviconURL(origin: String?) -> URL? {
-        guard let origin,
-              let host = URLComponents(string: origin)?.host,
-              !host.isEmpty else { return nil }
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = host
-        components.path = "/favicon.ico"
-        return components.url
+struct MarbleDesktopActivitySummary: Identifiable, Equatable {
+    var conversationID: String
+    var taskID: String
+    var marbleID: String
+    var kind: MarbleDesktopActivity.Kind
+    var stepCount: Int
+    var isRunning: Bool
+
+    var id: String { "\(conversationID):\(taskID):\(marbleID)" }
+
+    func statusLine(name: String) -> String {
+        let action: String
+        switch (kind, isRunning) {
+        case (.browser, true): action = "is browsing"
+        case (.browser, false): action = "browsed"
+        case (.desktop, true): action = "is using the computer"
+        case (.desktop, false): action = "used the computer"
+        }
+        return "\(name) \(action) · \(stepCount) \(stepCount == 1 ? "step" : "steps")"
+    }
+
+    static func groups(
+        activities: [MarbleDesktopActivity],
+        tasks: [MarbleTask],
+        excludingTaskIDs: Set<String> = []
+    ) -> [MarbleDesktopActivitySummary] {
+        struct Key: Hashable {
+            var conversationID: String
+            var taskID: String
+            var marbleID: String
+        }
+        var order = [Key]()
+        var grouped = [Key: [MarbleDesktopActivity]]()
+        for activity in activities.sorted(by: { $0.at < $1.at }) where !excludingTaskIDs.contains(activity.taskID) {
+            let key = Key(
+                conversationID: activity.conversationID,
+                taskID: activity.taskID,
+                marbleID: activity.marble
+            )
+            if grouped[key] == nil { order.append(key) }
+            grouped[key, default: []].append(activity)
+        }
+        return order.reversed().compactMap { key in
+            guard let events = grouped[key], let latest = events.last else { return nil }
+            return MarbleDesktopActivitySummary(
+                conversationID: key.conversationID,
+                taskID: key.taskID,
+                marbleID: key.marbleID,
+                kind: latest.kind,
+                stepCount: events.count,
+                isRunning: tasks.first { $0.id == key.taskID }?.isRunning ?? true
+            )
+        }
     }
 }
 
@@ -159,6 +204,51 @@ struct MarbleDesktopViewport: Equatable {
 }
 
 enum MarbleDesktopButton: String, Equatable { case left, middle, right }
+
+enum MarbleDesktopGesturePhase: Equatable { case began, changed, ended, cancelled }
+
+struct MarbleDesktopGestureMapper: Equatable {
+    private(set) var pointerDown = false
+
+    mutating func inputs(
+        touchCount: Int,
+        phase: MarbleDesktopGesturePhase,
+        x: Double,
+        y: Double,
+        deltaX: Double = 0,
+        deltaY: Double = 0
+    ) -> [MarbleDesktopInput] {
+        if touchCount >= 2 {
+            var result: [MarbleDesktopInput] = []
+            if pointerDown {
+                result.append(.button(x: x, y: y, button: .left, pressed: false))
+                pointerDown = false
+            }
+            if phase == .changed {
+                result.append(.scroll(x: x, y: y, deltaX: deltaX, deltaY: deltaY))
+            }
+            return result
+        }
+        guard touchCount == 1 else { return [] }
+        switch phase {
+        case .began:
+            pointerDown = true
+            return [.button(x: x, y: y, button: .left, pressed: true)]
+        case .changed:
+            if pointerDown { return [.move(x: x, y: y)] }
+            pointerDown = true
+            return [.button(x: x, y: y, button: .left, pressed: true), .move(x: x, y: y)]
+        case .ended, .cancelled:
+            guard pointerDown else { return [] }
+            pointerDown = false
+            return [.button(x: x, y: y, button: .left, pressed: false)]
+        }
+    }
+
+    static func tap(x: Double, y: Double) -> MarbleDesktopInput {
+        .click(x: x, y: y, button: .left)
+    }
+}
 
 enum MarbleDesktopInput: Equatable {
     case move(x: Double, y: Double)

@@ -46,6 +46,47 @@ struct MarbleCollaborationInlineRow: View {
     }
 }
 
+struct MarbleSoloActivityInlineRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let summary: MarbleDesktopActivitySummary
+    let name: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                MarbleAvatar(
+                    agent: MarbleAgent(agentName: name) ?? .marble,
+                    mood: summary.isRunning ? .thinking : .idle,
+                    size: .activity,
+                    surface: .page,
+                    isActive: summary.isRunning && !reduceMotion
+                )
+                .accessibilityHidden(true)
+                Image(systemName: summary.kind == .browser ? "globe" : "macwindow")
+                    .font(.caption)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .accessibilityHidden(true)
+                Text(summary.statusLine(name: name))
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(summary.statusLine(name: name))
+        .accessibilityHint("Shows recent computer and web activity")
+    }
+}
+
 struct MarbleCollaborationSheet: View {
     @EnvironmentObject private var store: MarbleStore
     let entries: [MarbleEntry]
@@ -165,7 +206,8 @@ struct MarbleCollaborationSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .background(MarbleTheme.paper)
-            .navigationTitle(selectedItem?.sheetTitle ?? "Marbles working together")
+            .navigationTitle(selectedItem?.sheetTitle
+                ?? (items.isEmpty && !desktopActivities.isEmpty ? "Computer and web activity" : "Marbles working together"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -277,6 +319,12 @@ private struct MarbleDesktopActivityLine: View {
                     .font(.footnote)
                     .foregroundStyle(MarbleTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                if activity.kind == .browser, let origin = activity.origin, !origin.isEmpty {
+                    Text(origin)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(1)
+                }
                 if let thumbnail {
                     Image(uiImage: thumbnail)
                         .resizable()
@@ -305,20 +353,8 @@ private struct MarbleDesktopActivityLine: View {
 
     @ViewBuilder
     private var icon: some View {
-        if activity.kind == .browser, let url = MarbleDesktopActivity.faviconURL(origin: activity.origin) {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFit()
-                } else {
-                    Image(systemName: "globe")
-                        .font(.footnote)
-                        .foregroundStyle(MarbleTheme.muted)
-                }
-            }
-        } else {
-            Image(systemName: activity.kind == .desktop ? "macwindow" : "globe")
-                .font(.footnote)
-                .foregroundStyle(MarbleTheme.muted)
-        }
+        Image(systemName: activity.kind == .desktop ? "macwindow" : "globe")
+            .font(.footnote)
+            .foregroundStyle(MarbleTheme.muted)
     }
 }

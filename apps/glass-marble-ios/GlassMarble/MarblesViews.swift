@@ -627,6 +627,7 @@ private struct MarbleAgentCardFields: View {
                         } else {
                             card.tools.native.removeAll { $0 == tool }
                         }
+                        card.tools.nativeConfigured = true
                     }
                 ))
             }
@@ -641,13 +642,13 @@ private struct MarbleAgentCardFields: View {
             ForEach(MarbleAgentTools.accessGroups) { group in
                 Toggle(group.title, isOn: Binding(
                     get: {
-                        MarbleAgentTools.accessGroupEnabled(group, allowed: card.tools.allowed)
+                        MarbleAgentTools.accessGroupEnabled(group, native: card.tools.native)
                     },
                     set: { enabled in
-                        card.tools.allowed = MarbleAgentTools.allowedTools(
-                            card.tools.allowed, group: group, enabled: enabled
+                        card.tools.native = MarbleAgentTools.nativeTools(
+                            card.tools.native, group: group, enabled: enabled
                         )
-                        card.tools.allowedConfigured = true
+                        card.tools.nativeConfigured = true
                     }
                 ))
                 .accessibilityIdentifier("agent.allowed.\(group.id)")
@@ -661,7 +662,6 @@ private struct MarbleAgentCardFields: View {
                         } else {
                             card.tools.allowed.removeAll { $0 == tool }
                         }
-                        card.tools.allowedConfigured = true
                     }
                 ))
             }
@@ -1014,11 +1014,11 @@ struct MarbleInfoView: View {
             name = marble.name
             role = marble.role
             card = marble.card ?? .init()
-            if !card.tools.allowedConfigured {
-                card.tools.allowed = MarbleAgentTools.allowedWithDefaults(
-                    card.tools.allowed, configured: false, marbleId: marble.id
+            if !card.tools.nativeConfigured {
+                card.tools.native = MarbleAgentTools.nativeWithDefaults(
+                    card.tools.native, configured: false, marbleId: marble.id
                 )
-                card.tools.allowedConfigured = true
+                card.tools.nativeConfigured = true
             }
             let style = store.rosterStyle(for: marble)
             glyph = style.glyph

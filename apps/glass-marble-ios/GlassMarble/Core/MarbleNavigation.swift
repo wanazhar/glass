@@ -56,18 +56,21 @@ public enum MarbleNeedsYouLink {
         components.scheme = scheme
         components.host = "needs-you"
         components.queryItems = [
-            URLQueryItem(name: "conversationId", value: conversationId),
-            URLQueryItem(name: "approvalId", value: approvalId),
+            URLQueryItem(name: "conversation", value: conversationId),
+            URLQueryItem(name: "card", value: approvalId),
         ]
         return components.url
     }
 
     public static func target(from url: URL) -> MarbleNeedsYouTarget? {
         guard url.scheme == scheme, url.host == "needs-you",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let conversationId = components.queryItems?.first(where: { $0.name == "conversationId" })?.value,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let queryItems = components.queryItems ?? []
+        guard let conversationId = queryItems.first(where: { $0.name == "conversation" })?.value
+                ?? queryItems.first(where: { $0.name == "conversationId" })?.value,
               !conversationId.isEmpty,
-              let approvalId = components.queryItems?.first(where: { $0.name == "approvalId" })?.value,
+              let approvalId = queryItems.first(where: { $0.name == "card" })?.value
+                ?? queryItems.first(where: { $0.name == "approvalId" })?.value,
               !approvalId.isEmpty else { return nil }
         return MarbleNeedsYouTarget(conversationId: conversationId, approvalId: approvalId)
     }

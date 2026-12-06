@@ -2135,14 +2135,20 @@ final class MarbleStore: ObservableObject {
     }
 
     @discardableResult
-    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async -> Bool {
+    func decide(
+        _ approval: MarbleApproval,
+        allow: Bool,
+        remember: Bool = false,
+        credentials: [String: String]? = nil
+    ) async -> Bool {
         guard let client else { return false }
         var succeeded = false
         do {
             try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
-                remember: remember
+                remember: remember && approval.rememberable,
+                credentials: credentials
             )
             succeeded = true
         } catch {

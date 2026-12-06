@@ -52,6 +52,15 @@ struct TranscriptView: View {
                 taskIDs: collaborationTaskIDs, threadIDs: collaborationThreadIDs
             )
         )
+        let desktopActivities = store.desktopActivities(for: conversationId)
+        let collaborationActivityTaskIDs = Set(collaborationItems.flatMap {
+            $0.participants.flatMap(\.taskIDs) + [$0.taskID]
+        })
+        let soloDesktopActivities = MarbleDesktopActivitySummary.groups(
+            activities: desktopActivities,
+            tasks: store.state.tasks,
+            excludingTaskIDs: collaborationActivityTaskIDs
+        )
         let anchors = Set(collaborationItems.map(\.anchorEntryID))
         let covered = Set(collaborationItems.flatMap(\.replacedEntryIDs)).subtracting(anchors)
         let entries = allEntries.filter { !covered.contains($0.id) }
@@ -140,6 +149,14 @@ struct TranscriptView: View {
                         ))
                     }
                     MarbleTurnTail(task: store.latestTurn(in: conversationId), entries: entries)
+                    ForEach(soloDesktopActivities) { activity in
+                        let name = store.prism.marbles.first { $0.id == activity.marbleID }?.name
+                            ?? (activity.marbleID == "lead" ? "Lead" : activity.marbleID.capitalized)
+                        MarbleSoloActivityInlineRow(summary: activity, name: name) {
+                            selectedCollaborationID = nil
+                            showsCollaboration = true
+                        }
+                    }
                     if let desktop = store.desktopControl(for: conversationId),
                        desktop.available, desktop.holder != nil {
                         MarbleDesktopControlRow(status: desktop) {
@@ -154,10 +171,14 @@ struct TranscriptView: View {
                         ($0.conversationId == nil || $0.conversationId == conversationId)
                             && approvalResponses[$0.id] == nil
                     }) { approval in
-                        ApprovalCard(approval: approval) { allow, remember in
-                            let succeeded = await store.decide(approval, allow: allow, remember: remember)
+                        ApprovalCard(approval: approval) { allow, remember, credentials in
+                            let succeeded = await store.decide(
+                                approval, allow: allow, remember: remember, credentials: credentials
+                            )
                             if succeeded {
-                                if allow, approval.category == .signIn {
+                                let needsDesktopSignIn = approval.signIn?.kind == "desktop"
+                                    || (approval.category == .signIn && approval.signIn == nil)
+                                if allow, needsDesktopSignIn {
                                     try? await store.setDesktopControl(.take)
                                     desktopSignInNote = true
                                     showsDesktop = true
@@ -232,7 +253,7 @@ struct TranscriptView: View {
             MarbleCollaborationSheet(entries: allEntries, liveTools: liveTools,
                                      tasks: store.state.tasks, selectedItemID: selectedCollaborationID,
                                      conversationId: conversationId,
-                                     desktopActivities: store.desktopActivities(for: conversationId),
+                                     desktopActivities: desktopActivities,
                                      desktopControl: store.desktopControl(for: conversationId))
         }
         .fullScreenCover(isPresented: $showsDesktop, onDismiss: { desktopSignInNote = false }) {
@@ -2053,10 +2074,10 @@ private extension ScrollPhase {
 /// A governed call asking for a decision, rendered as a grouped inset block.
 struct ApprovalCard: View {
     @EnvironmentObject private var store: MarbleStore
-    @State private var showsFullChange = false
+    @State private var sheet: ApprovalCardSheet?
     @State private var sending = false
     var approval: MarbleApproval
-    var onDecision: (_ allow: Bool, _ remember: Bool) async -> Bool
+    var onDecision: (_ allow: Bool, _ remember: Bool, _ credentials: [String: String]?) async -> Bool
 
     var body: some View {
         let summary = MarbleDecisionWords.approvalSummary(approval)
@@ -2104,7 +2125,9 @@ struct ApprovalCard: View {
                         .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 8))
                 }
                 if summary.fullChange != nil {
-                    Button("Show full change") { showsFullChange = true }
+                    Button("Show full change") {
+                        if let content = summary.fullChange { sheet = .fullChange(content) }
+                    }
                         .font(.footnote.weight(.semibold))
                 }
                 }
@@ -2125,8 +2148,9 @@ struct ApprovalCard: View {
         .padding(MarbleSurfaceMetrics.rowInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .marbleCard()
-        .sheet(isPresented: $showsFullChange) {
-            if let content = summary.fullChange {
+        .sheet(item: $sheet) { destination in
+            switch destination {
+            case .fullChange(let content):
                 NavigationStack {
                     ScrollView {
                         ScrollView(.horizontal) {
@@ -2147,9 +2171,17 @@ struct ApprovalCard: View {
                     .marbleFormBackground()
                     .navigationTitle(summary.path ?? "Full change")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { showsFullChange = false } }
+                    .toolbar { Button("Done") { sheet = nil } }
                 }
                 .marbleSheetSurface()
+            case .browserSignIn(let remember):
+                if let signIn = approval.signIn {
+                    MarbleBrowserSignInSheet(signIn: signIn) { credentials in
+                        let succeeded = await onDecision(true, remember, credentials)
+                        if succeeded { sheet = nil }
+                        return succeeded
+                    }
+                }
             }
         }
     }
@@ -2159,7 +2191,11 @@ struct ApprovalCard: View {
             let presentation = MarbleNeedsYouPresentation.actions(category: category, detail: approval.detail)
             MarbleAdaptiveRow {
                 Button(presentation.main, role: presentation.mainIsDestructive ? .destructive : nil) {
-                    decide(true, false)
+                    if approval.signIn?.kind == "browser" {
+                        sheet = .browserSignIn(remember: false)
+                    } else {
+                        decide(true, false)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .frame(minHeight: 44)
@@ -2169,16 +2205,123 @@ struct ApprovalCard: View {
             }
         } else {
             MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
-            MarbleInlineButton(title: "Always allow", expands: true) { decide(true, true) }
+            if approval.rememberable {
+                MarbleInlineButton(title: "Always allow", expands: true) { decide(true, true) }
+            }
             MarbleInlineButton(title: "Allow", prominent: true, expands: true) { decide(true, false) }
         }
     }
 
     private func decide(_ allow: Bool, _ remember: Bool) {
         guard !sending else { return }
+        if allow, approval.signIn?.kind == "browser" {
+            sheet = .browserSignIn(remember: remember)
+            return
+        }
         sending = true
         Task {
-            if !(await onDecision(allow, remember)) { sending = false }
+            if !(await onDecision(allow, remember, nil)) { sending = false }
+        }
+    }
+}
+
+private enum ApprovalCardSheet: Identifiable {
+    case fullChange(String)
+    case browserSignIn(remember: Bool)
+
+    var id: String {
+        switch self {
+        case .fullChange: "full-change"
+        case .browserSignIn: "browser-sign-in"
+        }
+    }
+}
+
+private struct MarbleBrowserSignInSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var values: [String: String] = [:]
+    @State private var sending = false
+    let signIn: MarbleApprovalSignIn
+    let onSubmit: ([String: String]) async -> Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let origin = signIn.origin, !origin.isEmpty {
+                    Text(origin)
+                        .font(.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+                ForEach(signIn.fields, id: \.id) { field in
+                    fieldInput(field)
+                }
+                if signIn.fields.isEmpty {
+                    Text("This sign-in request has no fields.")
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+            }
+            .marbleFormBackground()
+            .navigationTitle("Sign in")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Continue", action: submit)
+                            .disabled(signIn.fields.isEmpty)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .marbleSheetSurface()
+        .onDisappear { values.removeAll(keepingCapacity: false) }
+    }
+
+    @ViewBuilder
+    private func fieldInput(_ field: MarbleApprovalSignIn.Field) -> some View {
+        let binding = Binding(
+            get: { values[field.id] ?? "" },
+            set: { values[field.id] = $0 }
+        )
+        if field.secret {
+            if field.label.localizedCaseInsensitiveContains("code") {
+                SecureField(field.label, text: binding).textContentType(.oneTimeCode)
+            } else if isUsername(field.label) {
+                SecureField(field.label, text: binding).textContentType(.username)
+            } else {
+                SecureField(field.label, text: binding)
+            }
+        } else if field.label.localizedCaseInsensitiveContains("code") {
+            TextField(field.label, text: binding).textContentType(.oneTimeCode)
+        } else if isUsername(field.label) {
+            TextField(field.label, text: binding).textContentType(.username)
+        } else {
+            TextField(field.label, text: binding)
+        }
+    }
+
+    private func isUsername(_ label: String) -> Bool {
+        let value = label.lowercased()
+        return value.contains("username") || value.contains("user name")
+            || value.contains("login") || value.contains("account")
+    }
+
+    private func submit() {
+        guard !sending else { return }
+        sending = true
+        let credentials = values.filter { !$0.value.isEmpty }
+        Task {
+            if await onSubmit(credentials) {
+                values.removeAll(keepingCapacity: false)
+                dismiss()
+            }
+            sending = false
         }
     }
 }

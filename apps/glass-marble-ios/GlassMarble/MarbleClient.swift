@@ -489,15 +489,24 @@ final class MarbleClient: @unchecked Sendable {
         try await post("/api/routines/quiet", body: quiet)
     }
 
-    func decide(requestId: String, allow: Bool, remember: Bool = false) async throws {
+    func decide(
+        requestId: String,
+        allow: Bool,
+        remember: Bool = false,
+        credentials: [String: String]? = nil
+    ) async throws {
         let encoded = requestId.addingPercentEncoding(
             withAllowedCharacters: .urlPathAllowed
         ) ?? requestId
-        if allow, remember {
-            struct Body: Encodable { var remember: Bool }
-            try await post("/api/approvals/\(encoded)/allow", body: Body(remember: true))
+        if allow {
+            let body = MarbleApprovalDecisionBody(remember: remember, credentials: credentials)
+            if body.isEmpty {
+                try await post("/api/approvals/\(encoded)/allow")
+            } else {
+                try await post("/api/approvals/\(encoded)/allow", body: body)
+            }
         } else {
-            try await post("/api/approvals/\(encoded)/\(allow ? "allow" : "deny")")
+            try await post("/api/approvals/\(encoded)/deny")
         }
     }
 

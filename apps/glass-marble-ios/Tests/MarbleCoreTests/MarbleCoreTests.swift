@@ -1677,6 +1677,9 @@ final class MarbleDecisionWordsTests: XCTestCase {
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.write"), "Write to workspace")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.list"), "List workspace files")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.marble.ask"), "Ask another Marble")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "browser_read"), "Browse the web")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "browser_act"), "Act on websites")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "desktop_control"), "Use the computer")
     }
 
     func testComputerAndBrowserToolsHaveReadableNames() {
@@ -1690,6 +1693,7 @@ final class MarbleDecisionWordsTests: XCTestCase {
             "glass.desktop.windows": "See open windows",
             "glass.desktop.wait": "Wait for the computer",
             "glass.browser.navigate": "Open a web page",
+            "glass.browser.key": "Press a key on a web page",
             "glass.browser.snapshot": "Inspect the page",
             "glass.browser.find": "Find something on the page",
             "glass.browser.get_text": "Read page text",
@@ -1718,7 +1722,6 @@ final class MarbleDecisionWordsTests: XCTestCase {
             "glass.browser.upload_file": "Upload a file",
             "glass.browser.workflow": "Run a web task",
         ]
-        XCTAssertEqual(Set(names.keys), MarbleAgentTools.accessGroupToolIDs)
         for (tool, expected) in names {
             XCTAssertEqual(MarbleDecisionWords.action(tool: tool), expected)
         }

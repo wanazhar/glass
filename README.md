@@ -22,8 +22,9 @@ web interface without switching between separate tools.
   Chromium/CDP is an explicit option. Glass does not switch backends silently.
   Browser automation is part of the workspace or can be installed on its own.
 
-Resident agents use the standalone `glass-core` engine by default. Glass owns
-project access and tool execution; Glass Core runs the model session. See the
+Resident agents use the standalone `glass-core` engine by default. Glass Core
+runs the model session and its native coding tools; Glass supplies and executes
+workspace integrations. See the
 [resident harness guide](docs/glass-core-harness.md) for setup and details.
 
 ## Choose a package

@@ -2,8 +2,9 @@
 
 The Python client uses only the Python standard library. It starts one local
 Glass binary, negotiates MCP, and provides typed helpers for browser actions,
-observations, workflows, knowledge, targets, frames, storage, diagnostics,
-browser controls, and the complete local Development Runtime.
+observations, workflows, knowledge, targets, frames, storage, diagnostics, and
+browser controls. The current Development Runtime contract is the negotiated
+`glass.*` catalog through `call()`.
 
 ## Install
 
@@ -86,8 +87,13 @@ package version text.
 ## Development Runtime
 
 Glass 0.3.14 development operations use the negotiated `glass.*` catalog. Use
-`call()` with the exact schema returned by `list_tools()`; retired `project.*`
-cockpit schemas are not negotiated by the new Glass Dev runtime:
+`call()` with the exact schema returned by `list_tools()`. The legacy
+`project_*` convenience methods predate that catalog and are not the complete
+runtime API. Only these compatibility routes are currently negotiated:
+`project.read`, `project.edit`, `project.mkdir`, `project.rename`,
+`project.delete`, `project.diagnostics`, `project.run`, and
+`project.process.stop`. Other `project.*` helper names, and the `agent.*`
+helpers, are absent from the current inventory:
 
 ```python
 runtime = glass.call("glass.runtime.inspect")

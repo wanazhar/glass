@@ -212,7 +212,9 @@ def discover_markdown_documents(root: pathlib.Path = ROOT) -> list[pathlib.Path]
     return sorted(
         root / relative
         for relative in output.splitlines()
-        if relative and (root / relative).is_file()
+        if relative
+        and not relative.startswith("internal-docs/")
+        and (root / relative).is_file()
     )
 
 

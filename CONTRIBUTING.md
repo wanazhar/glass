@@ -106,8 +106,9 @@ checks.
 
 Build both debug binaries before the coverage check. Update the complete CLI,
 MCP, example, or Rust module reference in the same change that alters its
-inventory. Internal delivery evidence belongs in the gitignored `internal-docs/` folder;
-amend current behavior in the role-based guides linked from `docs/INDEX.md`.
+inventory. Internal delivery evidence belongs in the tracked `internal-docs/`
+folder; commit internal documents only there, and amend current behavior in
+the role-based guides linked from `docs/INDEX.md`.
 
 ## Commit and review
 

@@ -34,7 +34,13 @@ def markdown_paths(root: pathlib.Path = ROOT) -> list[str]:
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"],
         cwd=root, text=True,
     )
-    return sorted(set(line for line in output.splitlines() if line))
+    return sorted(
+        set(
+            line
+            for line in output.splitlines()
+            if line and not line.startswith("internal-docs/")
+        )
+    )
 
 
 def classify(path: str) -> str:

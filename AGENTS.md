@@ -67,8 +67,8 @@ list validation commands, link the relevant issue, and include a terminal
 screenshot or recording for TUI changes.
 
 For documentation changes, follow the versioned [maintainer
-handbook](docs/maintainers/README.md). Every non-ignored Markdown file is
-covered by the repository documentation inventory; current guides must be
+handbook](docs/maintainers/README.md). Public Markdown outside `internal-docs/`
+is covered by the repository documentation inventory; current guides must be
 routed from `docs/INDEX.md`, and generated material must keep its scope
 explicit. Update the [documentation index](docs/INDEX.md) and regenerate
 `docs/documentation-catalog.json` in the same change. Run
@@ -78,9 +78,9 @@ freshness.
 
 Keep the workspace and worktrees clean. Internal working documents, including
 plans, reviews, handoffs, status notes, audits, and verification reports, must
-be written and stored only in `internal-docs/` at the repository root. That
-folder is gitignored and local to the machine; never write or commit those
-documents anywhere else in the repository.
+be written and stored only in `internal-docs/` at the repository root. Commit
+internal documents only in that folder; never write them anywhere else in the
+repository.
 
 ## Security & Configuration Tips
 

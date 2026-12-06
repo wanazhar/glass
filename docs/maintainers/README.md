@@ -20,9 +20,11 @@ or release is incomplete when its documentation does not follow this page.
 
 ## Documentation contract
 
-Every non-ignored Markdown file is part of the documentation inventory. The
-release-truth audit and the link/depth checks discover the inventory from Git;
-they do not use a manually maintained list of filenames.
+Every public Markdown file outside `internal-docs/` is part of the documentation
+inventory. The release-truth audit and the link/depth checks discover that
+public inventory from Git; they do not use a manually maintained list of
+filenames. Internal working documents are tracked separately under
+`internal-docs/` and are not routed as public documentation.
 
 The [documentation index](../INDEX.md) is the topic-oriented home and routes
 readers to canonical guides. Its generated
@@ -78,9 +80,10 @@ names none. Keep legal notices, fixtures, `include_str!` inputs, and Cargo
 package files unless their owner and consumers are explicitly audited.
 
 Internal plans, reviews, handoffs, audits, research notes, status logs, and
-verification reports are not tracked documentation. Write them only in the
-gitignored `internal-docs/` directory at the repository root; never link tracked
-documentation, source, tests, or build inputs to that directory.
+verification reports are not public documentation. Write them only in the
+tracked `internal-docs/` directory at the repository root. Commit internal
+documents only there, and do not make public documentation, source, tests, or
+build inputs depend on that directory.
 
 ## Add or change a document
 
@@ -89,8 +92,8 @@ documentation, source, tests, or build inputs to that directory.
    pages.
 2. Put current guides under `docs/`, package guidance beside its package, and
    public historical material under its release or migration path. Put generated
-   material under its generated path. Put internal working material only in
-   `internal-docs/`.
+   material under its generated path. Write internal working material only in
+   `internal-docs/` and commit internal documents only there.
 3. Add every current guide to [the documentation index](../INDEX.md) and keep
    the documentation-depth contract current.
 4. Update code-derived references in the same change. This includes CLI

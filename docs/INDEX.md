@@ -424,5 +424,5 @@ documentation-depth checks remain the authorities for their code-derived and
 substantive inventories.
 
 Internal plans, research notes, reviews, handoffs, audits, and verification
-reports are local working material and are intentionally absent from this
-tracked index.
+reports are tracked separately under `internal-docs/` and are intentionally
+absent from this public documentation index.

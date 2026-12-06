@@ -48,7 +48,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/browser-host-rfc.md` | 596 | pending | — |
 | `docs/category-metric.md` | 69 | pending | — |
 | `docs/ci-platform-certification.md` | 81 | pending | — |
-| `docs/cli.md` | 900 | pending | — |
+| `docs/cli.md` | 900 | pending | Read fully. Checked inventory/nested-family structure against docs/cli-inventory.json, global defaults against clap definitions, native/external runtime sections, browser/session/project/agent/git/workflow/task/daemon/update/profile/prompt/output contracts. Confirmed glass.agent.delegate exists in the 346-tool fixture. Issues requiring correction/verification: --headed row conflicts with clap-owned-browser wording by saying visible Chromium requires explicit attach; portable Firefox/Safari command forms and native command inventory need live-help verification; project mutation flag placement and exact nested Git/GitHub routes need live-help verification.|
 | `docs/cli/experience.md` | 130 | pending | — |
 | `docs/credits-and-inspiration.md` | 23 | pending | — |
 | `docs/customization-governance.md` | 73 | pending | — |

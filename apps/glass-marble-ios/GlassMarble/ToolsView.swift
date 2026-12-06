@@ -16,16 +16,24 @@ struct ConfiguredAgentToolsView: View {
                 } header: {
                     MarbleSectionHeader("Core tools")
                 } footer: {
-                    Text("Workspace posture applies here too: a read-only posture removes the Core tools that change files or the computer.")
+                    Text("Read-only access hides tools that change files or the computer.")
                 }
                 .marbleRowBackground()
                 Section {
+                    ForEach(MarbleAgentTools.accessGroups) { group in
+                        ConfiguredToolStateRow(
+                            title: LocalizedStringKey(group.title),
+                            isOn: MarbleAgentTools.accessGroupEnabled(group, allowed: tools.allowed)
+                        )
+                        .accessibilityIdentifier("agent.allowed.\(group.id)")
+                    }
                     ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
                             .accessibilityIdentifier("agent.tool.\(tool)")
                     }
                     ForEach(tools.allowed.filter { allowed in
                         !(MarbleAgentTools.choices + MarbleAgentTools.alwaysHeld).contains { $0.1 == allowed }
+                            && !MarbleAgentTools.accessGroupToolIDs.contains(allowed)
                     }, id: \.self) { tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(MarbleAgentTools.label(for: tool)), isOn: true)
                     }

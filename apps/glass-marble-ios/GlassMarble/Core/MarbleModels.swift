@@ -96,7 +96,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var conflict: String?
     /// The chat whose turn waits on this decision.
     var conversationId: String? = nil
-    var category: String? = nil
+    var category: MarbleNeedsYouCategory? = nil
     var detail: String? = nil
 
     var id: String { requestId }
@@ -538,31 +538,53 @@ struct MarbleAgentCard: Codable, Equatable {
     }
 
     struct Tools: Codable, Equatable {
-        /// Core tools by name, plus `browser` for the browser catalog.
+        /// Core tools provided independently of the allowed-tool list.
         var native: [String] = []
         var allowed: [String] = []
+        var allowedConfigured = false
         /// Pebbles this agent may run at once; nil uses the host default.
         var pebbles: Int?
 
         static let defaultPebbles = 3
         static let maxPebbles = 4
 
+        private enum CodingKeys: String, CodingKey { case native, allowed, pebbles }
+
         init(native: [String] = [], allowed: [String] = [], pebbles: Int? = nil) {
-            self.native = native
-            self.allowed = allowed
+            self.native = MarbleAgentTools.filteredNativeTools(native)
+            let migrated = MarbleAgentTools.migrateLegacyAccess(native, into: allowed)
+            self.allowed = migrated.tools
             self.pebbles = pebbles
+            allowedConfigured = !allowed.isEmpty || migrated.didMigrate
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            if let list = try? container.decodeIfPresent([String].self, forKey: .native) {
-                native = list
-            } else if let all = try? container.decodeIfPresent(Bool.self, forKey: .native) {
+            var legacyNative: [String] = []
+            var allNative = false
+            if let list = try? container.decode([String].self, forKey: .native) {
+                legacyNative = list
+                native = MarbleAgentTools.filteredNativeTools(list)
+            } else if let all = try? container.decode(Bool.self, forKey: .native) {
                 // Cards saved before per-tool access stored one switch.
+                allNative = all
                 native = all ? MarbleAgentTools.nativeChoices.map(\.1) : []
+            } else {
+                native = []
             }
-            allowed = try container.decodeIfPresent([String].self, forKey: .allowed) ?? []
+            native = MarbleAgentTools.filteredNativeTools(native)
+            let storedAllowed = try container.decodeIfPresent([String].self, forKey: .allowed) ?? []
+            let migrated = MarbleAgentTools.migrateLegacyAccess(legacyNative, into: storedAllowed, allNative: allNative)
+            allowed = migrated.tools
+            allowedConfigured = container.contains(.allowed) || migrated.didMigrate
             pebbles = try container.decodeIfPresent(Int.self, forKey: .pebbles)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(MarbleAgentTools.filteredNativeTools(native), forKey: .native)
+            try container.encode(allowed, forKey: .allowed)
+            try container.encodeIfPresent(pebbles, forKey: .pebbles)
         }
 
         var pebbleLimit: Int {
@@ -570,21 +592,14 @@ struct MarbleAgentCard: Codable, Equatable {
         }
     }
 
-    struct Autonomy: Codable, Equatable {
-        var signIn = true
-        var payment = true
-        var sendAsUser = true
-        var delete = true
-        var irreversible = true
-        var askBeforeEverything = false
-    }
-
     var voice = ""
     var model = ""
     var whenToSpeak = Speaking.relevant
     var tools = Tools()
-    var autonomy: Autonomy?
+    var autonomy: MarbleAutonomy? = nil
     var inEveryone = false
+
+    var autonomySettings: MarbleAutonomy { autonomy ?? MarbleAutonomy() }
 }
 
 struct MarblePrismMarble: Codable, Identifiable, Equatable {
@@ -708,6 +723,11 @@ struct MarblePrism: Codable, Equatable {
     )
 }
 
+struct MarbleHostSettings: Codable, Equatable {
+    var autonomy: MarbleAutonomy?
+    var autonomySettings: MarbleAutonomy { autonomy ?? MarbleAutonomy() }
+}
+
 /// One lesson an agent saved about using a tool, fed into its later chats.
 struct MarbleToolTip: Codable, Equatable, Hashable {
     var tool: String
@@ -825,12 +845,31 @@ struct MarbleDeletedChat: Decodable, Identifiable, Equatable {
     let deletedAt: UInt64
 }
 
+struct MarbleEventTimestamp: Decodable, Equatable {
+    var iso8601: String?
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let string = try? value.decode(String.self) {
+            iso8601 = string
+        } else if (try? value.decode(Double.self)) != nil {
+            iso8601 = nil
+        } else {
+            throw DecodingError.typeMismatch(
+                String.self,
+                .init(codingPath: decoder.codingPath, debugDescription: "Expected an ISO-8601 string or number")
+            )
+        }
+    }
+}
+
 struct MarbleEvent: Decodable, Equatable {
     var sequence: UInt64
     var conversationId: String
     var taskId: String
     var kind: String
     var data: MarbleEventData
+    var at: MarbleEventTimestamp? = nil
     var entryUpdate: MarbleEntry? = nil
     var userEntry: MarbleEntry? {
         guard entryUpdate?.kind == "user", entryUpdate?.clientMessageID != nil else { return nil }
@@ -839,7 +878,7 @@ struct MarbleEvent: Decodable, Equatable {
 }
 
 extension MarbleEvent {
-    private enum CodingKeys: String, CodingKey { case sequence, conversationId, taskId, kind, data }
+    private enum CodingKeys: String, CodingKey { case sequence, conversationId, taskId, kind, data, at }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -848,6 +887,7 @@ extension MarbleEvent {
         taskId = try fields.decode(String.self, forKey: .taskId)
         kind = try fields.decode(String.self, forKey: .kind)
         data = try fields.decode(MarbleEventData.self, forKey: .data)
+        at = try fields.decodeIfPresent(MarbleEventTimestamp.self, forKey: .at)
         if kind == "entry", var entry = try? fields.decode(MarbleEntry.self, forKey: .data),
            entry.serverID != nil {
             entry.conversationId = conversationId
@@ -893,10 +933,22 @@ struct MarbleEventData: Decodable, Equatable {
     /// Conversation ID on a successful deletion event.
     var deleted: String? = nil
     var restored: String? = nil
+    var marble: String? = nil
+    var origin: String? = nil
+    var app: String? = nil
+    var summary: String? = nil
+    var thumbnailAttachmentId: String? = nil
+    var at: MarbleEventTimestamp? = nil
+    var holder: MarbleDesktopHolder? = nil
+    var queue: [MarbleDesktopQueueItem]? = nil
+    var needsUser: MarbleDesktopNeedsUser? = nil
 
     private enum CodingKeys: String, CodingKey {
         case thread, text, delta, output, tool, name, title, callId, arguments, isError, elapsedMs, durationMs, exitCode, message, status, revision
         case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
+        case marble, origin, app, summary, holder, queue, needsUser
+        case thumbnailAttachmentId
+        case at
         case threadId = "thread_id"
         case entryId = "id"
         case toolEntryId = "entry_id"
@@ -1523,6 +1575,34 @@ public struct MarbleTurnBody: Encodable, Equatable, Sendable {
 }
 
 enum MarbleAgentTools {
+    struct AccessGroup: Identifiable, Equatable {
+        var id: String
+        var title: String
+        var toolIDs: [String]
+        var defaultsOnForLead = false
+    }
+
+    static let accessGroups = [
+        AccessGroup(id: "computer", title: "Use the computer", toolIDs: [
+            "glass.desktop.status", "glass.desktop.screenshot", "glass.desktop.observe", "glass.desktop.act",
+            "glass.desktop.input", "glass.desktop.launch_app", "glass.desktop.windows", "glass.desktop.wait",
+        ], defaultsOnForLead: true),
+        AccessGroup(id: "browse", title: "Browse the web", toolIDs: [
+            "glass.browser.navigate", "glass.browser.snapshot", "glass.browser.find", "glass.browser.get_text",
+            "glass.browser.extract", "glass.browser.screenshot", "glass.browser.tabs", "glass.browser.history",
+            "glass.browser.wait_for", "glass.browser.verify", "glass.browser.frames",
+        ]),
+        AccessGroup(id: "website-actions", title: "Act on websites", toolIDs: [
+            "glass.browser.check", "glass.browser.click", "glass.browser.click_at", "glass.browser.clipboard",
+            "glass.browser.dismiss_consent", "glass.browser.download", "glass.browser.drag", "glass.browser.fill_form",
+            "glass.browser.hover", "glass.browser.logins", "glass.browser.press_key", "glass.browser.save_pdf",
+            "glass.browser.scroll", "glass.browser.select_option", "glass.browser.type", "glass.browser.upload_file",
+            "glass.browser.workflow",
+        ]),
+    ]
+
+    static let accessGroupToolIDs = Set(accessGroups.flatMap(\.toolIDs))
+
     static let choices = [
         ("List workspace", "glass.workspace.list"),
         ("Read files", "glass.workspace.read"),
@@ -1545,9 +1625,44 @@ enum MarbleAgentTools {
         ("Save checkpoints", "checkpoint"),
         ("Rewind to a checkpoint", "rewind"),
         ("Wait", "wait"),
-        ("Use the browser", "browser"),
-        ("Control the computer", "desktop_control"),
     ]
+
+    static func filteredNativeTools(_ native: [String]) -> [String] {
+        native.filter { $0 != "desktop" && $0 != "browser" && !$0.hasPrefix("desktop_") }
+    }
+
+    static func accessGroupEnabled(_ group: AccessGroup, allowed: [String]) -> Bool {
+        group.toolIDs.allSatisfy { allowed.contains($0) }
+    }
+
+    static func allowedWithDefaults(_ allowed: [String], configured: Bool, marbleId: String) -> [String] {
+        guard !configured, marbleId == "lead",
+              let group = accessGroups.first(where: \.defaultsOnForLead) else { return allowed }
+        return allowedTools(allowed, group: group, enabled: true)
+    }
+
+    static func migrateLegacyAccess(
+        _ native: [String], into allowed: [String], allNative: Bool = false
+    ) -> (tools: [String], didMigrate: Bool) {
+        let legacyComputer = native.contains("desktop") || native.contains { $0.hasPrefix("desktop_") }
+        let legacyBrowser = native.contains("browser")
+        var result = allowed
+        for group in accessGroups where
+            (group.id == "computer" && legacyComputer) || (group.id == "browse" && legacyBrowser) {
+            result = allowedTools(result, group: group, enabled: true)
+        }
+        return (result, legacyComputer || legacyBrowser)
+    }
+
+    static func allowedTools(_ allowed: [String], group: AccessGroup, enabled: Bool) -> [String] {
+        var result = allowed.filter { !group.toolIDs.contains($0) }
+        if enabled {
+            for tool in group.toolIDs where !result.contains(tool) {
+                result.append(tool)
+            }
+        }
+        return result
+    }
 
     /// Tools every agent holds: finding its tools and attaching results.
     static let alwaysHeld = [
@@ -1560,11 +1675,12 @@ enum MarbleAgentTools {
 
     /// A readable name for any tool id; raw ids never reach the screen.
     static func label(for tool: String) -> String {
+        if tool.hasPrefix("glass.browser.") || tool.hasPrefix("glass.desktop.") {
+            return MarbleDecisionWords.action(tool: tool)
+        }
         if let match = (choices + nativeChoices + alwaysHeld).first(where: { $0.1 == tool }) {
             return match.0
         }
-        if tool == "browser" { return "Use the browser" }
-        if tool == "desktop_control" { return "Control the computer" }
         if tool.hasPrefix("browser_") || tool.hasPrefix("browser.") {
             return "Browser: " + tool.dropFirst(8).replacingOccurrences(of: "_", with: " ")
         }

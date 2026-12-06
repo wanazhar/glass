@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct MarbleCollaborationInlineRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,6 +52,9 @@ struct MarbleCollaborationSheet: View {
     let liveTools: [MarbleToolActivity]
     let tasks: [MarbleTask]
     var selectedItemID: String? = nil
+    var conversationId: String? = nil
+    var desktopActivities: [MarbleDesktopActivity] = []
+    var desktopControl: MarbleDesktopStatus? = nil
 
     private var seeds: [MarbleCollaborationItem] {
         MarbleCollaboration.items(entries: entries, liveTools: liveTools, tasks: tasks)
@@ -82,11 +86,30 @@ struct MarbleCollaborationSheet: View {
         items.first { $0.id == selectedItemID } ?? (items.count == 1 ? items.first : nil)
     }
 
+    private var hasDesktopContent: Bool {
+        !desktopActivities.isEmpty || desktopControl?.holder != nil || desktopControl?.queue.isEmpty == false
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if items.isEmpty {
+                    if let desktopControl, let holder = desktopControl.holder {
+                        Text(holder.kind == "user" ? "You’re using the computer" : "\(holder.name ?? "Lead") is using the computer")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(MarbleTheme.muted)
+                    }
+                    if let desktopControl {
+                        ForEach(desktopControl.queue) { queued in
+                            HStack(spacing: 8) {
+                                Image(systemName: "clock")
+                                Text(MarbleNeedsYouPresentation.queueLine(name: queued.name))
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(MarbleTheme.muted)
+                        }
+                    }
+                    if items.isEmpty && !hasDesktopContent {
                         ContentUnavailableView(
                             "No Marbles are working together in this chat.",
                             systemImage: "person.2"
@@ -101,9 +124,37 @@ struct MarbleCollaborationSheet: View {
                                         .foregroundStyle(MarbleTheme.tint)
                                         .padding(.top, 2)
                                 }
-                                ForEach(item.steps) { step in
-                                    MarbleCollaborationTranscriptLine(step: step)
+                                let taskIDs = Set(item.participants.flatMap(\.taskIDs)).union([item.taskID])
+                                let activities = desktopActivities.filter { taskIDs.contains($0.taskID) }
+                                if !activities.isEmpty,
+                                   item.participants.contains(where: { $0.id == "lead" }) {
+                                    Text(MarbleNeedsYouPresentation.handoffLine(
+                                        from: item.fromName, instruction: item.instruction
+                                    ))
+                                    .font(.footnote)
+                                    .foregroundStyle(MarbleTheme.muted)
                                 }
+                                ForEach(timelineLines(steps: item.steps, activities: activities)) { line in
+                                    switch line {
+                                    case .step(let step):
+                                        MarbleCollaborationTranscriptLine(step: step)
+                                    case .desktop(let activity):
+                                        MarbleDesktopActivityLine(activity: activity)
+                                    }
+                                }
+                            }
+                        }
+                        let includedActivityIDs = Set(items.flatMap { item in
+                            let taskIDs = Set(item.participants.flatMap(\.taskIDs)).union([item.taskID])
+                            return desktopActivities.filter { taskIDs.contains($0.taskID) }.map(\.id)
+                        })
+                        let remainingActivities = desktopActivities.filter { !includedActivityIDs.contains($0.id) }
+                        if !remainingActivities.isEmpty {
+                            Text("Computer activity")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(MarbleTheme.tint)
+                            ForEach(remainingActivities.sorted { $0.sequence < $1.sequence }) { activity in
+                                MarbleDesktopActivityLine(activity: activity)
                             }
                         }
                     }
@@ -131,6 +182,34 @@ struct MarbleCollaborationSheet: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+
+    private func timelineLines(
+        steps: [MarbleCollaborationStep],
+        activities: [MarbleDesktopActivity]
+    ) -> [MarbleCollaborationTimelineLine] {
+        (steps.map(MarbleCollaborationTimelineLine.step)
+            + activities.map(MarbleCollaborationTimelineLine.desktop))
+            .sorted { $0.at < $1.at }
+    }
+}
+
+private enum MarbleCollaborationTimelineLine: Identifiable {
+    case step(MarbleCollaborationStep)
+    case desktop(MarbleDesktopActivity)
+
+    var id: String {
+        switch self {
+        case .step(let value): "step:\(value.id)"
+        case .desktop(let value): "desktop:\(value.id)"
+        }
+    }
+
+    var at: Date {
+        switch self {
+        case .step(let value): value.at ?? .distantPast
+        case .desktop(let value): value.at
+        }
+    }
 }
 
 private struct MarbleCollaborationTranscriptLine: View {
@@ -164,5 +243,82 @@ private struct MarbleCollaborationTranscriptLine: View {
             .background(MarbleTheme.card, in: MarbleTheme.panel)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MarbleDesktopActivityLine: View {
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var thumbnail: UIImage?
+
+    let activity: MarbleDesktopActivity
+
+    private var speaker: String {
+        store.prism.marbles.first { $0.id == activity.marble }?.name
+            ?? (activity.marble == "lead" ? "Lead" : activity.marble.capitalized)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            icon
+                .frame(width: 24, height: 24)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(speaker)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MarbleTheme.muted)
+                    Spacer(minLength: 4)
+                    Text(activity.at.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+                Text(activity.summary)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 220, height: 110)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .transition(reduceMotion ? .identity : .opacity)
+                        .accessibilityLabel("Computer activity thumbnail")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.card, in: MarbleTheme.panel)
+        }
+        .accessibilityElement(children: .combine)
+        .task(id: activity.thumbnailAttachmentID) {
+            guard let id = activity.thumbnailAttachmentID else { return }
+            let attachment = MarbleAttachment(
+                id: id, scopeId: activity.conversationID, name: "screen.jpg",
+                mediaType: "image/jpeg", sizeBytes: 0, isImage: true
+            )
+            thumbnail = try? await store.loadAttachmentImage(attachment)
+        }
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if activity.kind == .browser, let url = MarbleDesktopActivity.faviconURL(origin: activity.origin) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFit()
+                } else {
+                    Image(systemName: "globe")
+                        .font(.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+            }
+        } else {
+            Image(systemName: activity.kind == .desktop ? "macwindow" : "globe")
+                .font(.footnote)
+                .foregroundStyle(MarbleTheme.muted)
+        }
     }
 }

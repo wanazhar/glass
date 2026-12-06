@@ -9,6 +9,10 @@ final class MarbleClient: @unchecked Sendable {
     private let answerSession: URLSession
     private let decoder = JSONDecoder()
 
+    private struct DesktopByteStream: @unchecked Sendable {
+        var bytes: URLSession.AsyncBytes
+    }
+
     init(endpoint: MarbleEndpoint) {
         self.endpoint = endpoint
         let configuration = URLSessionConfiguration.default
@@ -671,6 +675,77 @@ final class MarbleClient: @unchecked Sendable {
 
     func prism() async throws -> MarblePrism {
         try await fetch(try makeRequest(route: .prism))
+    }
+
+    func settings() async throws -> MarbleHostSettings {
+        try await fetch(try makeRequest(path: "/api/settings"))
+    }
+
+    func updateAutonomy(_ autonomy: MarbleAutonomy) async throws {
+        struct Body: Encodable { var autonomy: MarbleAutonomy }
+        try await post("/api/settings", body: Body(autonomy: autonomy))
+    }
+
+    func desktopStatus() async throws -> MarbleDesktopStatus {
+        try await fetch(try makeRequest(path: "/api/desktop/status"))
+    }
+
+    func setDesktopControl(_ action: MarbleDesktopControlAction) async throws {
+        struct Body: Encodable { var action: MarbleDesktopControlAction }
+        try await post("/api/desktop/control", body: Body(action: action))
+    }
+
+    func desktopFrame() async throws -> MarbleDesktopFrame? {
+        let data = try await fetchData(makeRequest(path: "/api/desktop/frame"))
+        guard !data.isEmpty else { return nil }
+        return MarbleDesktopFrame(jpeg: data, sequence: 0)
+    }
+
+    func desktopStream() async throws -> AsyncThrowingStream<MarbleDesktopFrame, any Error> {
+        var request = try makeRequest(path: "/api/desktop/stream")
+        request.timeoutInterval = 6
+        let source = try await withRepin {
+            do {
+                let (bytes, response) = try await session.bytes(for: request)
+                try marbleValidate(response, data: Data())
+                return DesktopByteStream(bytes: bytes)
+            } catch let error as MarbleClientError {
+                throw error
+            } catch {
+                throw MarbleClientError.requestError(error)
+            }
+        }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var parser = MarbleDesktopStreamParser()
+                var chunk = Data()
+                do {
+                    for try await byte in source.bytes {
+                        chunk.append(byte)
+                        if chunk.count >= 16 * 1024 {
+                            for frame in try parser.feed(chunk) { continuation.yield(frame) }
+                            chunk.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    if !chunk.isEmpty {
+                        for frame in try parser.feed(chunk) { continuation.yield(frame) }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func sendDesktopInput(_ input: MarbleDesktopInput) async throws {
+        let request = try makeRequest(
+            path: "/api/desktop/input",
+            method: "POST",
+            body: input.encoded()
+        )
+        _ = try await fetchData(request)
     }
 
     struct MarbleDraft: Codable {

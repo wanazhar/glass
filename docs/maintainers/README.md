@@ -12,7 +12,7 @@ boundaries.
 | Add or revise documentation | [Documentation style](../documentation-style.md) and this handbook | The document is classified, routed, and audited |
 | Change a public interface | [Feature reference](../features.md) and [ownership guide](../ownership.md) | Every supported interface and owner stays discoverable |
 | Prepare a release | [Release checklist](../release-checklist.md) | Exact source, CI, package, registry, and release record requirements are satisfied |
-| Investigate a failure | Current guides, public release notes, and local internal verification records | Public facts remain scoped and current guidance is repaired |
+| Investigate a failure | Current guides, public release notes, and internal verification records in `internal-docs/` | Public facts remain scoped and current guidance is repaired |
 | Report a security issue | [Security policy](../../SECURITY.md) | Sensitive details use the private reporting path |
 
 This handbook is part of the repository contract. A proposal, pull request,

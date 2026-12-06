@@ -108,7 +108,7 @@ actions; requesting full canonical Web IR remains explicit.
 
 ## Executable corpus
 
-`tests/fixtures/web-ir/corpus-v1.json` contains pinned live-extraction goldens
+`crates/glass-browser/tests/fixtures/web-ir/corpus-v1.json` contains pinned live-extraction goldens
 for every fixture. `browser_session_executes_the_versioned_web_ir_corpus` loads
 all eight pages in Chromium and checks entity multisets, relationship kinds,
 schema validity, and opacity. `adversarial-v1.json` records duplicate-label,

@@ -178,7 +178,8 @@ this supported and how do I invoke it?”
 Core workflow guides state prerequisites, commands, state ownership, limits,
 failure behavior, recovery, and verification. Dense catalogs such as the CLI,
 MCP tool, feature, and SDK references optimize for exact lookup. Internal
-planning and verification records are kept outside the tracked documentation.
+planning and verification records are tracked separately under `internal-docs/`
+and are not routed as public documentation.
 
 ## Core user guides
 

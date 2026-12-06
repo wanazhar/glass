@@ -2,16 +2,18 @@
 
 ## Project Structure & Module Organization
 
-This is a Rust 2024 crate with a reusable library and `src/main.rs` binary entrypoint. Runtime code is grouped by concern:
+This is a Rust 2024 workspace. `crates/glass-browser` contains the reusable browser library and standalone browser binary, while `crates/glass-dev` contains the complete development workspace. Runtime code is grouped by concern:
 
-- `src/browser/`: Chrome lifecycle, raw CDP/WebSocket calls, DOM/accessibility parsing, mouse events, and profiles.
-- `src/cli/`: Clap argument definitions in `args.rs` and shared dispatch/session orchestration in `runner.rs`.
-- `src/mcp/`: JSON-RPC/MCP stdio server.
-- `src/tui/`: Ratatui terminal interface.
-- `tests/fixtures/` and `tests/browser_smoke.rs`: local browser fixture coverage; the smoke test is opt-in with `GLASS_E2E=1`.
-- `Cargo.toml` and `Cargo.lock`: dependency and reproducible-build metadata.
+- `crates/glass-browser/src/browser/`: browser lifecycle, raw CDP/WebSocket calls, DOM/accessibility parsing, native backend adapters, mouse events, and profiles.
+- `crates/glass-browser/src/cli/`: browser CLI argument definitions and dispatch/session orchestration.
+- `crates/glass-browser/src/mcp/`: JSON-RPC/MCP stdio server.
+- `crates/glass-browser/src/tui/`: standalone browser Ratatui terminal interface.
+- `crates/glass-dev/src/development/`: project files, PTYs, events, actors, graphs, replay, and experiments.
+- `crates/glass-dev/src/tui/`: Glass Development Workspace terminal interface.
+- `crates/glass-browser/tests/fixtures/` and `crates/glass-browser/tests/browser_smoke.rs`: local browser fixture coverage; the smoke test is opt-in with `GLASS_E2E=1`.
+- `Cargo.toml` and `Cargo.lock`: workspace dependency and reproducible-build metadata.
 
-Focused unit tests live beside the module under test; use `tests/` for end-to-end behavior and `examples/` for repeatable local tools.
+Focused unit tests live beside the module under test; use crate-level `tests/` directories for end-to-end behavior and `crates/glass-browser/examples/` for repeatable local browser tools.
 
 ### Resident agent harness
 

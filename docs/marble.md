@@ -952,7 +952,7 @@ cargo clippy -p glass-marble --all-targets -- -D warnings
 cargo fmt -p glass-marble
 ```
 
-The adapter tests use `tests/fixtures/fake_glass_core_runtime.py`, so they need
+The adapter tests use `crates/glass-dev/tests/fixtures/fake_glass_core_runtime.py`, so they need
 `python3` and no provider account. They cover mixed-session negotiation, tool
 execution and denial, per-message durable task identity, live approvals, control
 classification and ledger recording, paused admission and in-order dispatch,

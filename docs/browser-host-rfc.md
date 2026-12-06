@@ -5,7 +5,7 @@
 This RFC defines the host boundary for Pillar III backend survivability. A
 Browser Host owns transport startup, command serialization, lifecycle, and
 bounded endpoint discovery. The host exposes only the transport-neutral
-`BrowserBackend` contract from `src/browser_backend.rs`; CDP and WebDriver BiDi
+`BrowserBackend` contract from `crates/glass-browser/src/browser_backend.rs`; CDP and WebDriver BiDi
 wire types remain below their adapters.
 
 The deterministic `semantic-proof` backend is a conformance backend. It is

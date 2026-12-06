@@ -117,8 +117,7 @@ project root, retained content is bounded, and mutations remain attributed.
 | `agent.steer` | Send a steering event to the local harness. |
 
 Project mutations through a daemon client require the current mutation lease.
-Read-only project tools do not start a browser runtime. Agent tools use the
-the documented Glass Core runtime protocol.
+Read-only project tools do not start a browser runtime. Agent tools use the documented Glass Core runtime protocol.
 
 ## Task Protocol and Web IR
 

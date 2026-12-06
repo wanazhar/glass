@@ -32,9 +32,10 @@ An optional first line configures output and timeout:
 // @options: {"max_output_tokens": 10000, "timeout_ms": 60000}
 ```
 
-Timeouts are capped at 120 seconds and output allowances at 100,000 tokens.
-Unknown options produce a warning. `tools.text(value)` and the returned value
-become labeled output items. Console messages appear in a trailing
+The default timeout is 10 seconds and the default output allowance is 10,000
+estimated tokens. Timeouts are capped at 120 seconds and output allowances at
+100,000 tokens. Unknown options produce a warning. `tools.text(value)` and the
+returned value become labeled output items. Console messages appear in a trailing
 `<console_output>` block. Output exceeding its allowance uses a bounded head/tail
 preview with a path to the saved full text. A timed-out script returns an error;
 the extension remains available for later calls.

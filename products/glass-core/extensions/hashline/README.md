@@ -25,13 +25,15 @@ pre-edit file. A stale anchor rejects the batch before writing. Writes use a
 same-directory temporary file and replacement. Untouched line endings are retained.
 
 Anchors detect changes to the referenced lines. They are distinct from the native
-file tool's whole-file revision check. Cooperating tool calls are ordered by path;
-external writers can still race file replacement.
+file tool's whole-file revision check. Atomic replacement does not coordinate
+with external writers, which can still race the final write.
 
 ## Concurrency and access
 
-`hl_read` declares parallel execution; `hl_edit` declares keyed execution. Calls
-on different files may overlap. Calls sharing a key remain ordered.
+`hl_read` declares parallel execution and `hl_edit` declares keyed execution in
+the extension manifest. The current host parses those declarations but executes
+extension calls inline in request order, so concurrent hashline calls do not
+overlap.
 
 Enable the extension only after reviewing its code and applicable permissions.
 See [Native tools](../../docs/tools.md) for revision-based edits and diagnostics.

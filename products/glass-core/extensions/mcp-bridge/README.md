@@ -30,8 +30,9 @@ back to classic `initialize`/`initialized` negotiation on method-not-found. Serv
 features remain subject to the bridge's supported protocol methods; unsupported
 multi-round input requirements return an explicit result.
 
-Each configured server has a bounded startup period, including initialization and
-tool listing. An unavailable server does not block startup indefinitely. The host
+Each MCP protocol request during startup has an 8-second timeout. Discovery,
+fallback initialization, and tool listing therefore remain bounded; an
+unavailable server is skipped instead of blocking startup indefinitely. The host
 can present supported elicitation forms or URL consent; headless requests requiring
 user input fail explicitly.
 

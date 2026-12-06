@@ -2106,7 +2106,7 @@ impl MarbleServer {
         });
         crate::everyone::claim(&mut state, source, source);
         state.record_failure(&conversation_id, source, error);
-        crate::everyone::mirror_settlement(&mut state, source, "", "failed");
+        crate::everyone::mirror_settlement(&mut state, source, "", "failed", &[]);
         state.bump();
         drop(state);
         self.save_state();
@@ -5833,7 +5833,7 @@ impl MarbleServer {
                 });
                 guard.routines.note_settled(task_id, "cancelled");
                 crate::everyone::claim(&mut guard, task_id, task_id);
-                crate::everyone::mirror_settlement(&mut guard, task_id, "", "cancelled");
+                crate::everyone::mirror_settlement(&mut guard, task_id, "", "cancelled", &[]);
                 guard.bump();
                 true
             } else {

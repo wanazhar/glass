@@ -791,7 +791,7 @@ fn undelivered(
         }
         guard.record_failure(&conversation_id, &queued_id, &message);
         crate::everyone::claim(&mut guard, &queued_id, &queued_id);
-        crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed");
+        crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
         guard.bump();
         guard.clone()
     };
@@ -1251,12 +1251,18 @@ fn run_command(
                         text: reply.text.clone(),
                         task_id: reply.task_id.clone(),
                         at: now,
-                        attachments,
+                        attachments: attachments.clone(),
                         ..Default::default()
                     });
                 }
                 guard.routines.note_settled(&reply.task_id, status);
-                crate::everyone::mirror_settlement(&mut guard, &reply.task_id, &reply.text, status);
+                crate::everyone::mirror_settlement(
+                    &mut guard,
+                    &reply.task_id,
+                    &reply.text,
+                    status,
+                    &attachments,
+                );
                 guard.settle_knowledge(&reply, "marble", &prompt);
                 // A durable detail is offered, never memorized silently.
                 let suggestion = memory::detect(&prompt).and_then(|(text, kind, reason)| {
@@ -1353,7 +1359,7 @@ fn run_command(
                     guard.bind_thread(&queued_id, request.thread_id.as_deref());
                     guard.record_failure(&conversation_id, &queued_id, &error.to_string());
                     crate::everyone::claim(&mut guard, &queued_id, &queued_id);
-                    crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed");
+                    crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
                     guard.bump();
                     guard.clone()
                 };
@@ -1374,7 +1380,13 @@ fn run_command(
                         &identity.task_id,
                         &error.to_string(),
                     );
-                    crate::everyone::mirror_settlement(&mut guard, &identity.task_id, "", "failed");
+                    crate::everyone::mirror_settlement(
+                        &mut guard,
+                        &identity.task_id,
+                        "",
+                        "failed",
+                        &[],
+                    );
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);

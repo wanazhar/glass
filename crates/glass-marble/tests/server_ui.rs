@@ -5926,12 +5926,22 @@ fn everyone_handoff_reply_emits_the_visible_delegate_entry_once() {
     let entries: Vec<TranscriptEntry> = serde_json::from_value(detail["entries"].clone()).unwrap();
     let reply = entries
         .iter()
-        .find(|e| e.task_id == delegate.id && e.kind == "assistant")
+        .find(|e| {
+            e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+        })
         .expect("delegate reply is visible in thread detail");
-    assert_ne!(reply.conversation_id, "everyone");
-    assert!(!disk.transcript.iter().any(|e| e.task_id == delegate.id
+    assert!(disk.transcript.iter().any(|e| e.task_id == delegate.id
         && e.kind == "assistant"
-        && e.conversation_id == "everyone"));
+        && e.conversation_id != "everyone"));
+    assert_eq!(
+        disk.transcript
+            .iter()
+            .filter(|e| {
+                e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+            })
+            .count(),
+        1
+    );
     let replies: Vec<_> = fixture
         .events
         .since(0)
@@ -6536,8 +6546,8 @@ fn cancelling_a_queued_everyone_lead_releases_buffered_replies() {
     ] {
         state.everyone_pending.insert(key.into(), speaker.into());
     }
-    glass_marble::everyone::mirror_settlement(&mut state, "last", "Last answer", "completed");
-    glass_marble::everyone::mirror_settlement(&mut state, "next", "Next answer", "completed");
+    glass_marble::everyone::mirror_settlement(&mut state, "last", "Last answer", "completed", &[]);
+    glass_marble::everyone::mirror_settlement(&mut state, "next", "Next answer", "completed", &[]);
     assert!(state.transcript.is_empty());
     let server = free_server(state);
     assert_eq!(
@@ -7262,6 +7272,58 @@ fn everyone_retries_transient_generation_once_with_stable_entries_and_tasks() {
                 .contains("secret-token")
         );
     }
+}
+
+#[test]
+fn retried_everyone_thread_has_no_pending_rows_and_can_be_deleted() {
+    if !python3_available() {
+        return;
+    }
+    let args = vec![
+        "--fail-once".into(),
+        "--error-once".into(),
+        "--strict-conversations".into(),
+    ];
+    let mut fixture =
+        NamedTurnFixture::with_persistence("group-retry-delete-thread", args.clone(), true);
+    fixture.install_default_worker_with_args(args);
+    let (status, thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Retry"}),
+    );
+    assert_eq!(status, 201, "{thread}");
+    let thread_id = thread["thread"]["id"].as_str().unwrap();
+    let prompt = "@everyone retry this thread";
+    let (status, response) =
+        fixture.post("/api/everyone", json!({"threadId":thread_id,"text":prompt}));
+    assert_eq!(status, 202, "{response}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let tasks: Vec<_> = state
+            .tasks
+            .iter()
+            .filter(|task| task.prompt == prompt)
+            .collect();
+        if tasks.len() == 2 && tasks.iter().all(|task| task.status == "completed") {
+            assert!(
+                !state.transcript.iter().any(|entry| {
+                    entry.kind == "pending" && entry.thread_id.as_deref() == Some(thread_id)
+                }),
+                "{:?}",
+                state.transcript
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thread tasks did not settle: {tasks:?}"
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (status, body) = fixture.post(&format!("/api/threads/{thread_id}/delete"), json!({}));
+    assert_eq!(status, 200, "{body}");
 }
 
 #[test]
@@ -9389,6 +9451,186 @@ fn an_everyone_mention_routes_to_the_named_marble() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn assert_everyone_routed_reply(tool: &str, arguments: Value, label: &str, follow_up: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        label,
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--tool-arguments".into(),
+            arguments.to_string(),
+            "--tool-trigger".into(),
+            "ROUTE_RESEARCHER".into(),
+        ],
+    );
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, body) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Routed answer"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    let thread = body["thread"]["id"].as_str().unwrap();
+    let prompt = "@Lead ROUTE_RESEARCHER: Review this request";
+    let (status, body) = fixture.post("/api/everyone", json!({"text":prompt,"thread_id":thread}));
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (target_id, follow_up_id) = loop {
+        let state = fixture.state.lock().unwrap();
+        let target_id = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "researcher" && task.status == "completed")
+            .map(|task| task.id.clone());
+        let follow_up_id = state
+            .tasks
+            .iter()
+            .find(|task| {
+                task.marble_id == "lead"
+                    && task.status == "completed"
+                    && task.prompt.starts_with("[Marble follow-up]")
+            })
+            .map(|task| task.id.clone());
+        let target_visible = target_id.as_ref().is_some_and(|id| {
+            state.transcript.iter().any(|entry| {
+                entry.conversation_id == "everyone"
+                    && entry.task_id == *id
+                    && entry.kind == "assistant"
+                    && entry.speaker == "researcher"
+            })
+        });
+        if target_visible && (!follow_up || follow_up_id.is_some()) {
+            break (target_id.unwrap(), follow_up_id);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "routed Everyone answer did not settle: {:?}",
+            state.tasks
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let (status, body) = fixture.server.handle("GET", "/api/everyone", "");
+    assert_eq!(status, 200, "{body}");
+    let timeline: Value = serde_json::from_str(&body).unwrap();
+    let entries = timeline["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry["taskId"] == target_id
+            && entry["kind"] == "assistant"
+            && entry["speaker"] == "researcher"
+    }));
+    if let Some(follow_up_id) = follow_up_id {
+        assert!(entries.iter().any(|entry| {
+            entry["taskId"] == follow_up_id
+                && entry["kind"] == "assistant"
+                && entry["speaker"] == "lead"
+        }));
+    }
+    assert!(fixture.events.since(0).iter().any(|event| {
+        event.conversation_id == "everyone"
+            && event.task_id == target_id
+            && event.kind == "reply"
+            && event.data["kind"] == "assistant"
+            && event.data["sender"] == "Researcher"
+    }));
+}
+
+#[test]
+fn everyone_lead_handoff_mirrors_researchers_answer_and_event() {
+    assert_everyone_routed_reply(
+        "glass.marble.handoff",
+        json!({"to":"Researcher","brief":"Review the request"}),
+        "everyone-lead-handoff",
+        false,
+    );
+}
+
+#[test]
+fn everyone_lead_delegation_mirrors_researchers_answer_and_combined_follow_up() {
+    assert_everyone_routed_reply(
+        "glass.marble.delegate",
+        json!({"tasks":[{"to":"Researcher","brief":"Review the request"}]}),
+        "everyone-lead-delegation",
+        true,
+    );
+}
+
+fn assert_retry_tool_gate(tool: &str, expected_status: &str, expect_retry: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        &format!("retry-tool-{tool}"),
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--transient-error-after-tool-once".into(),
+        ],
+    );
+    let prompt = format!("Run {tool} before the transient provider failure");
+    assert_eq!(
+        fixture
+            .post(
+                "/api/turns",
+                json!({"text":prompt.clone(),"marbleId":fixture.marble_id}),
+            )
+            .0,
+        202
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        if let Some(task) = state.tasks.iter().find(|task| task.prompt == prompt) {
+            if task.status == expected_status {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "task did not settle after {tool}: {task:?}"
+            );
+        }
+        assert!(Instant::now() < deadline, "task was not accepted");
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = fixture.state.lock().unwrap();
+    let task = state
+        .tasks
+        .iter()
+        .find(|task| task.prompt == prompt)
+        .unwrap();
+    assert_eq!(task.status, expected_status);
+    assert!(
+        state.transcript.iter().any(|entry| {
+            entry.task_id == task.id && entry.kind == "tool" && entry.text.starts_with(tool)
+        }),
+        "the {tool} tool row was not recorded"
+    );
+    assert_eq!(
+        fixture
+            .events
+            .since(0)
+            .iter()
+            .filter(|event| event.kind == "task_retry" && event.task_id == task.id)
+            .count(),
+        if expect_retry { 1 } else { 0 }
+    );
+}
+
+#[test]
+fn automatic_retry_does_not_replay_after_bash() {
+    assert_retry_tool_gate("bash", "failed", false);
+}
+
+#[test]
+fn automatic_retry_replays_after_only_web_search() {
+    assert_retry_tool_gate("web_search", "completed", true);
+}
+
 #[test]
 fn everyone_thread_message_interrupts_the_active_round() {
     if !python3_available() {
@@ -9664,6 +9906,84 @@ fn a_marble_can_ask_another_and_the_ask_is_visible() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lead_ask_mirrors_researcher_chart_attachment_into_thread_history() {
+    if !python3_available() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("glass-marble-ask-chart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join("fake_glass_core_runtime.py");
+    std::fs::write(&script, include_str!("fixtures/fake_glass_core_runtime.py")).unwrap();
+    let events = EventBus::default();
+    let mut initial = ProductState::default();
+    initial.control.profile = glass_marble::ControlProfile::Unattended;
+    initial.prism.install_template();
+    let state = Arc::new(Mutex::new(initial));
+    let store = Arc::new(StateStore::in_data_dir(&root));
+    let pool = fixture_prism_pool_with_store(
+        &script,
+        &root,
+        &state,
+        &events,
+        Vec::new(),
+        Some(Arc::clone(&store)),
+        CancelRegistry::default(),
+    );
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: Some(store),
+        approvals: ApprovalInbox::default(),
+        events,
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    })
+    .with_prism(Arc::clone(&pool));
+    let prompt = "@Lead ASK Researcher: CHART compare the results";
+    let (status, body) =
+        server.handle("POST", "/api/everyone", &json!({"text":prompt}).to_string());
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (task_id, thread_id) = loop {
+        let state = state.lock().unwrap();
+        if let Some(task) = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "researcher" && task.status == "completed")
+        {
+            let thread = state.task_threads.get(&task.id).cloned().unwrap();
+            break (task.id.clone(), thread);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Researcher chart task did not settle"
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (status, body) = server.handle("GET", &format!("/api/threads/{thread_id}"), "");
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        body["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["taskId"] == task_id
+                && entry["kind"] == "assistant"
+                && entry["attachments"].as_array().is_some_and(|files| {
+                    files
+                        .iter()
+                        .any(|file| file["name"] == "Researcher_chart.glass-chart.json")
+                })
+        }),
+        "{body}"
+    );
+    pool.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -20,6 +20,8 @@ if argument("--path") is not None:
     TOOL_ARGUMENTS["path"] = argument("--path")
 if argument("--content") is not None:
     TOOL_ARGUMENTS["content"] = argument("--content")
+if argument("--tool-arguments") is not None:
+    TOOL_ARGUMENTS.update(json.loads(argument("--tool-arguments")))
 
 # Tests can slow one turn so two lanes can be observed running together.
 DELAY_MS = int(argument("--delay-ms", "0") or "0")
@@ -351,13 +353,31 @@ def run_turn(identifier, task, text, conversation, request):
     tool_name = TOOL_NAME
     tool_args = TOOL_ARGUMENTS
     stripped = str(text).strip()
+    trigger = argument("--tool-trigger")
+    if trigger and trigger not in stripped:
+        tool_name = "glass.workspace.list"
+        tool_args = {}
     ask_at = stripped.find("ASK ")
     if ask_at >= 0:
         ask_text = stripped[ask_at + 4:]
         target, _, instruction = ask_text.partition(":")
         tool_name = "glass.marble.ask"
         tool_args = {"to": target.strip(), "instruction": instruction.strip() or "help"}
+    elif "CHART" in stripped.upper():
+        tool_name = "glass.chart.create"
+        tool_args = {
+            "kind": "bar",
+            "title": "Researcher chart",
+            "series": [{"name": "Results", "points": [{"x": "A", "y": 2}, {"x": "B", "y": 3}]}],
+        }
     attempt_tool(turn, task, tool_name, tool_args)
+    if "--transient-error-after-tool-once" in sys.argv and STORAGE_DIR:
+        marker = os.path.join(STORAGE_DIR, "fixture-transient-error-after-tool")
+        if not os.path.exists(marker):
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write("failed")
+            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset"}})
+            return
     chunks = argument("--text-chunks")
     for chunk in json.loads(chunks) if chunks else ["handled " + str(text).strip()]:
         event(turn, "text", {"text": chunk})

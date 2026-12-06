@@ -42,6 +42,33 @@ pub(crate) fn reserve(
     });
 }
 
+pub(crate) fn reserve_routed_reply(
+    state: &mut ProductState,
+    task_id: &str,
+    speaker: &str,
+    name: &str,
+    thread: Option<&str>,
+) {
+    ensure_conversation(state);
+    if state
+        .everyone_pending
+        .insert(format!("task:{task_id}"), speaker.into())
+        .is_some()
+    {
+        return;
+    }
+    state.push_transcript(TranscriptEntry {
+        conversation_id: EVERYONE_CONVERSATION.into(),
+        task_id: task_id.into(),
+        kind: "pending".into(),
+        speaker: speaker.into(),
+        speaker_name: name.into(),
+        thread_id: thread.map(str::to_string),
+        at: crate::worker::now_millis(),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn rekey(state: &mut ProductState, source: &str, target: &str) {
     if let Some(speaker) = state.everyone_pending.remove(source) {
         state.everyone_pending.insert(target.into(), speaker);
@@ -648,7 +675,13 @@ pub fn settle_mirror(state: &mut ProductState, task_id: &str) -> Option<String> 
 }
 
 /// Mirror one settled turn's outcome into the shared timeline.
-pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, status: &str) {
+pub fn mirror_settlement(
+    state: &mut ProductState,
+    task_id: &str,
+    reply: &str,
+    status: &str,
+    attachments: &[crate::attachments::AttachmentRecord],
+) {
     let Some(speaker) = settle_mirror(state, task_id) else {
         return;
     };
@@ -666,8 +699,17 @@ pub fn mirror_settlement(state: &mut ProductState, task_id: &str, reply: &str, s
         "completed" => ("assistant", reply.to_string()),
         _ => ("system", format!("{name} could not finish: {}", status)),
     };
-    if !text.trim().is_empty() {
+    if !text.trim().is_empty() || (kind == "assistant" && !attachments.is_empty()) {
         mirror(state, &speaker, &name, kind, text, task_id, None);
+        if kind == "assistant"
+            && let Some(entry) = state.transcript.iter_mut().rev().find(|entry| {
+                entry.conversation_id == EVERYONE_CONVERSATION
+                    && entry.task_id == task_id
+                    && entry.kind == "assistant"
+            })
+        {
+            entry.attachments = attachments.to_vec();
+        }
     }
     let reasoning: Vec<_> = state
         .transcript
@@ -1008,9 +1050,9 @@ mod tests {
             .insert("marble:next".into(), state.prism.marbles[0].id.clone());
         claim(&mut state, "marble:lead", "first");
         claim(&mut state, "marble:next", "second");
-        mirror_settlement(&mut state, "second", "Second answer", "completed");
+        mirror_settlement(&mut state, "second", "Second answer", "completed", &[]);
         assert!(state.transcript.is_empty());
-        mirror_settlement(&mut state, "first", "Lead answer", "completed");
+        mirror_settlement(&mut state, "first", "Lead answer", "completed", &[]);
         assert_eq!(
             state
                 .transcript
@@ -1040,10 +1082,10 @@ mod tests {
             state
                 .everyone_pending
                 .insert("task:last".into(), state.prism.marbles[1].id.clone());
-            mirror_settlement(&mut state, "last", "Last answer", "completed");
-            mirror_settlement(&mut state, "next", "Next answer", "completed");
+            mirror_settlement(&mut state, "last", "Last answer", "completed", &[]);
+            mirror_settlement(&mut state, "next", "Next answer", "completed", &[]);
             assert!(state.transcript.is_empty());
-            mirror_settlement(&mut state, "lead", "", status);
+            mirror_settlement(&mut state, "lead", "", status, &[]);
             let answers: Vec<_> = state
                 .transcript
                 .iter()
@@ -1058,6 +1100,51 @@ mod tests {
             assert!(state.everyone_orders.is_empty());
             assert!(state.everyone_ready.is_empty());
         }
+    }
+
+    #[test]
+    fn routed_reply_reservation_is_idempotent_for_one_task() {
+        let mut state = roster();
+        reserve_routed_reply(&mut state, "routed-task", "researcher", "Researcher", None);
+        let first_id = state
+            .transcript
+            .iter()
+            .find(|entry| entry.kind == "pending")
+            .unwrap()
+            .id
+            .clone();
+        reserve_routed_reply(&mut state, "routed-task", "researcher", "Researcher", None);
+        let pending: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "pending" && entry.task_id == "routed-task")
+            .collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, first_id);
+    }
+
+    #[test]
+    fn routed_reply_mirrors_attachments_without_text() {
+        let mut state = roster();
+        reserve_routed_reply(&mut state, "chart-task", "researcher", "Researcher", None);
+        let attachment = crate::attachments::AttachmentRecord {
+            id: "chart".into(),
+            media_type: "application/json".into(),
+            ..Default::default()
+        };
+        mirror_settlement(
+            &mut state,
+            "chart-task",
+            "",
+            "completed",
+            std::slice::from_ref(&attachment),
+        );
+        let reply = state
+            .transcript
+            .iter()
+            .find(|entry| entry.task_id == "chart-task" && entry.kind == "assistant")
+            .unwrap();
+        assert_eq!(reply.attachments, [attachment]);
     }
 
     #[test]
@@ -1080,7 +1167,7 @@ mod tests {
             .everyone_pending
             .insert(format!("marble:{marble}"), marble.clone());
         assert!(claim(&mut state, &format!("marble:{marble}"), "task-1"));
-        mirror_settlement(&mut state, "task-1", "done it", "completed");
+        mirror_settlement(&mut state, "task-1", "done it", "completed", &[]);
         assert_eq!(state.transcript.len(), 1);
         assert_eq!(state.transcript[0].speaker_name, "Ada");
         assert!(

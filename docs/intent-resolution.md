@@ -110,10 +110,14 @@ an old target reference.
 
 - The explicit Chromium migration API provides
   `CdpBrowserSession::resolve_intent` and `CdpBrowserSession::execute_intent`;
-  native intent-operation parity remains an issue #40 requirement.
+  the native runtime exposes the corresponding `native_resolve_intent` and
+  `native_execute_intent` operations.
 - CLI provides `resolve-intent` and `execute-intent`.
-- MCP provides `resolveIntent` and `executeIntent`.
-- TUI displays candidates and evidence and supports explicit selection.
+- MCP provides `resolveIntent`, `resolveIntentWithKnowledge`, and
+  `executeIntent`.
+- The current TUI does not expose a separate intent-resolution picker; use the
+  CLI, MCP, or Rust API when candidate evidence and explicit selection are
+  required.
 
 Glass bounds requests, candidates, evidence, values, and suggestions. Intent
 payloads do not contain cookies, profile data, screenshots, or raw DOM.

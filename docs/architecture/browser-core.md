@@ -64,46 +64,20 @@ file; it never records page URLs, bodies, cookies, or script text. It includes
 native CLI connect/command/close phases and the parent-brokered document fetch.
 
 Each page script realm has a 256 MiB QuickJS memory cap. Host-view installation
-has a separate 15-second execution budget; page script execution retains its
+has a separate 60-second execution budget; page script execution retains its
 5-second budget. The native snapshot interns equal computed styles and passes
 the serialized host state to QuickJS as a temporary runtime string, then
 parses and deletes it before page scripts execute. This avoids compiling the
 large host snapshot as part of the JavaScript source. A deterministic
-2,586-element fixture verifies DOM and
-computed-style access within those bounds. It is a local capacity regression,
-not evidence of broad public-site compatibility; larger or more dynamic pages
+8,500-element fixture verifies repeated DOM and
+computed-style host-view installation within those bounds. It is a local
+capacity regression, not evidence of broad public-site compatibility; larger or more dynamic pages
 can still exceed the bounded load deadline.
 
-On bounded read-only public Amazon navigations, the CLI completed natively at
-revision 2 in about 30 seconds. The top-level document fetch took 96
-milliseconds. A process-tagged incognito trace attributed 7.59 seconds to the
-content worker's first document initialization: loading six static system-font
-candidates took 1.19 seconds and parsing/loading the bounded 64 discovered
-faces took 6.39 seconds; discovering 375 font paths took 8 milliseconds. The
-host process also initialized the same bounded system-font catalog separately
-in 7.84 seconds, so font setup is duplicated across the current process
-boundary. In the content worker, HTML5 construction took 5.7 milliseconds,
-DOM materialization 2.6 milliseconds, CSS parsing 88 milliseconds, image
-loading 408 milliseconds, and document wire encoding 290 milliseconds.
-
-One resource `load` handler caused the full JS snapshot and layout path. The
-content worker snapshot took 8.0 seconds: text projection took 409
-milliseconds, element projection 494 milliseconds, and layout computation
-6.83 seconds. Layout tree building took 2.94 seconds, scroll-container
-calculation 1.03 seconds, extent projection 992 milliseconds, and geometry
-projection 266 milliseconds. These are nested stage durations from one page
-and one machine; they must not be added to the overall command time. The
-duplicated font initialization and event-triggered layout costs are localized
-but not optimized yet. This does not establish general browser parity or a
-latency guarantee.
-
-After host-state JSON moved out of generated JavaScript source and into a
-temporary QuickJS runtime string, a polite incognito Wikipedia batch completed
-native navigation, observation, a 400-pixel scroll, and a second observation
-in about 53 seconds. Eleven host-view installs completed; the slowest took
-4.01 seconds, and the final recorded retained QuickJS heap was 128.3 MiB under
-the unchanged 256 MiB cap. The batch saw 2,764 content-wire nodes and 1,195
-element snapshots. This is one read-only observation path, not broad parity.
+Diagnostic traces and public-site timings are evidence only for the exact
+page, machine, browser state, and source revision that produced them. They are
+not compatibility or latency guarantees. Refresh measurements with the current
+native-engine evidence before using them in a release or support claim.
 
 ## Validation
 

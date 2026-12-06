@@ -9,10 +9,6 @@ final class MarbleClient: @unchecked Sendable {
     private let answerSession: URLSession
     private let decoder = JSONDecoder()
 
-    private struct DesktopByteStream: @unchecked Sendable {
-        var bytes: URLSession.AsyncBytes
-    }
-
     init(endpoint: MarbleEndpoint) {
         self.endpoint = endpoint
         let configuration = URLSessionConfiguration.default
@@ -713,38 +709,24 @@ final class MarbleClient: @unchecked Sendable {
     func desktopStream() async throws -> AsyncThrowingStream<MarbleDesktopFrame, any Error> {
         var request = try makeRequest(path: "/api/desktop/stream")
         request.timeoutInterval = 6
-        let source = try await withRepin {
-            do {
-                let (bytes, response) = try await session.bytes(for: request)
-                try marbleValidate(response, data: Data())
-                return DesktopByteStream(bytes: bytes)
-            } catch let error as MarbleClientError {
-                throw error
-            } catch {
-                throw MarbleClientError.requestError(error)
-            }
-        }
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                var parser = MarbleDesktopStreamParser()
-                var chunk = Data()
-                do {
-                    for try await byte in source.bytes {
-                        chunk.append(byte)
-                        if chunk.count >= 4 * 1024 {
-                            for frame in try parser.feed(chunk) { continuation.yield(frame) }
-                            chunk.removeAll(keepingCapacity: true)
-                        }
+        return try await withRepin {
+            let pinningDelegate = endpoint.baseURL.scheme == "https"
+                ? MarblePinnedSessionDelegate() : nil
+            let reader = MarbleDesktopStreamReader(
+                configuration: session.configuration,
+                authenticationChallengeHandler: { session, challenge, completionHandler in
+                    guard let pinningDelegate else {
+                        completionHandler(.performDefaultHandling, nil)
+                        return
                     }
-                    if !chunk.isEmpty {
-                        for frame in try parser.feed(chunk) { continuation.yield(frame) }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+                    pinningDelegate.urlSession(
+                        session,
+                        didReceive: challenge,
+                        completionHandler: completionHandler
+                    )
                 }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+            )
+            return try await reader.open(request)
         }
     }
 

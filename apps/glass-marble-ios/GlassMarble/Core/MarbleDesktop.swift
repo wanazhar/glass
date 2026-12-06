@@ -1,5 +1,11 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import CoreGraphics
+#if canImport(ImageIO)
+import ImageIO
+#endif
 
 struct MarbleDesktopHolder: Decodable, Equatable {
     var kind: String?
@@ -362,6 +368,280 @@ struct MarbleDesktopStreamParser {
             buffer = Data(buffer[buffer.index(bodyEnd, offsetBy: 2)...])
         }
         return frames
+    }
+}
+
+struct MarbleDesktopStreamPartAssembler {
+    enum Event {
+        case response(contentType: String?)
+        case data(Data)
+        case completed
+    }
+
+    private enum BodyKind: Equatable {
+        case pending
+        case multipart
+        case jpeg
+        case ignored
+    }
+
+    private static let multipartBoundary = Data("--glassframe\r\n".utf8)
+    private static let multipartBoundaryWithPrefix = Data("\r\n--glassframe\r\n".utf8)
+    private static let jpegStart = Data([0xff, 0xd8])
+    private static let jpegEnd = Data([0xff, 0xd9])
+    private static let maxPartSize = 8 * 1024 * 1024
+
+    private var body = Data()
+    private var bodyKind = BodyKind.pending
+    private var contentType: String?
+    private var parser = MarbleDesktopStreamParser()
+
+    mutating func consume(_ event: Event) throws -> [MarbleDesktopFrame] {
+        switch event {
+        case .response(let contentType):
+            let frames = try flushPart()
+            body.removeAll(keepingCapacity: true)
+            bodyKind = .pending
+            self.contentType = contentType?.lowercased()
+            return frames
+        case .data(let data):
+            guard !data.isEmpty else { return [] }
+            switch bodyKind {
+            case .multipart:
+                return try parser.feed(data)
+            case .jpeg:
+                try appendToBody(data)
+                return []
+            case .ignored:
+                return []
+            case .pending:
+                try appendToBody(data)
+                if Self.startsWithMultipartBoundary(body) {
+                    bodyKind = .multipart
+                    let buffered = body
+                    body.removeAll(keepingCapacity: true)
+                    return try parser.feed(buffered)
+                }
+                if Self.isMultipartBoundaryPrefix(body) || Self.jpegStart.starts(with: body) {
+                    return []
+                }
+                if body.starts(with: Self.jpegStart) {
+                    let isJPEGContentType = contentType.map {
+                        $0.hasPrefix("image/jpeg") || $0.hasPrefix("application/octet-stream")
+                            || $0.hasPrefix("multipart/")
+                    } ?? true
+                    guard isJPEGContentType else {
+                        body.removeAll(keepingCapacity: true)
+                        bodyKind = .ignored
+                        return []
+                    }
+                    bodyKind = .jpeg
+                    return []
+                }
+                body.removeAll(keepingCapacity: true)
+                bodyKind = .ignored
+                return []
+            }
+        case .completed:
+            return try flushPart()
+        }
+    }
+
+    private mutating func appendToBody(_ data: Data) throws {
+        guard data.count <= Self.maxPartSize - body.count else {
+            throw MarbleDesktopStreamParser.Failure.tooLarge
+        }
+        body.append(data)
+    }
+
+    private mutating func flushPart() throws -> [MarbleDesktopFrame] {
+        defer {
+            body.removeAll(keepingCapacity: true)
+            bodyKind = .pending
+            contentType = nil
+        }
+        guard bodyKind == .jpeg,
+              body.starts(with: Self.jpegStart),
+              body.suffix(Self.jpegEnd.count).elementsEqual(Self.jpegEnd)
+        else { return [] }
+        return [MarbleDesktopFrame(jpeg: body, sequence: 0)]
+    }
+
+    private static func startsWithMultipartBoundary(_ data: Data) -> Bool {
+        data.starts(with: multipartBoundary) || data.starts(with: multipartBoundaryWithPrefix)
+    }
+
+    private static func isMultipartBoundaryPrefix(_ data: Data) -> Bool {
+        multipartBoundary.starts(with: data) || multipartBoundaryWithPrefix.starts(with: data)
+    }
+}
+
+final class MarbleDesktopStreamReader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias AuthenticationChallengeHandler = (
+        URLSession,
+        URLAuthenticationChallenge,
+        @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) -> Void
+
+    private let configuration: URLSessionConfiguration
+    private let authenticationChallengeHandler: AuthenticationChallengeHandler?
+    private let taskLock = NSLock()
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var responseContinuation: CheckedContinuation<Void, Error>?
+    private var continuation: AsyncThrowingStream<MarbleDesktopFrame, any Error>.Continuation?
+    private var assembler = MarbleDesktopStreamPartAssembler()
+    private var finished = false
+
+    init(
+        configuration: URLSessionConfiguration,
+        authenticationChallengeHandler: AuthenticationChallengeHandler? = nil
+    ) {
+        self.configuration = configuration
+        self.authenticationChallengeHandler = authenticationChallengeHandler
+        super.init()
+    }
+
+    func open(_ request: URLRequest) async throws -> AsyncThrowingStream<MarbleDesktopFrame, any Error> {
+        let pair = AsyncThrowingStream<MarbleDesktopFrame, any Error>.makeStream()
+        continuation = pair.continuation
+        pair.continuation.onTermination = { [weak self] _ in self?.cancelTask() }
+
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (responseContinuation: CheckedContinuation<Void, Error>) in
+                    self.responseContinuation = responseContinuation
+                    guard !Task.isCancelled else {
+                        responseContinuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+                    let task = session.dataTask(with: request)
+                    setTask(task, session: session)
+                    task.resume()
+                }
+            } onCancel: {
+                cancelTask()
+            }
+            return pair.stream
+        } catch {
+            cancelTask()
+            throw error
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if let authenticationChallengeHandler {
+            authenticationChallengeHandler(session, challenge, completionHandler)
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        do {
+            let frames = try assembler.consume(.response(contentType: response.mimeType))
+            yield(frames)
+            try marbleValidateStatus(response)
+            if let responseContinuation {
+                self.responseContinuation = nil
+                responseContinuation.resume(returning: ())
+            }
+            completionHandler(.allow)
+        } catch {
+            completionHandler(.cancel)
+            finish(throwing: error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        do {
+            yield(try assembler.consume(.data(data)))
+        } catch {
+            finish(throwing: error)
+            cancelTask()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        var completionError = error.map(MarbleClientError.requestError)
+        if !finished {
+            do {
+                yield(try assembler.consume(.completed))
+            } catch {
+                completionError = error
+            }
+            if responseContinuation != nil, completionError == nil {
+                completionError = MarbleClientError.offline("The host ended the desktop stream before responding.")
+            }
+            finish(throwing: completionError)
+        }
+        clearTaskAndSession()
+        session.finishTasksAndInvalidate()
+    }
+
+    private func yield(_ frames: [MarbleDesktopFrame]) {
+        guard !finished else { return }
+        for frame in frames where Self.isDecodableJPEG(frame.jpeg) {
+            continuation?.yield(frame)
+        }
+    }
+
+    private func finish(throwing error: Error?) {
+        guard !finished else { return }
+        finished = true
+        if let responseContinuation {
+            self.responseContinuation = nil
+            responseContinuation.resume(throwing: error ?? MarbleClientError.offline("The host closed the desktop stream."))
+        }
+        if let continuation {
+            self.continuation = nil
+            if let error {
+                continuation.finish(throwing: error)
+            } else {
+                continuation.finish()
+            }
+        }
+    }
+
+    private func setTask(_ task: URLSessionDataTask, session: URLSession) {
+        taskLock.lock()
+        self.task = task
+        self.session = session
+        taskLock.unlock()
+    }
+
+    private func cancelTask() {
+        taskLock.lock()
+        let task = self.task
+        taskLock.unlock()
+        task?.cancel()
+    }
+
+    private func clearTaskAndSession() {
+        taskLock.lock()
+        task = nil
+        session = nil
+        taskLock.unlock()
+    }
+
+    private static func isDecodableJPEG(_ data: Data) -> Bool {
+        #if canImport(ImageIO)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+        #else
+        return data.starts(with: Data([0xff, 0xd8]))
+            && data.suffix(2).elementsEqual(Data([0xff, 0xd9]))
+        #endif
     }
 }
 

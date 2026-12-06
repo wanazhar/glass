@@ -60,7 +60,7 @@ class ReleaseDocumentationContractTests(unittest.TestCase):
             "0.3.13",
         )
         record = CHECKER.find_previous_version_hits(
-            "docs/release-checklist.md",
+            "CHANGELOG.md",
             "The previous published release was 0.3.13.",
             "0.3.13",
         )

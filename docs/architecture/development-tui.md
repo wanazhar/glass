@@ -1,7 +1,7 @@
 # Glass Dev TUI
 
 Status: Current source checkout (workspace version `0.3.14`). See the
-[release evidence](../release-evidence.md) for published scope.
+the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
 
 This document is the architecture contract for the `glass`/Glass Dev terminal
 workspace. The standalone browser-only TUI is a different product and reducer;
@@ -1161,8 +1161,7 @@ session references are labelled `recovery pending`, while work queued or
 stopped before initialization is `unavailable`. Both reject sends. This
 checkpoint does not reattach to Core, replay prompts, or persist transcripts.
 Durable editable follow-up queues, with explicit run destinations and no
-automatic restart replay, are tracked in the
-[follow-up queue task](../plan/tasks/issue63-durable-followup-queue-001.md).
+automatic restart replay.
 On Unix, each submitted prompt, follow-up, or steer also has a durable send
 attempt tied to its engine request ID. Exact engine responses settle or fail
 that attempt; run-level waiting or settled events cannot settle an ambiguous
@@ -1177,8 +1176,7 @@ and that its current run can accept the saved mode, then asks for explicit
 confirmation because Core may already have accepted the original. Confirming
 resends the stored text with the original client message ID and records a new
 attempt ID against the current run. Cancel leaves the uncertain attempt intact;
-neither inbox navigation nor opening the retry prompt sends anything. See the
-[send-attempt recovery task](../plan/tasks/issue64-send-attempt-recovery-001.md).
+neither inbox navigation nor opening the retry prompt sends anything.
 
 For Core durable tasks, finalization writes buffered transcript records, the
 terminal task state, and the live-task projection in one journal commit. A

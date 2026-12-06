@@ -121,5 +121,5 @@ browser package first, because process-backed core tests launch that executable.
 The shared workspace test and Clippy scripts include the core package, so moving
 implementation code across this boundary does not remove it from certification.
 
-See [native engine architecture](native-engine.md), [browser data plane](browser.md),
+See [browser data plane](browser.md),
 and [workspace architecture](README.md) for related boundaries.

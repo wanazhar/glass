@@ -10,7 +10,7 @@ untrusted network or untrusted automation.
 
 Security fixes target the latest published 0.x release. The repository may
 contain a newer release candidate; its status is recorded in
-[`docs/release-evidence.md`](docs/release-evidence.md) and does not make it a
+the changelog and release notes and does not make it a
 published supported release.
 
 ## Trust boundaries

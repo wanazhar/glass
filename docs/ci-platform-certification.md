@@ -31,7 +31,7 @@ Its scope is the checked-out source, the matching Rust target, and the
 installed Chromium runtime. Other target rows require their own native checks.
 
 Record the target environment, Rust target, browser version, and commands when
-refreshing the evidence. See [Release evidence](release-evidence.md) for the
+refreshing the evidence. See Release evidence for the
 crates.io package and GitHub Release boundaries.
 
 ## Local reproduction
@@ -77,5 +77,5 @@ Unix socket evidence cannot substitute for it.
 
 A later dependency, browser, runner-image, or platform change invalidates the
 affected evidence until it is refreshed. Store the bounded record in
-[release evidence](release-evidence.md); do not infer current support from a
+release evidence; do not infer current support from a
 historical green workflow badge.

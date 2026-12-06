@@ -148,10 +148,9 @@ def main() -> None:
         )
 
     required_text = {
-        "README.md": "| `glass-browser 0.3.14`, `glass-dev 0.3.14` | Current source checkout; see [release evidence](docs/release-evidence.md) for publication status. |",
+        "README.md": "| `glass-browser 0.3.14`, `glass-dev 0.3.14` | Current source checkout; see the [0.3.14 release notes](docs/releases/0.3.14.md) for the public release boundary. |",
         "CHANGELOG.md": "## [0.3.0] - 2026-08-06",
-        "docs/release-checklist.md": "release checkout is `glass-browser` and `glass-dev` version `0.3.14`",
-        "docs/plan/analysis/release-audit-028.md": "`0.2.7 published; source-only GitHub Release",
+        "docs/releases/0.3.14.md": "# Glass 0.3.14",
     }
     for relative_path, expected in required_text.items():
         text = (ROOT / relative_path).read_text(encoding="utf-8")

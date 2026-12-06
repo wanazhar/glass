@@ -97,6 +97,6 @@ Start with the [getting-started guide](getting-started.md). Continue to the
 [Development Runtime](development-runtime.md) for project work, the
 [browser action contract](actions.md) for automation, or
 [mobile and remote development](mobile-remote.md) for SSH/iPhone use. Exact
-package and platform status is recorded in [release evidence](release-evidence.md)
+package and platform status is recorded in release evidence
 and [target certification](ci-platform-certification.md); it should not be
 inferred from an implementation matrix alone.

@@ -63,7 +63,7 @@ The MCP transport bounds newline/header input to 8 KiB, content-length input to
 responses to sixteen. Browser operations retain single-session ordering even
 though the transport accepts requests concurrently for cancellation.
 
-Release budgets are defined in the release checklist and benchmark
+Release budgets are defined through the release process and benchmark
 methodology; changes require recorded evidence.
 
 ## Targeting contract

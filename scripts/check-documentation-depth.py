@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEPTH_CONTRACTS = {
     "README.md": (
         "**EARLY ALPHA**", "## What Glass does", "## Choose a package",
-        "## Get started", "## Documentation", "## Current source and release evidence",
+        "## Get started", "## Documentation", "## Current source and release status",
     ),
     "docs/getting-started.md": (
         "## Path A: inspect and run a project", "## Path B: use the terminal workspace",
@@ -93,15 +93,6 @@ DEPTH_CONTRACTS = {
         "## Purpose and boundary", "## Features and integration surface",
         "## Module ownership", "## Validation",
     ),
-    "docs/architecture/native-engine.md": (
-        "## Purpose and boundary", "## Cargo and public entry points",
-        "## Configuration and limits", "## Lifecycle and state ownership",
-        "## Backend capability contract", "## Errors and recovery",
-        "## Tests and promotion boundary",
-    ),
-    "docs/architecture/native-journey-corpus.md": (
-        "## Coverage map",
-    ),
     "docs/workflows.md": (
         "## Definition", "## Retry safety", "## Outputs and evidence",
         "## Checkpoints and resume", "## Authoring",
@@ -151,9 +142,6 @@ def main() -> None:
                 failures.append(f"{relative} omits required depth marker: {marker}")
 
     index = (ROOT / "docs/INDEX.md").read_text(encoding="utf-8")
-    audit = (ROOT / "docs/plan/analysis/documentation-depth-035.md").read_text(
-        encoding="utf-8"
-    )
     current_guides = [
         path for path in tracked_markdown()
         if path.is_relative_to(ROOT / "docs")
@@ -164,8 +152,6 @@ def main() -> None:
         relative = path.relative_to(ROOT / "docs").as_posix()
         if relative != "migration/issue-31.md" and f"({relative})" not in index:
             failures.append(f"docs/INDEX.md does not directly route current guide: {relative}")
-        if path.name not in audit and relative not in audit:
-            failures.append(f"depth audit does not account for current guide: {relative}")
 
     current_paths = [
         ROOT / "README.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md",
@@ -185,7 +171,7 @@ def main() -> None:
 
     print(
         "documentation depth validated: "
-        f"{len(current_guides)} current guides routed/audited, "
+        f"{len(current_guides)} current guides routed, "
         f"{len(DEPTH_CONTRACTS)} substantive contracts"
     )
 

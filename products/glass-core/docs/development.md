@@ -40,12 +40,7 @@ updated timings were:
 | Reader frame with 12,000 stored records | 102.51 ms |
 
 These are local fixture results. They exclude provider latency and do not
-establish cross-machine performance or coding success. The
-[comparison record](plan/reviews/runtime-footprint-2026-10-15.md) includes the
-baseline, file timings, binary size, request overhead, and measured tradeoffs.
-
-A [second optimization round](plan/reviews/runtime-footprint-round2-2026-10-15.md)
-measures bounded prompt recall, diagnostic writes, and native read payloads.
+establish cross-machine performance or coding success.
 
 To measure the current release build:
 

@@ -444,7 +444,7 @@ GLASS_CAPTURE_ITERATIONS=50 cargo run --release --example capture_benchmark
 GLASS_SCREENCAST_FRAMES=120 cargo run --release --example screencast_benchmark
 ```
 
-See [capture-report.md](capture-report.md) for capture-specific methodology and
+Capture-specific methodology and
 results.
 
 ## Public Scoreboard & Competitive Evidence

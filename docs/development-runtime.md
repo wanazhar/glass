@@ -122,8 +122,7 @@ individual message. Unresolved attempts reopen as uncertain and appear in the
 attention inbox for inspection; they are never resent automatically. Windows
 keeps queue and send-attempt content process-local because the registry does
 not yet apply private ACLs there. Reopened rows are not live workers until an
-explicit resume succeeds. See the
-[exact-session recovery contract](plan/analysis/issue63-core-session-resume.md).
+explicit resume succeeds.
 ### Resume the same conversation across clients
 
 Run `glass resume` to choose and reopen a saved chat in Glass, or use

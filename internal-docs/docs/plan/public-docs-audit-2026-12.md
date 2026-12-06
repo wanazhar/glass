@@ -123,7 +123,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/workflow-authoring.md` | 94 | pending | — |
 | `docs/workflows.md` | 225 | pending | — |
 | `fuzz/README.md` | 23 | verified-accurate | Checked all six fuzz target filenames (mcp_frame, cdp_message, ax_dom, locator, url_policy, semantic_contracts), pull-request 512-run smoke, and scheduled 120-second workflow in .github/workflows/fuzz.yml; no change needed.|
-| `products/glass-core/README.md` | 155 | pending | Read fully while verifying root package claims. Checked installer creates glass-core plus relative gc symlink, Rust implementation is workspace crate version 0.3.14, product scripts/docs exist, runtime clients and protocol docs exist, web search/fetch/tools/security docs exist. Needs full product-area verification before completion.|
+| `products/glass-core/README.md` | 155 | pending | Read fully. Verified installer behavior directly: scripts/install.sh installs crates/glass-core with core-release, creates a checked relative gc symlink, preserves glass, and optionally installs web assets under GC_INSTALL_WEB=1. Confirmed README already uses ./scripts/install.sh and explicitly states this directory has no second Cargo workspace; no install edit needed. Checked Rust workspace version/implementation, docs/runtime/web links, command examples, key bindings table, and product asset layout. Remaining crates.io/latest-release/platform claims pending final product-area pass.|
 | `products/glass-core/THIRD_PARTY.md` | 38 | pending | — |
 | `products/glass-core/docs/INDEX.md` | 57 | pending | — |
 | `products/glass-core/docs/agents.md` | 143 | pending | — |

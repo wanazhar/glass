@@ -28,6 +28,11 @@ pub struct ToolInfo {
 
 const IN_REPLY: &str = "Text comes back to you; summarise it in your reply.";
 const VISUAL: &str = "Your reply shows the image inline in the chat. Do not paste paths or base64, and do not just say you took it.";
+const BASH_PURPOSE: &str = if cfg!(target_os = "macos") {
+    "Run a shell command in the workspace. The shell is macOS with BSD tools: write `sed -i '' 's/a/b/' file`, `date -v-1d`, `stat -f %z`; GNU-only forms such as `sed -i 's/a/b/'` with no suffix, `grep -P` or `date -d` fail."
+} else {
+    "Run a shell command in the workspace."
+};
 
 fn info(
     name: &str,
@@ -69,7 +74,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
         "bash" => info(
             name,
             "Run a command",
-            "Run a shell command in the workspace.",
+            BASH_PURPOSE,
             "Building, testing, converting files, or generating a file such as a PNG chart or PDF.",
             json!({"command": "python3 make_chart.py && ls out/"}),
             "Output comes back to you. To show a file it made, call glass.reply.attach with its path.",
@@ -531,6 +536,23 @@ mod tests {
         assert!(ask.output.contains(SECRET_REQUEST));
         assert!(describe(SECRET_REQUEST).is_some());
         assert!(describe(SECRET_REVOKE).is_some());
+    }
+
+    #[test]
+    fn bash_manual_mentions_bsd_tools_only_on_macos() {
+        let tools = [describe("bash").unwrap()];
+        let text = manual(&ManualInput {
+            name: "Marble",
+            is_lead: false,
+            tools: &tools,
+            others: &[],
+            tips: &[],
+            budget: "",
+            group_round: false,
+            pebbles: 0,
+        });
+        let bsd_guidance = "The shell is macOS with BSD tools: write `sed -i '' 's/a/b/' file`, `date -v-1d`, `stat -f %z`; GNU-only forms such as `sed -i 's/a/b/'` with no suffix, `grep -P` or `date -d` fail.";
+        assert_eq!(text.contains(bsd_guidance), cfg!(target_os = "macos"));
     }
 
     fn card(native: &[&str], allowed: &[&str]) -> AgentTools {

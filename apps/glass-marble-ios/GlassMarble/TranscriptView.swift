@@ -2231,14 +2231,14 @@ struct ApprovalCard: View {
             }
         case .browserApproval:
             MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
-            MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
+            MarbleInlineButton(title: "Deny", expands: true) { decide(false, false) }
         case .desktopSignIn:
             needsYouActions(category: approval.category ?? .signIn) { decide(true, false) }
         case .needsYou(let category):
             needsYouActions(category: category) { decide(true, false) }
         case .ordinary where approval.category == .signIn:
             MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
-            MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
+            MarbleInlineButton(title: "Deny", expands: true) { decide(false, false) }
         case .ordinary:
             MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
             if approval.rememberable {

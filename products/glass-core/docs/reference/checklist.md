@@ -108,7 +108,7 @@ are retained, oldest first. Reads do not mutate or normalize the list. Writes
 return up to twelve changed rows, with byte-bounded text and omitted counts,
 and a progress summary rather than repeating the full list. At most 32 removed
 IDs appear in a write response; the full list is always available through a read.
-Storage limits are 128 tasks and 64 KiB of task data, with 512-byte titles,
+Storage limits are 256 tasks and 128 KiB of task data, with 512-byte titles,
 128-byte phases and agent references, and 1024-byte blocker reasons. A batch
 contains at most 256 operations. These are storage bounds, not a task execution
 or model token budget.

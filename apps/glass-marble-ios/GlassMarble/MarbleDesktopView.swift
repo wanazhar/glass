@@ -106,7 +106,10 @@ struct MarbleDesktopLiveView: View {
     @State private var frame: UIImage?
     @State private var errorMessage: String?
     @State private var watchTask: Task<Void, Never>?
-    @State private var pictureTask: Task<Void, Never>?
+    @State private var streamTask: Task<Void, Never>?
+    @State private var pollingTask: Task<Void, Never>?
+    @State private var streamWatchdogTask: Task<Void, Never>?
+    @State private var lastStreamFrameAt: Date?
     @State private var zoom: CGFloat = 1
     @State private var settledZoom: CGFloat = 1
     @State private var pan = CGSize.zero
@@ -195,7 +198,10 @@ struct MarbleDesktopLiveView: View {
                 .disabled(status == nil)
                 .accessibilityIdentifier(canSendInput ? "desktop.control.giveBack" : "desktop.control.take")
             }
-            Button("Done") { dismiss() }
+            Button("Done") {
+                stopWatching()
+                dismiss()
+            }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.bordered)
                 .tint(.white)
@@ -362,7 +368,7 @@ struct MarbleDesktopLiveView: View {
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled else { break }
                 await refreshStatus()
-                if status?.available == true, pictureTask == nil { startPicture() }
+                if status?.available == true, streamTask == nil, pollingTask == nil { startPicture() }
             }
         }
     }
@@ -370,30 +376,74 @@ struct MarbleDesktopLiveView: View {
     private func stopWatching() {
         watchTask?.cancel()
         watchTask = nil
-        pictureTask?.cancel()
-        pictureTask = nil
+        streamWatchdogTask?.cancel()
+        streamWatchdogTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        pollingTask?.cancel()
+        pollingTask = nil
+        lastStreamFrameAt = nil
     }
 
     private func startPicture() {
-        guard pictureTask == nil, scenePhase == .active else { return }
-        pictureTask = Task {
+        guard streamTask == nil, pollingTask == nil, scenePhase == .active else { return }
+        errorMessage = nil
+        streamTask = Task {
+            if let initial = try? await store.fetchDesktopFrame() {
+                await show(initial)
+            }
+            guard !Task.isCancelled else { return }
+            let startedAt = Date.now
+            lastStreamFrameAt = nil
+            startStreamWatchdog(startedAt: startedAt)
             do {
                 let stream = try await store.desktopStream()
                 for try await next in stream {
                     guard !Task.isCancelled else { return }
+                    lastStreamFrameAt = Date.now
                     await show(next)
                 }
+                guard !Task.isCancelled else { return }
             } catch {
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled else { return }
             }
-            guard !Task.isCancelled else { return }
-            await pollFrames()
+            startPolling()
         }
+    }
+
+    private func startStreamWatchdog(startedAt: Date) {
+        streamWatchdogTask?.cancel()
+        streamWatchdogTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let lastFrameAt = lastStreamFrameAt ?? startedAt
+                let limit: TimeInterval = lastStreamFrameAt == nil ? 2 : 3
+                if Date.now.timeIntervalSince(lastFrameAt) >= limit {
+                    startPolling()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    private func startPolling() {
+        guard pollingTask == nil, scenePhase == .active else { return }
+        streamWatchdogTask?.cancel()
+        streamWatchdogTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        lastStreamFrameAt = nil
+        errorMessage = nil
+        pollingTask = Task { await pollFrames() }
     }
 
     private func pollFrames() async {
         while !Task.isCancelled && scenePhase == .active {
-            if let next = try? await store.fetchDesktopFrame() { await show(next) }
+            do {
+                if let next = try await store.fetchDesktopFrame() { await show(next) }
+            } catch {
+                if frame == nil { errorMessage = error.localizedDescription }
+            }
             try? await Task.sleep(for: .seconds(1))
         }
     }
@@ -403,6 +453,7 @@ struct MarbleDesktopLiveView: View {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) {
             frame = image
         }
+        errorMessage = nil
     }
 
     private func refreshStatus() async {

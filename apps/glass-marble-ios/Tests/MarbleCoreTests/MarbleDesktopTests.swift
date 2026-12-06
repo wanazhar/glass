@@ -69,7 +69,13 @@ final class MarbleDesktopTests: XCTestCase {
 
     func testStreamParserHandlesChunkedFramesAndHeartbeats() throws {
         var parser = MarbleDesktopStreamParser()
-        let frame = Data("--glassframe\r\nContent-Length: 4\r\nX-Frame-Seq: 7\r\nX-Frame-Age-Ms: 3\r\n\r\nJPEG\r\n".utf8)
+        let jpeg = Data("JPEG".utf8)
+        let header = Data(
+            "--glassframe\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\nX-Frame-Seq: 7\r\nX-Frame-Age-Ms: 3\r\n\r\n".utf8
+        )
+        var frame = header
+        frame.append(jpeg)
+        frame.append(Data("\r\n".utf8))
         XCTAssertTrue(try parser.feed(frame.prefix(28)).isEmpty)
         let frames = try parser.feed(frame.dropFirst(28))
         XCTAssertEqual(frames, [MarbleDesktopFrame(jpeg: Data("JPEG".utf8), sequence: 7, ageMs: 3)])

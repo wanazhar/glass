@@ -731,7 +731,7 @@ final class MarbleClient: @unchecked Sendable {
                 do {
                     for try await byte in source.bytes {
                         chunk.append(byte)
-                        if chunk.count >= 16 * 1024 {
+                        if chunk.count >= 4 * 1024 {
                             for frame in try parser.feed(chunk) { continuation.yield(frame) }
                             chunk.removeAll(keepingCapacity: true)
                         }

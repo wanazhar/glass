@@ -385,18 +385,17 @@ pub fn classify_browser_action(
     let details = serde_json::to_string(arguments).unwrap_or_default();
     let snapshot = browser_action_metadata(last_snapshot.unwrap_or_default());
     let evidence = format!("{tool} {details} {snapshot}").to_ascii_lowercase();
-    let category = if tool.ends_with(".logins")
-        || [
-            "password",
-            "passcode",
-            "2fa",
-            "two-factor",
-            "sign in",
-            "login",
-        ]
-        .iter()
-        .any(|word| evidence.contains(word))
-    {
+    let sign_in = last_snapshot.is_some_and(|snapshot| {
+        browser_has_credential_field(snapshot)
+            && (browser_secret_entry(tool, arguments, Some(snapshot))
+                || (tool == "glass.browser.logins"
+                    && matches!(arguments["action"].as_str(), Some("fill" | "load")))
+                || (matches!(tool, "glass.browser.click" | "glass.browser.click_at")
+                    && arguments["target"].as_str().is_some_and(|target| {
+                        crate::browser::browser_sign_in_submit_target_matches(snapshot, target)
+                    })))
+    });
+    let category = if sign_in {
         "sign_in"
     } else if [
         "payment",
@@ -438,6 +437,10 @@ pub fn classify_browser_action(
         category: category.into(),
         detail: browser_action_detail(category, arguments),
     })
+}
+
+fn browser_has_credential_field(snapshot: &str) -> bool {
+    browser_form_fields(snapshot).iter().any(credential_field)
 }
 
 pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
@@ -1330,6 +1333,83 @@ mod tests {
             &serde_json::json!({"target":"name=Search","text":"browser tools"}),
             Some("Paragraph: enter your password to sign in."),
         ));
+    }
+
+    #[test]
+    fn sign_in_risk_requires_credential_entry_or_submit_target() {
+        let menu = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"link","reference":"sign-in-link","name":"Sign in"}
+            ]}
+        })
+        .to_string();
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=sign-in-link"}),
+                Some(&menu),
+            )
+            .is_none()
+        );
+
+        let login = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"textbox","reference":"email","name":"Email","input_type":"email"},
+                {"role":"textbox","reference":"password","name":"Password","input_type":"password"},
+                {"role":"button","reference":"submit","name":"Sign in"},
+                {"role":"button","reference":"help","name":"Need help"}
+            ]}
+        })
+        .to_string();
+        let submit = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"role=button;name=Sign in"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(submit.category, "sign_in");
+        assert_ne!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=help"}),
+                Some(&login),
+            )
+            .as_ref()
+            .map(|risk| risk.category.as_str()),
+            Some("sign_in")
+        );
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.type",
+                &serde_json::json!({"target":"ref=password","text":"secret"}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        for action in ["fill", "load"] {
+            assert_eq!(
+                classify_browser_action(
+                    "glass.browser.logins",
+                    &serde_json::json!({"action":action}),
+                    Some(&login),
+                )
+                .unwrap()
+                .category,
+                "sign_in"
+            );
+        }
+        assert_ne!(
+            classify_browser_action(
+                "glass.browser.logins",
+                &serde_json::json!({"action":"list"}),
+                Some(&login),
+            )
+            .as_ref()
+            .map(|risk| risk.category.as_str()),
+            Some("sign_in")
+        );
     }
 
     #[test]

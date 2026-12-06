@@ -3224,12 +3224,16 @@ impl Conversation {
                     let sign_in = risk
                         .as_ref()
                         .filter(|risk| risk.category == "sign_in")
-                        .map(|_| approval_sign_in_details(&call.name, &path, snapshot.as_deref()));
-                    let rememberable = !browser_snapshot_failed
-                        && (!matches!(
-                            call.name.as_str(),
-                            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-                        ) || desktop_app.is_some());
+                        .and_then(|_| {
+                            approval_sign_in_details(&call.name, &path, snapshot.as_deref())
+                        });
+                    let rememberable = approval_rememberable(
+                        &call.name,
+                        browser_snapshot_failed,
+                        risk.as_ref(),
+                        sign_in.as_ref(),
+                        desktop_app.as_deref(),
+                    );
                     self.publish(
                         "approval_pending",
                         value!({
@@ -3586,11 +3590,15 @@ fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str
     }
 }
 
-fn approval_sign_in_details(tool: &str, origin: &str, snapshot: Option<&str>) -> ApprovalSignIn {
+fn approval_sign_in_details(
+    tool: &str,
+    origin: &str,
+    snapshot: Option<&str>,
+) -> Option<ApprovalSignIn> {
     if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
-        return ApprovalSignIn::Desktop;
+        return Some(ApprovalSignIn::Desktop);
     }
-    let fields = snapshot
+    let fields: Vec<_> = snapshot
         .map(crate::browser::browser_sign_in_fields)
         .unwrap_or_default()
         .into_iter()
@@ -3602,10 +3610,28 @@ fn approval_sign_in_details(tool: &str, origin: &str, snapshot: Option<&str>) ->
             })
         })
         .collect();
-    ApprovalSignIn::Browser {
+    (!fields.is_empty()).then(|| ApprovalSignIn::Browser {
         origin: origin.to_owned(),
         fields,
-    }
+    })
+}
+
+fn approval_rememberable(
+    tool: &str,
+    browser_snapshot_failed: bool,
+    risk: Option<&crate::control::BrowserActionRisk>,
+    sign_in: Option<&ApprovalSignIn>,
+    desktop_app: Option<&str>,
+) -> bool {
+    let missing_browser_sign_in_fields = tool.starts_with("glass.browser.")
+        && risk.is_some_and(|risk| risk.category == "sign_in")
+        && sign_in.is_none();
+    !browser_snapshot_failed
+        && !missing_browser_sign_in_fields
+        && (!matches!(
+            tool,
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) || desktop_app.is_some())
 }
 
 fn is_shell_or_code_tool(name: &str) -> bool {
@@ -3661,7 +3687,11 @@ mod event_contract_tests {
 mod tests {
     #[test]
     fn default_workspace_allows_no_risk_browser_calls_but_strict_settings_ask() {
-        for tool in ["glass.browser.navigate", "glass.browser.snapshot"] {
+        for tool in [
+            "glass.browser.navigate",
+            "glass.browser.snapshot",
+            "glass.browser.click",
+        ] {
             assert!(super::safe_browser_default_allowed(
                 tool,
                 None,
@@ -4270,7 +4300,8 @@ mod tests {
             "glass.browser.click",
             "https://login.example",
             Some(snapshot),
-        );
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&browser).unwrap(),
             value!({
@@ -4283,14 +4314,38 @@ mod tests {
             })
         );
         assert_eq!(
-            serde_json::to_value(approval_sign_in_details(
-                crate::desktop::DESKTOP_ACT,
-                "",
-                None
-            ))
+            serde_json::to_value(
+                approval_sign_in_details(crate::desktop::DESKTOP_ACT, "", None).unwrap()
+            )
             .unwrap(),
             value!({"kind":"desktop"})
         );
+        assert!(
+            approval_sign_in_details(
+                "glass.browser.click",
+                "https://login.example",
+                Some(r#"{"role":"button","name":"Sign in"}"#),
+            )
+            .is_none()
+        );
+        let sign_in_risk = crate::control::BrowserActionRisk {
+            category: "sign_in".into(),
+            detail: "Sign in to the site.".into(),
+        };
+        assert!(!approval_rememberable(
+            "glass.browser.click",
+            false,
+            Some(&sign_in_risk),
+            None,
+            None,
+        ));
+        assert!(approval_rememberable(
+            "glass.browser.click",
+            false,
+            Some(&sign_in_risk),
+            Some(&browser),
+            None,
+        ));
 
         let inbox = ApprovalInbox::default();
         let receiver = inbox.register(
@@ -4360,6 +4415,217 @@ mod tests {
             wait_for_approval(&receiver, Duration::ZERO, None),
             Some(Approval::Deny)
         );
+    }
+
+    #[cfg(unix)]
+    fn browser_control_conversation(
+        root: &Path,
+        workspace: &Path,
+        browser: Arc<crate::browser::BrowserPool>,
+        approvals: ApprovalInbox,
+        events: EventBus,
+    ) -> Conversation {
+        let router = ToolRouter::new(workspace).unwrap().with_browser(browser);
+        let mut state = ProductState::default();
+        state.control.profile = crate::control::ControlProfile::Workspace;
+        let product = Arc::new(Mutex::new(state));
+        let mut runtime_command = std::process::Command::new("sh");
+        runtime_command.arg("-c").arg("cat >/dev/null");
+        let client = RuntimeClient::spawn_command(runtime_command).unwrap();
+        Conversation {
+            text_block_boundaries: false,
+            speaker: "Marble".into(),
+            knowledge_owner: "marble".into(),
+            engine_id: 1,
+            client,
+            cwd: workspace.to_path_buf(),
+            host: HostPolicy::asking(),
+            approvals,
+            router,
+            suppress_tools: false,
+            agent_tools: None,
+            autonomy: None,
+            stale_runtime: false,
+            routed: false,
+            roster: Vec::new(),
+            is_lead: false,
+            read_only_posture: false,
+            events,
+            model: None,
+            card_model: None,
+            max_tokens: None,
+            reasoning_budget: None,
+            image_input: true,
+            approval_timeout: Duration::from_secs(5),
+            active_conversation: "chat-1".into(),
+            active_task: "task-1".into(),
+            product: Some(product),
+            store: None,
+            steering: None,
+            respawn: None,
+            storage_dir: root.join(".runtime"),
+            device_time_zone: None,
+            transport_failed: false,
+            stopped: false,
+            restarts: 0,
+            outstanding: Vec::new(),
+            buffered: VecDeque::new(),
+            instructions: None,
+            instructions_fn: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sign_in_link_is_routine_until_the_credential_form_submit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-sign-in-link-classification-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = root.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls = {calls:?}
+sign_in_page = False
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            if sign_in_page:
+                page = {{"url":"https://account.example/login","accessibility":{{"interactive":[
+                    {{"role":"textbox","reference":"email","name":"Email","input_type":"email"}},
+                    {{"role":"textbox","reference":"password","name":"Password","input_type":"password"}},
+                    {{"role":"button","reference":"submit","name":"Sign in"}}
+                ]}}}}
+            else:
+                page = {{"url":"https://account.example/","accessibility":{{"interactive":[
+                    {{"role":"link","reference":"sign-in-link","name":"Sign in"}}
+                ]}}}}
+            result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        elif name == "browser_click":
+            sign_in_page = True
+            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+        else:
+            continue
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let browser = Arc::new(crate::browser::BrowserPool::new(binary).unwrap());
+        let approvals = ApprovalInbox::default();
+        let events = EventBus::default();
+        let mut conversation = browser_control_conversation(
+            &root,
+            &workspace,
+            Arc::clone(&browser),
+            approvals.clone(),
+            events.clone(),
+        );
+        let scope = ToolScope::new("chat-1", "task-1");
+        let menu_click = ToolRequest {
+            session_id: "session-1".into(),
+            turn_id: value!("turn-1"),
+            call_id: "call-1".into(),
+            name: "glass.browser.click".into(),
+            arguments: value!({"target":"ref=sign-in-link"}),
+        };
+        let (menu_decision, _) =
+            conversation.decide("host:menu-sign-in", &menu_click, &scope, None);
+        assert_eq!(menu_decision, Approval::Approve);
+        assert!(
+            events
+                .since(0)
+                .iter()
+                .all(|event| event.kind != "approval_pending")
+        );
+        assert!(
+            !conversation
+                .router
+                .execute(
+                    "glass.browser.click",
+                    &value!({"target":"ref=sign-in-link"}),
+                )
+                .is_error
+        );
+
+        let resolver_approvals = approvals.clone();
+        let resolver = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let pending = resolver_approvals.pending();
+                if !pending.is_empty() {
+                    assert_eq!(pending[0].category.as_deref(), Some("sign_in"));
+                    assert!(pending[0].rememberable);
+                    assert!(matches!(
+                        pending[0].sign_in.as_ref(),
+                        Some(ApprovalSignIn::Browser { fields, .. })
+                            if fields.iter().any(|field| field.id == "email")
+                                && fields.iter().any(|field| field.id == "password" && field.secret)
+                    ));
+                    assert!(resolver_approvals.resolve("host:submit-sign-in", Approval::Approve));
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "sign-in approval was not requested"
+                );
+                std::thread::yield_now();
+            }
+        });
+        let submit_click = ToolRequest {
+            call_id: "call-2".into(),
+            arguments: value!({"target":"ref=submit"}),
+            ..menu_click
+        };
+        let (submit_decision, _) =
+            conversation.decide("host:submit-sign-in", &submit_click, &scope, None);
+        resolver.join().unwrap();
+        assert_eq!(submit_decision, Approval::Approve);
+        let approval = events
+            .since(0)
+            .into_iter()
+            .find(|event| event.kind == "approval_pending")
+            .expect("credential form submit should request approval");
+        assert_eq!(approval.data["category"], "sign_in");
+        assert_eq!(approval.data["signIn"]["kind"], "browser");
+        assert_eq!(
+            approval.data["signIn"]["fields"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(approval.data["rememberable"], true);
+        assert_eq!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .matches("browser_click")
+                .count(),
+            1
+        );
+        drop(conversation);
+        drop(browser);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

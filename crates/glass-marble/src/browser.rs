@@ -593,8 +593,8 @@ impl BrowserPool {
     }
 }
 
-fn browser_sign_in_submit_target(snapshot: &str) -> Option<String> {
-    fn collect(value: &Value, targets: &mut Vec<String>) {
+fn browser_sign_in_submit_controls(snapshot: &str) -> Vec<(String, String)> {
+    fn collect(value: &Value, targets: &mut Vec<(String, String)>) {
         match value {
             Value::Object(object) => {
                 let role = object
@@ -612,7 +612,7 @@ fn browser_sign_in_submit_target(snapshot: &str) -> Option<String> {
                     && matches!(name.as_str(), "sign in" | "log in" | "login" | "continue")
                     && let Some(reference) = object.get("reference").and_then(Value::as_str)
                 {
-                    targets.push(format!("ref={reference}"));
+                    targets.push((reference.to_owned(), name));
                 }
                 for value in object.values() {
                     collect(value, targets);
@@ -627,10 +627,48 @@ fn browser_sign_in_submit_target(snapshot: &str) -> Option<String> {
         }
     }
 
-    let value = serde_json::from_str(snapshot).ok()?;
+    let Ok(value) = serde_json::from_str(snapshot) else {
+        return Vec::new();
+    };
     let mut targets = Vec::new();
     collect(&value, &mut targets);
-    (targets.len() == 1).then(|| targets.remove(0))
+    targets
+}
+
+fn browser_sign_in_submit_target(snapshot: &str) -> Option<String> {
+    let mut targets = browser_sign_in_submit_controls(snapshot);
+    (targets.len() == 1).then(|| format!("ref={}", targets.remove(0).0))
+}
+
+pub(crate) fn browser_sign_in_submit_target_matches(snapshot: &str, target: &str) -> bool {
+    let mut controls = browser_sign_in_submit_controls(snapshot);
+    if controls.len() != 1 {
+        return false;
+    }
+    let (reference, name) = controls.remove(0);
+    let reference = reference.to_ascii_lowercase();
+    let selectors = target
+        .to_ascii_lowercase()
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|selector| !selector.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    !selectors.is_empty()
+        && selectors.iter().all(|selector| {
+            let (key, value) = selector
+                .split_once('=')
+                .map_or(("", selector.as_str()), |(key, value)| {
+                    (key.trim(), value.trim())
+                });
+            match key {
+                "role" => value == "button",
+                "ref" | "reference" | "id" | "selector" => value == reference,
+                "name" | "label" | "text" => value == name,
+                "" => value == reference || value == name,
+                _ => false,
+            }
+        })
 }
 
 #[test]

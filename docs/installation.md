@@ -18,10 +18,11 @@ the [CLI reference](cli.md#alternative-browser-runtimes).
 
 Validate browser behavior in the environment where you deploy Glass.
 
-The release line runs browser-free Windows CI. Native Windows browser, PTY,
-and TUI behavior is not certified. A successful build does not prove that
-these features work on Windows. Glass does not install Playwright, Firefox,
-Safari, or another browser runtime.
+Windows CI includes the native named-pipe daemon lifecycle certification. The
+release line still does not certify native Windows browser rendering or the
+interactive Windows TUI as a complete product surface. A successful build does
+not prove that uncertified features work on Windows. Glass does not install
+Playwright, Firefox, Safari, or another browser runtime.
 
 ## Install from source
 
@@ -291,7 +292,8 @@ $glassPaths | ForEach-Object {
 Also remove Glass MCP entries from Claude Code, Codex, or other clients that
 were created from `glass mcp-config`; uninstalling a binary cannot edit those
 external client configurations. Experiments may have Git worktrees under a
-sibling `.glass-worktrees/REPOSITORY` directory. Inspect them with
+sibling `.glass-REPOSITORY-experiments` directory. Managed task worktrees may
+also exist under `.glass/worktrees` inside a project. Inspect them with
 `git worktree list` and remove each unwanted worktree with
 `git worktree remove /exact/worktree` before deleting the empty directory.
 Glass does not automatically remove experiment branches.
@@ -386,22 +388,39 @@ require the `unzip` program.
 
 ## Start a session
 
-By default, Glass discovers Chrome/Chromium, starts it headlessly on its managed
-CDP port, and uses the persistent profile `default`. Users do not need to launch
-Chrome, select an executable, or attach to a port for an ordinary owned session.
+The default browser runtime is Glass's native engine. It does not require a
+separate browser process. Bare one-shot native commands are stateless; use a
+named native session for multiple commands that share page state:
 
-Use these options:
+```console
+glass-browser --browser-runtime native session start work
+glass-browser --browser-runtime native --session work navigate https://example.com
+glass-browser --browser-runtime native --session work observe
+glass-browser --browser-runtime native session stop work
+```
 
-| Option | Result |
+The Chromium/CDP runtime is explicit. In that mode Glass discovers
+Chrome/Chromium, starts it headlessly on its managed CDP port, and uses the
+persistent profile `default` unless options say otherwise. Users do not need to
+launch Chrome, select an executable, or attach to a port for an ordinary owned
+Chromium session:
+
+```console
+glass --browser-runtime chromium navigate https://example.com
+```
+
+These Chromium options do not apply to the native engine:
+
+|| Option | Result |
 |---|---|
-| `--profile NAME` | Use persistent cookies and browser storage. |
-| `--incognito` | Use a disposable profile and remove it when Glass exits. |
-| `--headed` | Show the browser window. |
-| `--port PORT` | Use another local CDP port. |
+|| `--profile NAME` | Use persistent cookies and browser storage. |
+|| `--incognito` | Use a disposable profile and remove it when Glass exits. |
+|| `--headed` | Show the browser window. |
+|| `--port PORT` | Use another local CDP port. |
 
 Profile names may contain ASCII letters, digits, `_`, and `-`.
 
-List and manage profiles:
+List and manage Chromium profiles:
 
 ```console
 glass profiles

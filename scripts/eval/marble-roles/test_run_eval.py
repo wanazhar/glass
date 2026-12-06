@@ -1,6 +1,32 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import run_eval
+
+
+class HostTests(unittest.TestCase):
+    def test_token_file_adds_bearer_authorization_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token_file = Path(directory) / "token"
+            token_file.write_text("test-token\n")
+            with patch("run_eval.urllib.request.urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = b"{}"
+
+                run_eval.Host("http://127.0.0.1:4790", token_file).call("GET", "/api/state")
+
+                request = urlopen.call_args.args[0]
+                self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+
+    def test_without_token_file_sends_no_authorization_header(self):
+        with patch("run_eval.urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"{}"
+
+            run_eval.Host("http://127.0.0.1:4790").call("GET", "/api/state")
+
+            request = urlopen.call_args.args[0]
+            self.assertIsNone(request.get_header("Authorization"))
 
 
 def tool(name, status="ok"):

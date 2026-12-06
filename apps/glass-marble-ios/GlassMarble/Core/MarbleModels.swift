@@ -59,6 +59,10 @@ struct MarbleConversation: Codable, Identifiable, Equatable {
     var updatedAt: UInt64
     var archived: Bool? = nil
     var marbleId: String? = nil
+    var projectId: String? = nil
+    var projectName: String? = nil
+    var groupId: String? = nil
+    var groupName: String? = nil
 
     var displayTitle: String { title.isEmpty ? "New chat" : title }
     var isEveryoneSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") }
@@ -103,6 +107,8 @@ struct MarbleToolDetails: Codable, Equatable {
     var command: String
     var output: String
     var elapsedMs: UInt64?
+    var pebbleTasks: [String]? = nil
+    var exitCode: Int? = nil
 }
 
 /// Usage for one chat, from `/api/conversations/{id}/stats`.
@@ -135,6 +141,7 @@ struct MarbleModelList: Decodable, Equatable {
 struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var ticket: String
     var conversationId: String?
+    var threadId: String?
     var kind: String?
     var purpose: String
     var destination: String
@@ -153,6 +160,7 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     struct Option: Decodable, Equatable {
         var label: String
         var description: String?
+        var recommended: Bool? = nil
     }
     var question: String
     var header: String?
@@ -856,12 +864,17 @@ struct MarbleEventData: Decodable, Equatable {
     var sender: String? = nil
     var entryKind: String? = nil
     var text: String?
+    var delta: String? = nil
+    var output: String? = nil
     var tool: String?
     var name: String? = nil
     var title: String? = nil
     var callId: String? = nil
     var arguments: MarbleJSON? = nil
     var isError: Bool?
+    var elapsedMs: UInt64? = nil
+    var durationMs: UInt64? = nil
+    var exitCode: Int? = nil
     var message: String?
     var status: String?
     var revision: Int?
@@ -882,7 +895,7 @@ struct MarbleEventData: Decodable, Equatable {
     var restored: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case thread, text, tool, name, title, callId, arguments, isError, message, status, revision
+        case thread, text, delta, output, tool, name, title, callId, arguments, isError, elapsedMs, durationMs, exitCode, message, status, revision
         case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
         case threadId = "thread_id"
         case entryId = "id"
@@ -905,9 +918,13 @@ struct MarbleHandoff: Codable, Equatable {
     var mode: String = ""
     /// The host's plain sentence for the route, such as "Lead handed this to Researcher."
     var note: String = ""
+    var threadId: String? = nil
+    var workerTaskId: String? = nil
+    var batchId: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case from, fromName, to, toName, instruction, status, summary, mode, note
+        case threadId, workerTaskId, batchId
     }
 
     init(from decoder: Decoder) throws {
@@ -921,11 +938,15 @@ struct MarbleHandoff: Codable, Equatable {
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
         mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        threadId = try container.decodeIfPresent(String.self, forKey: .threadId).flatMap { $0.isEmpty ? nil : $0 }
+        workerTaskId = try container.decodeIfPresent(String.self, forKey: .workerTaskId).flatMap { $0.isEmpty ? nil : $0 }
+        batchId = try container.decodeIfPresent(String.self, forKey: .batchId).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     init(
         from: String, fromName: String, to: String, toName: String,
-        instruction: String, status: String, summary: String
+        instruction: String, status: String, summary: String, mode: String = "", note: String = "",
+        threadId: String? = nil, workerTaskId: String? = nil, batchId: String? = nil
     ) {
         self.from = from
         self.fromName = fromName
@@ -934,6 +955,11 @@ struct MarbleHandoff: Codable, Equatable {
         self.instruction = instruction
         self.status = status
         self.summary = summary
+        self.mode = mode
+        self.note = note
+        self.threadId = threadId
+        self.workerTaskId = workerTaskId
+        self.batchId = batchId
     }
 }
 
@@ -1361,6 +1387,10 @@ public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
     public var isImage: Bool
     public var workspacePath: String?
     public var createdAt: UInt64
+    public var isVideo: Bool {
+        mediaType.lowercased().hasPrefix("video/")
+            || ["mov", "mp4", "m4v", "webm"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     public init(id: String, scopeId: String, name: String, mediaType: String,
                 sizeBytes: UInt64, isImage: Bool, workspacePath: String? = nil, createdAt: UInt64 = 0) {

@@ -187,9 +187,17 @@ struct MarbleChatTools: View {
     @EnvironmentObject private var store: MarbleStore
     let conversationId: String
     @State private var confirmDelete = false
+    @State private var showsCollaboration = false
+
+    private var collaborationEntries: [MarbleEntry] {
+        store.withLiveToolRows(store.transcript(for: conversationId), conversationId: conversationId)
+    }
 
     var body: some View {
         Menu("Chat options", systemImage: "ellipsis") {
+            Button("Marbles working together", systemImage: "person.2") {
+                showsCollaboration = true
+            }
             MarbleThreadInboxLink(conversationId: conversationId)
             NavigationLink(value: ChatRoute.find(conversationId)) {
                 Label("Find", systemImage: "magnifyingglass")
@@ -207,6 +215,13 @@ struct MarbleChatTools: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You can restore it from Recently Deleted for seven days.")
+        }
+        .sheet(isPresented: $showsCollaboration) {
+            MarbleCollaborationSheet(
+                entries: collaborationEntries,
+                liveTools: store.collaborationTools(for: conversationId),
+                tasks: store.state.tasks
+            )
         }
     }
 }
@@ -372,6 +387,7 @@ private struct MarbleThreadView: View {
                 ProgressView()
             }
         }
+        .marbleInAppBrowser()
         .navigationBarTitleDisplayMode(.inline)
         .marbleComposerInset {
             if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true {
@@ -548,6 +564,23 @@ private struct MarbleThreadView: View {
         }
         let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
+        let suggestion = page.thread.group?.suggestions.first
+        let question = store.humanInput.flatMap {
+            $0.isQuestion && $0.conversationId == conversationId && $0.threadId == id ? $0 : nil
+        }
+        let footer: (() -> AnyView)?
+        if suggestion != nil || question != nil {
+            footer = {
+                AnyView(VStack(spacing: 12) {
+                    if let suggestion { suggestionCard(suggestion) }
+                    if let question {
+                        MarbleHumanQuestionCard(request: question) { _ in }
+                    }
+                })
+            }
+        } else {
+            footer = nil
+        }
         return MarbleJumpTimeline(
             entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
             jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
@@ -557,9 +590,7 @@ private struct MarbleThreadView: View {
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
             chooseMemory: { memoryConsent = $0 },
-            footer: page.thread.group?.suggestions.first.map { suggestion in
-                { AnyView(suggestionCard(suggestion)) }
-            }
+            footer: footer
         )
     }
 

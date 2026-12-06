@@ -2515,6 +2515,17 @@ impl PrismPool {
             } else {
                 None
             };
+            if let Some(thread_id) = thread.as_deref() {
+                for row in &mut state.transcript {
+                    if let Some(handoff) = row.handoff.as_mut()
+                        && !entry.batch_id.is_empty()
+                        && handoff.batch_id == entry.batch_id
+                        && handoff.to == entry.to
+                    {
+                        handoff.thread_id = thread_id.to_string();
+                    }
+                }
+            }
             state.bump();
             (state.clone(), thread)
         };
@@ -2527,6 +2538,9 @@ impl PrismPool {
                 "from": entry.from,
                 "to": entry.to,
                 "status": entry.status,
+                "batchId": entry.batch_id,
+                "workerTaskId": entry.worker_task_id,
+                "threadId": entry.thread_id,
             }),
         );
         snapshot.1
@@ -2733,10 +2747,12 @@ impl PrismPool {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .insert(task_id.to_string(), ticket.chain.clone());
+                let mut ticket = ticket.clone();
+                ticket.entry.worker_task_id = task_id.to_string();
                 self.task_tickets
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .insert(task_id.to_string(), ticket.clone());
+                    .insert(task_id.to_string(), ticket);
             }
             if let Some(depth) = self
                 .pending_depths
@@ -2754,6 +2770,16 @@ impl PrismPool {
             self.cancels.register(task_id, Arc::clone(&cancel));
             let snapshot = {
                 let mut state = self.lock_state();
+                if let Some(ticket) = &ticket {
+                    for row in &mut state.transcript {
+                        if let Some(handoff) = row.handoff.as_mut()
+                            && handoff.batch_id == ticket.entry.batch_id
+                            && handoff.to == marble.id
+                        {
+                            handoff.worker_task_id = task_id.to_string();
+                        }
+                    }
+                }
                 // A turn that started without a named chat now has one: claim
                 // it, and keep the chat on the engine slot holding its session.
                 {

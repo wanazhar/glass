@@ -79,19 +79,19 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/mcp-schema-budget.md` | 167 | pending | — |
 | `docs/mcp-tools.md` | 301 | pending | — |
 | `docs/mcp.md` | 640 | pending | — |
-| `docs/migration/0.3.10.md` | 15 | pending | — |
-| `docs/migration/0.3.11.md` | 48 | pending | — |
-| `docs/migration/0.3.12.md` | 73 | pending | — |
-| `docs/migration/0.3.13.md` | 207 | pending | — |
-| `docs/migration/0.3.14.md` | 199 | pending | — |
-| `docs/migration/0.3.5.md` | 96 | pending | — |
-| `docs/migration/0.3.6.md` | 35 | pending | — |
-| `docs/migration/0.3.7.md` | 20 | pending | — |
-| `docs/migration/0.3.8.md` | 20 | pending | — |
-| `docs/migration/0.3.9.md` | 20 | pending | — |
-| `docs/migration/issue-31.md` | 31 | pending | — |
-| `docs/migration/pi-sdk-runtime.md` | 13 | pending | — |
-| `docs/migration/workspace-trust.md` | 16 | pending | — |
+| `docs/migration/0.3.10.md` | 15 | verified-accurate | Read all 15 lines. Verified immutable failed-candidate framing, direct 0.3.9-to-0.3.14 install instruction, glass-browser dependency version, exact-dependency wording, and current-guide link. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.11.md` | 48 | verified-accurate | Read all 48 lines. Verified unpublished-0.3.10 framing, 0.3.11 package/dependency instructions, historical TUI nonblocking/action-menu/live-fallback claims, explicit Pi setup commands for that version, shared BrowserWorkspace/recovery claims, compatibility boundaries, and no-secret-export note. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.12.md` | 73 | verified-accurate | Read all 73 lines. Verified historical status/date and Unreleased link, exact 0.3.12 package-owner and library instructions, Pi setup/update/login actions for that release, browser/TUI behavior, target inventory, compatibility/trust/revision boundaries, and repository-client status. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.13.md` | 207 | verified-accurate | Read all 207 lines. Verified historical status/date, package-owner conflict rules, 0.3.13 Pi SDK/Node instructions, TUI/editor/live-browser behavior, compatibility notes, rollback/verification steps, and internal release-evidence link target/anchor. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.14.md` | 199 | updated | Read all 199 lines. Verified historical 0.3.14 package-owner, workspace/editor/Git/crew/rollback/verification claims in their release scope and corrected the Pi compatibility section: the published package used Pi SDK 0.84.3, while the current checkout no longer contains Pi or a 0.84.4 integration; added a pointer to the retired-Pi note rather than presenting removed commands as current-source behavior.|
+| `docs/migration/0.3.5.md` | 96 | verified-accurate | Read all 96 lines. Verified 0.3.5 install/package split, development-runtime feature replacement, historical workspace-trust/customization/task/daemon/debugger/kernel/TUI/rollback claims, and version-scoped safety language. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.6.md` | 35 | verified-accurate | Read all 35 lines. Verified unpublished-candidate status, current 0.3.14 install/dependency pointers, historical product and automation changes, operation/reconciliation/verification/lease claims, and no-secret-export note. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.7.md` | 20 | verified-accurate | Read all 20 lines. Verified unpublished-candidate status, current 0.3.14 pointers, inherited 0.3.6-change description, browser-startup correction, and no-secret-export note. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.8.md` | 20 | verified-accurate | Read all 20 lines. Verified unpublished-candidate status, current 0.3.14 pointers, inherited 0.3.6-change description, browser-startup and Windows-fixture claims, and no-secret-export note. Historical document; no current-code rewrite applied.|
+| `docs/migration/0.3.9.md` | 20 | verified-accurate | Read all 20 lines. Verified skip-unpublished-tags instruction, exact 0.3.9 package/dependency text, inherited product/automation changes, browser-startup and Windows/concurrency claims, and no-secret-export note. Historical document; no current-code rewrite applied.|
+| `docs/migration/issue-31.md` | 31 | verified-accurate | Read all 31 lines. Verified compatibility guidance for knowledge/memory and certify/replay routes, locator/revalidation and backend-state warnings, bounded experience envelope/schemaVersion/provenance/resourceRefs claims, browser-free replay validation, and daemon lease/reconciliation warning. Historical migration document; no current-code rewrite applied.|
+| `docs/migration/pi-sdk-runtime.md` | 13 | verified-accurate | Read all 13 lines. Verified that it explicitly marks Pi SDK retired, points to Glass Core resident harness, describes removal of Pi setup/runtime/session adapters, and preserves only historical-release pointers. This matches the current source tree.|
+| `docs/migration/workspace-trust.md` | 16 | verified-accurate | Read all 16 lines. Verified retired-controls framing, absence of current trust status/routes, current Glass Core versus Glass integration ownership boundary, intentional omission of retired environment/endpoints, and versioned-record scope. This matches the current source tree.|
 | `docs/mobile-remote.md` | 236 | pending | — |
 | `docs/ownership.md` | 63 | pending | — |
 | `docs/plan/native-engine-browser-profile.md` | 2096 | pending | — |

@@ -1,6 +1,87 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(ImageIO)
+import ImageIO
+#endif
 import XCTest
 @testable import MarbleCore
+
+private actor DesktopStreamProbeProgress {
+    private var statusCode: Int?
+    private var responseSeconds: Double?
+    private var bytesRead = 0
+    private var contentType: String?
+    private var contentEncoding: String?
+    private var expectedContentLength: Int64?
+    private var responsePath: String?
+
+    func recordResponse(
+        statusCode: Int,
+        responseSeconds: Double,
+        contentType: String?,
+        contentEncoding: String?,
+        expectedContentLength: Int64,
+        responsePath: String?
+    ) {
+        self.statusCode = statusCode
+        self.responseSeconds = responseSeconds
+        self.contentType = contentType
+        self.contentEncoding = contentEncoding
+        self.expectedContentLength = expectedContentLength
+        self.responsePath = responsePath
+    }
+
+    func recordBytes(_ count: Int) {
+        bytesRead += count
+    }
+
+    func snapshot() -> (
+        statusCode: Int?,
+        responseSeconds: Double?,
+        bytesRead: Int,
+        contentType: String?,
+        contentEncoding: String?,
+        expectedContentLength: Int64?,
+        responsePath: String?
+    ) {
+        (statusCode, responseSeconds, bytesRead, contentType, contentEncoding, expectedContentLength, responsePath)
+    }
+}
+
+private struct DesktopStreamProbeResult: Sendable {
+    var statusCode: Int?
+    var responseSeconds: Double?
+    var jpeg: Data?
+    var bytesRead: Int
+    var error: String?
+    var timedOut: Bool
+}
+
+private func desktopStreamHeaderSummary(_ data: Data) -> String {
+    let boundary = Data("--glassframe\r\n".utf8)
+    let beginsWithBoundary = data.starts(with: boundary) || data.starts(with: Data("\r\n--glassframe\r\n".utf8))
+    if data.starts(with: Data([0xff, 0xd8])) {
+        let end = data.range(of: Data([0xff, 0xd9]))?.lowerBound
+        return "raw-jpeg=true, bytes=\(data.count), eoi-offset=\(end.map { data.distance(from: data.startIndex, to: $0) }.map(String.init) ?? "none")"
+    }
+    guard let end = data.range(of: Data("\r\n\r\n".utf8)) else {
+        return "boundary=\(beginsWithBoundary), header-terminator=missing, bytes=\(data.count)"
+    }
+    let header = String(decoding: data[..<end.lowerBound], as: UTF8.self)
+    let fields = header.components(separatedBy: "\r\n").map { line -> String in
+        guard let colon = line.firstIndex(of: ":") else { return "invalid-header-line" }
+        let name = line[..<colon].lowercased()
+        let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        if ["content-type", "content-length", "x-frame-seq", "x-frame-age-ms",
+            "x-frame-encode-ms", "x-frame-send-ms", "x-glass-heartbeat"].contains(name) {
+            return "\(name)=\(value)"
+        }
+        return "\(name)=<redacted>"
+    }.joined(separator: ",")
+    return "boundary=\(beginsWithBoundary), header={\(fields)}, bytes=\(data.count)"
+}
 
 final class MarbleDesktopTests: XCTestCase {
     func testViewportLetterboxesAndClampsTouches() {
@@ -94,6 +175,217 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertThrowsError(try large.feed(Data(header.utf8))) { error in
             XCTAssertEqual(error as? MarbleDesktopStreamParser.Failure, .tooLarge)
         }
+    }
+
+    func testLiveDesktopStreamYieldsDecodableJPEGWithinThreeSecondsWhenOptedIn() async throws {
+        #if canImport(ImageIO)
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MARBLE_HOST_TESTS"] == "1",
+              let urlValue = environment["MARBLE_DESKTOP_STREAM_URL"],
+              let tokenFile = environment["MARBLE_DESKTOP_STREAM_TOKEN_FILE"] else {
+            throw XCTSkip("Set MARBLE_DESKTOP_STREAM_URL and MARBLE_DESKTOP_STREAM_TOKEN_FILE to run this live check.")
+        }
+        guard let url = URL(string: urlValue) else {
+            XCTFail("MARBLE_DESKTOP_STREAM_URL is not a valid URL.")
+            return
+        }
+        let token = try String(contentsOfFile: tokenFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            XCTFail("The desktop stream token file is empty.")
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(
+            token.lowercased().hasPrefix("bearer ") ? token : "Bearer \(token)",
+            forHTTPHeaderField: "Authorization"
+        )
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let progress = DesktopStreamProbeProgress()
+        let startedAt = Date.now
+        let parserBatchSize = 4 * 1024
+        let result = try await withThrowingTaskGroup(of: DesktopStreamProbeResult.self) { group in
+            group.addTask {
+                var statusCode: Int?
+                var responseSeconds: Double?
+                var parser = MarbleDesktopStreamParser()
+                var chunk = Data()
+                var parserInput = Data()
+                do {
+                    let (bytes, response) = try await session.bytes(for: request)
+                    responseSeconds = Date.now.timeIntervalSince(startedAt)
+                    guard let response = response as? HTTPURLResponse else {
+                        return DesktopStreamProbeResult(
+                            statusCode: nil,
+                            responseSeconds: responseSeconds,
+                            jpeg: nil,
+                            bytesRead: 0,
+                            error: "non-HTTP response",
+                            timedOut: false
+                        )
+                    }
+                    statusCode = response.statusCode
+                    await progress.recordResponse(
+                        statusCode: response.statusCode,
+                        responseSeconds: responseSeconds ?? 0,
+                        contentType: response.value(forHTTPHeaderField: "Content-Type"),
+                        contentEncoding: response.value(forHTTPHeaderField: "Content-Encoding"),
+                        expectedContentLength: response.expectedContentLength,
+                        responsePath: response.url?.path
+                    )
+                    guard response.statusCode == 200 else {
+                        return DesktopStreamProbeResult(
+                            statusCode: response.statusCode,
+                            responseSeconds: responseSeconds,
+                            jpeg: nil,
+                            bytesRead: 0,
+                            error: "HTTP \(response.statusCode)",
+                            timedOut: false
+                        )
+                    }
+
+                    for try await byte in bytes {
+                        try Task.checkCancellation()
+                        chunk.append(byte)
+                        if chunk.count >= parserBatchSize {
+                            let batch = chunk
+                            chunk.removeAll(keepingCapacity: true)
+                            await progress.recordBytes(batch.count)
+                            parserInput = batch
+                            if let frame = try parser.feed(batch).first {
+                                let snapshot = await progress.snapshot()
+                                return DesktopStreamProbeResult(
+                                    statusCode: statusCode,
+                                    responseSeconds: responseSeconds,
+                                    jpeg: frame.jpeg,
+                                    bytesRead: snapshot.bytesRead,
+                                    error: nil,
+                                    timedOut: false
+                                )
+                            }
+                        }
+                    }
+                    if !chunk.isEmpty {
+                        await progress.recordBytes(chunk.count)
+                        parserInput = chunk
+                        if let frame = try parser.feed(chunk).first {
+                            let snapshot = await progress.snapshot()
+                            return DesktopStreamProbeResult(
+                                statusCode: statusCode,
+                                responseSeconds: responseSeconds,
+                                jpeg: frame.jpeg,
+                                bytesRead: snapshot.bytesRead,
+                                error: nil,
+                                timedOut: false
+                            )
+                        }
+                    }
+                    let snapshot = await progress.snapshot()
+                    return DesktopStreamProbeResult(
+                        statusCode: statusCode,
+                        responseSeconds: responseSeconds,
+                        jpeg: nil,
+                        bytesRead: snapshot.bytesRead,
+                        error: "stream ended before a complete frame",
+                        timedOut: false
+                    )
+                } catch let failure as MarbleDesktopStreamParser.Failure {
+                    let snapshot = await progress.snapshot()
+                    return DesktopStreamProbeResult(
+                        statusCode: statusCode,
+                        responseSeconds: responseSeconds,
+                        jpeg: nil,
+                        bytesRead: snapshot.bytesRead,
+                        error: "parser \(failure); \(desktopStreamHeaderSummary(parserInput))",
+                        timedOut: false
+                    )
+                } catch {
+                    let nsError = error as NSError
+                    var errorDescription = "network \(nsError.domain) \(nsError.code)"
+                    if !chunk.isEmpty {
+                        await progress.recordBytes(chunk.count)
+                        do {
+                            if let frame = try parser.feed(chunk).first {
+                                let snapshot = await progress.snapshot()
+                                return DesktopStreamProbeResult(
+                                    statusCode: statusCode,
+                                    responseSeconds: responseSeconds,
+                                    jpeg: frame.jpeg,
+                                    bytesRead: snapshot.bytesRead,
+                                    error: errorDescription,
+                                    timedOut: false
+                                )
+                            }
+                        } catch let parserFailure as MarbleDesktopStreamParser.Failure {
+                            errorDescription += "; parser \(parserFailure); \(desktopStreamHeaderSummary(chunk))"
+                        } catch {
+                            errorDescription += "; parser error; \(desktopStreamHeaderSummary(chunk))"
+                        }
+                    }
+                    let snapshot = await progress.snapshot()
+                    return DesktopStreamProbeResult(
+                        statusCode: statusCode,
+                        responseSeconds: responseSeconds,
+                        jpeg: nil,
+                        bytesRead: snapshot.bytesRead,
+                        error: errorDescription,
+                        timedOut: false
+                    )
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                let snapshot = await progress.snapshot()
+                return DesktopStreamProbeResult(
+                    statusCode: snapshot.statusCode,
+                    responseSeconds: snapshot.responseSeconds,
+                    jpeg: nil,
+                    bytesRead: snapshot.bytesRead,
+                    error: nil,
+                    timedOut: true
+                )
+            }
+            let result = try await group.next()!
+            group.cancelAll()
+            return result
+        }
+        let elapsed = Date.now.timeIntervalSince(startedAt)
+        let snapshot = await progress.snapshot()
+        let responseSeconds = result.responseSeconds ?? snapshot.responseSeconds
+        let responseTime = responseSeconds.map { String(format: "%.2f", $0) } ?? "none"
+        let statusCode = result.statusCode ?? snapshot.statusCode
+        let status = statusCode.map { String($0) } ?? "none"
+        let bytesRead = max(result.bytesRead, snapshot.bytesRead)
+        let expectedContentLength = snapshot.expectedContentLength.map { String($0) } ?? "unknown"
+        let responsePath = snapshot.responsePath ?? "none"
+        print(
+            "Desktop stream probe: HTTP \(status), path \(responsePath), type \(snapshot.contentType ?? "none"), " +
+                "encoding \(snapshot.contentEncoding ?? "none"), batch \(parserBatchSize), " +
+                "length \(expectedContentLength), response \(responseTime)s, elapsed \(String(format: "%.2f", elapsed))s, " +
+                "bytes \(bytesRead), error \(result.error ?? (result.timedOut ? "3-second deadline" : "none"))"
+        )
+
+        guard statusCode == 200 else {
+            XCTFail("Desktop stream did not return HTTP 200: \(result.error ?? "no response").")
+            return
+        }
+        guard !result.timedOut, let jpeg = result.jpeg else {
+            XCTFail(
+                "No complete frame within 3 seconds; bytes=\(bytesRead), response=\(responseTime)s, error=\(result.error ?? "none")."
+            )
+            return
+        }
+        let source = CGImageSourceCreateWithData(jpeg as CFData, nil)
+        XCTAssertNotNil(source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }, "The first frame was not a decodable JPEG.")
+        XCTAssertLessThanOrEqual(elapsed, 3, "The first decodable frame arrived after the 3-second deadline.")
+        #else
+        throw XCTSkip("ImageIO is required to validate a live JPEG frame.")
+        #endif
     }
 
     func testDesktopStatusDecodesUnavailableAndControlQueue() throws {

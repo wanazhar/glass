@@ -135,7 +135,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `products/glass-core/docs/getting-started.md` | 106 | pending | Read all 106 lines. Pending final verification: installer and core-release commands match known facts; CLI help output confirms gc help/run/keys and resume shapes. Need verify Linux/macOS platform claim, unrestricted default, provider adapters/login/storage/retry, image_input behavior, output command inventory, and terminal/no-color claims.|
 | `products/glass-core/docs/integrations.md` | 137 | pending | — |
 | `products/glass-core/docs/knowledge.md` | 142 | pending | — |
-| `products/glass-core/docs/reference/checklist.md` | 155 | pending | — |
+| `products/glass-core/docs/reference/checklist.md` | 155 | updated | Read all 155 lines. Verified /todo modal behavior and status symbols, ownership/workspace-link boundaries, WebUI hiding/expansion behavior, state.todo operation shapes and namespace separation, stable IDs, revision expected/request_id idempotence, 256 retained request IDs, twelve changed rows/32 removed IDs, presentation/persistence/compaction/plan interaction, continuation semantics, and link targets against todo.rs, session records, and web UI code. Corrected stale storage limits to the implemented 128-task/64-KiB bounds and clarified that checklist operations share the state tool in a separate namespace.|
 | `products/glass-core/docs/reference/durable.md` | 184 | pending | — |
 | `products/glass-core/docs/reference/interaction.md` | 107 | pending | — |
 | `products/glass-core/docs/reference/model-guidance.md` | 61 | pending | — |

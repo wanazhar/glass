@@ -35,8 +35,9 @@ A checklist belongs to the current task in its conversation. Continue its IDs
 when resuming unfinished work on that same task. For a distinct new task or an
 already-finished plan, initialize a fresh set of tasks; `init` replaces the
 current board while earlier snapshots remain in the conversation history.
-Reading or changing durable notes with `state` does not initialize, resume, or
-move a checklist. Read-only checklist inspection does not reopen finished work.
+Reading durable notes with `state` does not initialize, resume, or move a
+checklist. Read-only checklist inspection does not reopen finished work. Checklist
+operations use the same tool in their own namespace.
 
 The WebUI hides plans whose tasks are all completed or abandoned. It does not
 mark unfinished or blocked work complete merely because an agent turn ends.
@@ -107,7 +108,7 @@ are retained, oldest first. Reads do not mutate or normalize the list. Writes
 return up to twelve changed rows, with byte-bounded text and omitted counts,
 and a progress summary rather than repeating the full list. At most 32 removed
 IDs appear in a write response; the full list is always available through a read.
-Storage limits are 256 tasks and 128 KiB of task data, with 512-byte titles,
+Storage limits are 128 tasks and 64 KiB of task data, with 512-byte titles,
 128-byte phases and agent references, and 1024-byte blocker reasons. A batch
 contains at most 256 operations. These are storage bounds, not a task execution
 or model token budget.

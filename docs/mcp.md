@@ -111,8 +111,8 @@ IR v1 contracts. Browser-free validation/inspection operations do not start a
 browser; `extractWebIr` is the live, revisioned extraction operation.
 
 The corresponding `taskProtocol` and `webIr` capabilities report
-`availableUncertified`: the contracts are usable in the selected local runtime,
-but cross-platform live runtime certification is not yet claimed.
+`available`: the contracts are implemented in the selected local runtime.
+Certification evidence remains separate from capability negotiation.
 
 Read [schema compatibility](schema-compatibility.md) for version rules.
 
@@ -141,7 +141,7 @@ Glass returns error code `-32800`.
 
 Cancellation drops local CDP waits and pending response state. For an owned
 process-backed native session, Glass also cancels any nested elicitation and
-lets the active IPC operation drain for up to two seconds; if it cannot drain,
+lets the active IPC operation drain for up to ten seconds; if it cannot drain,
 Glass discards that session rather than reusing a potentially desynchronized
 content process. Cancellation cannot undo browser input or JavaScript already
 accepted by the selected runtime.
@@ -162,47 +162,35 @@ A tool may request one bounded failure-trace content item with
 
 ## Main tools
 
-### Project runtime tools
+### Development workspace tools
 
-These browser-free tools share the local development runtime used by the CLI
-and TUI:
+The full `glass` MCP server exposes the current `glass.*` resident development
+inventory described in [the complete tool catalog](mcp-tools.md). Those tools
+share the workspace actor, revision, confirmation, and bounded-result rules of
+the TUI and Rust API. Browser-only `glass-browser` MCP does not expose the
+development workspace inventory.
+
+For source migration, the full-product server currently advertises exactly
+these compatibility aliases:
 
 | Tool | Result |
 |---|---|
-| `project.inspect` | Detect the project and return bounded configuration. |
-| `project.files` | List workspace-confined files. |
-| `project.search` | Fuzzy-search files, entities, processes, events, and commands. |
-| `project.read` | Read one bounded file. |
+| `project.read` | Read one bounded workspace-confined file. |
 | `project.edit` | Atomically save one native buffer. |
 | `project.mkdir` | Create a workspace-confined directory. |
 | `project.rename` | Rename/move one workspace-confined path. |
 | `project.delete` | Delete a file/empty directory with explicit confirmation. |
 | `project.diagnostics` | Request real bounded rust-analyzer diagnostics. |
-| `project.run` | Run a named command in a resident bounded PTY; `wait: false` returns after start. |
-| `project.processes` | List managed PTY processes. |
+| `project.run` | Run a named command in a bounded PTY. |
 | `project.process.stop` | Stop one managed process. |
-| `project.process.output` | Read one process's bounded output tail. |
-| `project.diff` | Project code, runtime, semantic, and workflow impact. |
-| `project.timeline` | Read the bounded actor-attributed event timeline. |
-| `project.events` | Read a cursor-bounded event page with explicit gap reporting. |
-| `project.session.status` / `project.session.detach` | Inspect or explicitly clean up resident state. |
-| `project.capsule.save` / `.show` / `.clear` | Manage a bounded non-sensitive reconnect capsule. |
-| `project.inbox` | Read the bounded mobile attention projection. |
-| `project.verification.card` | Build compact evidence without implicit screenshots. |
-| `project.replay` | Replay a bounded attributed revision window. |
-| `project.graph` | Discover or navigate source/runtime links in either direction. |
-| `project.breakpoint` | Evaluate a semantic regression breakpoint. |
-| `project.neovim.probe` | Probe PTY Neovim and the RPC prototype. |
-| `project.experiment.create` | Create an isolated Git worktree experiment. |
-| `project.attach` | Attach an external actor with explicit authority. |
-| `project.link` | Record explicit source/runtime evidence. |
-| `agent.hello` | Negotiate the Glass-owned local harness protocol. |
-| `agent.prompt` | Run one deterministic bounded local harness prompt. |
-| `agent.steer` | Steer the local harness state. |
 
-Mutating project and agent tools require the normal daemon mutation lease when
-used through a leased session. Read-only project inspection and harness hello
-remain browser-free and do not start a browser runtime.
+Other `project.*` and local-harness `agent.*` names are historical vocabulary,
+not part of the negotiated current inventory. Do not probe unadvertised names
+as public capabilities. Use the advertised `glass.*` resident tools instead.
+Compatibility mutations use the same `_glass.allowMutation` and
+`_glass.confirmed` factors as current workspace mutations. Browser-daemon
+mutation leases apply to browser mutations; they are not a substitute for
+workspace mutation factors.
 
 | Tool | Result |
 |---|---|
@@ -246,7 +234,7 @@ remain browser-free and do not start a browser runtime.
 | `sessionSnapshot` | Create, list, inspect, diff, or purge redacted local snapshots. |
 | `knowledgeList`, `knowledgeShow`, `knowledgeStats` | Read knowledge records. |
 | `knowledgeInvalidate`, `knowledgePurge` | Change knowledge lifecycle state. |
-| `lease/acquire`, `lease/renew`, `lease/release` | Manage daemon mutation leases. |
+| `glass/lease/acquire`, `glass/lease/renew`, `glass/lease/release` | Manage daemon mutation leases. |
 
 ### Native JavaScript dialogs
 
@@ -627,7 +615,7 @@ selected browser profile. Use a dedicated profile. Keep CDP local. Read
 
 ## Registry metadata
 
-The local registry metadata is in `mcp-registry.json`. It is submission
+The local registry metadata is in `docs/mcp-registry.json`. It is submission
 data. It does not mean that Glass is listed in an external registry.
 
 The registry entry uses:

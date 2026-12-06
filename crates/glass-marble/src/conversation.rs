@@ -969,6 +969,8 @@ fn sandbox_conversation_runtime(
         sandbox.env(key, session.join(".tmp"));
     }
     sandbox.env("XDG_DATA_HOME", session.join(".core-data"));
+    // Apple's Python writes bytecode under ~/Library/Caches, outside the chat.
+    sandbox.env("PYTHONPYCACHEPREFIX", session.join(".tmp").join("pycache"));
     sandbox
 }
 

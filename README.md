@@ -22,7 +22,7 @@ web interface without switching between separate tools.
   Chromium/CDP is an explicit option. Glass does not switch backends silently.
   Browser automation is part of the workspace or can be installed on its own.
 
-Resident agents use the standalone `glass-core` engine by default. Glass Core
+Resident agents use the standalone `glass-core` engine. Glass Core
 runs the model session and its native coding tools; Glass supplies and executes
 workspace integrations. See the
 [resident harness guide](docs/glass-core-harness.md) for setup and details.
@@ -33,36 +33,39 @@ workspace integrations. See the
 |---|---|---|
 | `glass-dev` | `glass`, `glass-browser` | The complete coding workspace, resident agent integration, MCP server, and browser tools. |
 | `glass-browser` | `glass-browser` | Browser automation and the reusable `glass_browser` Rust library. |
-| `glass-core` | `glass-core`, `gc` | The standalone coding harness used by Glass resident agents. |
+| `glass-core` | `glass-core` | The standalone coding harness used by Glass resident agents. |
 
-Both packages also ship the `glass-native-content-worker` helper next to the
-user commands; keep it in the same directory. The two packages provide the
-same `glass-browser` command, so install only one of them in a Cargo install
-root. Read the [installation guide](docs/installation.md)
-before changing package ownership.
+`glass-dev` and `glass-browser` also ship the `glass-native-content-worker`
+helper next to the user commands; keep it in the same directory. Those two
+packages provide the same `glass-browser` command, so install only one of them
+in a Cargo install root. The standalone Glass Core installer can create a `gc`
+symlink beside `glass-core`. `cargo install glass-core` does not install this
+project's Core engine; use the repository installer described in the
+[standalone product guide](docs/glass-core-product.md). Read the
+[installation guide](docs/installation.md) before changing Glass package
+ownership.
 
 ## Get started
 
-The fastest way to install the published `glass` and `glass-browser`
-binaries is with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
-
-```console
-cargo binstall glass-dev
-```
-
-That downloads official GitHub Release archives for Linux x86_64 and
-aarch64, macOS x86_64 and arm64, and Windows x86_64. Prebuilt archives
-are attached starting with the first tagged release after this workflow
-lands; `v0.3.14` remains source-only.
-
-To compile from crates.io instead, check the installation, and open a
-project:
+Install the current published release from crates.io, check the installation,
+and open a project:
 
 ```console
 cargo install glass-dev --locked
 glass doctor
 cd /path/to/project
 glass
+```
+
+Prebuilt GitHub Release archives are not attached to any published Glass
+release yet; `v0.3.14` is source-only, so `cargo binstall glass-dev` cannot
+install Glass today. Starting with the first tagged release built by the
+Release binaries workflow, [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)
+will download official archives for Linux x86_64 and aarch64, macOS x86_64
+and arm64, and Windows x86_64:
+
+```console
+cargo binstall glass-dev
 ```
 
 Glass can inspect and work with a project without starting a browser. To use

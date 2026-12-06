@@ -88,14 +88,15 @@ the blue second frame. This is one deterministic local capability result, not
 a claim of broad public-site compatibility.
 
 The decoder is bounded: encoded media remains capped at 16 MiB; VP8 dimensions
-at 640 by 640; decoded video data at 2 MiB per resource and 4 MiB per document;
+at 1280 by 1280; decoded video data at 4 MiB per resource and
+4 MiB per document;
 and retained frames at 60 per resource and 120 per document. Media outside
 those caps or without a VP8 track is not advertised as playable.
 
 The native engine also decodes integer PCM WAV audio (8-, 16-, 24-, or 32-bit)
 with one or two channels, sample rates from 8 to 96 kHz, and duration no longer
-than 30 seconds. Decoded samples are bounded to 2 MiB per resource and 4 MiB
-per document. The Glass Remote View publishes a token-scoped `audio/wav`
+than 30 seconds. Decoded samples are bounded to 2 MiB minus the 44-byte WAV
+header per resource and 4 MiB per document. The Glass Remote View publishes a token-scoped `audio/wav`
 artifact with native browser provenance and ordinary user-controlled audio
 controls; it does not autoplay or require a sound device on the host. This
 lets the user's client play the decoded samples. It does not claim audio is

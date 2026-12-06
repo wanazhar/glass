@@ -77,7 +77,7 @@ python3 scripts/certify-reliability-matrix.py \
   evidence/reliability-matrix.json \
   --scenarios crates/glass-browser/tests/fixtures/reliability-capability-suite-v1.json \
   --binary target/debug/glass \
-  --version 0.2.1 \
+  --version 0.3.14 \
   --output evidence/reliability-scorecards.json
 ```
 
@@ -126,7 +126,7 @@ Evaluate release evidence:
 
 ```console
 glass certify release \
-  --version 0.2.1 \
+  --version 0.3.14 \
   --scenarios scenarios.json \
   --observations observations.json \
   --replays replays.json

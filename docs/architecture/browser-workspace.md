@@ -114,8 +114,8 @@ the workspace still checks the current browser lease, target identity, and
 revision. Human-initiated direct mutations retain their explicit confirmation
 semantics. The standalone TUI executes its session directly and has no
 development workspace or Remote View. Human takeover pauses agent browser
-mutation; `reconcile_takeover` returns ownership to Glass only after the
-checkpoint is reconciled.
+mutation; `browser reconcile` invokes the controller's `reconcile_takeover`
+path and returns ownership to Glass only after the checkpoint is reconciled.
 
 ## Target selection and recovery
 

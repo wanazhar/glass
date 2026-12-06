@@ -84,6 +84,7 @@ GitHub review action. Its state schema contains:
 | `tasks` | bounded task snapshots or an embedded error |
 | `git` | Git status, `null` outside a repository, or an embedded error |
 | `github` | cached GitHub origin/auth/review status |
+| `proposals` | up to 32 bounded editor-proposal summaries |
 
 No browser screenshot, prompt text, source buffer, secret-bearing URL, token,
 PTY output, or arbitrary raw workspace payload is added to this state contract.

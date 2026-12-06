@@ -181,11 +181,11 @@ workspace opens ──> Core readiness and project views load
                   Core-authorized call + workspace checks
 ```
 
-A browser selected entity may make the browser owner `Agent`; `H`/`browser
-human` changes it to Human, and `G`/`browser reconcile` requires the checkpoint
-reconciliation before Glass ownership returns. Editor actor attribution and
-browser input ownership are separate controls: taking browser control does not
-unlock or overwrite an editor write claim.
+A browser selected entity may make the browser owner `Agent`; the `browser
+human` command changes it to Human, and `browser reconcile` requires the
+checkpoint reconciliation before Glass ownership returns. Editor actor
+attribution and browser input ownership are separate controls: taking browser
+control does not unlock or overwrite an editor write claim.
 
 ## Workflow and evidence relationship
 

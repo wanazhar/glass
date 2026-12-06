@@ -86,7 +86,7 @@ The [TypeScript SDK](../packages/extension-sdk/README.md) provides typed tools,
 commands, hooks, host calls, session state, previews, and diagnostics. From the
 repository root, build the [starter](../extensions/typescript/README.md) with
 `npm --prefix products/glass-core ci --ignore-scripts` and
-`npm --prefix products/glass-core run build --workspace @glass-core/typescript-starter`,
+`npm --prefix products/glass-core run build`,
 then configure its compiled entry point with Node. The SDK is available in this
 source checkout and has not been published to npm.
 

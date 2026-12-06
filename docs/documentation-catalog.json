@@ -3462,7 +3462,7 @@
           "anchor": "glass-dev-workspace-daemon"
         },
         {
-          "level": "2",
+          "level": "3",
           "title": "Project-session registry",
           "anchor": "project-session-registry"
         },
@@ -3472,7 +3472,7 @@
           "anchor": "start-and-stop"
         },
         {
-          "level": "2",
+          "level": "3",
           "title": "Access control",
           "anchor": "access-control"
         },
@@ -3497,12 +3497,12 @@
           "anchor": "browser-only-mcp-daemon"
         },
         {
-          "level": "2",
+          "level": "3",
           "title": "Reuse one live MCP session",
           "anchor": "reuse-one-live-mcp-session"
         },
         {
-          "level": "2",
+          "level": "3",
           "title": "Status and recovery",
           "anchor": "status-and-recovery"
         },

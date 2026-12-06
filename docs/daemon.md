@@ -13,7 +13,7 @@ certification is recorded only after the corresponding native CI job passes.
 
 ## Glass Dev workspace daemon
 
-## Project-session registry
+### Project-session registry
 
 The development daemon uses a Unix-domain socket on Linux/macOS and a byte-mode
 named pipe on Windows. Its registry contains at most eight workspace actors.
@@ -46,7 +46,7 @@ the same process owns the requested endpoint. If the process exits early,
 startup reports that exit; if readiness times out after three seconds, Glass
 terminates and reaps the child before returning the timeout.
 
-## Access control
+### Access control
 
 The Unix socket has mode `0600`. On Linux, Glass checks `SO_PEERCRED`; only
 the same operating-system user may connect. On macOS, socket ownership and
@@ -146,7 +146,7 @@ clients on a mode-`0600` Unix socket and starts one isolated MCP child session
 per connection. At most four client sessions are active. Each client may have
 four in-flight requests, and the daemon has a sixteen-request global limit.
 
-## Reuse one live MCP session
+### Reuse one live MCP session
 
 Keep one MCP process and transport connection open for a sequence of related
 operations. The MCP bridge starts its browser runtime session lazily on the
@@ -160,7 +160,7 @@ observe again before acting. This boundary prevents one client from adopting
 another client's endpoint or browser state. The daemon is a local MCP
 transport and lifecycle owner, not a general-purpose Chrome WebSocket broker.
 
-## Status and recovery
+### Status and recovery
 
 The browser daemon status document follows
 [glass-daemon-v1.schema.json](schema/glass-daemon-v1.schema.json). It includes

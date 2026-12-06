@@ -53,7 +53,8 @@ fallback for untitled sessions; it does not enumerate full transcripts.
 `/sessions` searches conversations in the current project. Choose a session to
 preview, rename, resume, branch through a chosen turn, or delete with confirmation.
 The current session cannot be deleted. Deletion removes its transcript, title,
-attachments, and cost ledger; workspace files and checkpoint snapshots stay.
+active-attachment metadata, and cost ledger; workspace files, checkpoint snapshots, and immutable
+thread-image artifacts stay.
 Sessions are bound to the canonical workspace path. Older logs acquire a project
 binding when explicitly resumed, and then appear in that project's browser.
 

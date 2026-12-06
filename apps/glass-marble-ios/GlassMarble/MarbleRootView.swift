@@ -37,6 +37,21 @@ struct MarbleRootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingNewChat = false
 
+    private var humanInputSheetRequest: Binding<MarbleHumanInputRequest?> {
+        Binding(
+            get: {
+                store.humanInput.flatMap {
+                    $0.isQuestion && $0.conversationId != nil ? nil : $0
+                }
+            },
+            set: { value in
+                if value == nil, store.humanInput?.isQuestion == false || store.humanInput?.conversationId == nil {
+                    store.humanInput = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         Group {
             if store.onboarded {
@@ -77,7 +92,7 @@ struct MarbleRootView: View {
         }
         .marbleSurface()
         .tint(MarbleTheme.tint)
-        .sheet(item: $store.humanInput) { request in
+        .sheet(item: humanInputSheetRequest) { request in
             if request.isQuestion {
                 MarbleHumanQuestionSheet(request: request)
             } else {
@@ -337,6 +352,7 @@ struct MarbleChatView: View {
 
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
+    @AppStorage("marble.openChatIDs") private var storedOpenChatIDs = ""
     @State private var draft = ""
 
     private var conversationId: String? {
@@ -348,6 +364,8 @@ struct MarbleChatView: View {
     @State private var confirmDelete = false
     @State private var exportURL: ExportFile?
     @State private var showsInfo = false
+    @State private var showsCollaboration = false
+    @State private var showsChatSwitcher = false
     @State private var showsCommands = false
     @State private var offeredCommands: [MarbleCommand] = []
     @State private var commandResult: MarbleCommandResult?
@@ -362,6 +380,14 @@ struct MarbleChatView: View {
                 store.prism.marbles.first { !$0.isDefault && $0.conversationId == chat }?.id
             }
         return store.prism.marbles.first { id == nil ? $0.isDefault : $0.id == id }
+    }
+
+    private func recordOpenedConversation(_ id: String) {
+        let current = MarbleOpenChats.orderedIDs(
+            stored: MarbleOpenChats.decode(storedOpenChatIDs),
+            conversations: store.state.conversations
+        )
+        storedOpenChatIDs = MarbleOpenChats.encode(MarbleOpenChats.opened(id, among: current))
     }
 
     var body: some View {
@@ -379,7 +405,10 @@ struct MarbleChatView: View {
                 onStop: { Task { await store.cancelActiveTask() } }
             )
         }
-        .onAppear { store.selectedConversationId = conversationId }
+        .onAppear {
+            store.selectedConversationId = conversationId
+            if let conversationId { recordOpenedConversation(conversationId) }
+        }
         .onDisappear {
             if store.selectedConversationId == conversationId {
                 store.selectedConversationId = nil
@@ -400,6 +429,15 @@ struct MarbleChatView: View {
             }
             if conversationId != nil {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsChatSwitcher = true
+                    } label: {
+                        Image(systemName: "square.stack.3d.up")
+                    }
+                    .accessibilityLabel("Switch chats")
+                    .accessibilityIdentifier("chat.switcher.open")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if let conversationId {
                             NavigationLink(value: ChatRoute.find(conversationId)) {
@@ -408,6 +446,7 @@ struct MarbleChatView: View {
                         }
                         if let conversationId {
                             Button("Chat info", systemImage: "info.circle") { showsInfo = true }
+                            Button("Marbles working together", systemImage: "person.2") { showsCollaboration = true }
                             Button("Commands", systemImage: "command") { showsCommands = true }
                             Button("Fork chat", systemImage: "arrow.triangle.branch") {
                                 Task {
@@ -462,6 +501,23 @@ struct MarbleChatView: View {
         }
         .sheet(isPresented: $showsInfo) {
             if let conversationId { MarbleChatInfoView(conversationId: conversationId) }
+        }
+        .sheet(isPresented: $showsCollaboration) {
+            if let conversationId {
+                MarbleCollaborationSheet(
+                    entries: store.withLiveToolRows(store.transcript(for: conversationId), conversationId: conversationId),
+                    liveTools: store.collaborationTools(for: conversationId),
+                    tasks: store.state.tasks
+                )
+            } else {
+                MarbleCollaborationSheet(entries: [], liveTools: [], tasks: [])
+            }
+        }
+        .sheet(isPresented: $showsChatSwitcher) {
+            MarbleChatSwitcherSheet(isPresented: $showsChatSwitcher) {
+                showsChatSwitcher = false
+                navigation.openNewChat(nil)
+            }
         }
         .sheet(isPresented: $showsCommands) {
             if let conversationId { MarbleCommandsView(conversationId: conversationId) }
@@ -645,6 +701,122 @@ struct MarbleCommandsView: View {
 
 /// Core asked for a secret mid-task. It goes only to the named destination
 /// and is never saved or shown in the chat.
+struct MarbleHumanQuestionCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    let request: MarbleHumanInputRequest
+    let onAnswered: (String) -> Void
+    @State private var chosen: [Int: Set<String>] = [:]
+    @State private var typed: [Int: String] = [:]
+    @State private var sending = false
+    @State private var problem: String?
+
+    private var questions: [MarbleHumanQuestion] { request.questions ?? [] }
+    private var answers: [[String]] {
+        questions.enumerated().map { index, question in
+            question.answers(chosen: chosen[index] ?? [], typed: typed[index] ?? "")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(MarbleTheme.tint)
+            ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(question.question)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(MarbleTheme.ink)
+                    ForEach(question.options ?? [], id: \.label) { option in
+                        Button {
+                            toggle(option.label, in: index, multiple: question.multiSelect == true)
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: chosen[index]?.contains(option.label) == true
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(chosen[index]?.contains(option.label) == true
+                                                     ? MarbleTheme.tint : MarbleTheme.muted)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(option.label).foregroundStyle(MarbleTheme.ink)
+                                        if option.recommended == true {
+                                            Text("Recommended")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(MarbleTheme.tint)
+                                        }
+                                    }
+                                    if let detail = option.description, !detail.isEmpty {
+                                        Text(detail).font(.caption).foregroundStyle(MarbleTheme.muted)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    TextField(
+                        (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                        text: Binding(
+                            get: { typed[index] ?? "" },
+                            set: { value in
+                                typed[index] = value
+                                if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
+                            }
+                        ),
+                        axis: .vertical
+                    )
+                    .font(.footnote)
+                    .padding(8)
+                    .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 9))
+                }
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(MarbleTheme.problem) }
+            HStack {
+                Button("Skip") { answer(nil) }
+                    .foregroundStyle(MarbleTheme.muted)
+                Spacer()
+                Button("Send") { answer(answers) }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.onTint)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(MarbleTheme.tint, in: Capsule())
+                    .disabled(answers.isEmpty || answers.contains { $0.isEmpty } || sending)
+            }
+        }
+        .padding(14)
+        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .overlay(MarbleTheme.panel.strokeBorder(MarbleTheme.line, lineWidth: 0.6))
+        .accessibilityIdentifier("chat.question.card")
+    }
+
+    private func toggle(_ label: String, in index: Int, multiple: Bool) {
+        var selected = chosen[index] ?? []
+        if selected.contains(label) {
+            selected.remove(label)
+        } else {
+            if !multiple { selected.removeAll(); typed[index] = "" }
+            selected.insert(label)
+        }
+        chosen[index] = selected
+    }
+
+    private func answer(_ value: [[String]]?) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            let issue = await store.answerHumanInput(request, secret: nil, answers: value)
+            problem = issue
+            sending = false
+            if issue == nil {
+                let response = value?.flatMap { $0 }.joined(separator: ", ")
+                onAnswered(response?.isEmpty == false ? response ?? "Skipped" : "Skipped")
+            }
+        }
+    }
+}
+
 struct MarbleHumanQuestionSheet: View {
     let request: MarbleHumanInputRequest
     @EnvironmentObject private var store: MarbleStore
@@ -674,7 +846,14 @@ struct MarbleHumanQuestionSheet: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(option.label).foregroundStyle(MarbleTheme.ink)
+                                        HStack(spacing: 6) {
+                                            Text(option.label).foregroundStyle(MarbleTheme.ink)
+                                            if option.recommended == true {
+                                                Text("Recommended")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(MarbleTheme.tint)
+                                            }
+                                        }
                                         if let detail = option.description, !detail.isEmpty {
                                             Text(detail)
                                                 .font(.footnote)

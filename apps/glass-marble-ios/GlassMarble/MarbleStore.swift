@@ -105,6 +105,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var liveReasoning = ""
     @Published private var toolsByTurn: [String: [MarbleToolActivity]] = [:]
     @Published private var reasoningByTurn: [String: String] = [:]
+    @Published private var reasoningDurationByTurn: [String: TimeInterval] = [:]
     private var reasoningTurnIds: [String] = []
     @Published private var awaitingTranscript: [String: String] = [:]
     @Published private var publishedEveryoneWork: [String: [String]] = [:]
@@ -218,6 +219,22 @@ final class MarbleStore: ObservableObject {
     func transcript(for id: String?) -> [MarbleEntry] {
         guard let id else { return [] }
         return (marbleTranscripts[id] ?? state.transcript(for: id)).filter { $0.threadId == nil }
+    }
+
+    func loadChatSwitcherPreviews(for conversations: [MarbleConversation]) async {
+        guard client != nil else { return }
+        let revision = state.revision
+        let ids = conversations.map(\.id).filter {
+            $0 != selectedConversationId && (marbleHistoryRevisions[$0] ?? -1) != revision
+        }
+        for offset in stride(from: 0, to: ids.count, by: 4) {
+            let batch = ids[offset..<min(offset + 4, ids.count)]
+            await withTaskGroup(of: Void.self) { group in
+                for id in batch {
+                    group.addTask { await self.loadMarbleHistory(id, revision: revision) }
+                }
+            }
+        }
     }
 
     var isWorking: Bool { activeTaskId != nil }
@@ -800,6 +817,7 @@ final class MarbleStore: ObservableObject {
         toolsByTurn = [:]
         settledToolTasks = []
         reasoningByTurn = [:]
+        reasoningDurationByTurn = [:]
         reasoningTurnIds = []
         awaitingTranscript = [:]
         publishedEveryoneWork = [:]
@@ -1474,6 +1492,10 @@ final class MarbleStore: ObservableObject {
         return entries.filter { $0.taskId == taskId && $0.kind == "reasoning" }.map(\.text).joined(separator: "\n\n")
     }
 
+    func reasoningDuration(for taskId: String) -> TimeInterval? {
+        reasoningDurationByTurn[taskId]
+    }
+
     func isTaskWorking(_ task: MarbleTask) -> Bool {
         isRunActive(task) && prism.marbles.contains { marble in
             isAgentWorking(marble) && activeTaskIds(for: marble).contains(task.id)
@@ -1938,26 +1960,35 @@ final class MarbleStore: ObservableObject {
     }
 
     func cancelActiveTask() async {
-        guard let client, let taskId = activeTaskId else { return }
+        guard let taskId = activeTaskId else { return }
+        await cancel(taskID: taskId)
+    }
+
+    func cancel(taskID: String) async {
+        guard !taskID.isEmpty, let client else { return }
         do {
-            try await client.cancel(taskId: taskId)
+            try await client.cancel(taskId: taskID)
         } catch {
             presentError(error)
         }
     }
 
-    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async {
-        guard let client else { return }
+    @discardableResult
+    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async -> Bool {
+        guard let client else { return false }
+        var succeeded = false
         do {
             try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
                 remember: remember
             )
+            succeeded = true
         } catch {
             presentError(error)
         }
         await refresh()
+        return succeeded
     }
 
     // MARK: - Control layer
@@ -2306,6 +2337,7 @@ final class MarbleStore: ObservableObject {
         liveEntries.removeValue(forKey: id)
         for taskID in taskIDs {
             reasoningByTurn.removeValue(forKey: taskID)
+            reasoningDurationByTurn.removeValue(forKey: taskID)
             toolsByTurn.removeValue(forKey: taskID)
             replyRevealStarts.removeValue(forKey: taskID)
             cancelNarration(for: taskID)
@@ -2776,6 +2808,11 @@ final class MarbleStore: ObservableObject {
         reasoningByTurn[taskId, default: ""] += text
     }
 
+    private func recordReasoningDuration(_ milliseconds: UInt64, taskId: String) {
+        guard !taskId.isEmpty else { return }
+        reasoningDurationByTurn[taskId] = TimeInterval(milliseconds) / 1_000
+    }
+
     private func handle(_ event: MarbleEvent, liveAfter: UInt64? = nil) {
         guard event.sequence > sequence else { return }
         sequence = event.sequence
@@ -2791,7 +2828,7 @@ final class MarbleStore: ObservableObject {
         }
         if workProgress.apply(event) { syncWorkActivity() }
         if ["settled", "reply", "error"].contains(event.kind) { finishTools(for: event.taskId) }
-        if ["tool_start", "tool_end"].contains(event.kind) { recordTool(event) }
+        if ["tool_start", "tool_end", "tool_progress"].contains(event.kind) { recordTool(event) }
         if event.kind == "text_reset" || event.kind == "error" {
             cancelNarration(for: event.taskId)
         }
@@ -2809,6 +2846,9 @@ final class MarbleStore: ObservableObject {
             workingLines.removeValue(forKey: taskId)
         }
         if event.kind == "reasoning" { recordReasoning(event.data.text ?? "", taskId: event.taskId) }
+        if event.kind == "reasoning_end", let duration = event.data.durationMs {
+            recordReasoningDuration(duration, taskId: event.taskId)
+        }
         if event.kind == "entry_removed", let id = event.data.entryId {
             liveEntries[event.conversationId]?.removeAll { $0.id == id }
             workingLines.removeValue(forKey: taskId)

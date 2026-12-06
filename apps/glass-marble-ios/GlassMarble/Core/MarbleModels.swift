@@ -59,6 +59,10 @@ struct MarbleConversation: Codable, Identifiable, Equatable {
     var updatedAt: UInt64
     var archived: Bool? = nil
     var marbleId: String? = nil
+    var projectId: String? = nil
+    var projectName: String? = nil
+    var groupId: String? = nil
+    var groupName: String? = nil
 
     var displayTitle: String { title.isEmpty ? "New chat" : title }
     var isEveryoneSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") }
@@ -102,6 +106,7 @@ struct MarbleToolDetails: Codable, Equatable {
     var output: String
     var elapsedMs: UInt64?
     var pebbleTasks: [String]? = nil
+    var exitCode: Int? = nil
 }
 
 /// Usage for one chat, from `/api/conversations/{id}/stats`.
@@ -152,6 +157,7 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     struct Option: Decodable, Equatable {
         var label: String
         var description: String?
+        var recommended: Bool? = nil
     }
     var question: String
     var header: String?
@@ -845,12 +851,17 @@ struct MarbleEventData: Decodable, Equatable {
     var sender: String? = nil
     var entryKind: String? = nil
     var text: String?
+    var delta: String? = nil
+    var output: String? = nil
     var tool: String?
     var name: String? = nil
     var title: String? = nil
     var callId: String? = nil
     var arguments: MarbleJSON? = nil
     var isError: Bool?
+    var elapsedMs: UInt64? = nil
+    var durationMs: UInt64? = nil
+    var exitCode: Int? = nil
     var message: String?
     var status: String?
     var revision: Int?
@@ -871,7 +882,7 @@ struct MarbleEventData: Decodable, Equatable {
     var restored: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case thread, text, tool, name, title, callId, arguments, isError, message, status, revision
+        case thread, text, delta, output, tool, name, title, callId, arguments, isError, elapsedMs, durationMs, exitCode, message, status, revision
         case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
         case threadId = "thread_id"
         case entryId = "id"
@@ -914,7 +925,7 @@ struct MarbleHandoff: Codable, Equatable {
 
     init(
         from: String, fromName: String, to: String, toName: String,
-        instruction: String, status: String, summary: String
+        instruction: String, status: String, summary: String, mode: String = "", note: String = ""
     ) {
         self.from = from
         self.fromName = fromName
@@ -923,6 +934,8 @@ struct MarbleHandoff: Codable, Equatable {
         self.instruction = instruction
         self.status = status
         self.summary = summary
+        self.mode = mode
+        self.note = note
     }
 }
 
@@ -1350,6 +1363,10 @@ public struct MarbleAttachment: Codable, Identifiable, Equatable, Sendable {
     public var isImage: Bool
     public var workspacePath: String?
     public var createdAt: UInt64
+    public var isVideo: Bool {
+        mediaType.lowercased().hasPrefix("video/")
+            || ["mov", "mp4", "m4v", "webm"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     public init(id: String, scopeId: String, name: String, mediaType: String,
                 sizeBytes: UInt64, isImage: Bool, workspacePath: String? = nil, createdAt: UInt64 = 0) {

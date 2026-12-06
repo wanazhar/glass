@@ -1,143 +1,120 @@
-import Foundation
 import XCTest
 @testable import MarbleCore
 
 final class MarbleCollaborationTests: XCTestCase {
-    func testStatusMappingForHandoffsAndPebbles() {
-        XCTAssertEqual(MarbleCollaboration.status(forHandoff: "asked"), .asked)
-        XCTAssertEqual(MarbleCollaboration.status(forHandoff: "finished"), .replied)
-        XCTAssertEqual(MarbleCollaboration.status(forHandoff: "refused"), .notAsked)
-        XCTAssertEqual(MarbleCollaboration.status(forHandoff: "failed"), .couldntFinish)
-        XCTAssertEqual(MarbleCollaboration.status(forHandoff: "unexpected"), .couldntFinish)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .running), .running)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .completed), .done)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .finished), .done)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .failed), .failed)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .denied), .failed)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .stopped), .failed)
-        XCTAssertEqual(MarbleCollaboration.status(forPebble: .refused), .failed)
-    }
+    func testAskAndReplyMergeAndKeepReadableWorkerStepsForTheSheet() {
+        let base: UInt64 = 1_700_000_000_000
+        let asked = handoff(id: "ask", task: "lead-turn", at: base, to: "researcher",
+                            mode: "handoff", status: "asked")
+        var tool = MarbleEntry(conversationId: "chat", kind: "tool", text: "web_search · topic · ok",
+                               taskId: "worker-turn", at: base + 10_000)
+        tool.toolDetails = MarbleToolDetails(command: "topic", output: "Found three useful sources.", elapsedMs: 2_000)
+        let parentTool = MarbleEntry(conversationId: "chat", kind: "tool", text: "subagent · ok",
+                                     taskId: "lead-turn", at: base + 5_000)
+        let reply = MarbleEntry(conversationId: "chat", kind: "assistant", text: "A concise result.",
+                                taskId: "worker-turn", at: base + 72_001,
+                                speaker: "researcher", speakerName: "Researcher")
+        let finished = handoff(id: "finish", task: "lead-turn", at: base + 72_000, to: "researcher",
+                               mode: "handoff", status: "finished", summary: "A concise result.")
+        let workerTask = MarbleTask(id: "worker-turn", conversationId: "chat", status: "completed",
+                                    owner: "Researcher", prompt: "research", at: base + 1_000,
+                                    marbleId: "researcher")
 
-    func testAskedAndFinishedRowsMergeIntoOneSettledItem() {
-        let asked = handoff(status: "asked", at: 1_700_000_000_000)
-        let reply = handoff(status: "finished", summary: "Found the cause.", at: 1_700_000_012_000)
-
-        let items = MarbleCollaboration.items(entries: [asked, reply], liveTools: [])
+        let items = MarbleCollaboration.items(
+            entries: [asked, parentTool, tool, reply, finished],
+            liveTools: [],
+            tasks: [workerTask]
+        )
 
         XCTAssertEqual(items.count, 1)
-        XCTAssertEqual(items[0].status, .replied)
-        XCTAssertEqual(items[0].summary, "Found the cause.")
-        XCTAssertEqual(items[0].started, Date(timeIntervalSince1970: 1_700_000_000))
-        XCTAssertEqual(items[0].ended, Date(timeIntervalSince1970: 1_700_000_012))
+        XCTAssertEqual(items[0].statusLine(), "Researcher replied · 1m 12s")
+        XCTAssertEqual(items[0].steps.map(\.kind), [.request, .step, .reply])
+        XCTAssertEqual(items[0].steps[1].title, "Searched the web")
+        XCTAssertEqual(items[0].steps[2].text, "A concise result.")
+        XCTAssertEqual(items[0].replacedEntryIDs, Set(["ask", "finish", parentTool.id, tool.id, reply.id]))
     }
 
-    func testStatusLinePrioritizesRunningPebblesThenOpenDelegationAskAndHandoff() {
-        let running = pebble(status: .running, tasks: ["one", "two"])
-        XCTAssertEqual(MarbleCollaboration.statusLine([running], workingName: "Lead"),
-                       "Researcher is running 2 pebbles")
-        XCTAssertEqual(MarbleCollaboration.statusLine([pebble(status: .running, tasks: ["one"])], workingName: "Lead"),
-                       "Researcher is running 1 pebble")
+    func testDelegationGroupsWorkersAndReportsCompletedCount() {
+        let base: UInt64 = 1_700_000_000_000
+        let entries = [
+            handoff(id: "r-ask", task: "lead-turn", at: base, to: "researcher",
+                    mode: "delegate", status: "asked"),
+            handoff(id: "e-ask", task: "lead-turn", at: base + 1_000, to: "engineer",
+                    mode: "delegate", status: "asked"),
+            handoff(id: "r-finish", task: "lead-turn", at: base + 100_000, to: "researcher",
+                    mode: "delegate", status: "finished")
+        ]
+        let tasks = [
+            MarbleTask(id: "research", conversationId: "chat", status: "completed",
+                       owner: "Researcher", prompt: "research", at: base + 2_000, marbleId: "researcher"),
+            MarbleTask(id: "engineering", conversationId: "chat", status: "running",
+                       owner: "Engineer", prompt: "inspect", at: base + 3_000, marbleId: "engineer")
+        ]
 
-        let delegate = collaboration(kind: .delegate, from: "Lead", to: "Researcher")
-        let secondDelegate = collaboration(kind: .delegate, from: "Lead", to: "Finance")
-        XCTAssertEqual(MarbleCollaboration.statusLine([delegate, secondDelegate], workingName: "Marble"),
-                       "Lead will combine the replies when Researcher and Finance finish")
-        XCTAssertEqual(MarbleCollaboration.statusLine([delegate], workingName: "Marble"),
-                       "Lead will combine the replies when Researcher finishes")
+        let items = MarbleCollaboration.items(entries: entries, liveTools: [], tasks: tasks)
 
-        let ask = collaboration(kind: .ask, from: "Researcher", to: "Finance")
-        XCTAssertEqual(MarbleCollaboration.statusLine([delegate, ask], workingName: "Marble"),
-                       "Lead will combine the replies when Researcher finishes")
-        XCTAssertEqual(MarbleCollaboration.statusLine([ask], workingName: "Marble"), "Researcher asked Finance")
-
-        let handoff = collaboration(kind: .handoff, from: "Lead", to: "Researcher")
-        XCTAssertEqual(MarbleCollaboration.statusLine([handoff], workingName: "Marble"),
-                       "Lead handed this to Researcher")
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].participants.map(\.name), ["Researcher", "Engineer"])
+        XCTAssertEqual(items[0].statusLine(), "Lead is working with Researcher and Engineer · 1 of 2 done")
+        XCTAssertEqual(items[0].sheetTitle, "Lead, Researcher, and Engineer")
     }
 
-    func testStatusLineSettledPebblesAndNoActivityCases() {
-        XCTAssertEqual(MarbleCollaboration.statusLine([pebble(status: .completed, tasks: ["one"])], workingName: "Lead"),
-                       "1 pebble finished")
-        XCTAssertEqual(MarbleCollaboration.statusLine([pebble(status: .finished, tasks: ["one", "two"])], workingName: "Lead"),
-                       "2 pebbles finished")
-        XCTAssertEqual(MarbleCollaboration.statusLine([pebble(status: .failed, tasks: ["one", "two"])], workingName: "Lead"),
-                       "Couldn't finish 2 pebbles")
-        XCTAssertNil(MarbleCollaboration.statusLine([], workingName: "Lead"))
-        XCTAssertNil(MarbleCollaboration.statusLine([
-            collaboration(kind: .ask, from: "Researcher", to: "Finance", status: .replied)
-        ], workingName: "Lead"))
+    func testRunningWorkerStatusIncludesReadableStepCount() {
+        let base: UInt64 = 1_700_000_000_000
+        let entries = [
+            handoff(id: "ask", task: "lead-turn", at: base, to: "researcher",
+                    mode: "handoff", status: "asked"),
+            MarbleEntry(conversationId: "chat", kind: "tool", text: "web_search · docs · running",
+                        taskId: "worker-turn", at: base + 10_000)
+        ]
+        let task = MarbleTask(id: "worker-turn", conversationId: "chat", status: "running",
+                              owner: "Researcher", prompt: "research", at: base + 5_000,
+                              marbleId: "researcher")
+
+        let item = MarbleCollaboration.items(entries: entries, liveTools: [], tasks: [task]).first
+
+        XCTAssertEqual(item?.statusLine(), "Researcher is searching · 1 step")
     }
 
-    func testSectionsGroupLeadRoutesAndMoveThemToAsksForOtherChats() {
-        let ask = collaboration(kind: .ask, from: "Ada", to: "Ben")
-        let followUp = collaboration(kind: .followUp, from: "Ada", to: "Ben")
-        let handoff = collaboration(kind: .handoff, from: "Lead", to: "Researcher")
-        let delegate = collaboration(kind: .delegate, from: "Lead", to: "Finance")
-        let pebbles = pebble(status: .running, tasks: ["one"])
-        let items = [ask, followUp, handoff, delegate, pebbles]
-
-        let leadSections = MarbleCollaboration.sections(items, chatMarbleId: "lead")
-        XCTAssertEqual(leadSections.map(\.title), ["Asks", "Hand-offs and delegations", "Pebbles"])
-        XCTAssertEqual(leadSections[0].items.map(\.kind), [.ask, .followUp])
-        XCTAssertEqual(leadSections[1].items.map(\.kind), [.handoff, .delegate])
-
-        let otherSections = MarbleCollaboration.sections(items, chatMarbleId: "researcher")
-        XCTAssertEqual(otherSections.map(\.title), ["Asks", "Pebbles"])
-        XCTAssertEqual(otherSections[0].items.map(\.kind), [.ask, .followUp, .handoff, .delegate])
-        XCTAssertEqual(MarbleCollaboration.sections([], chatMarbleId: "lead"), [])
-    }
-
-    func testPebbleTasksParseRealShapedArgumentsAndPopulateLiveActivity() throws {
-        let arguments = try JSONDecoder().decode(
-            MarbleJSON.self,
-            from: #"{"tasks":[{"title":"First","task":"Check source A"},{"title":"Second","task":"Check source B"}]}"#.data(using: .utf8)!
+    func testFailedAndRefusedStatusesHaveQuietLabels() {
+        let failed = MarbleCollaboration.items(
+            entries: [handoff(id: "failed", task: "t", at: 10, to: "researcher", mode: "ask", status: "failed")],
+            liveTools: []
         )
-        XCTAssertEqual(MarbleToolActivity.pebbleTasks(from: arguments), ["Check source A", "Check source B"])
-
-        let event = try toolEvent("tool_start", data: #"{"callId":"call-1","tool":"subagent","arguments":{"tasks":[{"title":"First","task":"Check source A"},{"title":"Second","task":"Check source B"}]},"sender":"Researcher","entry_id":"entry-1"}"#)
-        var calls: [MarbleToolActivity] = []
-        MarbleToolActivity.apply(event, to: &calls)
-        XCTAssertEqual(calls.first?.pebbleTasks, ["Check source A", "Check source B"])
-        XCTAssertEqual(calls.first?.details?.pebbleTasks, ["Check source A", "Check source B"])
-    }
-
-    private func handoff(status: String, summary: String = "", at: UInt64) -> MarbleEntry {
-        MarbleEntry(
-            conversationId: "chat", kind: "handoff", text: "", taskId: "turn", at: at,
-            handoff: MarbleHandoff(
-                from: "researcher", fromName: "Researcher", to: "finance", toName: "Finance",
-                instruction: "Check the figures", status: status, summary: summary
-            )
+        let refused = MarbleCollaboration.items(
+            entries: [handoff(id: "refused", task: "t", at: 10, to: "researcher", mode: "ask", status: "refused")],
+            liveTools: []
         )
+        XCTAssertEqual(failed.first?.statusLine(), "Researcher couldn’t finish")
+        XCTAssertEqual(refused.first?.statusLine(), "Researcher wasn’t asked")
     }
 
-    private func collaboration(
-        kind: MarbleCollaborationItem.Kind,
-        from: String,
+    func testDurationAndNameFormatting() {
+        XCTAssertEqual(MarbleCollaboration.duration(startedAt: .init(timeIntervalSince1970: 0),
+                                                    endedAt: .init(timeIntervalSince1970: 72)), "1m 12s")
+        XCTAssertEqual(MarbleCollaboration.joinedNames(["Lead", "Researcher", "Engineer"]),
+                       "Lead, Researcher, and Engineer")
+        XCTAssertTrue(MarbleCollaboration.items(entries: [], liveTools: []).isEmpty)
+    }
+
+    private func handoff(
+        id: String,
+        task: String,
+        at: UInt64,
         to: String,
-        status: MarbleCollaborationStatus = .asked
-    ) -> MarbleCollaborationItem {
-        MarbleCollaborationItem(
-            id: "\(kind.rawValue)-\(from)-\(to)", kind: kind,
-            fromId: from.lowercased(), fromName: from, toId: to.lowercased(), toName: to,
-            instruction: "Check the work", status: status, summary: "",
-            started: nil, ended: nil, pebbleCount: 0, pebbleTasks: []
+        mode: String,
+        status: String,
+        summary: String = ""
+    ) -> MarbleEntry {
+        let name = to == "researcher" ? "Researcher" : "Engineer"
+        let handoff = MarbleHandoff(
+            from: "lead", fromName: "Lead", to: to, toName: name,
+            instruction: "Find a concise answer.", status: status, summary: summary, mode: mode
         )
+        var entry = MarbleEntry(conversationId: "chat", kind: "handoff", text: status,
+                                taskId: task, at: at, speaker: "lead", speakerName: "Lead",
+                                handoff: handoff)
+        entry.serverID = id
+        return entry
     }
-
-    private func pebble(status: MarbleToolActivity.Status, tasks: [String]) -> MarbleCollaborationItem {
-        MarbleCollaborationItem(
-            id: "pebbles", kind: .pebbles, fromId: "researcher", fromName: "Researcher",
-            toId: "", toName: "", instruction: tasks.joined(separator: "\n"),
-            status: MarbleCollaboration.status(forPebble: status), summary: "",
-            started: nil, ended: nil, pebbleCount: tasks.count, pebbleTasks: tasks
-        )
-    }
-}
-
-private func toolEvent(_ kind: String, data: String) throws -> MarbleEvent {
-    try JSONDecoder().decode(
-        MarbleEvent.self,
-        from: #"{"sequence":7,"conversationId":"chat","taskId":"turn","kind":"\#(kind)","data":\#(data)}"#.data(using: .utf8)!
-    )
 }

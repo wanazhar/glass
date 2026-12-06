@@ -105,6 +105,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
 
     let id: String
     let name: String
+    var taskID: String? = nil
     var query: String?
     var status: Status
     var callId: String? = nil
@@ -119,7 +120,8 @@ struct MarbleToolActivity: Identifiable, Equatable {
     var pebbleTasks: [String] = []
 
     var isWebSearch: Bool { ["web_search", "web.search", "glass.web.search", "glass.browser.search"].contains(name) }
-    var isShell: Bool { ["bash", "shell", "exec"].contains(name) }
+    var isBrowser: Bool { ["browser", "web_fetch", "web.fetch", "glass.web.fetch"].contains(name) }
+    var isShell: Bool { ["bash", "shell", "exec", "terminal", "process"].contains(name) }
 
     var title: String {
         if status == .failed { return failureTitle }
@@ -186,6 +188,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
         let label = entry.text[..<statusSeparator.lowerBound]
         guard let summarySeparator = label.range(of: " · ") else {
             var tool = Self(id: entry.id, name: String(label), query: nil, status: status, details: entry.toolDetails)
+            tool.taskID = entry.taskId
             tool.pebbleTasks = entry.toolDetails?.pebbleTasks ?? Self.pebbleTasks(from: entry.toolDetails?.command)
             tool.ended = MarbleMessageTime.date(entry.at)
             if let elapsed = entry.toolDetails?.elapsedMs, let ended = tool.ended {
@@ -197,6 +200,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
             id: entry.id, name: String(label[..<summarySeparator.lowerBound]),
             query: String(label[summarySeparator.upperBound...]), status: status, details: entry.toolDetails
         )
+        tool.taskID = entry.taskId
         tool.pebbleTasks = entry.toolDetails?.pebbleTasks ?? Self.pebbleTasks(from: entry.toolDetails?.command)
         tool.ended = MarbleMessageTime.date(entry.at)
         if let elapsed = entry.toolDetails?.elapsedMs, let ended = tool.ended {
@@ -243,6 +247,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
         }
         calls[row].callId = callId ?? calls[row].callId
         calls[row].requestId = requestId ?? calls[row].requestId
+        if !event.taskId.isEmpty { calls[row].taskID = event.taskId }
         if let sender = event.data.sender, !sender.isEmpty { calls[row].sender = sender }
         if let entryId = event.data.toolEntryId { calls[row].entryIDs[event.conversationId] = entryId }
         if let threadId = event.data.threadId { calls[row].threadId = threadId }
@@ -275,10 +280,22 @@ struct MarbleToolActivity: Identifiable, Equatable {
             calls[row].ended = Date()
             calls[row].details = MarbleToolDetails(
                 command: calls[row].details?.command ?? "",
-                output: event.data.text ?? "",
-                elapsedMs: elapsed,
-                pebbleTasks: calls[row].pebbleTasks.isEmpty ? nil : calls[row].pebbleTasks
+                output: event.data.output ?? event.data.text ?? "",
+                elapsedMs: event.data.elapsedMs ?? elapsed,
+                pebbleTasks: calls[row].pebbleTasks.isEmpty ? nil : calls[row].pebbleTasks,
+                exitCode: event.data.exitCode
             )
+        case "tool_progress":
+            var details = calls[row].details ?? MarbleToolDetails(command: "", output: "", elapsedMs: nil)
+            if let output = event.data.output {
+                details.output = output
+            } else if let delta = event.data.delta ?? event.data.text, !delta.isEmpty {
+                details.output += delta
+            }
+            if details.output.count > 100_000 {
+                details.output = String(details.output.suffix(100_000))
+            }
+            calls[row].details = details
         default:
             break
         }
@@ -381,17 +398,20 @@ enum MarbleTurnFailure {
 /// Each view supplies only its own chat or thread's entries.
 struct MarbleReasoningAssociation {
     let attached: [String: String]
+    let durations: [String: TimeInterval]
     let tools: [String: [MarbleEntry]]
     let standalone: [MarbleEntry]
     let timestamps: [String: String]
 
     init(_ entries: [MarbleEntry], keepVisible entryId: String? = nil) {
         let ordered = Self.normalizeToolOrdering(entries)
-        let outcomes = Dictionary(ordered.compactMap { entry -> (String, String)? in
-            guard !entry.taskId.isEmpty, ["pending", "assistant", "failure", "error"].contains(entry.kind) else { return nil }
-            return (entry.taskId, entry.id)
-        }, uniquingKeysWith: { first, _ in first })
+        let outcomes = Dictionary((ordered.filter { ["assistant", "failure", "error"].contains($0.kind) }
+            + ordered.filter { $0.kind == "pending" }).compactMap { entry -> (String, String)? in
+                guard !entry.taskId.isEmpty else { return nil }
+                return (entry.taskId, entry.id)
+            }, uniquingKeysWith: { first, _ in first })
         var attached: [String: String] = [:]
+        var reasoningStarts: [String: Date] = [:]
         var tools: [String: [MarbleEntry]] = [:]
         var toolAnchors: [String: String] = [:]
         standalone = ordered.filter { entry in
@@ -404,12 +424,29 @@ struct MarbleReasoningAssociation {
             guard entry.kind == "reasoning", entry.id != entryId,
                   let outcome = outcomes[entry.taskId] else { return true }
             if !entry.text.isEmpty {
-                attached[outcome] = [attached[outcome], entry.text].compactMap { $0 }.joined(separator: "\n\n")
+                attached[outcome] = MarbleReasoningPresentation.combine(
+                    [attached[outcome], entry.text].compactMap { $0 }
+                )
+                if let date = MarbleMessageTime.date(entry.at) {
+                    reasoningStarts[outcome] = min(reasoningStarts[outcome] ?? date, date)
+                }
             }
             return false
         }
         self.attached = attached
         self.tools = tools
+        let outcomeDates = Dictionary(ordered.compactMap { entry -> (String, Date)? in
+            guard ["pending", "assistant", "failure", "error"].contains(entry.kind),
+                  let date = MarbleMessageTime.date(entry.at) else { return nil }
+            return (entry.id, date)
+        }, uniquingKeysWith: { first, _ in first })
+        var measured: [String: TimeInterval] = [:]
+        for (id, start) in reasoningStarts {
+            if let end = outcomeDates[id], end >= start {
+                measured[id] = end.timeIntervalSince(start)
+            }
+        }
+        self.durations = measured
         var timestamps: [String: String] = [:]
         var previous: Date?
         for entry in standalone where ["user", "assistant", "failure"].contains(entry.kind) {

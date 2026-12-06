@@ -287,6 +287,34 @@ final class MarbleTurnPresentationTests: XCTestCase {
                                           status: .running).title, "Listed appendix.pdf")
     }
 
+    func testShellProgressAccumulatesDeltasAndEndKeepsExitCodeAndDuration() throws {
+        var calls: [MarbleToolActivity] = []
+        MarbleToolActivity.apply(
+            try toolEvent("tool_start", data: #"{"callId":"shell-1","tool":"bash","arguments":{"command":"printf hello"}}"#),
+            to: &calls
+        )
+        MarbleToolActivity.apply(
+            try toolEvent("tool_progress", data: #"{"callId":"shell-1","delta":"Hello "}"#),
+            to: &calls
+        )
+        MarbleToolActivity.apply(
+            try toolEvent("tool_progress", data: #"{"callId":"shell-1","delta":"world."}"#),
+            to: &calls
+        )
+        XCTAssertEqual(calls.first?.details?.output, "Hello world.")
+
+        MarbleToolActivity.apply(
+            try toolEvent("tool_end", data: #"{"callId":"shell-1","text":"Hello world.","elapsedMs":420,"exitCode":0,"isError":false}"#),
+            to: &calls
+        )
+        XCTAssertEqual(calls.first?.status, .completed)
+        XCTAssertEqual(calls.first?.details?.elapsedMs, 420)
+        XCTAssertEqual(calls.first?.details?.exitCode, 0)
+
+        let reasoningEnd = try toolEvent("reasoning_end", data: #"{"durationMs":12000}"#)
+        XCTAssertEqual(reasoningEnd.data.durationMs, 12_000)
+    }
+
     func testTimeLabelsSeparateDaysAndGapsOverFiveMinutes() {
         let base = UInt64(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 * 1000)
         let rows = [1_000, 301_000, 602_000, 172_800_000].map { offset in

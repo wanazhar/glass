@@ -189,12 +189,6 @@ struct MarbleChatTools: View {
     @State private var confirmDelete = false
     @State private var showsCollaboration = false
 
-    private var chatMarbleId: String {
-        store.state.conversation(conversationId)?.marbleId
-            ?? store.prism.marbles.first(where: { $0.conversationId == conversationId })?.id
-            ?? "marble"
-    }
-
     private var collaborationEntries: [MarbleEntry] {
         store.withLiveToolRows(store.transcript(for: conversationId), conversationId: conversationId)
     }
@@ -226,7 +220,7 @@ struct MarbleChatTools: View {
             MarbleCollaborationSheet(
                 entries: collaborationEntries,
                 liveTools: store.collaborationTools(for: conversationId),
-                chatMarbleId: chatMarbleId
+                tasks: store.state.tasks
             )
         }
     }
@@ -393,6 +387,7 @@ private struct MarbleThreadView: View {
                 ProgressView()
             }
         }
+        .marbleInAppBrowser()
         .navigationBarTitleDisplayMode(.inline)
         .marbleComposerInset {
             if page != nil && page?.thread.archived == false && page?.thread.group?.closed != true {

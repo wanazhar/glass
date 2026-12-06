@@ -1,47 +1,97 @@
 import SwiftUI
 
+struct MarbleCollaborationInlineRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let item: MarbleCollaborationItem
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                HStack(spacing: -8) {
+                    avatar(name: item.fromName, lead: true)
+                    avatar(name: item.participants.first?.name ?? item.fromName, lead: false)
+                }
+                .accessibilityHidden(true)
+                Text(item.statusLine())
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.statusLine())
+        .accessibilityHint("Shows the collaboration transcript")
+        .accessibilityIdentifier("transcript.collaborationStatus")
+    }
+
+    private func avatar(name: String, lead: Bool) -> some View {
+        MarbleAvatar(
+            agent: MarbleAgent(agentName: name) ?? .marble,
+            mood: item.isRunning ? (lead ? .thinking : .talking) : .idle,
+            size: .activity,
+            surface: .page,
+            isActive: item.isRunning && !reduceMotion
+        )
+        .overlay(Circle().stroke(MarbleTheme.paper, lineWidth: 1.5))
+    }
+}
+
 struct MarbleCollaborationSheet: View {
-    @EnvironmentObject private var store: MarbleStore
     let entries: [MarbleEntry]
     let liveTools: [MarbleToolActivity]
-    let chatMarbleId: String
+    let tasks: [MarbleTask]
+    var selectedItemID: String? = nil
 
     private var items: [MarbleCollaborationItem] {
-        MarbleCollaboration.items(entries: entries, liveTools: liveTools)
+        MarbleCollaboration.items(entries: entries, liveTools: liveTools, tasks: tasks)
+    }
+
+    private var selectedItem: MarbleCollaborationItem? {
+        items.first { $0.id == selectedItemID } ?? (items.count == 1 ? items.first : nil)
     }
 
     var body: some View {
         NavigationStack {
-            Group {
-                let grouped = MarbleCollaboration.sections(items, chatMarbleId: chatMarbleId)
-                if grouped.isEmpty {
-                    Text("No Marbles are working together in this chat.")
-                        .font(.subheadline)
-                        .foregroundStyle(MarbleTheme.muted)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
-                            ForEach(grouped, id: \.title) { section in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    MarbleSectionHeader(LocalizedStringKey(section.title))
-                                    ForEach(section.items) { item in
-                                        MarbleCollaborationRow(item: item)
-                                    }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if items.isEmpty {
+                        ContentUnavailableView(
+                            "No Marbles are working together in this chat.",
+                            systemImage: "person.2"
+                        )
+                        .padding(.top, 28)
+                    } else {
+                        ForEach(items) { item in
+                            VStack(alignment: .leading, spacing: 10) {
+                                if selectedItem == nil {
+                                    Text(item.sheetTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(MarbleTheme.tint)
+                                        .padding(.top, 2)
+                                }
+                                ForEach(item.steps) { step in
+                                    MarbleCollaborationTranscriptLine(step: step)
                                 }
                             }
                         }
-                        .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
-                        .padding(.vertical, MarbleSurfaceMetrics.spacing)
-                        .frame(maxWidth: 680)
-                        .frame(maxWidth: .infinity, alignment: .top)
                     }
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(maxWidth: 760, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
             .background(MarbleTheme.paper)
-            .navigationTitle("Marbles working together")
+            .navigationTitle(selectedItem?.sheetTitle ?? "Marbles working together")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -57,146 +107,36 @@ struct MarbleCollaborationSheet: View {
     @Environment(\.dismiss) private var dismiss
 }
 
-private struct MarbleCollaborationRow: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @EnvironmentObject private var store: MarbleStore
-    @State private var expanded = false
-    let item: MarbleCollaborationItem
-
-    private var parentMarble: MarblePrismMarble? {
-        store.prism.marbles.first {
-            $0.id == item.fromId || $0.name.caseInsensitiveCompare(item.fromName) == .orderedSame
-        }
-    }
-
-    private var parentHue: Int {
-        parentMarble?.hue ?? MarbleSpeakerStyle.defaultHue
-    }
+private struct MarbleCollaborationTranscriptLine: View {
+    let step: MarbleCollaborationStep
 
     var body: some View {
-        Group {
-            if item.summary.isEmpty {
-                rowContent
-            } else {
-                Button {
-                    withAnimation(.snappy) { expanded.toggle() }
-                } label: {
-                    rowContent
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(expanded ? "Hides the summary" : "Shows the summary")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(MarbleTheme.card, in: MarbleTheme.panel)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var rowContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if item.kind == .pebbles {
-                pebbleTasks
-            } else {
-                participants
-                if !item.instruction.isEmpty {
-                    Text(MarbleHandoffLine.preview(item.instruction))
-                        .font(.footnote)
-                        .foregroundStyle(MarbleTheme.ink)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            HStack(spacing: 8) {
-                Text(item.status.rawValue)
-                    .font(.caption)
+        HStack(alignment: .top, spacing: 8) {
+            MarbleAvatar(
+                agent: MarbleAgent(agentName: step.speaker) ?? .marble,
+                mood: .idle,
+                size: .activity,
+                surface: .page,
+                isActive: false
+            )
+            .frame(width: 22, height: 22)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(step.title)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(MarbleTheme.muted)
-                Spacer(minLength: 4)
-                if let elapsed = elapsed {
-                    Text(elapsed)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(MarbleTheme.muted)
-                }
-                if !item.summary.isEmpty {
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(MarbleTheme.muted)
-                        .accessibilityHidden(true)
+                if !step.text.isEmpty {
+                    Text(step.text)
+                        .font(step.kind == .step ? .footnote : .subheadline)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
-
-            if expanded, !item.summary.isEmpty {
-                MarbleMarkdownView(text: item.summary, font: .footnote, color: .secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private var participants: some View {
-        HStack(spacing: 5) {
-            avatar(id: item.fromId, name: item.fromName)
-            Text(item.fromName)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(MarbleTheme.ink)
-                .lineLimit(1)
-            Image(systemName: "arrow.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(MarbleTheme.muted)
-                .accessibilityHidden(true)
-            avatar(id: item.toId, name: item.toName)
-            Text(item.toName)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(MarbleTheme.ink)
-                .lineLimit(1)
-            Spacer(minLength: 0)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.card, in: MarbleTheme.panel)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var pebbleTasks: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if item.pebbleTasks.isEmpty {
-                pebbleTask("Task details aren't available in this transcript.")
-            } else {
-                ForEach(Array(item.pebbleTasks.enumerated()), id: \.offset) { _, task in
-                    pebbleTask(task)
-                }
-            }
-        }
-    }
-
-    private func pebbleTask(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Circle()
-                .fill(MarbleTheme.marble(
-                    hue: parentHue,
-                    brightness: colorScheme == .dark ? 0.82 : 0.48
-                ))
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.footnote)
-                .foregroundStyle(MarbleTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func avatar(id: String, name: String) -> some View {
-        MarbleAvatar(
-            agent: MarbleAgent.resolve(id: id, name: name, glyph: parentMarble?.glyph),
-            size: .activity,
-            surface: .card
-        )
-        .accessibilityHidden(true)
-    }
-
-    private var elapsed: String? {
-        guard let started = item.started else { return nil }
-        let seconds = max(0, Int((item.ended ?? Date()).timeIntervalSince(started)))
-        return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m"
     }
 }

@@ -1,5 +1,7 @@
+import AVKit
 import PhotosUI
 import Charts
+import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -8,25 +10,22 @@ struct TranscriptView: View {
     @EnvironmentObject private var store: MarbleStore
     var conversationId: String?
     @State private var showsCollaboration = false
+    @State private var selectedCollaborationID: String?
+    @State private var answeredQuestion: String?
+    @State private var answeredQuestionTicket: String?
+    @State private var approvalResponses: [String: String] = [:]
 
     var body: some View {
         let target = MarbleSendTarget.conversation(conversationId)
         let durable = store.transcript(for: conversationId)
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
-        let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
+        let allEntries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
         let liveTools = store.collaborationTools(for: conversationId)
-        let chatMarbleId = conversationId.flatMap { id in
-            store.state.conversation(id)?.marbleId
-                ?? store.prism.marbles.first(where: { $0.conversationId == id })?.id
-        } ?? "marble"
-        let collaborationStatus = MarbleCollaboration.statusLine(
-            MarbleCollaboration.items(entries: entries, liveTools: liveTools),
-            workingName: store.activeAgentName(
-                conversationId: conversationId,
-                taskId: store.activeTaskId,
-                responders: presentation.responders
-            )
-        )
+        let collaborationItems = MarbleCollaboration.items(entries: allEntries, liveTools: liveTools, tasks: store.state.tasks)
+        let anchors = Set(collaborationItems.map(\.anchorEntryID))
+        let covered = Set(collaborationItems.flatMap(\.replacedEntryIDs)).subtracting(anchors)
+        let entries = allEntries.filter { !covered.contains($0.id) }
+                    let collaborationStatus: String? = nil
         let followUps = store.followUpPresentation(entries, conversationId: conversationId)
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
@@ -56,11 +55,18 @@ struct TranscriptView: View {
                     }
                     let transcript = MarbleReasoningAssociation(followUps.entries)
                     ForEach(transcript.standalone, id: \.rowID) { entry in
+                        let collaborationItem = collaborationItems.first { $0.anchorEntryID == entry.id }
                         MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
+                                        reasoningDuration: store.reasoningDuration(for: entry.taskId)
+                                            ?? transcript.durations[entry.id],
                                         toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
                                         queued: followUps.queuedRowIDs.contains(entry.rowID),
-                                        collaborationStatus: collaborationStatus,
-                                        onCollaborationStatus: { showsCollaboration = true })
+                                        collaborationStatus: collaborationItem == nil ? collaborationStatus : nil,
+                                        collaborationItem: collaborationItem,
+                                        onCollaborationStatus: {
+                                            selectedCollaborationID = collaborationItem?.id
+                                            showsCollaboration = true
+                                        })
                             .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                     }
                     let workingAgent = store.activeAgentName(
@@ -77,13 +83,14 @@ struct TranscriptView: View {
                             conversationId: conversationId ?? "live",
                             taskId: store.activeTaskId ?? "",
                             speakerName: workingAgent
-                        ))
+                        ), reasoningDuration: store.reasoningDuration(for: store.activeTaskId ?? ""))
                     }
                     let working = store.isWorking && !entries.contains {
                         $0.kind == "assistant" && $0.taskId == store.activeTaskId
                     }
                     let hasReservedReply = entries.contains { $0.kind == "pending" }
                     if !hasReservedReply && !store.isHeldByPause(in: conversationId) && store.liveText.isEmpty
+                        && !collaborationItems.contains(where: \.isRunning)
                         && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
                         MarbleThinkingBubble(
@@ -108,11 +115,45 @@ struct TranscriptView: View {
                     }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
                     ForEach(store.state.approvals.filter {
-                        $0.conversationId == nil || $0.conversationId == conversationId
+                        ($0.conversationId == nil || $0.conversationId == conversationId)
+                            && approvalResponses[$0.id] == nil
                     }) { approval in
                         ApprovalCard(approval: approval) { allow, remember in
-                            Task { await store.decide(approval, allow: allow, remember: remember) }
+                            let succeeded = await store.decide(approval, allow: allow, remember: remember)
+                            if succeeded {
+                                let outcome = allow ? (remember ? "Always allowed" : "Allowed") : "Denied"
+                                let action = MarbleDecisionWords.approvalSummary(approval).action
+                                approvalResponses[approval.id] = "\(outcome) · \(action)"
+                            }
+                            return succeeded
                         }
+                    }
+                    ForEach(approvalResponses.keys.sorted(), id: \.self) { id in
+                        if let response = approvalResponses[id] {
+                            MarbleProgressRow {
+                                Image(systemName: response.hasPrefix("Denied")
+                                      ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                    .foregroundStyle(response.hasPrefix("Denied") ? MarbleTheme.muted : MarbleTheme.tint)
+                            } content: {
+                                Text(response).lineLimit(1)
+                            }
+                            .accessibilityIdentifier("chat.approval.resolved")
+                        }
+                    }
+                    if let request = store.humanInput, request.isQuestion, request.conversationId == conversationId {
+                        MarbleHumanQuestionCard(request: request) { response in
+                            answeredQuestion = response
+                            answeredQuestionTicket = request.ticket
+                        }
+                    } else if let answeredQuestion {
+                        MarbleProgressRow {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(MarbleTheme.tint)
+                        } content: {
+                            Text("You replied · \(answeredQuestion)")
+                                .lineLimit(1)
+                        }
+                        .accessibilityIdentifier("chat.question.answered")
                     }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 14)
                 }
@@ -126,8 +167,14 @@ struct TranscriptView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .sheet(isPresented: $showsCollaboration) {
-            MarbleCollaborationSheet(entries: entries, liveTools: liveTools, chatMarbleId: chatMarbleId)
+            MarbleCollaborationSheet(entries: allEntries, liveTools: liveTools,
+                                     tasks: store.state.tasks, selectedItemID: selectedCollaborationID)
         }
+        .marbleInAppBrowser()
+        .onChange(of: store.humanInput?.ticket) { _, ticket in
+            if let ticket, ticket != answeredQuestionTicket { answeredQuestion = nil }
+        }
+        .onChange(of: conversationId) { _, _ in approvalResponses.removeAll() }
         .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
             if let conversationId { await store.loadOlderHistory(conversationId, beforePrepend: beforePrepend) }
         }
@@ -234,10 +281,12 @@ struct MarbleEntryView: View {
     var speaker: MarbleSpeakerStyle? = nil
     var replyHue: Int = MarbleSpeakerStyle.defaultHue
     var reasoning: String? = nil
+    var reasoningDuration: TimeInterval? = nil
     var toolRows: [MarbleEntry] = []
     var timestamp: String? = nil
     var queued = false
     var collaborationStatus: String? = nil
+    var collaborationItem: MarbleCollaborationItem? = nil
     var onCollaborationStatus: (() -> Void)? = nil
     var allowsThreads = true
     var usesThreadActionsDialog = false
@@ -294,7 +343,9 @@ struct MarbleEntryView: View {
             if entry.kind == "assistant" || entry.kind == "pending" || failure {
                 // Persisted reasoning replaces the live disclosure for this task.
                 let thought = reasoning ?? store.reasoning(for: entry.taskId)
-                if !thought.isEmpty { MarbleReasoningRow(text: thought, speaker: resolvedAuthor) }
+                if !thought.isEmpty {
+                    MarbleReasoningRow(text: thought, speaker: resolvedAuthor, duration: reasoningDuration)
+                }
                 if entry.kind != "pending", entry.threadId == nil,
                           !store.hasTranscriptToolRows(in: entry.conversationId, taskId: entry.taskId),
                           !store.tools(for: entry.taskId).isEmpty {
@@ -468,6 +519,10 @@ struct MarbleEntryView: View {
                                      collaborationStatus: collaborationStatus,
                                      onCollaborationStatus: onCollaborationStatus)
             }
+        } else if let collaborationItem {
+            MarbleCollaborationInlineRow(item: collaborationItem) {
+                onCollaborationStatus?()
+            }
         } else if entry.kind == "handoff", let handoff = entry.handoff {
             HandoffLine(handoff: handoff)
         } else if entry.kind == "reasoning" {
@@ -525,6 +580,8 @@ struct MarbleEntryView: View {
             let freshReveal = settledAt.map { Date().timeIntervalSince($0) < 2.0 } ?? false
             if isStreaming || freshReveal {
                 MarbleRevealingReply(text: text, streaming: isStreaming, freshReveal: freshReveal)
+            } else if MarbleOutputPresentation.isCapped(text) {
+                MarbleCappedOutput(text: text)
             } else {
                 MarbleMarkdownView(text: text).equatable().textSelection(.enabled)
             }
@@ -617,57 +674,68 @@ struct MarbleToolRow: View {
     @State private var showsDetails = false
 
     var body: some View {
-        Button {
-            showsDetails = true
-        } label: {
-            MarbleProgressRow {
-                if tool.name == "subagent" {
-                    Circle()
-                        .fill(MarbleTheme.marble(hue: parentHue ?? MarbleSpeakerStyle.defaultHue))
-                        .frame(width: 7, height: 7)
-                } else {
-                    Image(systemName: tool.isWebSearch ? "magnifyingglass" : "wrench.and.screwdriver")
-                }
-            } content: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.name == "subagent" ? pebbleTitle : tool.title)
-                    if let sender { Text(sender) }
-                }
-                Spacer(minLength: 4)
-                if let elapsed = tool.details?.elapsedMs { Text(MarbleToolTimeline.duration(elapsed)) }
-                if tool.name != "subagent", tool.status == .failed {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.red)
-                        .accessibilityHidden(true)
-                } else if tool.name != "subagent" {
-                    Text(tool.status.rawValue)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(tool.isShell ? "transcript.tool.shell" : "transcript.tool")
-        .sheet(isPresented: $showsDetails) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
-                        detail("Command", tool.details?.command ?? tool.query ?? "")
-                        detail("Output", tool.details?.output ?? "")
+        if tool.isShell {
+            MarbleShellRunCard(tool: tool)
+        } else {
+            Button {
+                showsDetails = true
+            } label: {
+                MarbleProgressRow {
+                    if tool.name == "subagent" {
+                        Circle()
+                            .fill(MarbleTheme.marble(hue: parentHue ?? MarbleSpeakerStyle.defaultHue))
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: tool.isWebSearch ? "magnifyingglass" : "wrench.and.screwdriver")
                     }
-                    .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
-                    .padding(.vertical, MarbleSurfaceMetrics.spacing)
-                    .frame(maxWidth: 660, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                } content: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tool.name == "subagent" ? pebbleTitle : tool.title)
+                        if let sender { Text(sender) }
+                    }
+                    Spacer(minLength: 4)
+                    if let elapsed = tool.details?.elapsedMs { Text(MarbleToolTimeline.duration(elapsed)) }
+                    if tool.name != "subagent", tool.status == .failed {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.red)
+                            .accessibilityHidden(true)
+                    } else if tool.name != "subagent" {
+                        Text(tool.status.rawValue)
+                    }
                 }
-                .marbleFormBackground()
-                .navigationTitle(tool.title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { showsDetails = false } }
+                .contentShape(Rectangle())
             }
-            .marbleSheetSurface()
+            .buttonStyle(.plain)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("transcript.tool")
+            .sheet(isPresented: $showsDetails) {
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
+                            detail("Command", tool.details?.command ?? tool.query ?? "")
+                            detail("Output", tool.details?.output ?? "")
+                            if tool.isBrowser, let url = tool.query.flatMap(URL.init(string:)),
+                               ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                                Link(destination: url) {
+                                    Label("Open in browser", systemImage: "safari")
+                                }
+                                .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
+                            }
+                        }
+                        .padding(.horizontal, MarbleSurfaceMetrics.pageMargin)
+                        .padding(.vertical, MarbleSurfaceMetrics.spacing)
+                        .frame(maxWidth: 660, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .marbleFormBackground()
+                    .navigationTitle(tool.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { showsDetails = false } }
+                }
+                .marbleSheetSurface()
+            }
         }
     }
 
@@ -686,10 +754,107 @@ struct MarbleToolRow: View {
         let count = max(tool.pebbleTasks.count, 1)
         let name = count == 1 ? "pebble" : "pebbles"
         switch tool.status {
-        case .running: "Running \(count) \(name)"
-        case .completed, .finished: "\(count) \(name) finished"
-        default: "Couldn't finish \(count) \(name)"
+        case .running: return "Running \(count) \(name)"
+        case .completed, .finished: return "\(count) \(name) finished"
+        default: return "Couldn't finish \(count) \(name)"
         }
+    }
+}
+
+private struct MarbleShellRunCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    @State private var expanded = false
+    @State private var showAllOutput = false
+    @State private var copied = false
+    let tool: MarbleToolActivity
+
+    private var command: String {
+        let value = tool.details?.command ?? tool.query ?? ""
+        return value.isEmpty ? "Shell command" : value
+    }
+
+    private var output: String { tool.details?.output ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "terminal")
+                    .foregroundStyle(MarbleTheme.tint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(command)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+                Spacer(minLength: 4)
+                if tool.status == .running {
+                    Button("Stop", systemImage: "stop.fill") {
+                        Task {
+                            let taskID = tool.taskID.flatMap { $0.isEmpty ? nil : $0 }
+                                ?? store.activeTaskId ?? ""
+                            await store.cancel(taskID: taskID)
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel("Stop shell command")
+                } else if let elapsed = tool.details?.elapsedMs {
+                    Text(MarbleToolTimeline.duration(elapsed))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+            }
+            if expanded && !output.isEmpty {
+                ScrollView {
+                    Text(showAllOutput ? output : MarbleOutputPresentation.preview(output))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(MarbleTheme.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 180)
+                if MarbleOutputPresentation.isCapped(output), !showAllOutput {
+                    Button("Show more") { showAllOutput = true }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MarbleTheme.tint)
+                }
+            }
+            HStack {
+                Button {
+                    UIPasteboard.general.string = output.isEmpty ? command : output
+                    copied = true
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .font(.caption)
+                .foregroundStyle(MarbleTheme.tint)
+                Spacer()
+                if !output.isEmpty {
+                    Button(expanded ? "Collapse" : "Show output") { expanded.toggle() }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MarbleTheme.tint)
+                }
+            }
+        }
+        .padding(10)
+        .background(MarbleTheme.card, in: MarbleTheme.panel)
+        .overlay(MarbleTheme.panel.strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+        .font(.footnote)
+        .accessibilityIdentifier("transcript.tool.shell")
+        .onAppear { expanded = tool.status == .running }
+        .onChange(of: tool.status) { _, status in
+            if status != .running { expanded = false }
+        }
+    }
+
+    private var statusText: String {
+        if tool.status == .running { return "Running" }
+        if let code = tool.details?.exitCode { return "Exited with code \(code)" }
+        return tool.status == .failed ? "Failed · exit code unavailable" : "Finished · exit code unavailable"
     }
 }
 
@@ -727,6 +892,7 @@ struct MarbleToolTimeline: View {
 struct MarbleReasoningRow: View {
     var text: String
     var speaker: String? = nil
+    var duration: TimeInterval? = nil
     @State private var expanded = false
 
     var body: some View {
@@ -739,7 +905,9 @@ struct MarbleReasoningRow: View {
                 MarbleProgressRow {
                     Image(systemName: "ellipsis.bubble")
                 } content: {
-                    Text(speaker.map { "\($0) thought for a moment" } ?? "Thought for a moment")
+                    let title = MarbleReasoningPresentation.title(duration: duration)
+                    Text(speaker.map { "\($0) · \(title)" } ?? title)
+                        .lineLimit(1)
                     Spacer()
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -1787,9 +1955,9 @@ private extension ScrollPhase {
 /// A governed call asking for a decision, rendered as a grouped inset block.
 struct ApprovalCard: View {
     @State private var showsFullChange = false
+    @State private var sending = false
     var approval: MarbleApproval
-    /// `remember` widens one allow into a standing grant for this directory.
-    var onDecision: (_ allow: Bool, _ remember: Bool) -> Void
+    var onDecision: (_ allow: Bool, _ remember: Bool) async -> Bool
 
     var body: some View {
         let summary = MarbleDecisionWords.approvalSummary(approval)
@@ -1824,7 +1992,12 @@ struct ApprovalCard: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            MarbleAdaptiveRow { actions }
+            if sending {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+                MarbleAdaptiveRow { actions }
+            }
         }
         .padding(MarbleSurfaceMetrics.rowInset)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1859,9 +2032,17 @@ struct ApprovalCard: View {
     }
 
     @ViewBuilder private var actions: some View {
-        MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { onDecision(false, false) }
-        MarbleInlineButton(title: "Always allow", expands: true) { onDecision(true, true) }
-        MarbleInlineButton(title: "Allow", prominent: true, expands: true) { onDecision(true, false) }
+        MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
+        MarbleInlineButton(title: "Always allow", expands: true) { decide(true, true) }
+        MarbleInlineButton(title: "Allow", prominent: true, expands: true) { decide(true, false) }
+    }
+
+    private func decide(_ allow: Bool, _ remember: Bool) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            if !(await onDecision(allow, remember)) { sending = false }
+        }
     }
 }
 
@@ -1873,37 +2054,171 @@ struct MarbleEntryAttachmentsStrip: View {
     var leading = false
 
     var body: some View {
+        let count = MarbleAttachmentPresentation.gridColumnCount(attachments.count)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: count)
         HStack {
             if !leading { Spacer(minLength: 32) }
-            VStack(alignment: leading ? .leading : .trailing, spacing: 6) {
+            LazyVGrid(columns: columns, alignment: leading ? .leading : .trailing, spacing: 6) {
                 ForEach(attachments, id: \.id) { item in
-                    if item.isChart {
-                        MarbleChartAttachment(attachment: item) { fileChip(item) }
-                    } else if item.isImage {
-                        MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
-                    } else {
-                        fileChip(item)
-                    }
+                    MarbleAttachmentPreviewItem(attachment: item)
                 }
             }
+            .frame(maxWidth: 440, alignment: leading ? .leading : .trailing)
             if leading { Spacer(minLength: 32) }
         }
     }
+}
 
-    private func fileChip(_ item: MarbleAttachment) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: item.isImage ? "photo" : "doc.fill")
+private struct MarbleAttachmentPreviewItem: View {
+    @EnvironmentObject private var store: MarbleStore
+    @State private var image: UIImage?
+    @State private var player: AVPlayer?
+    @State private var previewURL: URL?
+    @State private var showsImage = false
+    @State private var loading = false
+    let attachment: MarbleAttachment
+
+    var body: some View {
+        Group {
+            if attachment.isChart {
+                MarbleChartAttachment(attachment: attachment) { fileChip }
+            } else if attachment.isImage {
+                Button { showsImage = image != nil } label: {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 150)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).frame(height: 110)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(image == nil)
+                .accessibilityLabel("Open image \(attachment.name)")
+                .fullScreenCover(isPresented: $showsImage) {
+                    if let image {
+                        NavigationStack {
+                            MagnifiableAttachmentImage(image: image)
+                                .background(.black)
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("Done") { showsImage = false }
+                                    }
+                                }
+                        }
+                        .preferredColorScheme(.dark)
+                    }
+                }
+            } else if attachment.isVideo {
+                Group {
+                    if let player {
+                        VideoPlayer(player: player)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 190)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    } else {
+                        fileChip
+                    }
+                }
+                .task(id: attachment.id) { await loadVideo() }
+            } else {
+                Button { Task { await prepareQuickLook() } } label: { fileChip }
+                    .buttonStyle(.plain)
+                    .disabled(loading)
+                    .quickLookPreview($previewURL)
+            }
+        }
+        .task(id: attachment.id) {
+            guard attachment.isImage else { return }
+            image = try? await store.loadAttachmentImage(attachment)
+        }
+    }
+
+    private var fileChip: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: attachment.isImage ? "photo" : attachment.isVideo ? "video" : "doc.fill")
                 .font(.caption)
                 .foregroundStyle(MarbleTheme.tint)
-            Text(item.name)
-                .font(MarbleFont.captionMedium)
-                .foregroundStyle(MarbleTheme.ink)
-                .lineLimit(1)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attachment.name)
+                    .font(MarbleFont.captionMedium)
+                    .foregroundStyle(MarbleTheme.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text("\(MarbleAttachmentPresentation.fileType(name: attachment.name, mediaType: attachment.mediaType)) · \(MarbleAttachmentPresentation.fileSize(attachment.sizeBytes))")
+                    .font(.caption2)
+                    .foregroundStyle(MarbleTheme.muted)
+            }
+            Spacer(minLength: 0)
+            if loading { ProgressView().controlSize(.small) }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(MarbleTheme.card, in: Capsule())
-        .overlay(Capsule().strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(MarbleTheme.line, lineWidth: 0.5))
+        .accessibilityLabel(MarbleAttachmentPresentation.chipText(
+            name: attachment.name, mediaType: attachment.mediaType, sizeBytes: attachment.sizeBytes
+        ))
+    }
+
+    private func prepareQuickLook() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let data = try await store.loadAttachmentData(attachment)
+            previewURL = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name)
+        } catch {
+            store.presentError(error)
+        }
+    }
+
+    private func loadVideo() async {
+        guard player == nil else { return }
+        do {
+            let data = try await store.loadAttachmentData(attachment)
+            let url = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name)
+            guard !Task.isCancelled else { return }
+            let loadedPlayer = AVPlayer(url: url)
+            player = loadedPlayer
+            loadedPlayer.play()
+        } catch {
+            store.presentError(error)
+        }
+    }
+}
+
+private struct MagnifiableAttachmentImage: View {
+    let image: UIImage
+    @State private var scale: CGFloat = 1
+    @State private var previousScale: CGFloat = 1
+
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .scaleEffect(scale)
+            .gesture(MagnificationGesture()
+                .onChanged { scale = min(max(previousScale * $0, 1), 5) }
+                .onEnded { _ in previousScale = scale })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Zoomable attachment")
+    }
+}
+
+private enum MarbleAttachmentTemporaryFile {
+    static func write(_ data: Data, name: String) throws -> URL {
+        let ext = (name as NSString).pathExtension
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(ext.isEmpty ? "dat" : ext)
+        try data.write(to: url, options: .atomic)
+        return url
     }
 }
 

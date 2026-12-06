@@ -2,7 +2,7 @@
 
 The transport-neutral operation mapping is in [Protocol](protocol.md).
 
-Glass 0.2.x treats the versioned protocol and schema inventory as a compatibility
+Glass treats the versioned protocol and schema inventory as a compatibility
 boundary. Existing action names and legacy result fields remain available.
 
 ## Rules
@@ -71,6 +71,7 @@ client must inspect the manifest and policy-sensitive capability flags.
 ## Current contracts
 
 - [protocol v1](schema/glass-protocol-v1.schema.json);
+- [daemon v1](schema/glass-daemon-v1.schema.json);
 - [daemon recovery v1](schema/glass-daemon-recovery-v1.schema.json);
 - [action v1](schema/glass-action-v1.schema.json);
 - [policy error v1](schema/glass-policy-error-v1.schema.json);
@@ -80,6 +81,8 @@ client must inspect the manifest and policy-sensitive capability flags.
 - [semantic observation v1](schema/semantic-observation-v1.schema.json);
 - [development event page v1](schema/glass-development-event-page-v1.schema.json);
 - [development cockpit v1](schema/glass-development-cockpit-v1.schema.json);
+- [extension v1](schema/glass-extension-v1.schema.json);
+- [feature parity v1](schema/feature-parity-v1.schema.json);
 - [intent v1](schema/intent-resolution-v1.schema.json);
 - [knowledge v1](schema/knowledge-v1.schema.json);
 - [workflow v1](schema/workflow-v1.schema.json);

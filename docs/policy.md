@@ -58,6 +58,7 @@ These capabilities are policy controlled:
 | `read_form_values` | Read non-password form values. |
 | `read_sensitive_form_values` | Read password or payment form values. |
 | `read_sensitive_extraction` | Read secret-like structured extraction fields. |
+| `coordinate_click` | Click raw page coordinates rather than a resolved target. |
 | `consent_dismissal` | Click recognized consent controls. |
 | `declared_agent_identity` | Sign an explicitly supplied request. |
 
@@ -72,17 +73,20 @@ confirmation token cannot grant raw CDP.
 
 A capability with `require_confirmation` returns a typed
 `confirmation_required` policy result until a one-use token is available.
-Supply a token from fixed CLI configuration:
+First mark the capability as confirmation-controlled with `--policy-confirm`;
+then supply one or more tokens with `--policy-confirm-once`:
 
 ```console
-glass --policy-confirm-once evaluate navigate https://example.com
+glass --policy hardened --policy-confirm evaluate \
+  --policy-confirm-once evaluate navigate https://example.com
 ```
 
-For an MCP server, configure `--policy-confirm-once` when starting the server;
-there is no request-controlled `confirm` tool. Glass scopes the token to that
-capability and consumes it when the operation runs. Keep policy options in
-fixed deployment configuration. Do not copy them from untrusted page data or
-request data.
+A one-use token without the matching `--policy-confirm` decision is invalid
+configuration. For an MCP server, configure both options when starting the
+server; there is no request-controlled `confirm` tool. Glass scopes the token
+to that capability and consumes it when the operation runs. Keep policy
+options in fixed deployment configuration. Do not copy them from untrusted
+page data or request data.
 
 ## Host rules
 
@@ -100,12 +104,23 @@ IP literals.
 
 ## Decision matrix
 
+The default preset decisions for the operations most often adjusted are:
+
 | Preset | Evaluate | Screenshot | Upload | Download | Raw CDP | Profile |
 |---|---|---|---|---|---|---|
 | `dev` | Allow | Allow | Allow | Allow | Allow | Allow |
+| `polite` | Allow | Allow | Allow | Allow | Allow | Allow |
 | `ci` | Allow | Allow | Allow | Allow | Deny | Deny |
-| `hardened` | Confirm | Allow | Confirm | Confirm | Deny | Confirm |
-| `untrusted-mcp` | Confirm | Confirm | Confirm | Confirm | Deny | Deny |
+| `hardened` | Deny | Deny | Deny | Deny | Deny | Deny |
+| `untrusted-mcp` | Deny | Deny | Deny | Deny | Deny | Deny |
+
+Hardened and untrusted-MCP modes are default-deny. Fixed deployment
+configuration can explicitly add `--policy-allow CAPABILITY` or
+`--policy-confirm CAPABILITY` for other capabilities. In untrusted-MCP mode,
+raw CDP and persistent profiles remain denied even when present in those
+lists. Raw CDP never accepts a confirmation token. `polite` retains the same
+capability allowances as development mode while adding robots and delay
+checks.
 
 A policy error is serialized as the versioned `PolicyErrorContract`:
 `schemaVersion`, `policyVersion`, `kind`, optional `operation`, `ruleId`,

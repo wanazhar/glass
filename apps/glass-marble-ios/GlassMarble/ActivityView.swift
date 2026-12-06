@@ -77,8 +77,7 @@ struct ActivityView: View {
                                     let succeeded = await store.decide(
                                         approval, allow: allow, remember: remember, credentials: credentials
                                     )
-                                    let needsDesktopSignIn = approval.signIn?.kind == "desktop"
-                                        || (approval.category == .signIn && approval.signIn == nil)
+                                    let needsDesktopSignIn = MarbleApprovalFlow.flow(for: approval).takesDesktopControl
                                     if succeeded, allow, needsDesktopSignIn {
                                         try? await store.setDesktopControl(.take)
                                         desktopSignInApproval = approval

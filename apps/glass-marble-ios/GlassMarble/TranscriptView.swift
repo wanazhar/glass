@@ -176,14 +176,23 @@ struct TranscriptView: View {
                                 approval, allow: allow, remember: remember, credentials: credentials
                             )
                             if succeeded {
-                                let needsDesktopSignIn = approval.signIn?.kind == "desktop"
-                                    || (approval.category == .signIn && approval.signIn == nil)
+                                let flow = MarbleApprovalFlow.flow(for: approval)
+                                let needsDesktopSignIn = flow.takesDesktopControl
                                 if allow, needsDesktopSignIn {
                                     try? await store.setDesktopControl(.take)
                                     desktopSignInNote = true
                                     showsDesktop = true
                                 }
-                                if let category = approval.category {
+                                let resolvedCategory: MarbleNeedsYouCategory?
+                                switch flow {
+                                case .needsYou(let category):
+                                    resolvedCategory = category
+                                case .browserSignIn, .desktopSignIn:
+                                    resolvedCategory = approval.category
+                                case .browserApproval, .ordinary:
+                                    resolvedCategory = nil
+                                }
+                                if let category = resolvedCategory {
                                     let line = MarbleNeedsYouPresentation.resolvedLine(
                                         category: category,
                                         detail: approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
@@ -2081,8 +2090,18 @@ struct ApprovalCard: View {
 
     var body: some View {
         let summary = MarbleDecisionWords.approvalSummary(approval)
+        let flow = MarbleApprovalFlow.flow(for: approval)
         VStack(alignment: .leading, spacing: 8) {
-            if let category = approval.category {
+            if case .browserApproval(let origin) = flow {
+                let host = origin.flatMap { URLComponents(string: $0)?.host }
+                let fallback = approval.category.map {
+                    MarbleNeedsYouPresentation.sentence(category: $0, detail: approval.detail)
+                } ?? summary.action
+                let prompt = host.map { "Sign in to \($0)?" } ?? fallback
+                Label(prompt, systemImage: "globe")
+                    .font(MarbleFont.headline)
+                    .foregroundStyle(MarbleTheme.ink)
+            } else if let category = approval.category {
                 HStack(alignment: .top, spacing: 10) {
                     MarbleAvatar(
                         agent: MarbleAgent(agentName: store.agentName(forConversation: approval.conversationId) ?? "Marble")
@@ -2187,23 +2206,22 @@ struct ApprovalCard: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if let category = approval.category {
-            let presentation = MarbleNeedsYouPresentation.actions(category: category, detail: approval.detail)
-            MarbleAdaptiveRow {
-                Button(presentation.main, role: presentation.mainIsDestructive ? .destructive : nil) {
-                    if approval.signIn?.kind == "browser" {
-                        sheet = .browserSignIn(remember: false)
-                    } else {
-                        decide(true, false)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(minHeight: 44)
-                Button(presentation.secondary) { decide(false, false) }
-                    .buttonStyle(.plain)
-                    .frame(minHeight: 44)
+        switch MarbleApprovalFlow.flow(for: approval) {
+        case .browserSignIn:
+            needsYouActions(category: approval.category ?? .signIn) {
+                sheet = .browserSignIn(remember: false)
             }
-        } else {
+        case .browserApproval:
+            MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
+            MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
+        case .desktopSignIn:
+            needsYouActions(category: approval.category ?? .signIn) { decide(true, false) }
+        case .needsYou(let category):
+            needsYouActions(category: category) { decide(true, false) }
+        case .ordinary where approval.category == .signIn:
+            MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
+            MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
+        case .ordinary:
             MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
             if approval.rememberable {
                 MarbleInlineButton(title: "Always allow", expands: true) { decide(true, true) }
@@ -2212,9 +2230,26 @@ struct ApprovalCard: View {
         }
     }
 
+    @ViewBuilder private func needsYouActions(
+        category: MarbleNeedsYouCategory,
+        mainAction: @escaping () -> Void
+    ) -> some View {
+        let presentation = MarbleNeedsYouPresentation.actions(category: category, detail: approval.detail)
+        MarbleAdaptiveRow {
+            Button(presentation.main, role: presentation.mainIsDestructive ? .destructive : nil) {
+                mainAction()
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(minHeight: 44)
+            Button(presentation.secondary) { decide(false, false) }
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+        }
+    }
+
     private func decide(_ allow: Bool, _ remember: Bool) {
         guard !sending else { return }
-        if allow, approval.signIn?.kind == "browser" {
+        if allow, MarbleApprovalFlow.flow(for: approval) == .browserSignIn {
             sheet = .browserSignIn(remember: remember)
             return
         }

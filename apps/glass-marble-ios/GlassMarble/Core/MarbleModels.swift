@@ -147,6 +147,11 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
 }
 
 struct MarbleApprovalSignIn: Decodable, Equatable {
+    enum Mode: String, Decodable, Equatable {
+        case credentials
+        case approve
+    }
+
     struct Field: Decodable, Equatable {
         var id: String
         var label: String
@@ -170,15 +175,18 @@ struct MarbleApprovalSignIn: Decodable, Equatable {
 
     var kind: String
     var origin: String?
+    var mode: Mode
     var fields: [Field]
 
-    private enum CodingKeys: String, CodingKey { case kind, origin, fields }
+    private enum CodingKeys: String, CodingKey { case kind, origin, mode, fields }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         kind = (try? container.decode(String.self, forKey: .kind)) ?? ""
         origin = try? container.decode(String.self, forKey: .origin)
         fields = (try? container.decode([Field].self, forKey: .fields)) ?? []
+        mode = (try? container.decode(Mode.self, forKey: .mode))
+            ?? (fields.isEmpty ? .approve : .credentials)
     }
 }
 

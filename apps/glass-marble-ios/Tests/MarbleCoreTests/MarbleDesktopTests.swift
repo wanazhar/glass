@@ -107,6 +107,47 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(status.needsUser?.reason, "sign in")
     }
 
+    func testApprovalFlowDecodesHostSignInModesAndOnlyDesktopTakesControl() throws {
+        let browserCredentials = try decodeApprovalPending(#"{"sequence":1,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"browser-credentials","callId":"call","tool":"glass.browser.fill_form","arguments":{},"category":"sign_in","rememberable":false,"signIn":{"kind":"browser","origin":"https://shopee.com.my","mode":"credentials","fields":[{"id":"username","label":"Username","secret":false}]}}}"#)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: browserCredentials), .browserSignIn)
+
+        let browserApprove = try decodeApprovalPending(#"{"sequence":2,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"browser-approve","callId":"call","tool":"glass.browser.click","arguments":{},"category":"sign_in","rememberable":false,"signIn":{"kind":"browser","origin":"https://shopee.com.my","mode":"approve","fields":[{"id":"username","label":"Username","secret":false}]}}}"#)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: browserApprove), .browserApproval(origin: "https://shopee.com.my"))
+
+        let browserLegacyCredentials = try decodeApprovalPending(#"{"sequence":3,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"browser-legacy","callId":"call","tool":"glass.browser.fill_form","arguments":{},"category":"sign_in","rememberable":false,"signIn":{"kind":"browser","origin":"https://example.com","fields":[{"id":"username","label":"Username","secret":false}]}}}"#)
+        XCTAssertEqual(browserLegacyCredentials.signIn?.mode, .credentials)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: browserLegacyCredentials), .browserSignIn)
+
+        let browserEmptyFields = try decodeApprovalPending(#"{"sequence":4,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"browser-empty","callId":"call","tool":"glass.browser.click","arguments":{},"category":"sign_in","rememberable":false,"signIn":{"kind":"browser","origin":"https://example.com","fields":[]}}}"#)
+        XCTAssertEqual(browserEmptyFields.signIn?.mode, .approve)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: browserEmptyFields), .browserApproval(origin: "https://example.com"))
+
+        let browserUnknownMode = try decodeApprovalPending(#"{"sequence":5,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"browser-unknown","callId":"call","tool":"glass.browser.fill_form","arguments":{},"category":"sign_in","signIn":{"kind":"browser","fields":[{"id":"username","label":"Username","secret":false}],"mode":"future"}}}"#)
+        XCTAssertEqual(browserUnknownMode.signIn?.mode, .credentials)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: browserUnknownMode), .browserSignIn)
+
+        let desktop = try decodeApprovalPending(#"{"sequence":6,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"desktop","callId":"call","tool":"glass.desktop.act","arguments":{},"category":"sign_in","signIn":{"kind":"desktop"}}}"#)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: desktop), .desktopSignIn)
+
+        let signInWithoutMetadata = try decodeApprovalPending(#"{"sequence":7,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"ordinary-sign-in","callId":"call","tool":"glass.desktop.act","arguments":{},"category":"sign_in"}}"#)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: signInWithoutMetadata), .ordinary)
+
+        let paymentWithoutMetadata = try decodeApprovalPending(#"{"sequence":8,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"payment","callId":"call","tool":"glass.browser.click","arguments":{},"category":"payment"}}"#)
+        XCTAssertEqual(MarbleApprovalFlow.flow(for: paymentWithoutMetadata), .needsYou(.payment))
+
+        let flows = [
+            MarbleApprovalFlow.flow(for: browserCredentials),
+            MarbleApprovalFlow.flow(for: browserApprove),
+            MarbleApprovalFlow.flow(for: browserLegacyCredentials),
+            MarbleApprovalFlow.flow(for: browserEmptyFields),
+            MarbleApprovalFlow.flow(for: browserUnknownMode),
+            MarbleApprovalFlow.flow(for: desktop),
+            MarbleApprovalFlow.flow(for: signInWithoutMetadata),
+            MarbleApprovalFlow.flow(for: paymentWithoutMetadata)
+        ]
+        XCTAssertEqual(flows.map(\.takesDesktopControl), [false, false, false, false, false, true, false, false])
+    }
+
     func testDesktopAndBrowserStepEventsDecodeTheirContractFields() throws {
         let browser = try decodeEvent(#"{"sequence":1,"conversationId":"chat","taskId":"turn","kind":"browser.step","at":"2026-02-03T04:05:06Z","data":{"marble":"researcher","tool":"navigate","origin":"https://example.com","summary":"Opened example.com","thumbnailAttachmentId":"image-1"}}"#)
         let browserStep = try XCTUnwrap(MarbleDesktopActivity.from(browser))
@@ -442,5 +483,14 @@ final class MarbleDesktopTests: XCTestCase {
 
     private func decodeEvent(_ json: String) throws -> MarbleEvent {
         try JSONDecoder().decode(MarbleEvent.self, from: Data(json.utf8))
+    }
+
+    private func decodeApprovalPending(_ json: String) throws -> MarbleApproval {
+        let event = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let data = try XCTUnwrap(event["data"] as? [String: Any])
+        return try JSONDecoder().decode(
+            MarbleApproval.self,
+            from: JSONSerialization.data(withJSONObject: data)
+        )
     }
 }

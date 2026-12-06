@@ -420,6 +420,27 @@ enum MarbleNeedsYouCategory: String, Codable, Equatable {
     case irreversible
 }
 
+enum MarbleApprovalFlow: Equatable {
+    case browserSignIn
+    case browserApproval(origin: String?)
+    case desktopSignIn
+    case needsYou(MarbleNeedsYouCategory)
+    case ordinary
+
+    static func flow(for approval: MarbleApproval) -> MarbleApprovalFlow {
+        if let signIn = approval.signIn, signIn.kind == "browser" {
+            if signIn.mode == .credentials, !signIn.fields.isEmpty { return .browserSignIn }
+            return .browserApproval(origin: signIn.origin)
+        }
+        if approval.signIn?.kind == "desktop" { return .desktopSignIn }
+        if approval.category == .signIn && approval.signIn == nil { return .ordinary }
+        if let category = approval.category { return .needsYou(category) }
+        return .ordinary
+    }
+
+    var takesDesktopControl: Bool { self == .desktopSignIn }
+}
+
 struct MarbleAutonomy: Codable, Equatable {
     var signIn = true
     var payment = true

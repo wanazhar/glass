@@ -17,6 +17,10 @@ struct MarbleCollaborationParticipant: Equatable {
     var endedAt: Date?
     var summary: String
     var taskIDs: Set<String>
+    var threadId: String?
+    var workerTaskId: String?
+    var batchId: String?
+    var instruction: String
 }
 
 struct MarbleCollaborationStep: Identifiable, Equatable {
@@ -91,6 +95,7 @@ enum MarbleCollaboration {
         var mode: String
         var instruction: String
         var singleTarget: String?
+        var batchId: String?
     }
 
     private struct HandoffRecord {
@@ -102,7 +107,9 @@ enum MarbleCollaboration {
     static func items(
         entries: [MarbleEntry],
         liveTools: [MarbleToolActivity],
-        tasks: [MarbleTask] = []
+        tasks: [MarbleTask] = [],
+        workerEntries: [MarbleEntry] = [],
+        workerLiveTools: [MarbleToolActivity] = []
     ) -> [MarbleCollaborationItem] {
         var groups: [GroupKey: [HandoffRecord]] = [:]
         var order: [GroupKey] = []
@@ -115,8 +122,9 @@ enum MarbleCollaboration {
                 taskID: entry.taskId,
                 fromID: handoff.from,
                 mode: mode,
-                instruction: handoff.instruction,
-                singleTarget: mode == "delegate" ? nil : handoff.to
+                instruction: mode == "delegate" && handoff.batchId != nil ? "" : handoff.instruction,
+                singleTarget: mode == "delegate" ? nil : handoff.to,
+                batchId: mode == "delegate" ? handoff.batchId : nil
             )
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(HandoffRecord(
@@ -133,7 +141,9 @@ enum MarbleCollaboration {
                 records: records,
                 entries: entries,
                 liveTools: liveTools,
-                tasks: tasks
+                tasks: tasks,
+                workerEntries: workerEntries,
+                workerLiveTools: workerLiveTools
             )
         }
     }
@@ -171,7 +181,9 @@ enum MarbleCollaboration {
         records: [HandoffRecord],
         entries: [MarbleEntry],
         liveTools: [MarbleToolActivity],
-        tasks: [MarbleTask]
+        tasks: [MarbleTask],
+        workerEntries: [MarbleEntry],
+        workerLiveTools: [MarbleToolActivity]
     ) -> MarbleCollaborationItem {
         let byTarget = Dictionary(grouping: records, by: { $0.handoff.to })
         let anchor = records.first!
@@ -179,23 +191,42 @@ enum MarbleCollaboration {
             guard let first = targetRecords.first else { return nil }
             let startRecord = targetRecords.first { $0.handoff.status == "asked" } ?? first
             let finalRecord = targetRecords.last { $0.handoff.status != "asked" }
-            let status: MarbleCollaborationStatus
-            switch finalRecord?.handoff.status ?? first.handoff.status {
-            case "finished": status = .replied
-            case "refused": status = .notAsked
-            case "failed": status = .couldntFinish
-            default: status = .asked
-            }
-            let start = startRecord.date
-            let end = finalRecord?.date
-            let workerEntries = entries.filter {
+            let threadId = targetRecords.compactMap(\.handoff.threadId).first
+            let workerTaskId = targetRecords.compactMap(\.handoff.workerTaskId).first
+            let hasWorkerCorrelation = threadId != nil || workerTaskId != nil
+            let legacyReplies = hasWorkerCorrelation ? [] : entries.filter {
                 $0.conversationId == key.conversationID
                     && $0.kind == "assistant"
                     && $0.speaker == first.handoff.to
-                    && isWithin($0, start: start, end: end)
+                    && isWithin($0, start: startRecord.date, end: finalRecord?.date)
             }
-            let workerTaskIDs = Set(workerEntries.map(\.taskId).filter { !$0.isEmpty })
-                .union(matchingTasks(
+            let scopedReplies = (entries + workerEntries).filter { entry in
+                entry.kind == "assistant"
+                    && ((workerTaskId != nil && entry.taskId == workerTaskId)
+                        || (threadId != nil && entry.threadId == threadId))
+            }
+            var replyIDs: Set<String> = []
+            let reply = (legacyReplies + scopedReplies)
+                .filter { replyIDs.insert($0.id).inserted }
+                .max { $0.at < $1.at }
+            let status: MarbleCollaborationStatus
+            if let finalRecord {
+                switch finalRecord.handoff.status {
+                case "finished": status = .replied
+                case "refused": status = .notAsked
+                case "failed": status = .couldntFinish
+                default: status = reply == nil ? .asked : .replied
+                }
+            } else {
+                status = reply == nil ? .asked : .replied
+            }
+            let start = startRecord.date
+            let end = finalRecord?.date ?? reply.flatMap { MarbleMessageTime.date($0.at) }
+            var workerTaskIDs = Set([workerTaskId].compactMap { $0 }.filter { !$0.isEmpty })
+            workerTaskIDs.formUnion(legacyReplies.map(\.taskId).filter { !$0.isEmpty })
+            workerTaskIDs.formUnion(scopedReplies.map(\.taskId).filter { !$0.isEmpty })
+            if !hasWorkerCorrelation {
+                workerTaskIDs.formUnion(matchingTasks(
                     tasks,
                     conversationID: key.conversationID,
                     marbleID: first.handoff.to,
@@ -203,14 +234,22 @@ enum MarbleCollaboration {
                     end: end,
                     isOpen: status == .asked
                 ))
+            }
+            let summary = finalRecord?.handoff.summary.isEmpty == false
+                ? finalRecord?.handoff.summary ?? ""
+                : reply?.text ?? first.handoff.summary
             return MarbleCollaborationParticipant(
                 id: first.handoff.to,
                 name: first.handoff.toName,
                 status: status,
                 startedAt: start,
                 endedAt: end,
-                summary: finalRecord?.handoff.summary ?? first.handoff.summary,
-                taskIDs: workerTaskIDs
+                summary: summary,
+                taskIDs: workerTaskIDs,
+                threadId: threadId,
+                workerTaskId: workerTaskId,
+                batchId: targetRecords.compactMap(\.handoff.batchId).first,
+                instruction: startRecord.handoff.instruction
             )
         }.sorted {
             let left = byTarget[$0.id]?.first?.entry.at ?? 0
@@ -219,18 +258,43 @@ enum MarbleCollaboration {
         }
 
         let taskIDs = Set(participants.flatMap(\.taskIDs))
-        let workerEntries = entries.filter {
-            $0.conversationId == key.conversationID && taskIDs.contains($0.taskId)
+        let threadIDs = Set(participants.compactMap(\.threadId))
+        var stepEntryIDs: Set<String> = []
+        let mainStepEntries = entries.filter { entry in
+            guard taskIDs.contains(entry.taskId) else { return false }
+            let correlatedParticipant = participants.first { $0.taskIDs.contains(entry.taskId) }
+            return correlatedParticipant?.threadId == nil && correlatedParticipant?.workerTaskId == nil
+                || entry.kind == "assistant"
         }
-        let toolEntries = workerEntries.filter { $0.kind == "tool" }
-        var steps = [MarbleCollaborationStep(
-            id: "request:\(anchor.entry.id)",
-            at: anchor.date,
-            kind: .request,
-            speaker: anchor.handoff.fromName,
-            title: "Request",
-            text: key.instruction
-        )]
+        let stepEntries = (mainStepEntries + workerEntries).filter { entry in
+            let belongs = taskIDs.contains(entry.taskId) || entry.threadId.map(threadIDs.contains) == true
+            return belongs && stepEntryIDs.insert(entry.id).inserted
+        }
+        let toolEntries = stepEntries.filter { $0.kind == "tool" }
+        var steps = [MarbleCollaborationStep]()
+        if key.batchId != nil {
+            for participant in participants {
+                let requestRecord = byTarget[participant.id]?.first { $0.handoff.status == "asked" }
+                    ?? byTarget[participant.id]?.first
+                steps.append(MarbleCollaborationStep(
+                    id: "request:\(requestRecord?.entry.id ?? anchor.entry.id)",
+                    at: participant.startedAt,
+                    kind: .request,
+                    speaker: anchor.handoff.fromName,
+                    title: "Request for \(participant.name)",
+                    text: participant.instruction
+                ))
+            }
+        } else {
+            steps.append(MarbleCollaborationStep(
+                id: "request:\(anchor.entry.id)",
+                at: anchor.date,
+                kind: .request,
+                speaker: anchor.handoff.fromName,
+                title: "Request",
+                text: anchor.handoff.instruction
+            ))
+        }
         for entry in toolEntries {
             guard let tool = MarbleToolActivity.fromTranscript(entry) else { continue }
             let title = tool.title
@@ -239,25 +303,38 @@ enum MarbleCollaboration {
                 id: "step:\(entry.id)",
                 at: MarbleMessageTime.date(entry.at),
                 kind: .step,
-                speaker: tool.sender ?? participants.first(where: { $0.taskIDs.contains(entry.taskId) })?.name ?? "",
+                speaker: tool.sender ?? participants.first(where: {
+                    $0.taskIDs.contains(entry.taskId) || $0.threadId == entry.threadId
+                })?.name ?? "",
                 title: title,
                 text: detail
             ))
         }
         let existingStepIDs = Set(steps.map(\.id))
-        for tool in liveTools where taskIDs.contains(tool.taskID ?? "") {
-            guard !existingStepIDs.contains("step:\(tool.id)") else { continue }
+        var liveStepIDs = existingStepIDs
+        let correlatedTools = participants.contains { $0.threadId != nil || $0.workerTaskId != nil }
+            ? workerLiveTools : liveTools + workerLiveTools
+        for tool in correlatedTools where
+            taskIDs.contains(tool.taskID ?? "") || tool.threadId.map(threadIDs.contains) == true {
+            guard liveStepIDs.insert("step:\(tool.id)").inserted else { continue }
             steps.append(MarbleCollaborationStep(
                 id: "step:\(tool.id)",
                 at: tool.started,
                 kind: .step,
-                speaker: tool.sender ?? participants.first(where: { $0.taskIDs.contains(tool.taskID ?? "") })?.name ?? "",
+                speaker: tool.sender ?? participants.first(where: {
+                    $0.taskIDs.contains(tool.taskID ?? "") || $0.threadId == tool.threadId
+                })?.name ?? "",
                 title: tool.title,
                 text: tool.details?.output ?? ""
             ))
         }
         for participant in participants where participant.status == .replied {
-            let replies = workerEntries.filter { $0.kind == "assistant" && $0.speaker == participant.id }
+            let replies = stepEntries.filter { entry in
+                entry.kind == "assistant"
+                    && (participant.taskIDs.contains(entry.taskId)
+                        || (participant.threadId != nil && entry.threadId == participant.threadId)
+                        || (entry.conversationId == key.conversationID && entry.speaker == participant.id))
+            }
             if let reply = replies.max(by: { $0.at < $1.at }) {
                 steps.append(MarbleCollaborationStep(
                     id: "reply:\(reply.id)",
@@ -288,8 +365,9 @@ enum MarbleCollaboration {
         }
 
         var replacedEntryIDs = Set(records.map { $0.entry.id })
-        replacedEntryIDs.formUnion(toolEntries.map(\.id))
-        replacedEntryIDs.formUnion(workerEntries.filter { $0.kind == "assistant" }.map(\.id))
+        replacedEntryIDs.formUnion(entries.filter {
+            $0.kind == "tool" && taskIDs.contains($0.taskId)
+        }.map(\.id))
         replacedEntryIDs.formUnion(entries.filter { entry in
             guard entry.conversationId == key.conversationID, entry.taskId == key.taskID,
                   entry.kind == "tool" else { return false }
@@ -304,6 +382,7 @@ enum MarbleCollaboration {
         }
         let started = records.compactMap(\.date).min()
         let ended = records.compactMap { $0.handoff.status == "asked" ? nil : $0.date }.max()
+            ?? participants.compactMap(\.endedAt).max()
         return MarbleCollaborationItem(
             id: "collaboration:\(anchor.entry.id)",
             anchorEntryID: anchor.entry.id,
@@ -311,7 +390,7 @@ enum MarbleCollaboration {
             taskID: key.taskID,
             fromID: anchor.handoff.from,
             fromName: anchor.handoff.fromName,
-            instruction: key.instruction,
+            instruction: anchor.handoff.instruction,
             participants: participants,
             startedAt: started,
             endedAt: ended,

@@ -1,4 +1,3 @@
-import LinkPresentation
 import SwiftUI
 import UIKit
 
@@ -186,8 +185,9 @@ private struct MarbleCodeBlock: View {
 }
 
 private struct MarbleLinkPreviewCard: View {
+    @EnvironmentObject private var store: MarbleStore
     @Environment(\.openURL) private var openURL
-    @State private var metadata: LPLinkMetadata?
+    @State private var metadata: MarbleLinkPreview?
     @State private var image: UIImage?
     let link: MarbleDetectedLink
 
@@ -216,7 +216,7 @@ private struct MarbleLinkPreviewCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(MarbleTheme.ink)
                         .lineLimit(2)
-                    Text(url?.host ?? link.url)
+                    Text(metadata?.siteName ?? url?.host ?? link.url)
                         .font(.caption)
                         .foregroundStyle(MarbleTheme.muted)
                         .lineLimit(1)
@@ -239,16 +239,11 @@ private struct MarbleLinkPreviewCard: View {
     private func loadMetadata() async {
         guard let url else { return }
         do {
-            let provider = LPMetadataProvider()
-            let result = try await provider.startFetchingMetadata(for: url)
+            let result = try await store.loadLinkPreview(url: link.url)
             guard !Task.isCancelled else { return }
             metadata = result
-            if let provider = result.imageProvider {
-                image = await withCheckedContinuation { continuation in
-                    _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
-                        continuation.resume(returning: object as? UIImage)
-                    }
-                }
+            if let id = result.imageAttachmentId {
+                image = try? await store.loadLinkPreviewImage(id: id)
             }
         } catch {
             metadata = nil

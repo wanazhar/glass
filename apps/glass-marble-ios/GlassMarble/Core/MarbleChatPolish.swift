@@ -5,6 +5,13 @@ struct MarbleDetectedLink: Equatable {
     var url: String
 }
 
+struct MarbleLinkPreview: Decodable, Equatable {
+    var url: String
+    var title: String?
+    var siteName: String?
+    var imageAttachmentId: String?
+}
+
 enum MarbleAttachmentPresentation {
     static func gridColumnCount(_ count: Int) -> Int {
         count > 1 ? 2 : 1
@@ -50,20 +57,90 @@ enum MarbleOutputPresentation {
     }
 
     static func links(in text: String) -> [MarbleDetectedLink] {
-        let pattern = #"\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>]+)"#
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let source = text as NSString
-        return expression.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
-            let markdownTitle = match.range(at: 1).location == NSNotFound
-                ? nil : source.substring(with: match.range(at: 1))
-            let range = match.range(at: 2).location == NSNotFound ? match.range(at: 3) : match.range(at: 2)
-            guard range.location != NSNotFound else { return nil }
-            var raw = source.substring(with: range)
-            while let last = raw.last, ".,;:!?".contains(last) { raw.removeLast() }
-            guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                  url.host != nil else { return nil }
-            return MarbleDetectedLink(title: markdownTitle, url: url.absoluteString)
+        var links: [(offset: Int, link: MarbleDetectedLink)] = []
+        var explicitRanges: [Range<String.Index>] = []
+        var cursor = text.startIndex
+
+        while let open = text[cursor...].firstIndex(of: "[") {
+            guard let labelEnd = text[open...].firstIndex(of: "]") else { break }
+            let openingParen = text.index(after: labelEnd)
+            guard openingParen < text.endIndex, text[openingParen] == "(" else {
+                cursor = text.index(after: open)
+                continue
+            }
+            let destinationStart = text.index(after: openingParen)
+            var index = destinationStart
+            var depth = 0
+            var closingParen: String.Index?
+            while index < text.endIndex {
+                let character = text[index]
+                if character.isWhitespace { break }
+                if character == "(" { depth += 1 }
+                if character == ")" {
+                    if depth == 0 {
+                        closingParen = index
+                        break
+                    }
+                    depth -= 1
+                }
+                index = text.index(after: index)
+            }
+            guard let closingParen else {
+                cursor = text.index(after: open)
+                continue
+            }
+            let destination = String(text[destinationStart..<closingParen])
+            if let url = httpURL(destination) {
+                let end = text.index(after: closingParen)
+                explicitRanges.append(open..<end)
+                links.append((
+                    text.distance(from: text.startIndex, to: open),
+                    MarbleDetectedLink(title: String(text[text.index(after: open)..<labelEnd]), url: url.absoluteString)
+                ))
+                cursor = end
+            } else {
+                cursor = text.index(after: open)
+            }
         }
+
+        cursor = text.startIndex
+        while let scheme = text.range(of: #"https?://"#, options: .regularExpression, range: cursor..<text.endIndex) {
+            let start = scheme.lowerBound
+            if let explicit = explicitRanges.first(where: { $0.contains(start) }) {
+                cursor = explicit.upperBound
+                continue
+            }
+            var end = scheme.upperBound
+            var depth = 0
+            while end < text.endIndex {
+                let character = text[end]
+                if character.isWhitespace || character == "<" || character == ">" || character == "\"" {
+                    break
+                }
+                if character == "(" { depth += 1 }
+                if character == ")" {
+                    if depth == 0 { break }
+                    depth -= 1
+                }
+                end = text.index(after: end)
+            }
+            var raw = String(text[start..<end])
+            while let last = raw.last, ".,;:!?".contains(last) { raw.removeLast() }
+            if let url = httpURL(raw) {
+                links.append((
+                    text.distance(from: text.startIndex, to: start),
+                    MarbleDetectedLink(title: nil, url: url.absoluteString)
+                ))
+            }
+            cursor = end > start ? end : text.index(after: start)
+        }
+        return links.sorted { $0.offset < $1.offset }.map(\.link)
+    }
+
+    private static func httpURL(_ value: String) -> URL? {
+        guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil else { return nil }
+        return url
     }
 }
 

@@ -46,13 +46,36 @@ struct MarbleCollaborationInlineRow: View {
 }
 
 struct MarbleCollaborationSheet: View {
+    @EnvironmentObject private var store: MarbleStore
     let entries: [MarbleEntry]
     let liveTools: [MarbleToolActivity]
     let tasks: [MarbleTask]
     var selectedItemID: String? = nil
 
-    private var items: [MarbleCollaborationItem] {
+    private var seeds: [MarbleCollaborationItem] {
         MarbleCollaboration.items(entries: entries, liveTools: liveTools, tasks: tasks)
+    }
+
+    private var threadIDs: Set<String> {
+        Set(seeds.flatMap(\.participants).compactMap(\.threadId))
+    }
+
+    private var taskIDs: Set<String> {
+        Set(seeds.flatMap(\.participants).flatMap(\.taskIDs))
+    }
+
+    private var conversationIDs: Set<String> {
+        Set(tasks.filter { taskIDs.contains($0.id) }.map(\.conversationId))
+    }
+
+    private var items: [MarbleCollaborationItem] {
+        MarbleCollaboration.items(
+            entries: entries,
+            liveTools: liveTools,
+            tasks: tasks,
+            workerEntries: store.collaborationEntries(threadIDs: threadIDs, conversationIDs: conversationIDs),
+            workerLiveTools: store.collaborationWorkerTools(taskIDs: taskIDs, threadIDs: threadIDs)
+        )
     }
 
     private var selectedItem: MarbleCollaborationItem? {
@@ -102,6 +125,9 @@ struct MarbleCollaborationSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .marbleSheetSurface()
+        .task(id: threadIDs.sorted() + conversationIDs.sorted()) {
+            await store.loadCollaborationHistory(threadIDs: threadIDs, conversationIDs: conversationIDs)
+        }
     }
 
     @Environment(\.dismiss) private var dismiss

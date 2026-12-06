@@ -40,8 +40,17 @@ struct MarbleRootView: View {
     private var humanInputSheetRequest: Binding<MarbleHumanInputRequest?> {
         Binding(
             get: {
-                store.humanInput.flatMap {
-                    $0.isQuestion && $0.conversationId != nil ? nil : $0
+                store.humanInput.flatMap { request in
+                    let visibleConversation = navigation.state.visibleTranscriptConversation(
+                        namedConversation: { id in
+                            store.prism.marbles.first { $0.id == id }?.conversationId
+                        },
+                        threadConversation: { id in store.threadPage(id)?.thread.conversationId }
+                    )
+                    let isRenderedInline = request.isQuestion
+                        && request.conversationId == visibleConversation
+                        && request.threadId == navigation.state.visibleThreadId
+                    return isRenderedInline ? nil : request
                 }
             },
             set: { value in

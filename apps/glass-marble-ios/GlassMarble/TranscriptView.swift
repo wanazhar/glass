@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct TranscriptView: View {
     @EnvironmentObject private var store: MarbleStore
     var conversationId: String?
+    var threadId: String? = nil
     @State private var showsCollaboration = false
     @State private var selectedCollaborationID: String?
     @State private var answeredQuestion: String?
@@ -21,7 +22,24 @@ struct TranscriptView: View {
         let presentation = store.outgoingPresentation(durable, to: target, conversationId: conversationId)
         let allEntries = store.withLiveToolRows(presentation.entries, conversationId: conversationId)
         let liveTools = store.collaborationTools(for: conversationId)
-        let collaborationItems = MarbleCollaboration.items(entries: allEntries, liveTools: liveTools, tasks: store.state.tasks)
+        let collaborationSeeds = MarbleCollaboration.items(
+            entries: allEntries, liveTools: liveTools, tasks: store.state.tasks
+        )
+        let collaborationThreadIDs = Set(collaborationSeeds.flatMap(\.participants).compactMap(\.threadId))
+        let collaborationTaskIDs = Set(collaborationSeeds.flatMap(\.participants).flatMap(\.taskIDs))
+        let collaborationConversationIDs = Set(store.state.tasks
+            .filter { collaborationTaskIDs.contains($0.id) }.map(\.conversationId))
+        let collaborationItems = MarbleCollaboration.items(
+            entries: allEntries,
+            liveTools: liveTools,
+            tasks: store.state.tasks,
+            workerEntries: store.collaborationEntries(
+                threadIDs: collaborationThreadIDs, conversationIDs: collaborationConversationIDs
+            ),
+            workerLiveTools: store.collaborationWorkerTools(
+                taskIDs: collaborationTaskIDs, threadIDs: collaborationThreadIDs
+            )
+        )
         let anchors = Set(collaborationItems.map(\.anchorEntryID))
         let covered = Set(collaborationItems.flatMap(\.replacedEntryIDs)).subtracting(anchors)
         let entries = allEntries.filter { !covered.contains($0.id) }
@@ -140,7 +158,8 @@ struct TranscriptView: View {
                             .accessibilityIdentifier("chat.approval.resolved")
                         }
                     }
-                    if let request = store.humanInput, request.isQuestion, request.conversationId == conversationId {
+                    if let request = store.humanInput, request.isQuestion,
+                       request.conversationId == conversationId, request.threadId == threadId {
                         MarbleHumanQuestionCard(request: request) { response in
                             answeredQuestion = response
                             answeredQuestionTicket = request.ticket
@@ -169,6 +188,11 @@ struct TranscriptView: View {
         .sheet(isPresented: $showsCollaboration) {
             MarbleCollaborationSheet(entries: allEntries, liveTools: liveTools,
                                      tasks: store.state.tasks, selectedItemID: selectedCollaborationID)
+        }
+        .task(id: collaborationThreadIDs.sorted() + collaborationConversationIDs.sorted()) {
+            await store.loadCollaborationHistory(
+                threadIDs: collaborationThreadIDs, conversationIDs: collaborationConversationIDs
+            )
         }
         .marbleInAppBrowser()
         .onChange(of: store.humanInput?.ticket) { _, ticket in
@@ -2076,6 +2100,9 @@ private struct MarbleAttachmentPreviewItem: View {
     @State private var previewURL: URL?
     @State private var showsImage = false
     @State private var loading = false
+    @State private var imageLoading = false
+    @State private var imageUnavailable = false
+    @State private var quickLookTask: Task<Void, Never>?
     let attachment: MarbleAttachment
 
     var body: some View {
@@ -2092,8 +2119,23 @@ private struct MarbleAttachmentPreviewItem: View {
                             .frame(height: 150)
                             .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    } else {
+                    } else if imageLoading {
                         ProgressView().frame(maxWidth: .infinity).frame(height: 110)
+                    } else {
+                        VStack(spacing: 8) {
+                            fileChip
+                            HStack(spacing: 5) {
+                                Text(imageUnavailable ? "Image unavailable" : "Image not loaded")
+                                    .font(.caption)
+                                    .foregroundStyle(MarbleTheme.muted)
+                                Spacer()
+                                Button("Retry") { Task { await loadImage() } }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(MarbleTheme.tint)
+                                    .disabled(imageLoading)
+                            }
+                            .padding(.horizontal, 3)
+                        }
                     }
                 }
                 .buttonStyle(.plain)
@@ -2126,7 +2168,10 @@ private struct MarbleAttachmentPreviewItem: View {
                 }
                 .task(id: attachment.id) { await loadVideo() }
             } else {
-                Button { Task { await prepareQuickLook() } } label: { fileChip }
+                Button {
+                    quickLookTask?.cancel()
+                    quickLookTask = Task { await prepareQuickLook() }
+                } label: { fileChip }
                     .buttonStyle(.plain)
                     .disabled(loading)
                     .quickLookPreview($previewURL)
@@ -2134,7 +2179,17 @@ private struct MarbleAttachmentPreviewItem: View {
         }
         .task(id: attachment.id) {
             guard attachment.isImage else { return }
-            image = try? await store.loadAttachmentImage(attachment)
+            await loadImage()
+        }
+        .onChange(of: previewURL) { oldValue, newValue in
+            if oldValue != nil, newValue == nil {
+                MarbleAttachmentTemporaryFile.remove(id: attachment.id)
+            }
+        }
+        .onDisappear {
+            quickLookTask?.cancel()
+            quickLookTask = nil
+            tearDownVideo()
         }
     }
 
@@ -2172,9 +2227,34 @@ private struct MarbleAttachmentPreviewItem: View {
         defer { loading = false }
         do {
             let data = try await store.loadAttachmentData(attachment)
-            previewURL = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name)
+            guard !Task.isCancelled else { return }
+            let url = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name, id: attachment.id)
+            guard !Task.isCancelled else {
+                MarbleAttachmentTemporaryFile.remove(id: attachment.id)
+                return
+            }
+            previewURL = url
+        } catch is CancellationError {
         } catch {
             store.presentError(error)
+        }
+    }
+
+    private func loadImage() async {
+        guard !imageLoading else { return }
+        imageLoading = true
+        imageUnavailable = false
+        defer { imageLoading = false }
+        do {
+            let loaded = try await store.loadAttachmentImage(attachment)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            imageUnavailable = loaded == nil
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled else { return }
+            image = nil
+            imageUnavailable = true
         }
     }
 
@@ -2182,14 +2262,26 @@ private struct MarbleAttachmentPreviewItem: View {
         guard player == nil else { return }
         do {
             let data = try await store.loadAttachmentData(attachment)
-            let url = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name)
             guard !Task.isCancelled else { return }
+            let url = try MarbleAttachmentTemporaryFile.write(data, name: attachment.name, id: attachment.id)
+            guard !Task.isCancelled else {
+                MarbleAttachmentTemporaryFile.remove(id: attachment.id)
+                return
+            }
             let loadedPlayer = AVPlayer(url: url)
             player = loadedPlayer
             loadedPlayer.play()
+        } catch is CancellationError {
         } catch {
             store.presentError(error)
         }
+    }
+
+    private func tearDownVideo() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        if attachment.isVideo { MarbleAttachmentTemporaryFile.remove(id: attachment.id) }
     }
 }
 
@@ -2212,13 +2304,35 @@ private struct MagnifiableAttachmentImage: View {
 }
 
 private enum MarbleAttachmentTemporaryFile {
-    static func write(_ data: Data, name: String) throws -> URL {
-        let ext = (name as NSString).pathExtension
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(ext.isEmpty ? "dat" : ext)
+    private static var directory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("marble-attachments", isDirectory: true)
+    }
+
+    static func write(_ data: Data, name: String, id: String) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let key = Data(id.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        let rawExtension = (name as NSString).pathExtension
+        let ext = rawExtension.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains)
+            ? rawExtension : "dat"
+        let url = directory.appendingPathComponent(key).appendingPathExtension(ext.isEmpty ? "dat" : ext)
+        if FileManager.default.fileExists(atPath: url.path) { return url }
         try data.write(to: url, options: .atomic)
         return url
+    }
+
+    static func remove(id: String) {
+        let key = Data(id.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return }
+        for file in files where file.deletingPathExtension().lastPathComponent == key {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }
 

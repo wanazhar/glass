@@ -28,6 +28,24 @@ final class MarbleChatPolishTests: XCTestCase {
         )
     }
 
+    func testLinkDetectionPreservesBalancedParenthesesInExplicitAndBareURLs() {
+        XCTAssertEqual(
+            MarbleOutputPresentation.links(
+                in: "[Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)) and https://en.wikipedia.org/wiki/Mercury_(planet)"
+            ),
+            [
+                MarbleDetectedLink(title: "Mercury", url: "https://en.wikipedia.org/wiki/Mercury_(planet)"),
+                MarbleDetectedLink(title: nil, url: "https://en.wikipedia.org/wiki/Mercury_(planet)")
+            ]
+        )
+        XCTAssertEqual(
+            MarbleOutputPresentation.links(
+                in: "https://en.wikipedia.org/wiki/Mercury_(planet) then [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet))"
+            ).map(\.title),
+            [nil, "Mercury"]
+        )
+    }
+
     func testLongOutputHasBoundedPreviewAndShowMoreState() {
         let output = String(repeating: "x", count: 9)
         XCTAssertFalse(MarbleOutputPresentation.isCapped(output, limit: 10))

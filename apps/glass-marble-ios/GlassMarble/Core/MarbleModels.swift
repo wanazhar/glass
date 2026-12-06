@@ -139,6 +139,7 @@ struct MarbleModelList: Decodable, Equatable {
 struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var ticket: String
     var conversationId: String?
+    var threadId: String?
     var kind: String?
     var purpose: String
     var destination: String
@@ -905,9 +906,13 @@ struct MarbleHandoff: Codable, Equatable {
     var mode: String = ""
     /// The host's plain sentence for the route, such as "Lead handed this to Researcher."
     var note: String = ""
+    var threadId: String? = nil
+    var workerTaskId: String? = nil
+    var batchId: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case from, fromName, to, toName, instruction, status, summary, mode, note
+        case threadId, workerTaskId, batchId
     }
 
     init(from decoder: Decoder) throws {
@@ -921,11 +926,15 @@ struct MarbleHandoff: Codable, Equatable {
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
         mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
+        threadId = try container.decodeIfPresent(String.self, forKey: .threadId).flatMap { $0.isEmpty ? nil : $0 }
+        workerTaskId = try container.decodeIfPresent(String.self, forKey: .workerTaskId).flatMap { $0.isEmpty ? nil : $0 }
+        batchId = try container.decodeIfPresent(String.self, forKey: .batchId).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     init(
         from: String, fromName: String, to: String, toName: String,
-        instruction: String, status: String, summary: String, mode: String = "", note: String = ""
+        instruction: String, status: String, summary: String, mode: String = "", note: String = "",
+        threadId: String? = nil, workerTaskId: String? = nil, batchId: String? = nil
     ) {
         self.from = from
         self.fromName = fromName
@@ -936,6 +945,9 @@ struct MarbleHandoff: Codable, Equatable {
         self.summary = summary
         self.mode = mode
         self.note = note
+        self.threadId = threadId
+        self.workerTaskId = workerTaskId
+        self.batchId = batchId
     }
 }
 

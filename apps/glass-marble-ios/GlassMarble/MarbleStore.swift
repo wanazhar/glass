@@ -1158,6 +1158,18 @@ final class MarbleStore: ObservableObject {
         return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
     }
 
+    func loadLinkPreview(url: String) async throws -> MarbleLinkPreview {
+        try await withChatClient { try await $0.linkPreview(url: url) }
+    }
+
+    func loadLinkPreviewImage(id: String) async throws -> UIImage? {
+        let attachment = MarbleAttachment(
+            id: id, scopeId: "link-preview", name: "preview.jpg",
+            mediaType: "image/jpeg", sizeBytes: 0, isImage: true
+        )
+        return try await loadAttachmentImage(attachment)
+    }
+
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],
               attachments: [MarbleAttachment] = [],
               onConversation: ((String) -> Void)? = nil) -> Bool {
@@ -1655,6 +1667,33 @@ final class MarbleStore: ObservableObject {
         if let page = fixtureThreads?[id] { return page }
         #endif
         return threadPages[id]
+    }
+
+    func collaborationEntries(threadIDs: Set<String>, conversationIDs: Set<String> = []) -> [MarbleEntry] {
+        let threadEntries = threadIDs.sorted().flatMap { id in
+            (threadPage(id)?.entries ?? []).map { entry in
+                var scoped = entry
+                if scoped.threadId == nil { scoped.threadId = id }
+                return scoped
+            }
+        }
+        return threadEntries + conversationIDs.sorted().flatMap { transcript(for: $0) }
+    }
+
+    func loadCollaborationHistory(threadIDs: Set<String>, conversationIDs: Set<String>) async {
+        for id in conversationIDs where !Task.isCancelled {
+            await loadMarbleHistory(id, revision: state.revision)
+        }
+        for id in threadIDs where !Task.isCancelled {
+            try? await loadThreadHistory(id)
+        }
+    }
+
+    func collaborationWorkerTools(taskIDs: Set<String>, threadIDs: Set<String>) -> [MarbleToolActivity] {
+        toolsByTurn.values.flatMap { $0 }.filter { tool in
+            taskIDs.contains(tool.taskID ?? "") || tool.threadId.map(threadIDs.contains) == true
+        }
+        .sorted { $0.sequence < $1.sequence }
     }
 
     func loadThreadHistory(_ id: String, resetWindow: Bool = false) async throws {

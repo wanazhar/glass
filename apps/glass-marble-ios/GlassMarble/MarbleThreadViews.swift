@@ -564,6 +564,23 @@ private struct MarbleThreadView: View {
         }
         let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
+        let suggestion = page.thread.group?.suggestions.first
+        let question = store.humanInput.flatMap {
+            $0.isQuestion && $0.conversationId == conversationId && $0.threadId == id ? $0 : nil
+        }
+        let footer: (() -> AnyView)?
+        if suggestion != nil || question != nil {
+            footer = {
+                AnyView(VStack(spacing: 12) {
+                    if let suggestion { suggestionCard(suggestion) }
+                    if let question {
+                        MarbleHumanQuestionCard(request: question) { _ in }
+                    }
+                })
+            }
+        } else {
+            footer = nil
+        }
         return MarbleJumpTimeline(
             entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
             jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
@@ -573,9 +590,7 @@ private struct MarbleThreadView: View {
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
             chooseMemory: { memoryConsent = $0 },
-            footer: page.thread.group?.suggestions.first.map { suggestion in
-                { AnyView(suggestionCard(suggestion)) }
-            }
+            footer: footer
         )
     }
 

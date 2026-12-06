@@ -55,16 +55,17 @@ JSON.stringify({
 
 | Signal | Visibility |
 |--------|-----------|
-| `Runtime.consoleAPICalled` events | Observable if the page hooks `console.*` |
+| `Runtime.consoleAPICalled` events | Not visible as CDP events in the page; instrumentation can infer timing or evaluation side effects |
 | `Runtime.executionContextCreated` events | Not directly visible, but lifecycle differs from organic |
-| Isolated worlds (`--worldName`) | Page scripts can detect `postMessage` or property tampering |
+| Isolated worlds (`--worldName`) | Page scripts cannot enumerate them; DOM side effects, timing, or shared-document behavior can reveal automation |
 
 ### Glass Impact
 
 Glass creates isolated worlds named `glass` and `glass-observation` for its
-own evaluation contexts. These worlds are deliberately **not** hidden. A page
-can detect Glass's presence through side-channel timing if it instruments
-`Runtime` lifecycle hooks.
+own evaluation contexts, plus a short-lived `glass-popup-witness` world for
+popup clicks. These worlds are deliberately **not** hidden. A page cannot use
+CDP to enumerate them, but it may infer automation from timing, DOM effects,
+or other shared-document side effects.
 
 ---
 
@@ -113,7 +114,7 @@ this is consistent with the Chrome DevTools security model.
 | `Runtime` | `evaluate`, `callFunctionOn`, `resolveNode`, `releaseObject`, `enable` | evaluation contexts and timing may be observable |
 | `DOM` | `getDocument`, `getFlattenedDocument`, `querySelector`, `describeNode`, `resolveNode` | `DOM.documentUpdated` events |
 | `Accessibility` | `getFullAXTree`, `getPartialAXTree` | Minimal — server-side computation |
-| `Input` | `dispatchMouseEvent`, `dispatchKeyEvent` | Events dispatched as trusted; indistinguishable from user input |
+| `Input` | `dispatchMouseEvent`, `dispatchKeyEvent` | Events are trusted input, but timing and browser state can still distinguish automation |
 | `Network` | enabled domains and policy-controlled network operations | timing and request behavior may be observable |
 | `Target` | `getTargets`, `createTarget`, `closeTarget`, `setAutoAttach`, `attachToTarget` | Target lifecycle; invisible to page |
 | `Browser` | `getVersion`, `close`, `setDownloadBehavior` | Browser-level; invisible to page |
@@ -123,8 +124,10 @@ this is consistent with the Chrome DevTools security model.
 Glass does not inject non-standard HTTP headers by default. The `User-Agent`
 header is whatever Chrome sends for the given platform and channel.
 
-When `--policy polite` is active, Glass appends a declared Glass user-agent
-suffix to `User-Agent`. This is opt-in and documented.
+When `--policy polite` is active, Glass's robots.txt preflight identifies
+itself with a `Glass/<version>` user agent. That preflight does not rewrite the
+browser's normal navigation `User-Agent`; changing browser emulation remains an
+explicit operation.
 
 ---
 
@@ -133,7 +136,7 @@ suffix to `User-Agent`. This is opt-in and documented.
 | Behaviour | Organic Chrome | Glass-Managed Chrome |
 |-----------|---------------|---------------------|
 | Mouse movement | Human (bézier curves with jitter) | `--interaction human` (default): bounded smooth paths |
-| Typing speed | Variable per keystroke | `type` command sends events with configurable delay |
+| Typing speed | Variable per keystroke | `type` uses bounded `Input.insertText` insertion rather than per-key human timing |
 | Page lifecycle | User-paced | Script-paced; `wait` conditions gate progress |
 | Tab management | User-initiated | CDP `Target.createTarget` / `Target.closeTarget` |
 | Dialog handling | User clicks | CDP `Page.handleJavaScriptDialog` |

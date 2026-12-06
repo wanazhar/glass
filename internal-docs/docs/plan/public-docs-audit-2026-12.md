@@ -50,7 +50,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/ci-platform-certification.md` | 81 | pending | — |
 | `docs/cli.md` | 900 | pending | Read fully. Checked inventory/nested-family structure against docs/cli-inventory.json, global defaults against clap definitions, native/external runtime sections, browser/session/project/agent/git/workflow/task/daemon/update/profile/prompt/output contracts. Confirmed glass.agent.delegate exists in the 346-tool fixture. Issues requiring correction/verification: --headed row conflicts with clap-owned-browser wording by saying visible Chromium requires explicit attach; portable Firefox/Safari command forms and native command inventory need live-help verification; project mutation flag placement and exact nested Git/GitHub routes need live-help verification.|
 | `docs/cli/experience.md` | 130 | pending | — |
-| `docs/credits-and-inspiration.md` | 23 | pending | — |
+| `docs/credits-and-inspiration.md` | 23 | verified-accurate | Read all 23 lines. Verified attribution-only framing, independence/endorsement disclaimers, Pi/Codex/T3 research references, package-manifest/THIRD_PARTY boundary, frontend-guide link, and current-behavior caveat. No code behavior claim required correction.|
 | `docs/customization-governance.md` | 73 | pending | — |
 | `docs/daemon.md` | 225 | pending | — |
 | `docs/debugger.md` | 136 | pending | — |
@@ -58,12 +58,12 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/detection-surface.md` | 196 | pending | — |
 | `docs/development-graph.md` | 74 | pending | — |
 | `docs/development-runtime.md` | 332 | pending | — |
-| `docs/documentation-style.md` | 105 | pending | — |
+| `docs/documentation-style.md` | 105 | verified-accurate | Read all 105 lines. Verified STE principles/status labels/procedure pattern are guidance, local install example is valid, maintainer/index links resolve, release-certify.sh exists and runs the cited documentation/source gates, coverage uses target/debug binaries plus client-conformance fixtures/examples/crate roots, and depth/shortcut validators ran successfully in their current form. No inaccurate factual claim found.|
 | `docs/examples.md` | 115 | pending | — |
 | `docs/experimental-capabilities.md` | 641 | pending | — |
-| `docs/experiments.md` | 54 | pending | — |
+| `docs/experiments.md` | 54 | verified-accurate | Read all 54 lines. Verified experiment worktree/evidence scope, :experiment command shapes, glass.experiment create/collect/list/compare/select/remove router names, automatic evidence families/provenance/manual-external overwrite, deterministic weighted ranking, bounded custom weights, More-surface summary, and evidence-derived selection rejection in crates/glass-dev/src/experiments.rs and tools.rs. No inaccurate claim found.|
 | `docs/extensions.md` | 106 | pending | — |
-| `docs/feature-parity.md` | 40 | pending | — |
+| `docs/feature-parity.md` | 40 | verified-accurate | Read all 40 lines. Verified feature-parity.json exists, declares exactly the four Linux/macOS targets, records the 0.3.0 baseline, uses the six documented statuses, marks ordinary capabilities shippedUncertified, marks native-extensions experimental only on linux-arm64 and blockedBySecurityGate elsewhere, excludes certified Windows runtime claims, and links the existing schema/certification guide. No inaccurate claim found.|
 | `docs/features.md` | 998 | pending | — |
 | `docs/full-suite-reliability.md` | 66 | pending | — |
 | `docs/getting-started.md` | 405 | pending | — |
@@ -74,7 +74,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/intent-resolution.md` | 125 | pending | — |
 | `docs/kernels.md` | 88 | pending | — |
 | `docs/knowledge.md` | 136 | pending | — |
-| `docs/maintainers/README.md` | 193 | pending | — |
+| `docs/maintainers/README.md` | 193 | verified-accurate | Read all 193 lines. Verified public-inventory/classes/catalog/routing/review guidance, internal-docs rule, document-change rules, exact check-release-documentation/depth/shortcut/wiki/diff commands and script options, coverage invocation, Markdown workflow path-filter description, release-certify use, review/failure ownership, and recovery rules. Ran the wiki/depth/shortcut help or validators enough to confirm command forms. No inaccurate factual claim found.|
 | `docs/marble.md` | 1024 | pending | — |
 | `docs/mcp-schema-budget.md` | 167 | pending | — |
 | `docs/mcp-tools.md` | 301 | pending | — |
@@ -93,10 +93,10 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/migration/pi-sdk-runtime.md` | 13 | verified-accurate | Read all 13 lines. Verified that it explicitly marks Pi SDK retired, points to Glass Core resident harness, describes removal of Pi setup/runtime/session adapters, and preserves only historical-release pointers. This matches the current source tree.|
 | `docs/migration/workspace-trust.md` | 16 | verified-accurate | Read all 16 lines. Verified retired-controls framing, absence of current trust status/routes, current Glass Core versus Glass integration ownership boundary, intentional omission of retired environment/endpoints, and versioned-record scope. This matches the current source tree.|
 | `docs/mobile-remote.md` | 236 | pending | — |
-| `docs/ownership.md` | 63 | pending | — |
+| `docs/ownership.md` | 63 | verified-accurate | Read all 63 lines. Verified every referenced owning source path exists, including native dialog/runtime, agent/observe/extraction/Web IR/workflow/recorder/checkpoint/snapshot, MCP/CLI/protocol/capabilities, development runtime, both TUIs, both daemon layers, and repository clients. Checked compatibility/change/lifecycle/failure ownership rules against current module layout and conformance fixture location. No inaccurate factual claim found.|
 | `docs/plan/native-engine-browser-profile.md` | 2096 | pending | — |
 | `docs/policy.md` | 117 | pending | — |
-| `docs/positioning.md` | 102 | pending | — |
+| `docs/positioning.md` | 102 | updated | Read all 102 lines. Verified product/package split, collaboration-first framing, local/browser/mobile/automation boundaries, WORKSPACE/Git/GitHub-probe description, five primary TUI destinations against DevSurface::PRIMARY, Remote View existence/loopback boundary, Firefox/Safari experimental limitation, and guide links. Corrected the resident-agent row: current mixed Glass Core sessions do have Core-native tools, so the document now distinguishes Core-owned native tools from Glass-hosted project/browser integrations instead of claiming the engine has no built-ins and Glass executes every call.|
 | `docs/production-canary.md` | 88 | pending | — |
 | `docs/profile-ergonomics.md` | 122 | pending | — |
 | `docs/protocol.md` | 85 | pending | — |

@@ -2415,6 +2415,160 @@ fn retry_repeats_the_last_turn_that_did_not_finish() {
 }
 
 #[test]
+fn retry_after_stopping_turn_keeps_one_user_row_in_transcript() {
+    if !python3_available() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "glass-marble-retry-after-stop-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join("fake_glass_core_runtime.py");
+    std::fs::write(&script, include_str!("fixtures/fake_glass_core_runtime.py")).unwrap();
+    let storage_dir = root.join("sessions");
+    let events = EventBus::default();
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--late-abort-ack");
+    let conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        events.clone(),
+    )
+    .unwrap();
+    let cancels = CancelRegistry::default();
+    let turn_tx = spawn_single_lane(
+        conversation,
+        Arc::clone(&state),
+        None,
+        LiveStore::in_data_dir(&root),
+        events.clone(),
+        cancels.clone(),
+    );
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events,
+        turn_tx,
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels,
+    });
+    let prompt = "retry this stopped prompt";
+    let (status, body) = server.handle("POST", "/api/turns", &json!({"text": prompt}).to_string());
+    assert_eq!(status, 202, "{body}");
+    let accepted: Value = serde_json::from_str(&body).unwrap();
+    let original_task = accepted["taskId"].as_str().unwrap().to_owned();
+    let conversation_id = accepted["conversationId"].as_str().unwrap().to_owned();
+
+    let running_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let running = document["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == original_task && task["status"] == "running");
+        if running {
+            break;
+        }
+        assert!(
+            Instant::now() < running_deadline,
+            "the original turn did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (status, body) = server.handle("POST", &format!("/api/tasks/{original_task}/cancel"), "");
+    assert_eq!(status, 202, "{body}");
+    let cancelled_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let task = document["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == original_task)
+            .expect("the cancelled task remains in state");
+        if task["status"] != "running" {
+            assert_eq!(task["status"], "cancelled", "{body}");
+            break;
+        }
+        assert!(
+            Instant::now() < cancelled_deadline,
+            "the original turn did not settle after cancellation"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns/retry",
+        &json!({"taskId": original_task}).to_string(),
+    );
+    let retried: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, 202, "{retried}");
+    let retry_task = retried["taskId"].as_str().unwrap().to_owned();
+
+    let reply_deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        if let Some(approvals) = document["approvals"].as_array() {
+            for approval in approvals {
+                let id = approval["requestId"].as_str().unwrap();
+                let encoded = id.replace(':', "%3A");
+                server.handle("POST", &format!("/api/approvals/{encoded}/allow"), "");
+            }
+        }
+        if document["transcript"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "assistant" && entry["taskId"] == retry_task)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < reply_deadline,
+            "the retried turn did not reply: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = server.handle(
+        "GET",
+        &format!("/api/export?conversationId={conversation_id}"),
+        "",
+    );
+    assert_eq!(status, 200, "{body}");
+    let document: Value = serde_json::from_str(&body).unwrap();
+    let transcript = document["transcript"].as_array().unwrap();
+    let users = transcript
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["kind"] == "user" && entry["text"] == prompt)
+        .collect::<Vec<_>>();
+    assert_eq!(users.len(), 1, "{transcript:?}");
+    assert_eq!(users[0].1["taskId"], retry_task);
+    let reply_index = transcript
+        .iter()
+        .position(|entry| entry["kind"] == "assistant" && entry["taskId"] == retry_task)
+        .expect("the retry has an assistant reply");
+    assert!(users[0].0 < reply_index, "{transcript:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn retry_rejects_archived_everyone_thread_before_mutating_state() {
     let mut state = ProductState::default();
     state.conversation_mut("chat");

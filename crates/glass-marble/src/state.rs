@@ -1163,6 +1163,38 @@ impl ProductState {
         {
             entry.id = previous.id.clone();
             entry.at = previous.at;
+        } else if entry.kind == "user"
+            && !entry.task_id.is_empty()
+            && entry.conversation_id != crate::everyone::EVERYONE_CONVERSATION
+            && entry.conversation_id != crate::threads::GROUP_CONVERSATION
+            && !crate::everyone::is_session(&entry.conversation_id)
+            && !crate::everyone::is_group_session(&entry.conversation_id)
+            && let Some(previous) = self
+                .transcript
+                .iter()
+                .rev()
+                .find(|previous| {
+                    previous.kind == "user"
+                        && previous.conversation_id == entry.conversation_id
+                        && previous.thread_id == entry.thread_id
+                })
+                .cloned()
+            && !previous.task_id.is_empty()
+            && previous.task_id != entry.task_id
+            && previous.text.trim() == entry.text.trim()
+            && self.tasks.iter().any(|task| {
+                task.id == previous.task_id
+                    && matches!(task.status.as_str(), "cancelled" | "failed" | "interrupted")
+            })
+        {
+            entry.id = previous.id.clone();
+            entry.at = previous.at;
+            if entry.client_message_id.is_none() {
+                entry.client_message_id = previous.client_message_id.clone();
+            }
+            if entry.attachments.is_empty() {
+                entry.attachments = previous.attachments.clone();
+            }
         }
         if entry.kind == "user"
             && entry.client_message_id.is_none()
@@ -1705,12 +1737,137 @@ mod tests {
         }
     }
 
+    fn retry_user_row(id: &str, task: &str, text: &str, at: u64) -> super::TranscriptEntry {
+        super::TranscriptEntry {
+            id: id.into(),
+            conversation_id: "c".into(),
+            kind: "user".into(),
+            text: text.into(),
+            task_id: task.into(),
+            at,
+            ..Default::default()
+        }
+    }
+
+    fn retry_task(state: &mut super::ProductState, id: &str, status: &str) {
+        state.tasks.push(super::TaskRecord {
+            id: id.into(),
+            conversation_id: "c".into(),
+            status: status.into(),
+            owner: "agent".into(),
+            ..Default::default()
+        });
+    }
+
     fn order(state: &super::ProductState) -> Vec<String> {
         state
             .transcript
             .iter()
             .map(|entry| entry.text.clone())
             .collect()
+    }
+
+    #[test]
+    fn retry_after_cancelled_turn_reuses_its_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "cancelled", "cancelled");
+        let mut previous = retry_user_row("original-entry", "cancelled", "  try again  ", 10);
+        previous.thread_id = Some("thread-1".into());
+        previous.client_message_id = Some("client-1".into());
+        previous.attachments = vec![crate::attachments::AttachmentRecord {
+            id: "attachment-1".into(),
+            ..Default::default()
+        }];
+        let mut retry = retry_user_row("retry-entry", "retry", "try again", 20);
+        retry.thread_id = Some("thread-1".into());
+
+        state.push_transcript(previous.clone());
+        state.push_transcript(retry);
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].task_id, "retry");
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[0].at, 10);
+        assert_eq!(users[0].client_message_id.as_deref(), Some("client-1"));
+        assert_eq!(users[0].attachments, previous.attachments);
+    }
+
+    #[test]
+    fn repeating_a_completed_prompt_keeps_a_new_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "completed", "completed");
+        state.push_transcript(retry_user_row(
+            "original-entry",
+            "completed",
+            "try again",
+            10,
+        ));
+        state.push_transcript(retry_user_row("repeat-entry", "retry", "try again", 20));
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[1].id, "repeat-entry");
+    }
+
+    #[test]
+    fn retry_after_cancelled_turn_with_different_text_keeps_a_new_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "cancelled", "cancelled");
+        state.push_transcript(retry_user_row(
+            "original-entry",
+            "cancelled",
+            "try again",
+            10,
+        ));
+        state.push_transcript(retry_user_row(
+            "new-entry",
+            "retry",
+            "try something else",
+            20,
+        ));
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[1].id, "new-entry");
+    }
+
+    #[test]
+    fn retry_does_not_reuse_a_cancelled_row_that_is_not_the_last_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "failed", "failed");
+        retry_task(&mut state, "middle", "completed");
+        state.push_transcript(retry_user_row("original-entry", "failed", "try again", 10));
+        state.push_transcript(retry_user_row(
+            "middle-entry",
+            "middle",
+            "another prompt",
+            15,
+        ));
+        state.push_transcript(retry_user_row("retry-entry", "retry", "try again", 20));
+
+        let matching = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user" && entry.text == "try again")
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 2);
+        assert_eq!(matching[0].id, "original-entry");
+        assert_eq!(matching[1].id, "retry-entry");
     }
 
     #[test]

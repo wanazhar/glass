@@ -59,10 +59,12 @@ Enable the experimental capability explicitly:
 glass --experimental-extensions capabilities
 ```
 
-This prints `experimental` only when the native sandbox is detected. Glass
-prints a warning because extension code is untrusted and the interface may
-break. A missing sandbox remains `blockedBySecurityGate`; the opt-in never
-falls back to an ordinary unsandboxed subprocess.
+This prints the full capability manifest. Its
+`capabilityStatuses.extensions` value is `experimental` only when the native
+sandbox is detected. Glass prints a warning because extension code is
+untrusted and the interface may break. A missing sandbox remains
+`blockedBySecurityGate`; the opt-in never falls back to an ordinary
+unsandboxed subprocess.
 
 Use the explicit sandbox entry point:
 

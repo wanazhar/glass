@@ -16,7 +16,8 @@ fallback.
 
 ## Product constraints
 
-- Raw JSON over CDP WebSockets; no Playwright or Chromium automation wrapper.
+- Owned typed browser runtimes; no Playwright or Chromium automation wrapper.
+  The explicit Chromium path uses bounded JSON over CDP WebSockets.
 - Keep the client binary, resident memory, CDP round trips, and returned
   context small.
 - Screenshots are explicit visual requests, never an implicit observation cost.
@@ -80,24 +81,13 @@ silently enter the TUI/MCP/Chromium lifecycle shown above.
 - Browser-free CLI, MCP, protocol, and Rust helpers use the same stable Web IR,
   Task Protocol, and compiler contracts as live execution.
 - The TUI preserves its current layout, but browser I/O runs in a worker task rather than the render/input loop.
-- The native engine is enabled by default in feature-enabled products and
-  currently owns local and bounded HTTP(S) navigation (including bounded
-  standard padded-base64 `data:text/html`) in its current phase,
-  exposes bounded presentation/normal-flow and outer/content box geometry with
-  physical four-side padding/margin shorthand and longhand cascade plus
-  bounded physical min/max width/height constraints,
-  root horizontal and vertical viewport scrolling, plus native point hit testing through explicit Rust or native local CLI
-  paths. Its current Rust-only presentation artifacts include side-specific
-  solid/dashed/dotted-border paint, bounded physical circular border radii, a
-  bounded inline-box line placement, bounded fixed pixel line-height flow,
-  bounded direct-text flow fragments/source-order text paint, bounded word-aware
-  wrapping, bounded source-whitespace boundaries across supported inline flow,
-  and bounded `overflow:hidden` clips shared by paint, viewport projection, and
-  point hit-testing, bounded axis-specific `overflow-x`/`overflow-y`
-  `hidden`/`clip` clips through the same owner, a display list, a logical RGBA software surface, and
-  bounded PNG capture; it is the primary selected backend for current browser
-  entrypoints, while final Core Web Profile certification remains an explicit
-  issue #40 gate.
+- The native engine is enabled by default in feature-enabled products. Its
+  bounded implementation owns local and HTTP(S) navigation, HTML/CSS layout,
+  software paint and PNG capture, viewport scrolling and hit testing,
+  JavaScript/storage/cookie/dialog behavior, and structured observation within
+  the explicit limits documented by the native-engine architecture. It is the
+  primary selected backend for current browser entrypoints, while final Core
+  Web Profile certification remains an explicit issue #40 gate.
 
 ## Module index
 

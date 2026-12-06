@@ -377,6 +377,10 @@ mod tests {
             arguments: Value::Null,
             conflict: None,
             conversation_id: None,
+            category: None,
+            detail: None,
+            scope_kind: None,
+            scope_value: None,
         });
         assert_eq!(presence.status(&state), "waiting");
     }

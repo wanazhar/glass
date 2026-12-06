@@ -34,6 +34,30 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(600);
 /// ended, so the model learns the call never ran.
 const CANCELLED_APPROVAL: &str = "cancelled before this tool call ran";
 
+fn redact_tool_event(event: &mut RuntimeEvent) {
+    if event.kind != "tool_end" {
+        return;
+    }
+    let tool = event.data["tool"]
+        .as_str()
+        .or_else(|| event.data["name"].as_str())
+        .unwrap_or_default();
+    let redaction = if tool.starts_with("glass.browser.") {
+        "Browser result omitted from the event stream."
+    } else if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+        "Desktop contents omitted from the event stream."
+    } else {
+        return;
+    };
+    if let Some(object) = event.data.as_object_mut() {
+        if object.contains_key("text") {
+            object.insert("text".into(), value!(redaction));
+        }
+        object.remove("content");
+        object.remove("result");
+    }
+}
+
 /// Product instructions for a marble conversation.
 pub const SESSION_INSTRUCTIONS: &str = "You are a durable collaborator working inside the \
      user's workspace. Your tools are exactly the ones in the generated tool list below; Marble's \
@@ -455,6 +479,13 @@ pub struct ApprovalInbox {
     senders: Arc<Mutex<HashMap<String, mpsc::Sender<Approval>>>>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ApprovalContext {
+    pub risk: Option<crate::control::BrowserActionRisk>,
+    pub scope_kind: crate::control::GrantScopeKind,
+    pub scope_value: String,
+}
+
 impl ApprovalInbox {
     fn pending_map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PendingApproval>> {
         self.pending
@@ -476,6 +507,7 @@ impl ApprovalInbox {
         tool: &str,
         arguments: Value,
         conflict: Option<String>,
+        context: ApprovalContext,
     ) -> Receiver<Approval> {
         let (sender, receiver) = mpsc::channel();
         self.pending_map().insert(
@@ -487,6 +519,10 @@ impl ApprovalInbox {
                 arguments,
                 conflict,
                 conversation_id: None,
+                category: context.risk.as_ref().map(|risk| risk.category.clone()),
+                detail: context.risk.map(|risk| risk.detail),
+                scope_kind: Some(context.scope_kind),
+                scope_value: Some(context.scope_value),
             },
         );
         self.senders_map().insert(request_id.to_string(), sender);
@@ -571,7 +607,25 @@ fn wait_for_approval(
 }
 
 /// Workspace path a governed call names, for the control ledger.
-fn call_path(call: &ToolRequest) -> String {
+fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
+    if call.name.starts_with("glass.browser.") {
+        return call
+            .arguments
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(crate::browser::browser_origin)
+            .or_else(|| browser_origin.map(str::to_owned))
+            .unwrap_or_default();
+    }
+    if crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()) {
+        return call
+            .arguments
+            .get("app")
+            .and_then(Value::as_str)
+            .or_else(|| call.arguments.get("desktopEntryId").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned();
+    }
     call.arguments
         .get("path")
         .and_then(Value::as_str)
@@ -592,6 +646,7 @@ pub struct Conversation {
     router: ToolRouter,
     suppress_tools: bool,
     agent_tools: Option<AgentTools>,
+    autonomy: Option<crate::control::AutonomySettings>,
     /// A budget stop left the engine busy; replace it before the next turn.
     stale_runtime: bool,
     /// The current turn handed off or delegated and ends without a reply.
@@ -871,8 +926,18 @@ fn sandbox_conversation_runtime(
     let cargo = toolchain("CARGO_HOME", ".cargo");
     let cargo_credentials = cargo.join("credentials.toml");
     let cargo_credentials_legacy = cargo.join("credentials");
+    let browser = command_env(command, "GC_BROWSER_BIN").map(PathBuf::from);
+    let chrome_app = macos_chrome_app();
     for (key, path) in [
         ("EXECUTABLE", program.as_path()),
+        (
+            "BROWSER",
+            browser.as_deref().unwrap_or(Path::new("/dev/null")),
+        ),
+        (
+            "CHROME_APP",
+            chrome_app.as_deref().unwrap_or(Path::new("/dev/null")),
+        ),
         ("GITCONFIG", gitconfig.as_path()),
         ("RUSTUP_HOME", rustup.as_path()),
         ("CARGO_HOME", cargo.as_path()),
@@ -889,6 +954,8 @@ fn sandbox_conversation_runtime(
     let profile = sandbox_profile_with_credential_denies(
         r#"(version 1)
 (allow default)
+(allow process-exec (literal (param "BROWSER")))
+(allow process-exec (subpath (param "CHROME_APP")))
 (deny file-read*)
 (allow file-read-metadata)
 (allow file-read*
@@ -896,6 +963,8 @@ fn sandbox_conversation_runtime(
     (subpath (param "SESSION"))
     (subpath (param "WORKSPACE"))
     (literal (param "EXECUTABLE"))
+    (literal (param "BROWSER"))
+    (subpath (param "CHROME_APP"))
     (subpath "/System/Library")
     (subpath "/System/Volumes/Preboot/Cryptexes/OS")
     (subpath "/Library/Apple/System/Library")
@@ -977,9 +1046,66 @@ fn sandbox_conversation_runtime(
         sandbox.env(key, session.join(".tmp"));
     }
     sandbox.env("XDG_DATA_HOME", session.join(".core-data"));
+    sandbox.env("XDG_CACHE_HOME", session.join(".browser-cache"));
+    sandbox.env("GLASS_CACHE_HOME", session.join(".browser-cache"));
+    sandbox.env("XDG_CONFIG_HOME", session.join(".browser-config"));
+    sandbox.env("GLASS_CONFIG_HOME", session.join(".browser-config"));
     // Apple's Python writes bytecode under ~/Library/Caches, outside the chat.
     sandbox.env("PYTHONPYCACHEPREFIX", session.join(".tmp").join("pycache"));
     sandbox
+}
+
+#[cfg(target_os = "macos")]
+fn macos_chrome_app() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+    ];
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join("Library/Application Support"))
+        });
+    if let Some(install) = data_home.map(|home| home.join("glass/chromium")) {
+        if let Ok(entries) = std::fs::read_dir(install.join("current")) {
+            let version = entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .max_by_key(|entry| entry.file_name())
+                .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+                .map(|version| version.trim().to_owned());
+            if let Some(version) = version {
+                let architecture = if std::env::consts::ARCH == "aarch64" {
+                    "mac-arm64"
+                } else {
+                    "mac-x64"
+                };
+                candidates.push(
+                    install
+                        .join("versions")
+                        .join(version)
+                        .join(architecture)
+                        .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+                );
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|chrome| {
+            chrome
+                .ancestors()
+                .find(|parent| {
+                    parent
+                        .extension()
+                        .is_some_and(|extension| extension == "app")
+                })
+                .unwrap_or(chrome.as_path())
+                .to_path_buf()
+        })
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -1154,6 +1280,7 @@ impl Conversation {
             router,
             suppress_tools: false,
             agent_tools: None,
+            autonomy: None,
             stale_runtime: false,
             routed: false,
             roster: Vec::new(),
@@ -1334,6 +1461,7 @@ impl Conversation {
         scoped.speaker.clone_from(&self.speaker);
         scoped.knowledge_owner.clone_from(&self.knowledge_owner);
         scoped.agent_tools.clone_from(&self.agent_tools);
+        scoped.autonomy.clone_from(&self.autonomy);
         scoped.roster.clone_from(&self.roster);
         scoped.is_lead = self.is_lead;
         scoped.read_only_posture = self.read_only_posture;
@@ -1370,6 +1498,17 @@ impl Conversation {
         self.agent_tools = tools;
     }
 
+    pub(crate) fn set_autonomy(&mut self, autonomy: Option<crate::control::AutonomySettings>) {
+        self.autonomy = autonomy;
+    }
+
+    pub(crate) fn set_browser_policy(&mut self, restricted: bool, allowed_hosts: Vec<String>) {
+        self.router = self
+            .router
+            .clone()
+            .with_browser_policy(restricted, allowed_hosts);
+    }
+
     /// Who this Marble can ask and whether it leads; both shape its catalog.
     pub(crate) fn set_roster(&mut self, roster: Vec<String>, is_lead: bool) {
         self.roster = roster;
@@ -1400,13 +1539,15 @@ impl Conversation {
         let options = if suppress {
             SessionOptions::host(self.cwd.clone(), Vec::new())
         } else {
-            let mut catalog = ToolRouter::catalog_for(&self.roster);
+            let browser = self.agent_tools.as_ref().is_some_and(AgentTools::browser);
+            let desktop = self.agent_tools.as_ref().is_some_and(AgentTools::desktop);
+            let mut catalog = self.router.session_catalog(&self.roster, browser, desktop);
             if let Some(policy) = &self.agent_tools {
                 let lead = self.is_lead;
                 catalog.retain(|tool| {
                     let name = tool.name.as_str();
                     let lead_only = crate::tools::LEAD_TOOLS.contains(&name);
-                    (policy.allows(name) || crate::toolbook::always_held(name))
+                    (policy.allows_host_tool(name) || crate::toolbook::always_held(name))
                         && (!lead_only || lead)
                         && (!matches!(
                             name,
@@ -1414,24 +1555,32 @@ impl Conversation {
                                 | crate::tools::MARBLE_HANDOFF
                                 | crate::tools::MARBLE_DELEGATE
                         ) || !self.roster.is_empty())
+                        && (!self.read_only_posture || !crate::tools::is_write_tool(name))
                 });
                 let mut native: Vec<String> = policy
                     .native
                     .iter()
-                    .filter(|name| name.as_str() != crate::tools::BROWSER_TOOLS)
+                    .filter(|name| {
+                        !matches!(
+                            name.as_str(),
+                            crate::tools::BROWSER_TOOLS
+                                | crate::tools::BROWSER_READ
+                                | crate::tools::BROWSER_ACT
+                                | crate::tools::DESKTOP_CONTROL
+                        )
+                    })
                     .filter(|name| name.as_str() != "subagent" || policy.pebble_limit() > 0)
                     .cloned()
                     .collect();
                 if self.read_only_posture {
                     native.retain(|name| !crate::tools::CORE_WRITE_TOOLS.contains(&name.as_str()));
                 }
-                let browser = policy.browser() && !self.read_only_posture;
-                if native.is_empty() && !browser {
+                if native.is_empty() && !browser && !desktop {
                     return self.finish_options(SessionOptions::host(self.cwd.clone(), catalog));
                 }
                 let mut options = SessionOptions::mixed(self.cwd.clone(), catalog);
                 options.native_tools = Some(native);
-                options.browser_tools = Some(browser);
+                options.browser_tools = Some(false);
                 options.subagent_limit = Some(policy.pebble_limit());
                 options
             } else {
@@ -1616,7 +1765,21 @@ impl Conversation {
             pebbles: None,
         };
         let policy = card.map(|card| &card.tools).unwrap_or(&all);
-        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &[]);
+        let browser_tools = self.router.browser_tools();
+        let browser_names = browser_tools
+            .iter()
+            .map(|tool| format!("glass.browser.{}", tool.name.trim_start_matches("browser_")))
+            .collect::<Vec<_>>();
+        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &browser_names);
+        if !self.router.desktop_available() {
+            tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
+        }
+        for browser_tool in &browser_tools {
+            let entry = crate::toolbook::browser_info(browser_tool);
+            if let Some(existing) = tools.iter_mut().find(|tool| tool.name == entry.name) {
+                *existing = entry;
+            }
+        }
         let group_round = crate::everyone::is_group_session(conversation_id);
         if self.roster.is_empty() {
             tools.retain(|tool| {
@@ -2464,6 +2627,7 @@ impl Conversation {
                         event.kind.as_str(),
                         "text" | "reasoning" | "text_block_start" | "compacted"
                     ) {
+                        redact_tool_event(&mut event);
                         self.publish(&event.kind, event.data.clone());
                     }
                     sink(&event);
@@ -2472,7 +2636,8 @@ impl Conversation {
                     if self.suppress_tools
                         || budget.as_ref().is_some_and(|budget| budget.stop.is_some())
                         || self.agent_tools.as_ref().is_some_and(|policy| {
-                            !policy.allows(&call.name) && !crate::toolbook::always_held(&call.name)
+                            !policy.allows_host_tool(&call.name)
+                                && !crate::toolbook::always_held(&call.name)
                         })
                     {
                         self.client
@@ -2523,7 +2688,7 @@ impl Conversation {
                             auxiliary.push(id);
                         }
                     }
-                    let end = RuntimeEvent {
+                    let mut end = RuntimeEvent {
                         kind: "tool_end".into(),
                         data,
                         ..start
@@ -2533,6 +2698,7 @@ impl Conversation {
                         budget.observe(&end);
                     }
                     self.record_tool_rows(&tools);
+                    redact_tool_event(&mut end);
                     self.publish(&end.kind, end.data.clone());
                     sink(&end);
                 }
@@ -2765,7 +2931,7 @@ impl Conversation {
                 // it was refused and the surface shows an errored call.
                 self.record(
                     &call.name,
-                    &call_path(call),
+                    &call_path(call, self.router.last_browser_origin().as_deref()),
                     "stopped",
                     crate::host::STOPPED_TOOL,
                 );
@@ -2796,6 +2962,55 @@ impl Conversation {
                 }
             }
         }
+        if call.name.starts_with("glass.browser.") {
+            let origin = self.router.last_browser_origin().or_else(|| {
+                crate::browser::browser_origin(call.arguments["url"].as_str().unwrap_or(""))
+            });
+            let origin = origin.unwrap_or_default();
+            let summary = format!(
+                "{} {}",
+                crate::toolbook::browser_label(&call.name),
+                if outcome.is_error {
+                    "failed"
+                } else {
+                    "completed"
+                }
+            );
+            self.publish(
+                "browser.step",
+                value!({
+                    "at": crate::events::now_rfc3339(),
+                    "marble": self.knowledge_owner,
+                    "tool": call.name,
+                    "origin": origin,
+                    "summary": summary,
+                }),
+            );
+        } else if crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()) {
+            let app = call.arguments["app"]
+                .as_str()
+                .or_else(|| call.arguments["desktopEntryId"].as_str())
+                .unwrap_or("Desktop");
+            let summary = format!(
+                "{} {}",
+                crate::toolbook::label(&call.name),
+                if outcome.is_error {
+                    "failed"
+                } else {
+                    "completed"
+                }
+            );
+            self.publish(
+                "desktop.step",
+                value!({
+                    "at": crate::events::now_rfc3339(),
+                    "marble": self.knowledge_owner,
+                    "tool": call.name,
+                    "app": app,
+                    "summary": summary,
+                }),
+            );
+        }
         let data = value!({
             "requestId": key,
             "callId": call.call_id,
@@ -2818,8 +3033,13 @@ impl Conversation {
         scope: &ToolScope,
         cancel: Option<CancelToken<'_>>,
     ) -> (Approval, String) {
-        let path = call_path(call);
-        let verdict = self.verdict(&call.name, &path);
+        let path = call_path(call, self.router.last_browser_origin().as_deref());
+        let risk = crate::control::classify_browser_action(
+            &call.name,
+            &call.arguments,
+            self.router.last_browser_snapshot().as_deref(),
+        );
+        let verdict = self.verdict(&call.name, &path, &call.arguments, risk.as_ref());
         let (approval, decision, reason) = match verdict {
             Verdict::Allow { reason } => {
                 self.record(&call.name, &path, "allowed", &reason);
@@ -2861,6 +3081,8 @@ impl Conversation {
                             "callId": call.call_id,
                             "tool": call.name,
                             "arguments": call.arguments,
+                            "category": risk.as_ref().map(|risk| risk.category.as_str()),
+                            "detail": risk.as_ref().map(|risk| risk.detail.as_str()),
                             "conflict": conflict_note.clone(),
                             "conversationId": scope.conversation_id,
                         }),
@@ -2871,6 +3093,17 @@ impl Conversation {
                         &call.name,
                         call.arguments.clone(),
                         conflict_note,
+                        ApprovalContext {
+                            risk: risk.clone(),
+                            scope_kind: if call.name.starts_with("glass.browser.") {
+                                crate::control::GrantScopeKind::Origin
+                            } else if crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()) {
+                                crate::control::GrantScopeKind::App
+                            } else {
+                                crate::control::GrantScopeKind::Path
+                            },
+                            scope_value: path.clone(),
+                        },
                     );
                     self.approvals.place(key, &scope.conversation_id);
                     let decision = match wait_for_approval(&receiver, self.approval_timeout, cancel)
@@ -2909,14 +3142,38 @@ impl Conversation {
         (approval, reason)
     }
 
-    fn verdict(&self, tool: &str, path: &str) -> Verdict {
-        match &self.product {
+    fn verdict(
+        &self,
+        tool: &str,
+        path: &str,
+        _arguments: &Value,
+        risk: Option<&crate::control::BrowserActionRisk>,
+    ) -> Verdict {
+        let (verdict, default_autonomy) = match &self.product {
             Some(product) => {
                 let state = product.lock().unwrap_or_else(|error| error.into_inner());
-                state.control.classify(tool, path)
+                (
+                    state.control.classify(tool, path),
+                    state.control.autonomy.clone(),
+                )
             }
-            None => Verdict::Ask,
+            None => (Verdict::Ask, crate::control::AutonomySettings::default()),
+        };
+        if matches!(verdict, Verdict::Deny { .. }) {
+            return verdict;
         }
+        let mut default_autonomy = default_autonomy;
+        default_autonomy.normalize();
+        let autonomy = self.autonomy.as_ref().unwrap_or(&default_autonomy);
+        if (tool.starts_with("glass.browser.") || crate::desktop::DESKTOP_TOOLS.contains(&tool))
+            && autonomy.ask_before_everything
+        {
+            return Verdict::Ask;
+        }
+        if risk.is_some_and(|risk| autonomy.asks_for(&risk.category)) {
+            return Verdict::Ask;
+        }
+        verdict
     }
 
     fn record(&self, tool: &str, path: &str, decision: &str, reason: &str) {
@@ -3062,6 +3319,38 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_and_desktop_tool_results_are_redacted_from_events() {
+        for (tool, expected) in [
+            (
+                "glass.browser.snapshot",
+                "Browser result omitted from the event stream.",
+            ),
+            (
+                "glass.desktop.screenshot",
+                "Desktop contents omitted from the event stream.",
+            ),
+        ] {
+            let mut event = glass_runtime_client::RuntimeEvent {
+                session_id: "session".into(),
+                turn_id: "turn".into(),
+                kind: "tool_end".into(),
+                data: serde_json::json!({
+                    "tool": tool,
+                    "text": "sensitive page text",
+                    "content": "sensitive page text",
+                    "result": "sensitive page text",
+                    "callId": "call-1"
+                }),
+            };
+            super::redact_tool_event(&mut event);
+            assert_eq!(event.data["text"], expected);
+            assert!(event.data.get("content").is_none());
+            assert!(event.data.get("result").is_none());
+            assert_eq!(event.data["callId"], "call-1");
+        }
+    }
+
     #[test]
     fn macos_sandbox_denies_current_and_legacy_cargo_credentials() {
         let profile = super::sandbox_profile_with_credential_denies("(allow default)");
@@ -3520,6 +3809,11 @@ mod tests {
             "glass.workspace.list",
             Value::Null,
             None,
+            ApprovalContext {
+                risk: None,
+                scope_kind: crate::control::GrantScopeKind::Path,
+                scope_value: String::new(),
+            },
         );
         assert_eq!(inbox.pending().len(), 1);
         assert!(inbox.resolve("host:1", Approval::Approve));

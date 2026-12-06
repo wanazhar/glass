@@ -335,6 +335,14 @@ pub struct PendingApproval {
     /// The chat whose turn is waiting on this decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_kind: Option<crate::control::GrantScopeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_value: Option<String>,
 }
 
 /// One Core-native tool the engine has actually reached for.

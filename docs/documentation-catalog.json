@@ -4999,6 +4999,11 @@
         },
         {
           "level": "2",
+          "title": "Browser and desktop control",
+          "anchor": "browser-and-desktop-control"
+        },
+        {
+          "level": "2",
           "title": "Memory",
           "anchor": "memory"
         },

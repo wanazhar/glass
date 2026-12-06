@@ -6,8 +6,9 @@ import Foundation
 enum MarbleDecisionWords {
     static func approvalSummary(_ approval: MarbleApproval) -> (action: String, path: String?, preview: String?, fullChange: String?) {
         let action = action(tool: approval.tool)
+        let detail = approval.detail
         guard case .object(let arguments) = approval.arguments else {
-            return (action, nil, nil, nil)
+            return (action, nil, detail, nil)
         }
         func text(_ key: String) -> String? {
             guard case .string(let raw) = arguments[key],
@@ -15,7 +16,7 @@ enum MarbleDecisionWords {
             return raw
         }
         let path = text("path")
-        let excerpt = ["content", "query", "prompt", "command"].lazy.compactMap(text).first
+        let excerpt = detail ?? ["content", "query", "prompt", "command"].lazy.compactMap(text).first
         let preview = excerpt.map { $0.count > 240 ? String($0.prefix(240)) + "…" : $0 }
         let fullChange = approval.tool == "glass.workspace.write" ? text("content") : nil
         return (action, path, preview, fullChange)
@@ -29,6 +30,18 @@ enum MarbleDecisionWords {
         case "glass.workspace.list": return "List workspace files"
         case "glass.workspace.search": return "Search workspace"
         case "glass.crates.list": return "List workspace crates"
+        case "glass.browser.navigate": return "Browse the web"
+        case "glass.browser.click", "glass.browser.type", "glass.browser.key":
+            return "Act on a website"
+        case "glass.desktop.status": return "Check computer status"
+        case "glass.desktop.screenshot": return "Capture the computer screen"
+        case "glass.desktop.observe": return "Observe the computer"
+        case "glass.desktop.act", "glass.desktop.input": return "Control the computer"
+        case "glass.desktop.launch_app": return "Open a computer app"
+        case "glass.desktop.windows": return "List computer windows"
+        case "glass.desktop.wait": return "Wait for the computer"
+        case let tool where tool.hasPrefix("glass.browser."):
+            return "Browser: " + tool.dropFirst("glass.browser.".count).replacingOccurrences(of: "_", with: " ")
         case "glass.marble.ask": return "Ask another Marble"
         case "glass.marble.handoff": return "Hand off to another Marble"
         case "glass.reply.attach": return "Attach to the reply"

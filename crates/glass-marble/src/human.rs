@@ -76,6 +76,9 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     });
     if params["kind"] == "question" {
         prompt["questions"] = params["questions"].clone();
+        if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
+            prompt["threadId"] = json!(thread_id);
+        }
     }
     pending_map().insert(
         ticket,
@@ -229,6 +232,7 @@ mod tests {
         let prompt = open(json!("human-1"), &params("s-wait"), "chat-a");
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();
         assert!(prompt.get("secret").is_none());
+        assert!(prompt.get("threadId").is_none());
         assert!(pending().iter().any(|open| open["ticket"] == ticket));
         assert!(take_answered("chat-a").is_empty());
         assert_eq!(answer(&ticket, Some(" ".into())), Err("invalid_secret"));
@@ -249,6 +253,7 @@ mod tests {
     fn a_question_is_answered_with_one_choice_per_question() {
         let params = json!({
             "sessionId": "s-question", "turnId": "t", "kind": "question",
+            "threadId": "thread-question",
             "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
             "questions": [
                 {"question": "Which account?", "options": [{"label": "Work"}, {"label": "Personal"}]},
@@ -256,6 +261,7 @@ mod tests {
             ]
         });
         let prompt = open(json!("human-q"), &params, "chat-q");
+        assert_eq!(prompt["threadId"], "thread-question");
         assert_eq!(prompt["questions"][0]["question"], "Which account?");
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();
         assert_eq!(answer(&ticket, Some("x".into())), Err("answers_required"));

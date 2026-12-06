@@ -291,6 +291,7 @@ pub struct Notification {
     pub body: String,
     pub conversation_id: String,
     pub task_id: String,
+    pub card_id: Option<String>,
 }
 
 impl Notification {
@@ -316,7 +317,23 @@ impl Notification {
             body,
             conversation_id: conversation_id.to_string(),
             task_id: task_id.to_string(),
+            card_id: None,
         }
+    }
+
+    pub fn with_card(mut self, card_id: impl Into<String>) -> Self {
+        let card_id = card_id.into();
+        self.card_id = (!card_id.trim().is_empty()).then_some(card_id);
+        self
+    }
+
+    fn needs_you_link(&self) -> String {
+        let mut query = format!("conversation={}", query_component(&self.conversation_id));
+        if let Some(card) = self.card_id.as_deref() {
+            query.push_str("&card=");
+            query.push_str(&query_component(card));
+        }
+        format!("glassmarble://needs-you?{query}")
     }
 
     /// JSON body posted to a webhook.
@@ -328,6 +345,8 @@ impl Notification {
             "body": self.body,
             "conversationId": self.conversation_id,
             "taskId": self.task_id,
+            "cardId": self.card_id,
+            "deepLink": self.needs_you_link(),
             "at": now_millis(),
         })
     }
@@ -344,9 +363,23 @@ impl Notification {
                 "event": self.event,
                 "conversationId": self.conversation_id,
                 "taskId": self.task_id,
+                "cardId": self.card_id,
+                "deepLink": self.needs_you_link(),
             }
         })
     }
+}
+
+fn query_component(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            output.push(char::from(byte));
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    output
 }
 
 /// Outcome of one delivery attempt, useful for logs and the test route.
@@ -622,7 +655,8 @@ pub fn spawn_event_watcher(events: EventBus, state: Arc<Mutex<ProductState>>) {
                             format!("{tool} is waiting for your decision: {arguments}"),
                             &event.conversation_id,
                             &event.task_id,
-                        );
+                        )
+                        .with_card(request_id.clone());
                         if !request_id.is_empty() {
                             outstanding.insert(
                                 request_id,
@@ -1114,14 +1148,26 @@ mod tests {
 
     #[test]
     fn payloads_carry_enough_to_deep_link() {
-        let notification =
-            Notification::new("approval", "Marble needs you", "read notes.md", "c1", "t1");
+        let notification = Notification::new(
+            "approval",
+            "Marble needs you",
+            "read notes.md",
+            "chat / one",
+            "t1",
+        )
+        .with_card("approval/1");
         let webhook = notification.webhook_payload();
         assert_eq!(webhook["event"], json!("approval"));
-        assert_eq!(webhook["conversationId"], json!("c1"));
+        assert_eq!(webhook["conversationId"], json!("chat / one"));
+        assert_eq!(
+            webhook["deepLink"],
+            json!("glassmarble://needs-you?conversation=chat%20%2F%20one&card=approval%2F1")
+        );
         let apns = notification.apns_payload();
         assert_eq!(apns["aps"]["alert"]["title"], json!("Marble needs you"));
         assert_eq!(apns["marble"]["taskId"], json!("t1"));
+        assert_eq!(apns["marble"]["cardId"], json!("approval/1"));
+        assert_eq!(apns["marble"]["deepLink"], webhook["deepLink"]);
     }
 
     #[test]

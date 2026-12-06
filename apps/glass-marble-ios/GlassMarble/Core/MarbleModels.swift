@@ -92,6 +92,8 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var conflict: String?
     /// The chat whose turn waits on this decision.
     var conversationId: String? = nil
+    var category: String? = nil
+    var detail: String? = nil
 
     var id: String { requestId }
 
@@ -560,10 +562,20 @@ struct MarbleAgentCard: Codable, Equatable {
         }
     }
 
+    struct Autonomy: Codable, Equatable {
+        var signIn = true
+        var payment = true
+        var sendAsUser = true
+        var delete = true
+        var irreversible = true
+        var askBeforeEverything = false
+    }
+
     var voice = ""
     var model = ""
     var whenToSpeak = Speaking.relevant
     var tools = Tools()
+    var autonomy: Autonomy?
     var inEveryone = false
 }
 
@@ -1503,18 +1515,8 @@ enum MarbleAgentTools {
         ("Save checkpoints", "checkpoint"),
         ("Rewind to a checkpoint", "rewind"),
         ("Wait", "wait"),
-        ("Browser", "browser"),
-        ("Desktop status", "desktop_status"),
-        ("Desktop screenshot", "desktop_screenshot"),
-        ("Observe the desktop", "desktop_observe"),
-        ("Act on the desktop", "desktop_act"),
-        ("Type and click", "desktop_input"),
-        ("Open apps", "desktop_launch_app"),
-        ("Clipboard", "desktop_clipboard"),
-        ("Windows", "desktop_windows"),
-        ("Desktop files", "desktop_files"),
-        ("Wait for the desktop", "desktop_wait"),
-        ("Record the screen", "desktop_record"),
+        ("Use the browser", "browser"),
+        ("Control the computer", "desktop_control"),
     ]
 
     /// Tools every agent holds: finding its tools and attaching results.
@@ -1531,6 +1533,8 @@ enum MarbleAgentTools {
         if let match = (choices + nativeChoices + alwaysHeld).first(where: { $0.1 == tool }) {
             return match.0
         }
+        if tool == "browser" { return "Use the browser" }
+        if tool == "desktop_control" { return "Control the computer" }
         if tool.hasPrefix("browser_") || tool.hasPrefix("browser.") {
             return "Browser: " + tool.dropFirst(8).replacingOccurrences(of: "_", with: " ")
         }

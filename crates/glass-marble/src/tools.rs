@@ -5,6 +5,7 @@
 //! against one workspace root, so an approved tool cannot reach outside it.
 
 use crate::MarbleError;
+use crate::browser::BrowserPool;
 use crate::crates::{CRATES_TOOL, CrateMap};
 use glass_runtime_client::ToolDefinition;
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,14 @@ pub const MARBLE_TOOLS: &[&str] = &[
     REPLY_ATTACH,
     CHART_CREATE,
     SCREEN_CAPTURE,
+    crate::desktop::DESKTOP_STATUS,
+    crate::desktop::DESKTOP_SCREENSHOT,
+    crate::desktop::DESKTOP_OBSERVE,
+    crate::desktop::DESKTOP_ACT,
+    crate::desktop::DESKTOP_INPUT,
+    crate::desktop::DESKTOP_LAUNCH_APP,
+    crate::desktop::DESKTOP_WINDOWS,
+    crate::desktop::DESKTOP_WAIT,
 ];
 
 /// Tools only the Lead holds: delegation and orchestration.
@@ -72,41 +81,23 @@ pub const CORE_TOOLS: &[&str] = &[
     "rewind",
     "wait",
     "subagent",
-    "desktop_status",
-    "desktop_screenshot",
-    "desktop_observe",
-    "desktop_act",
-    "desktop_input",
-    "desktop_launch_app",
-    "desktop_clipboard",
-    "desktop_windows",
-    "desktop_files",
-    "desktop_wait",
-    "desktop_record",
 ];
 
 /// Core tools that can change the workspace, the machine or the desktop.
-pub const CORE_WRITE_TOOLS: &[&str] = &[
-    "bash",
-    "checkpoint",
-    "rewind",
-    "desktop_act",
-    "desktop_input",
-    "desktop_launch_app",
-    "desktop_clipboard",
-    "desktop_files",
-    "desktop_record",
-];
+pub const CORE_WRITE_TOOLS: &[&str] = &["bash", "checkpoint", "rewind"];
 
 /// The `browser_*` tools come from the installed glass-browser; access to
 /// them is one switch because their catalog is versioned with that binary.
 pub const BROWSER_TOOLS: &str = "browser";
+pub const BROWSER_READ: &str = "browser_read";
+pub const BROWSER_ACT: &str = "browser_act";
+pub const DESKTOP_CONTROL: &str = "desktop_control";
 
 /// Which tools one Marble holds: each Core tool by name, and each host tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTools {
-    /// Core tools by name, plus `browser` for the glass-browser catalog.
+    /// Core tools by name plus browser read/act access.
     /// Older cards stored `true`/`false` for all-or-nothing access.
     #[serde(default, deserialize_with = "native_tools")]
     pub native: Vec<String>,
@@ -138,7 +129,7 @@ fn native_tools<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-/// Every Core tool plus the browser catalog.
+/// Every Core tool plus host-owned browser access.
 pub fn all_native_tools() -> Vec<String> {
     CORE_TOOLS
         .iter()
@@ -158,11 +149,12 @@ impl AgentTools {
         {
             return Err("unknown Marble tool".into());
         }
-        if self
-            .native
-            .iter()
-            .any(|name| name != BROWSER_TOOLS && !CORE_TOOLS.contains(&name.as_str()))
-        {
+        if self.native.iter().any(|name| {
+            !matches!(
+                name.as_str(),
+                BROWSER_TOOLS | BROWSER_READ | BROWSER_ACT | DESKTOP_CONTROL
+            ) && !CORE_TOOLS.contains(&name.as_str())
+        }) {
             return Err("unknown Core tool".into());
         }
         if self.pebbles.is_some_and(|limit| limit > MAX_PEBBLES) {
@@ -181,13 +173,36 @@ impl AgentTools {
         self.allowed.iter().any(|tool| tool == name)
     }
 
+    pub(crate) fn allows_host_tool(&self, name: &str) -> bool {
+        self.allows(name)
+            || (name.starts_with("glass.browser.")
+                && if crate::browser::is_act_tool(name) {
+                    self.browser_act()
+                } else {
+                    self.browser_read()
+                })
+            || (name.starts_with("glass.desktop.") && self.desktop())
+    }
+
     /// Whether this card holds the named Core tool.
     pub fn has_native(&self, name: &str) -> bool {
         self.native.iter().any(|tool| tool == name)
     }
 
     pub fn browser(&self) -> bool {
-        self.has_native(BROWSER_TOOLS)
+        self.browser_read() || self.browser_act()
+    }
+
+    pub fn browser_read(&self) -> bool {
+        self.has_native(BROWSER_TOOLS) || self.has_native(BROWSER_READ)
+    }
+
+    pub fn browser_act(&self) -> bool {
+        self.has_native(BROWSER_TOOLS) || self.has_native(BROWSER_ACT)
+    }
+
+    pub fn desktop(&self) -> bool {
+        self.has_native(DESKTOP_CONTROL)
     }
 
     /// How many Pebbles this Marble may run at once.
@@ -221,6 +236,13 @@ pub fn is_misuse(error: &str) -> bool {
 /// Whether one governed tool changes the workspace.
 pub fn is_write_tool(name: &str) -> bool {
     name == WORKSPACE_WRITE
+        || crate::browser::is_act_tool(name)
+        || matches!(
+            name,
+            crate::desktop::DESKTOP_ACT
+                | crate::desktop::DESKTOP_INPUT
+                | crate::desktop::DESKTOP_LAUNCH_APP
+        )
 }
 
 /// Who is asking for one governed call: the chat and the turn it belongs to.
@@ -793,6 +815,10 @@ pub struct ToolRouter {
     leases: PathLeases,
     /// Runs the Marble-owned tools when the host wires a roster behind it.
     ask: Option<MarbleHandler>,
+    browser: Option<Arc<BrowserPool>>,
+    browser_restricted: bool,
+    browser_hosts: Vec<String>,
+    desktop: Option<Arc<crate::desktop::DesktopProxy>>,
 }
 
 impl std::fmt::Debug for ToolRouter {
@@ -814,7 +840,47 @@ impl ToolRouter {
             root,
             leases: PathLeases::shared(),
             ask: None,
+            browser: None,
+            browser_restricted: false,
+            browser_hosts: Vec::new(),
+            desktop: None,
         })
+    }
+
+    pub fn with_browser(mut self, browser: Arc<BrowserPool>) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    pub(crate) fn with_browser_opt(mut self, browser: Option<Arc<BrowserPool>>) -> Self {
+        self.browser = browser;
+        self
+    }
+
+    pub(crate) fn browser_tools(&self) -> Vec<crate::browser::BrowserTool> {
+        self.browser
+            .as_ref()
+            .map(|browser| browser.tools().to_vec())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn desktop_available(&self) -> bool {
+        cfg!(target_os = "linux") && self.desktop.is_some()
+    }
+
+    pub(crate) fn with_browser_policy(
+        mut self,
+        restricted: bool,
+        allowed_hosts: Vec<String>,
+    ) -> Self {
+        self.browser_restricted = restricted;
+        self.browser_hosts = allowed_hosts;
+        self
+    }
+
+    pub fn with_desktop(mut self, desktop: Option<Arc<crate::desktop::DesktopProxy>>) -> Self {
+        self.desktop = desktop;
+        self
     }
 
     /// Wire the marble-ask handler for this session.
@@ -830,9 +896,25 @@ impl ToolRouter {
         &self.root
     }
 
+    pub(crate) fn last_browser_snapshot(&self) -> Option<String> {
+        self.browser
+            .as_ref()
+            .and_then(|browser| browser.last_snapshot(&self.root))
+    }
+
+    pub(crate) fn last_browser_origin(&self) -> Option<String> {
+        self.browser
+            .as_ref()
+            .and_then(|browser| browser.last_origin(&self.root))
+    }
+
     pub(crate) fn in_workspace(&self, root: &Path) -> Result<Self, MarbleError> {
         let mut router = Self::new(root)?;
         router.ask = self.ask.clone();
+        router.browser = self.browser.clone();
+        router.browser_restricted = self.browser_restricted;
+        router.browser_hosts = self.browser_hosts.clone();
+        router.desktop = self.desktop.clone();
         Ok(router)
     }
 
@@ -844,8 +926,35 @@ impl ToolRouter {
     /// The catalog with the Marble names other Marbles can be asked, so the
     /// model picks a real one instead of guessing.
     pub fn catalog_for(roster: &[String]) -> Vec<ToolDefinition> {
+        Self::catalog_for_browser(roster, None)
+    }
+
+    pub fn catalog_for_browser(
+        roster: &[String],
+        browser: Option<&BrowserPool>,
+    ) -> Vec<ToolDefinition> {
         let mut tools = Self::workspace_catalog();
         tools.extend(marble_definitions(roster));
+        if let Some(browser) = browser {
+            tools.extend(browser.definitions());
+        }
+        tools.extend(crate::desktop::DesktopProxy::definitions());
+        tools
+    }
+
+    pub fn session_catalog(
+        &self,
+        roster: &[String],
+        allow_browser: bool,
+        allow_desktop: bool,
+    ) -> Vec<ToolDefinition> {
+        let mut tools = Self::catalog_for_browser(
+            roster,
+            allow_browser.then_some(self.browser.as_deref()).flatten(),
+        );
+        if !allow_desktop || !cfg!(target_os = "linux") || self.desktop.is_none() {
+            tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
+        }
         tools
     }
 
@@ -940,6 +1049,28 @@ impl ToolRouter {
             WORKSPACE_SEARCH => self.search(arguments),
             WORKSPACE_WRITE => self.write(scope, arguments),
             CRATES_TOOL => self.crates(arguments),
+            name if name.starts_with("glass.browser.") => self
+                .browser
+                .as_ref()
+                .map(|browser| {
+                    browser.execute_configured(
+                        &self.root,
+                        name,
+                        arguments.clone(),
+                        self.browser_restricted,
+                        &self.browser_hosts,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    ToolOutcome::error("browser tools are unavailable on this host")
+                }),
+            name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
+                .ask
+                .as_ref()
+                .map(|handler| handler(scope, name, arguments))
+                .unwrap_or_else(|| {
+                    ToolOutcome::error("desktop tools are unavailable on this host")
+                }),
             name if MARBLE_TOOLS.contains(&name) => self
                 .ask
                 .as_ref()
@@ -1570,5 +1701,38 @@ mod tests {
             assert!(tool.name.starts_with("glass."));
             assert_eq!(tool.input_schema["type"], json!("object"));
         }
+    }
+
+    #[test]
+    fn native_browser_and_desktop_access_authorizes_their_host_tools() {
+        let browser = AgentTools {
+            native: vec![BROWSER_TOOLS.into()],
+            ..AgentTools::default()
+        };
+        assert!(browser.allows_host_tool("glass.browser.snapshot"));
+        assert!(browser.allows_host_tool("glass.browser.click"));
+        assert!(!browser.allows_host_tool(crate::desktop::DESKTOP_STATUS));
+
+        let browser_read = AgentTools {
+            native: vec![BROWSER_READ.into()],
+            ..AgentTools::default()
+        };
+        assert!(browser_read.allows_host_tool("glass.browser.snapshot"));
+        assert!(!browser_read.allows_host_tool("glass.browser.click"));
+
+        let browser_act = AgentTools {
+            native: vec![BROWSER_ACT.into()],
+            ..AgentTools::default()
+        };
+        assert!(!browser_act.allows_host_tool("glass.browser.snapshot"));
+        assert!(browser_act.allows_host_tool("glass.browser.click"));
+
+        let desktop = AgentTools {
+            native: vec![DESKTOP_CONTROL.into()],
+            ..AgentTools::default()
+        };
+        assert!(desktop.allows_host_tool(crate::desktop::DESKTOP_STATUS));
+        assert!(desktop.allows_host_tool(crate::desktop::DESKTOP_INPUT));
+        assert!(!desktop.allows_host_tool("glass.browser.snapshot"));
     }
 }

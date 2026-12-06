@@ -103,6 +103,41 @@ impl PrismPool {
             .cloned()
     }
 
+    fn desktop_control_payload(&self) -> Value {
+        let Some(desktop) = &self.desktop else {
+            return json!({"holder":{"kind":null},"queue":[]});
+        };
+        let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
+        let state = self.lock_state();
+        let marble_name = |id: &str| {
+            if id == "marble" {
+                state.prism.default_marble().name
+            } else {
+                state
+                    .prism
+                    .get(id)
+                    .map(|marble| marble.name.clone())
+                    .unwrap_or_else(|| id.to_owned())
+            }
+        };
+        let holder = if user_holds_control {
+            json!({"kind":"user"})
+        } else if let Some((marble, _task)) = owner {
+            json!({"kind":"marble","marble":marble,"name":marble_name(&marble)})
+        } else {
+            json!({"kind":null})
+        };
+        let queue = queue
+            .iter()
+            .map(|marble| json!({"marble":marble,"name":marble_name(marble)}))
+            .collect::<Vec<_>>();
+        let mut payload = json!({"holder":holder,"queue":queue});
+        if let Some((marble, reason)) = needs_user {
+            payload["needsUser"] = json!({"reason":reason,"marble":marble});
+        }
+        payload
+    }
+
     /// The tools `marble` holds right now, as its manual lists them.
     pub(crate) fn held_tools(&self, marble: &PrismMarble) -> Vec<toolbook::ToolInfo> {
         let all = crate::tools::AgentTools {
@@ -125,7 +160,36 @@ impl PrismPool {
                     .all(|other| other.id == marble.id),
             )
         };
-        let mut tools = toolbook::effective_tools(policy, marble.id == "lead", &[]);
+        let browser = self.browser.as_ref().map(|pool| {
+            pool.tools()
+                .iter()
+                .map(|tool| format!("glass.browser.{}", tool.name.trim_start_matches("browser_")))
+                .collect::<Vec<_>>()
+        });
+        let mut tools = toolbook::effective_tools(
+            policy,
+            marble.id == "lead",
+            browser.as_deref().unwrap_or_default(),
+        );
+        if !cfg!(target_os = "linux") || self.desktop.is_none() {
+            tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
+        } else {
+            for name in crate::desktop::DESKTOP_TOOLS {
+                if let Some(entry) = tools.iter_mut().find(|entry| entry.name == *name) {
+                    *entry = toolbook::desktop_info(name);
+                }
+            }
+        }
+        if policy.browser()
+            && let Some(browser) = &self.browser
+        {
+            for tool in browser.tools() {
+                let name = format!("glass.browser.{}", tool.name.trim_start_matches("browser_"));
+                if let Some(entry) = tools.iter_mut().find(|entry| entry.name == name) {
+                    *entry = toolbook::browser_info(tool);
+                }
+            }
+        }
         if alone {
             tools.retain(|tool| {
                 !matches!(
@@ -183,8 +247,36 @@ impl PrismPool {
             REPLY_ATTACH => self.attach_path(&marble, root, scope, arguments),
             CHART_CREATE => self.chart(scope, arguments),
             SCREEN_CAPTURE => self.capture(scope, arguments),
+            name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
+                .desktop
+                .as_ref()
+                .map(|desktop| desktop.execute(&marble.id, scope, root, name, arguments))
+                .unwrap_or_else(|| ToolOutcome::error("No desktop on this host.")),
             _ => ToolOutcome::error(format!("{name} is not a Marble tool")),
         };
+        if crate::desktop::DESKTOP_TOOLS.contains(&name) {
+            let app = arguments["app"]
+                .as_str()
+                .or_else(|| arguments["desktopEntryId"].as_str())
+                .unwrap_or("Desktop");
+            self.events.publish(
+                &scope.conversation_id,
+                &scope.task_id,
+                "desktop.step",
+                json!({
+                    "marble":marble.id,
+                    "tool":name,
+                    "app":app,
+                    "summary":format!("{} {}", toolbook::desktop_info(name).label, if outcome.is_error { "failed" } else { "completed" }),
+                }),
+            );
+            self.events.publish(
+                &scope.conversation_id,
+                &scope.task_id,
+                "desktop.control",
+                self.desktop_control_payload(),
+            );
+        }
         teach(name, outcome)
     }
 

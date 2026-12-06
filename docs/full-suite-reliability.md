@@ -14,13 +14,10 @@ LSP, DAP, test discovery, process inspection, and bounded event delivery.
 | workspace actor commands | 64 | sender backpressure is explicit |
 | workspace event history | newest 512 | `droppedEvents` and `lostBefore` report loss |
 | daemon event batch | 256 | larger/empty request is rejected |
-| Resident agent commands per worker | 32 | caller receives a queue-full conflict |
-| Resident agent worker events | 256 shared | the affected agent's `droppedEventCount` increments |
-| Resident agent retained history | newest 512 | older history is not presented as retained |
+| Core runtime output channel | 256 frames per runtime | bounded synchronous backpressure is explicit |
 
 These limits bound resident worker queues and retained history. Other services
-report their own limits in their contracts. The TUI displays each agent's retained and
-dropped event counts. Daemon clients resume from an event cursor and can
+report their own limits in their contracts. Daemon clients resume from an event cursor and can
 distinguish “no new events” from “history was lost.” No queue silently grows
 with session duration.
 
@@ -38,8 +35,7 @@ The library suite proves:
    cannot retain the daemon registry or serialize unrelated workspaces.
 3. A fresh daemon client handle resumes the same workspace actor after its
    saved event cursor.
-4. Daemon event-ring and resident worker-channel overflow are bounded and
-   reported.
+4. Daemon event-ring overflow is bounded and reported.
 
 The fixture DAP test exercises actual Content-Length framing and an owned
 adapter process, but adapter-family certification remains in the separate real

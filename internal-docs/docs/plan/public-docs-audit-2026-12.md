@@ -36,7 +36,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/architecture/connection-presentation.md` | 184 | pending | — |
 | `docs/architecture/core-action-presentation.md` | 63 | verified-accurate | Read all 63 lines. Verified commandPresentationVersion 1 and presentationKind emission in the Core runtime, additive typed presentation/fallback behavior, command-class dispositions against runtime tests, catalogue completeness, Glass-owned SurfaceAction routing, unsupported-command/no-second-TUI behavior, owner-scoped errors/late responses, and stated test coverage. No inaccurate factual claim found.|
 | `docs/architecture/development-tui.md` | 1393 | pending | — |
-| `docs/architecture/experience.md` | 67 | pending | — |
+| `docs/architecture/experience.md` | 67 | verified-accurate | Read all 67 lines. Verified single experience contract, advisory-memory/fresh-revision authority, progressive surface evidence, fail-closed backend profiles, workspace generation references, bounded/redacted result projections, mutation-lease split, versioned replay bundle restrictions, interface map command/tool/Rust names, experience resource role, doctor boundary, and real-versus-partial evidence caveats. No inaccurate factual claim found.|
 | `docs/architecture/mobile-cockpit.md` | 258 | pending | — |
 | `docs/architecture/native-engine.md` | 5005 | pending | — |
 | `docs/architecture/native-journey-corpus.md` | 156 | pending | — |
@@ -46,12 +46,12 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/architecture/tui.md` | 183 | pending | — |
 | `docs/bot-protection.md` | 76 | pending | — |
 | `docs/browser-host-rfc.md` | 596 | pending | — |
-| `docs/category-metric.md` | 69 | pending | — |
+| `docs/category-metric.md` | 69 | verified-accurate | Read all 69 lines. Verified methodology-only framing, wrong-target/failure separation, Glass-versus-Chrome memory measurement rule, compact-observe byte methodology, scorecard build/environment commands and report schema, comparison harness path, versioned results location, partial-evidence caution, and reporting rules. No inaccurate factual claim found.|
 | `docs/ci-platform-certification.md` | 81 | pending | — |
 | `docs/cli.md` | 900 | pending | Read fully. Checked inventory/nested-family structure against docs/cli-inventory.json, global defaults against clap definitions, native/external runtime sections, browser/session/project/agent/git/workflow/task/daemon/update/profile/prompt/output contracts. Confirmed glass.agent.delegate exists in the 346-tool fixture. Issues requiring correction/verification: --headed row conflicts with clap-owned-browser wording by saying visible Chromium requires explicit attach; portable Firefox/Safari command forms and native command inventory need live-help verification; project mutation flag placement and exact nested Git/GitHub routes need live-help verification.|
 | `docs/cli/experience.md` | 130 | pending | — |
 | `docs/credits-and-inspiration.md` | 23 | verified-accurate | Read all 23 lines. Verified attribution-only framing, independence/endorsement disclaimers, Pi/Codex/T3 research references, package-manifest/THIRD_PARTY boundary, frontend-guide link, and current-behavior caveat. No code behavior claim required correction.|
-| `docs/customization-governance.md` | 73 | pending | — |
+| `docs/customization-governance.md` | 73 | verified-accurate | Read all 73 lines. Verified Glass/Core permission ownership split, authority classes, inspection-record purpose, skill provenance labels/example shape, hook evidence fields, custom-tool declaration/evidence model, shell-command OS-authority warning, integration confirmation boundary, fixed 15-minute project-command cap in customization.rs, PROJECT labels/result prefixes, bounds, and no-sandbox guidance. No inaccurate factual claim found.|
 | `docs/daemon.md` | 225 | pending | — |
 | `docs/debugger.md` | 136 | pending | — |
 | `docs/demo.md` | 49 | verified-accurate | Read all 49 lines. Verified the TUI one-session storyboard, --incognito/--headed flags, navigate/observe/click --expected-revision forms, illustrative revision/reference caveat, typed stale_revision recovery advice, need to preserve one shared browser session, TypeScript/Python repository-client links, and privacy framing. No inaccurate factual claim found.|
@@ -65,7 +65,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/extensions.md` | 106 | pending | — |
 | `docs/feature-parity.md` | 40 | verified-accurate | Read all 40 lines. Verified feature-parity.json exists, declares exactly the four Linux/macOS targets, records the 0.3.0 baseline, uses the six documented statuses, marks ordinary capabilities shippedUncertified, marks native-extensions experimental only on linux-arm64 and blockedBySecurityGate elsewhere, excludes certified Windows runtime claims, and links the existing schema/certification guide. No inaccurate claim found.|
 | `docs/features.md` | 998 | pending | — |
-| `docs/full-suite-reliability.md` | 66 | pending | — |
+| `docs/full-suite-reliability.md` | 66 | updated | Read all 66 lines. Verified daemon workspace/client/command/event/batch constants (8/16/64/512/256), cursor recovery and stress commands, framed fixture-DAP caveat, browser-state versus live-browser distinction, and presentation-gate wording. Removed obsolete Pi-era resident-worker queue, dropped-history, and TUI dropped-count rows; documented the current bounded 256-frame Core runtime output channel and corrected the overflow stress summary.|
 | `docs/getting-started.md` | 405 | pending | — |
 | `docs/glass-core-harness.md` | 247 | pending | — |
 | `docs/glass-core-product.md` | 90 | pending | — |

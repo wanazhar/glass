@@ -1357,14 +1357,9 @@ final class MarbleStore: ObservableObject {
         }
         var presentation = MarbleFollowUpPresentation(entries: entries, queue: queue, conversationId: conversationId)
         if let conversationId, !conversationId.isEmpty {
-            let transcriptTexts = Set(transcript(for: conversationId).filter { $0.kind == "user" }.map(\.text))
-            for task in state.tasks where task.status == "queued" && task.conversationId == conversationId {
-                guard !task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                guard !transcriptTexts.contains(task.prompt) else { continue }
-                if seen.insert(task.id).inserted {
-                    presentation.unmatched.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: nil))
-                }
-            }
+            presentation.markQueued(state.tasks.filter {
+                $0.status == "queued" && $0.conversationId == conversationId && !seen.contains($0.id)
+            })
         }
         return presentation
     }

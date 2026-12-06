@@ -385,6 +385,27 @@ struct MarbleFollowUpPresentation {
             }
         }
     }
+
+    /// A follow-up to the default Marble waits as a `queued` task rather than a
+    /// control-queue entry. Label the row the person sent; a task with no row
+    /// yet is listed on its own.
+    mutating func markQueued(_ tasks: [MarbleTask]) {
+        for task in tasks where task.status == "queued" {
+            let prompt = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else { continue }
+            let row = entries.lastIndex { $0.kind == "user" && $0.taskId == task.id }
+                ?? entries.lastIndex {
+                    $0.kind == "user" && $0.taskId.isEmpty
+                        && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == prompt
+                        && !queuedRowIDs.contains($0.rowID)
+                }
+            if let row {
+                queuedRowIDs.insert(entries[row].rowID)
+            } else if !unmatched.contains(where: { $0.id == task.id }) {
+                unmatched.append(.init(id: task.id, text: task.prompt, position: nil))
+            }
+        }
+    }
 }
 
 /// One executable a crate ships, and whether the host can run it.

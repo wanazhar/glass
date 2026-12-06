@@ -23,6 +23,25 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertEqual(drained.entries.last?.taskId, "follow-up")
     }
 
+    func testQueuedDefaultMarbleTaskLabelsTheRowThePersonSent() {
+        let answered = MarbleEntry(conversationId: "chat", kind: "user", text: "Again", taskId: "first", at: 1)
+        let sent = MarbleEntry(conversationId: "chat", kind: "user", text: "Again", taskId: "queued-2", at: 2)
+        let typed = MarbleEntry(conversationId: "chat", kind: "user", text: "Also fish", taskId: "", at: 3)
+        let tasks = [
+            MarbleTask(id: "queued-2", conversationId: "chat", status: "queued", owner: "agent", prompt: "Again", at: 2),
+            MarbleTask(id: "queued-3", conversationId: "chat", status: "queued", owner: "agent", prompt: "Also fish", at: 3),
+            MarbleTask(id: "queued-4", conversationId: "chat", status: "queued", owner: "agent", prompt: "Not shown yet", at: 4),
+            MarbleTask(id: "done", conversationId: "chat", status: "completed", owner: "agent", prompt: "Again", at: 5),
+        ]
+        var presentation = MarbleFollowUpPresentation(entries: [answered, sent, typed], queue: [], conversationId: "chat")
+        presentation.markQueued(tasks)
+        XCTAssertEqual(presentation.queuedRowIDs, [sent.rowID, typed.rowID])
+        XCTAssertEqual(presentation.unmatched.map(\.id), ["queued-4"])
+        var drained = MarbleFollowUpPresentation(entries: [answered, sent, typed], queue: [], conversationId: "chat")
+        drained.markQueued([])
+        XCTAssertTrue(drained.queuedRowIDs.isEmpty)
+    }
+
     func testAttachmentOnlyFollowUpPreservesItsAttachmentThroughDrain() throws {
         let payload = #"{"id":"queue-1","text":"See attached.","conversationId":"chat","at":2,"clientMessage":{"id":"client-1","entry_id":"entry-1"},"attachments":[{"id":"photo","scopeId":"chat","name":"Photo.jpg","mediaType":"image/jpeg","sizeBytes":10,"isImage":true,"createdAt":1}]}"#
         let item = try JSONDecoder().decode(MarbleQueuedTurn.self, from: Data(payload.utf8))

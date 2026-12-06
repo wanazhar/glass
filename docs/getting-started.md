@@ -251,39 +251,41 @@ Continuous browser pixels are off by default. In the development TUI use
 
 ## Path C: observe and act in a browser
 
-Use a dedicated profile or incognito session. Keep CDP on loopback.
+The default native runtime is local and does not expose CDP. Use `--incognito`
+when storage should remain in memory, or `--profile NAME` for persistent native
+storage. Chromium/CDP is an explicit migration runtime; keep its debugging
+endpoint on loopback when you select it.
 
-For disposable state:
-
-```console
-glass --incognito --headed navigate https://example.com
-```
-
-For an authenticated profile:
+For disposable native state:
 
 ```console
-glass profiles create work
-glass --profile work --headed navigate https://example.com
+glass --incognito navigate https://example.com
 ```
 
-In a resident TUI, MCP, daemon, or Rust session, observe before acting:
+For persistent native storage:
 
 ```console
-glass observe --level interactive
+glass --profile work navigate https://example.com
 ```
 
-The result includes a browser revision and bounded references such as
-`r7:b42`. Use both for the action:
+One-shot CLI commands are stateless. Use a named session when observation and
+action must share page state across commands:
 
 ```console
-glass click r7:b42 --expected-revision 7
+glass session start review
+glass --session review navigate https://example.com
+glass --session review observe --level interactive
+glass --session review click r7:b42 --expected-revision 7
+glass session stop review
 ```
 
-The action path is resolve exactly one target, check revision and policy,
-dispatch, observe again, and report verification. Glass refuses ambiguous and
-stale targets. If transport fails after dispatch, the result can be
-`indeterminate`; re-observe or use returned recovery data instead of retrying
-blindly.
+The observation result includes a browser revision and bounded references such
+as `r7:b42`; use the values returned by your own observation rather than
+copying this example literally. The action path is resolve exactly one target,
+check revision and policy, dispatch, observe again, and report verification.
+Glass refuses ambiguous and stale targets. If transport fails after dispatch,
+the result can be `indeterminate`; re-observe or use returned recovery data
+instead of retrying blindly.
 
 Normal observation does not request screenshots, full DOM, form values,
 cookies, PDFs, network diagnostics, or evaluated JavaScript. Invoke those
@@ -292,86 +294,11 @@ operations explicitly and treat their output as sensitive.
 Continue with [Semantic observations](semantic-observation.md), [Actions and
 revisions](actions.md), and [Policy](policy.md).
 
-## Path D: use Glass from an iPhone or remote shell
-
-Connect to the machine that owns the project and credentials, then start the
-mobile layout:
-
-```console
-ssh you@workstation
-cd /path/to/project
-glass --tui-layout mobile
-```
-
-Glass separates terminal geometry, network transport, graphics capability,
-shell, and multiplexer. A phone-sized terminal does not by itself lower local
-render policy, and an SSH environment variable does not prove graphics
-support.
-
-The semantic-first phone UI works without pixels. Use Herdr or tmux to retain
-the PTY across detach. In the development TUI, use `browser view` from `Ctrl-K` for the
-selected live backend. For the private iPhone browser, choose `browser remote-open`
-from the general command palette; Glass prints a tokenized loopback URL and a hint equivalent to:
-
-```console
-ssh -N -L PORT:127.0.0.1:PORT USER@HOST
-```
-
-Run that forward from the iPhone-side network, then open the printed local URL
-in Safari. Use `browser remote-status` from `Ctrl-K` while sharing and
-`browser remote-revoke` when finished. Never expose Chrome CDP publicly.
-
-Follow [Mobile and remote development](mobile-remote.md) for forwarding,
-Herdr, Mosh, Remote View, browser recovery, terminal compatibility, and
-troubleshooting.
-
-## Path E: connect an MCP client
-
-Generate configuration with an absolute executable path:
-
-```console
-glass mcp-config --client generic
-glass mcp-config --client claude-code
-glass mcp-config --client codex
-```
-
-The client must:
-
-1. start `glass --mcp` with stdout reserved for protocol frames;
-2. send `initialize` and accept the returned version/capability contract;
-3. send `notifications/initialized`;
-4. inspect `tools/list` for the exact installed schemas; and
-5. cancel bounded waits when the calling task is abandoned.
-
-Browser and project tools share the resident server's state. Mutating daemon
-operations additionally require the current mutation lease. Read [MCP
-integration](mcp.md) before writing a client.
-
-## Path F: embed the Rust library
-
-Add the focused package:
-
-```toml
-[dependencies]
-glass = { package = "glass-browser", version = "0.3" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
-
-The crate name is `glass_browser` unless Cargo renames it. The embedding
-application owns the native `BrowserSession` lifecycle and should call
-`close().await` to release its context. The explicit `CdpBrowserSession`
-migration API owns or attaches to Chrome; close owned sessions so Chrome can
-flush profile state, and never close an attached external browser.
-
-Read the [Rust SDK guide](rust-sdk.md) for launch/attach, policy, observations,
-actions, semantic execution, workflows, knowledge, backends, presentation,
-errors, and optional development-runtime APIs.
-
 ## Common first-run failures
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `doctor` cannot find Chrome | No supported executable was discovered | Install system Chrome/Chromium, run `install-chromium` where supported, or pass `--chrome-path`. |
+| `doctor` cannot find Chrome | No supported Chromium/CDP executable was discovered | Use the default native runtime, install system Chrome/Chromium, run `install-chromium` where supported, or pass `--chrome-path` for the explicit Chromium runtime. |
 | Chrome exits with profile status 21 | A confined browser cannot access a host profile path | Upgrade to 0.3.4 or newer; Glass automatically selects Snap Chromium's accessible persistent profile root. |
 | Agent engine not ready | `glass-core` is missing, incompatible, or has no provider | Run `glass agent doctor` and apply the reported step: install `glass-core`, set `GLASS_CORE_BINARY`, or connect a provider. |
 | Live backend unavailable or capture fails | Requested native graphics path or screenshot was not usable | Use `browser view` from `Ctrl-K` with semantic-only state, choose explicit ANSI, or turn live mode off; semantic observation remains available. |

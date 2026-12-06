@@ -409,18 +409,19 @@ Chromium session:
 glass --browser-runtime chromium navigate https://example.com
 ```
 
-These Chromium options do not apply to the native engine:
+Native sessions use `--profile NAME` for persistent native storage and
+`--incognito` for in-memory storage. Chromium uses the same options for its
+browser profile. Profile names may contain ASCII letters, digits, `_`, and `-`.
+
+These options are specific to Glass-owned Chromium/CDP startup and are rejected
+by the native engine:
 
 || Option | Result |
 |---|---|
-|| `--profile NAME` | Use persistent cookies and browser storage. |
-|| `--incognito` | Use a disposable profile and remove it when Glass exits. |
-|| `--headed` | Show the browser window. |
+|| `--headed` | Show the Chromium window. |
 || `--port PORT` | Use another local CDP port. |
 
-Profile names may contain ASCII letters, digits, `_`, and `-`.
-
-List and manage Chromium profiles:
+List and manage browser profiles:
 
 ```console
 glass profiles

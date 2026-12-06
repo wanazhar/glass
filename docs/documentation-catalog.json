@@ -74,7 +74,6 @@
       "consumers": [
         "README.md",
         "docs/INDEX.md",
-        "docs/maintainers/README.md",
         "docs/migration/0.3.12.md",
         "docs/releases/0.3.12.md"
       ],
@@ -710,7 +709,9 @@
       "dependencies": [
         "docs/daemon.md",
         "docs/installation.md",
-        "docs/mobile-remote.md"
+        "docs/mobile-remote.md",
+        "docs/release-checklist.md",
+        "docs/releases/0.3.14.md"
       ],
       "topicRoute": "docs/INDEX.md#glass-documentation",
       "route": "SECURITY.md#security-policy",
@@ -1453,6 +1454,8 @@
         "docs/architecture/development-tui.md",
         "docs/architecture/experience.md",
         "docs/architecture/mobile-cockpit.md",
+        "docs/architecture/native-engine.md",
+        "docs/architecture/native-journey-corpus.md",
         "docs/architecture/product-workspace.md",
         "docs/architecture/semantic-core-hardening.md",
         "docs/architecture/semantic-resource-budgets.md",
@@ -1506,11 +1509,13 @@
         "docs/migration/workspace-trust.md",
         "docs/mobile-remote.md",
         "docs/ownership.md",
+        "docs/plan/native-engine-browser-profile.md",
         "docs/policy.md",
         "docs/positioning.md",
         "docs/production-canary.md",
         "docs/profile-ergonomics.md",
         "docs/protocol.md",
+        "docs/release-checklist.md",
         "docs/releases/0.3.10.md",
         "docs/releases/0.3.11.md",
         "docs/releases/0.3.12.md",
@@ -1757,6 +1762,8 @@
         "docs/architecture/automation.md",
         "docs/architecture/browser-core.md",
         "docs/architecture/browser.md",
+        "docs/architecture/native-engine.md",
+        "docs/architecture/native-journey-corpus.md",
         "docs/architecture/semantic-core-hardening.md",
         "docs/architecture/semantic-resource-budgets.md",
         "docs/architecture/tui.md",
@@ -1974,12 +1981,12 @@
       "canonicalSuccessor": null,
       "consumers": [
         "docs/INDEX.md",
-        "docs/architecture/README.md",
-        "docs/architecture/browser.md"
+        "docs/architecture/README.md"
       ],
       "dependencies": [
         "docs/architecture/README.md",
-        "docs/architecture/browser.md"
+        "docs/architecture/browser.md",
+        "docs/architecture/native-engine.md"
       ],
       "topicRoute": "docs/INDEX.md#workspace-operations",
       "route": "docs/architecture/browser-core.md#browser-core-crate",
@@ -2090,7 +2097,7 @@
         "docs/architecture/browser-core.md"
       ],
       "dependencies": [
-        "docs/architecture/browser-core.md",
+        "docs/architecture/native-engine.md",
         "docs/browser-host-rfc.md"
       ],
       "topicRoute": "docs/INDEX.md#workspace-operations",
@@ -2494,6 +2501,120 @@
       ]
     },
     {
+      "path": "docs/architecture/native-engine.md",
+      "class": "current",
+      "topic": "reference",
+      "audience": "glass-user",
+      "status": "current-source-guidance",
+      "recommendation": "KEEP_PUBLIC",
+      "recommendationReason": "Current source, contributor, or product documentation has a canonical repository route; consolidate claims at the owning guide.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "docs/INDEX.md",
+        "docs/architecture/README.md",
+        "docs/architecture/browser-core.md",
+        "docs/architecture/browser.md",
+        "docs/browser-host-rfc.md",
+        "docs/plan/native-engine-browser-profile.md"
+      ],
+      "dependencies": [
+        "docs/plan/native-engine-browser-profile.md"
+      ],
+      "topicRoute": "docs/INDEX.md#glass-documentation",
+      "route": "docs/architecture/native-engine.md#native-browser-engine",
+      "sections": [
+        {
+          "level": "1",
+          "title": "Native browser engine",
+          "anchor": "native-browser-engine"
+        },
+        {
+          "level": "2",
+          "title": "Purpose and boundary",
+          "anchor": "purpose-and-boundary"
+        },
+        {
+          "level": "2",
+          "title": "Cargo and public entry points",
+          "anchor": "cargo-and-public-entry-points"
+        },
+        {
+          "level": "2",
+          "title": "Configuration and limits",
+          "anchor": "configuration-and-limits"
+        },
+        {
+          "level": "2",
+          "title": "Resource model",
+          "anchor": "resource-model"
+        },
+        {
+          "level": "2",
+          "title": "Lifecycle and state ownership",
+          "anchor": "lifecycle-and-state-ownership"
+        },
+        {
+          "level": "2",
+          "title": "Phase 2 semantic DOM/interaction, initial Phase 3 presentation/layout, and runtime slice",
+          "anchor": "phase-2-semantic-dominteraction-initial-phase-3-presentationlayout-and-runtime-slice"
+        },
+        {
+          "level": "2",
+          "title": "Backend capability contract",
+          "anchor": "backend-capability-contract"
+        },
+        {
+          "level": "2",
+          "title": "Errors and recovery",
+          "anchor": "errors-and-recovery"
+        },
+        {
+          "level": "3",
+          "title": "Modal JavaScript dialog continuation",
+          "anchor": "modal-javascript-dialog-continuation"
+        },
+        {
+          "level": "3",
+          "title": "MCP dialog host contract",
+          "anchor": "mcp-dialog-host-contract"
+        },
+        {
+          "level": "2",
+          "title": "Tests and promotion boundary",
+          "anchor": "tests-and-promotion-boundary"
+        }
+      ]
+    },
+    {
+      "path": "docs/architecture/native-journey-corpus.md",
+      "class": "current",
+      "topic": "workspace",
+      "audience": "glass-user",
+      "status": "current-source-guidance",
+      "recommendation": "KEEP_PUBLIC",
+      "recommendationReason": "Current source, contributor, or product documentation has a canonical repository route; consolidate claims at the owning guide.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "docs/INDEX.md",
+        "docs/architecture/README.md"
+      ],
+      "dependencies": [],
+      "topicRoute": "docs/INDEX.md#workspace-operations",
+      "route": "docs/architecture/native-journey-corpus.md#native-browser-journey-corpus",
+      "sections": [
+        {
+          "level": "1",
+          "title": "Native browser journey corpus",
+          "anchor": "native-browser-journey-corpus"
+        },
+        {
+          "level": "2",
+          "title": "Coverage map",
+          "anchor": "coverage-map"
+        }
+      ]
+    },
+    {
       "path": "docs/architecture/product-workspace.md",
       "class": "current",
       "topic": "reference",
@@ -2780,7 +2901,9 @@
         "docs/architecture/browser-connection.md",
         "docs/architecture/browser.md"
       ],
-      "dependencies": [],
+      "dependencies": [
+        "docs/architecture/native-engine.md"
+      ],
       "topicRoute": "docs/INDEX.md#workspace-operations",
       "route": "docs/browser-host-rfc.md#glass-browser-host-rfc",
       "sections": [
@@ -2893,6 +3016,7 @@
       "consumers": [
         "docs/INDEX.md",
         "docs/feature-parity.md",
+        "docs/getting-started.md",
         "docs/positioning.md"
       ],
       "dependencies": [],
@@ -2954,6 +3078,7 @@
         "docs/installation.md",
         "docs/intent-resolution.md",
         "docs/knowledge.md",
+        "docs/plan/native-engine-browser-profile.md",
         "docs/semantic-observation.md",
         "docs/site-smoke.md",
         "docs/workflow-authoring.md",
@@ -4021,6 +4146,7 @@
       "dependencies": [
         "SECURITY.md",
         "docs/actions.md",
+        "docs/ci-platform-certification.md",
         "docs/cli.md",
         "docs/development-runtime.md",
         "docs/feature-parity.md",
@@ -4577,14 +4703,13 @@
         "docs/documentation-style.md"
       ],
       "dependencies": [
-        "CHANGELOG.md",
         "CONTRIBUTING.md",
         "SECURITY.md",
         "docs/INDEX.md",
         "docs/documentation-style.md",
         "docs/features.md",
         "docs/ownership.md",
-        "docs/releases/0.3.14.md"
+        "docs/release-checklist.md"
       ],
       "topicRoute": "docs/INDEX.md#maintainer-and-release-guides",
       "route": "docs/maintainers/README.md#maintainer-handbook",
@@ -5714,6 +5839,168 @@
       ]
     },
     {
+      "path": "docs/plan/native-engine-browser-profile.md",
+      "class": "historical",
+      "topic": "history",
+      "audience": "proposal-design-or-history",
+      "status": "plan-or-evidence-status-is-recorded-in-page",
+      "recommendation": "ARCHIVE_PUBLIC",
+      "recommendationReason": "Keep historical evidence discoverable in its scoped record area; do not rewrite it as current guidance.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "docs/INDEX.md",
+        "docs/architecture/native-engine.md",
+        "docs/cli.md"
+      ],
+      "dependencies": [
+        "docs/architecture/native-engine.md"
+      ],
+      "topicRoute": "docs/INDEX.md#historical-generated-and-evidence-records",
+      "route": "docs/plan/native-engine-browser-profile.md#glass-core-web-profile",
+      "sections": [
+        {
+          "level": "1",
+          "title": "Glass Core Web Profile",
+          "anchor": "glass-core-web-profile"
+        },
+        {
+          "level": "2",
+          "title": "Purpose",
+          "anchor": "purpose"
+        },
+        {
+          "level": "2",
+          "title": "Non-negotiable contract",
+          "anchor": "non-negotiable-contract"
+        },
+        {
+          "level": "2",
+          "title": "Capability matrix",
+          "anchor": "capability-matrix"
+        },
+        {
+          "level": "3",
+          "title": "Parent-owned cookie authority",
+          "anchor": "parent-owned-cookie-authority"
+        },
+        {
+          "level": "3",
+          "title": "Parent-owned image preloads",
+          "anchor": "parent-owned-image-preloads"
+        },
+        {
+          "level": "3",
+          "title": "Parent-owned video posters",
+          "anchor": "parent-owned-video-posters"
+        },
+        {
+          "level": "3",
+          "title": "Page EventSource CORS-error response cookies",
+          "anchor": "page-eventsource-cors-error-response-cookies"
+        },
+        {
+          "level": "3",
+          "title": "Browser-owned SharedWorker EventSource CORS-error response cookies",
+          "anchor": "browser-owned-sharedworker-eventsource-cors-error-response-cookies"
+        },
+        {
+          "level": "3",
+          "title": "Page EventSource default credentials",
+          "anchor": "page-eventsource-default-credentials"
+        },
+        {
+          "level": "3",
+          "title": "Page EventSource redirect response cookies",
+          "anchor": "page-eventsource-redirect-response-cookies"
+        },
+        {
+          "level": "3",
+          "title": "Shared-profile cookie synchronization",
+          "anchor": "shared-profile-cookie-synchronization"
+        },
+        {
+          "level": "3",
+          "title": "Direct Fetch from SharedWorker",
+          "anchor": "direct-fetch-from-sharedworker"
+        },
+        {
+          "level": "3",
+          "title": "ServiceWorker message-event Fetch",
+          "anchor": "serviceworker-message-event-fetch"
+        },
+        {
+          "level": "3",
+          "title": "Fetch referrer policy containers",
+          "anchor": "fetch-referrer-policy-containers"
+        },
+        {
+          "level": "3",
+          "title": "Service Worker Navigation Preload",
+          "anchor": "service-worker-navigation-preload"
+        },
+        {
+          "level": "3",
+          "title": "Explicit `tabindex` focus baseline",
+          "anchor": "explicit-tabindex-focus-baseline"
+        },
+        {
+          "level": "3",
+          "title": "XMLHttpRequest credentials",
+          "anchor": "xmlhttprequest-credentials"
+        },
+        {
+          "level": "3",
+          "title": "XHR document responses",
+          "anchor": "xhr-document-responses"
+        },
+        {
+          "level": "3",
+          "title": "Synchronous JavaScript dialog contract",
+          "anchor": "synchronous-javascript-dialog-contract"
+        },
+        {
+          "level": "3",
+          "title": "Before-unload confirmation contract",
+          "anchor": "before-unload-confirmation-contract"
+        },
+        {
+          "level": "3",
+          "title": "Dynamic module loading contract",
+          "anchor": "dynamic-module-loading-contract"
+        },
+        {
+          "level": "2",
+          "title": "Explicit exclusions",
+          "anchor": "explicit-exclusions"
+        },
+        {
+          "level": "2",
+          "title": "Supported platform matrix",
+          "anchor": "supported-platform-matrix"
+        },
+        {
+          "level": "2",
+          "title": "Conformance and acceptance thresholds",
+          "anchor": "conformance-and-acceptance-thresholds"
+        },
+        {
+          "level": "2",
+          "title": "Performance and resource budgets",
+          "anchor": "performance-and-resource-budgets"
+        },
+        {
+          "level": "2",
+          "title": "Security boundary",
+          "anchor": "security-boundary"
+        },
+        {
+          "level": "2",
+          "title": "Revision policy",
+          "anchor": "revision-policy"
+        }
+      ]
+    },
+    {
       "path": "docs/policy.md",
       "class": "current",
       "topic": "workspace",
@@ -5974,6 +6261,86 @@
       ]
     },
     {
+      "path": "docs/release-checklist.md",
+      "class": "current",
+      "topic": "development",
+      "audience": "glass-user",
+      "status": "current-source-guidance",
+      "recommendation": "KEEP_PUBLIC",
+      "recommendationReason": "Current source, contributor, or product documentation has a canonical repository route; consolidate claims at the owning guide.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "SECURITY.md",
+        "docs/INDEX.md",
+        "docs/maintainers/README.md"
+      ],
+      "dependencies": [],
+      "topicRoute": "docs/INDEX.md#maintainer-and-release-guides",
+      "route": "docs/release-checklist.md#release-checklist",
+      "sections": [
+        {
+          "level": "1",
+          "title": "Release checklist",
+          "anchor": "release-checklist"
+        },
+        {
+          "level": "2",
+          "title": "Canonical release procedure (mandatory)",
+          "anchor": "canonical-release-procedure-mandatory"
+        },
+        {
+          "level": "3",
+          "title": "Gate 0 — approval and one candidate version",
+          "anchor": "gate-0-approval-and-one-candidate-version"
+        },
+        {
+          "level": "3",
+          "title": "Gate 0A — semantic current-documentation audit",
+          "anchor": "gate-0a-semantic-current-documentation-audit"
+        },
+        {
+          "level": "3",
+          "title": "Gate 1 — validate the candidate source before any tag",
+          "anchor": "gate-1-validate-the-candidate-source-before-any-tag"
+        },
+        {
+          "level": "3",
+          "title": "Gate 2 — commit and prove the exact source",
+          "anchor": "gate-2-commit-and-prove-the-exact-source"
+        },
+        {
+          "level": "3",
+          "title": "Gate 3 — generate, sign, and push exactly one tag",
+          "anchor": "gate-3-generate-sign-and-push-exactly-one-tag"
+        },
+        {
+          "level": "3",
+          "title": "Gate 4 — let the exact-tag workflow publish",
+          "anchor": "gate-4-let-the-exact-tag-workflow-publish"
+        },
+        {
+          "level": "3",
+          "title": "Gate 5 — verify public publication and native evidence",
+          "anchor": "gate-5-verify-public-publication-and-native-evidence"
+        },
+        {
+          "level": "3",
+          "title": "Gate 6 — record and close",
+          "anchor": "gate-6-record-and-close"
+        },
+        {
+          "level": "3",
+          "title": "Mandatory failure recovery",
+          "anchor": "mandatory-failure-recovery"
+        },
+        {
+          "level": "3",
+          "title": "Required release record",
+          "anchor": "required-release-record"
+        }
+      ]
+    },
+    {
       "path": "docs/releases/0.3.10.md",
       "class": "record",
       "topic": "history",
@@ -6206,6 +6573,7 @@
       "canonicalSuccessor": null,
       "consumers": [
         "README.md",
+        "SECURITY.md",
         "docs/INDEX.md",
         "docs/architecture/browser-connection.md",
         "docs/architecture/browser-workspace.md",
@@ -6213,8 +6581,7 @@
         "docs/architecture/development-tui.md",
         "docs/architecture/mobile-cockpit.md",
         "docs/architecture/product-workspace.md",
-        "docs/architecture/tui.md",
-        "docs/maintainers/README.md"
+        "docs/architecture/tui.md"
       ],
       "dependencies": [
         "docs/migration/0.3.14.md"

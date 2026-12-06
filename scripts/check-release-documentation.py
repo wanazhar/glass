@@ -84,6 +84,11 @@ STATIC_REQUIRED_MARKERS = {
     "README.md": [
         "docs/feature-parity.md",
     ],
+    "docs/release-checklist.md": [
+        "## Canonical release procedure (mandatory)",
+        "### Mandatory failure recovery",
+        "### Required release record",
+    ],
     "docs/installation.md": [
         "## Fully uninstall Glass",
         "cargo uninstall glass-dev",

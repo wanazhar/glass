@@ -141,7 +141,7 @@ shutdown behavior, see [`docs/daemon.md`](docs/daemon.md).
 3. Use incognito plus hardened host and capability policy for untrusted sites.
 4. Review project commands and agent authority before enabling mutations.
 5. Bound retained sessions and artifacts; delete sensitive state when done.
-6. Verify the exact release and platform status in the release evidence.
+6. Verify the exact release and platform status in the [release notes](docs/releases/0.3.14.md) and [release checklist](docs/release-checklist.md).
 
 ## Report a vulnerability
 

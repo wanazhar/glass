@@ -303,6 +303,8 @@ planning and verification records are kept outside the tracked documentation.
   [backend capability matrix](backend-capability-matrix.json) — backend
   registration, capability evidence, BiDi boundary, and survivability.
 - [Browser core crate](architecture/browser-core.md) — engine ownership, the one-way crate boundary, feature gating, and integration surface.
+- [Native browser engine](architecture/native-engine.md) — native runtime architecture, lifecycle, capability contract, errors, and tests. Its versioned contract is the [Glass Core Web Profile](plan/native-engine-browser-profile.md).
+- [Native browser journey corpus](architecture/native-journey-corpus.md) — versioned local and public journey fixtures, runner behavior, privacy boundaries, and capability coverage.
 - [Alternative browser runtimes](browser-host-rfc.md#current-browser-runtime-mapping) —
   experimental Firefox BiDi and Safari WebDriver support, plus the native
   browser feasibility boundary.
@@ -344,6 +346,7 @@ planning and verification records are kept outside the tracked documentation.
 
 ## Maintainer and release guides
 
+- [Release checklist](release-checklist.md) — canonical mandatory release procedure.
 - [Maintainer handbook](maintainers/README.md) — the versioned documentation,
   ownership, validation, review, and release-process wiki.
 - [Documentation style](documentation-style.md) — terminology, procedure, and

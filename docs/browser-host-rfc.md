@@ -102,7 +102,7 @@ CDP. The in-process runtime owns a deterministic context and supports local
 rooted files, and validated external HTTP(S), alongside bounded script,
 storage, action, rendering, and lifecycle surfaces. This long inventory is a
 selected CSS/layout/presentation snapshot, not the total native capability
-list; see the browser core and data-plane architecture guides for the
+list; see [Native browser engine](architecture/native-engine.md) for the
 versioned contract and current issue #40 status. It includes history, revisions,
 bounded CSS presentation, integer normal-flow rectangles, point hit testing,
 semantic click/type actions for local controls, a bounded effects signal,

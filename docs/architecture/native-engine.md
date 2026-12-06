@@ -2,6 +2,435 @@
 
 Status: Current reference
 
+## Browser-complete expansion target
+
+Issue #40 has two explicit boundaries. The completed bounded slices are the
+kernel and evidence-producing foundation. The completion boundary is normal web
+browsing and Glass automation without a Chromium process, a CDP endpoint, or a
+silent fallback when the native backend is selected.
+
+“Browser-complete” means complete for a versioned Glass Core Web Profile, not
+an unbounded promise to implement every obsolete, proprietary, experimental,
+or vendor-service feature. The profile must cover external HTTP(S) navigation,
+standards HTML parsing and DOM behavior, ECMAScript execution and Web IDL
+bindings, the selected stable CSS/layout profile, rendering and hit testing,
+accessibility, input, frames/tabs/popups, history, storage, cookies,
+downloads/uploads, prompts, permissions, and the origin/security model needed
+to run hostile web content. Unsupported features outside the profile must be
+typed, documented, versioned, and never silently treated as supported.
+
+The standards and compatibility anchors are the
+[WHATWG HTML Standard](https://html.spec.whatwg.org/multipage/),
+[WHATWG Fetch Standard](https://fetch.spec.whatwg.org/),
+[W3C CSS Snapshot](https://www.w3.org/TR/css/),
+[ECMAScript](https://tc39.es/ecma262/), and the
+[Web Platform Tests](https://web-platform-tests.org/). Mature Rust or isolated
+system components may provide primitives, but Glass must own the browser
+integration, security policy, lifecycle, observable semantics, and stable
+backend contract. “From scratch” does not require reimplementing every
+cryptographic primitive or JavaScript VM if doing so would make the engine
+less safe or less interoperable.
+
+The versioned implementation contract is
+[`GCWP-0.1`](../plan/native-engine-browser-profile.md). New work must name the
+profile capability family and milestone it advances; a bounded fixture slice
+cannot claim browser-complete status by itself. The canonical Rust
+`BrowserSession` exposes native page/frame topology as `list_targets`,
+`create_target`, `select_target`, `close_target`, `list_frames`, and
+`select_frame`; these methods use the Glass-owned registry directly. A
+non-native endpoint cannot silently satisfy one by switching transports. The
+parent visible-text projection omits fallback descendants of HTML `iframe` and
+`frame` elements; the child document remains independently available through
+the frame registry.
+
+### Modifier-aware hyperlink clicks
+
+`GCWP-0.1` adopts an explicit primary-click convention for native hyperlinks:
+Control, Meta, or Shift opens one background browsing context and leaves the
+source selected. The click event exposes the supplied modifier flags first, so
+page cancellation still suppresses the browser default. Existing `download`
+attribute and navigation-policy owners remain authoritative; Alt alone never
+turns an arbitrary link into a download. Glass has no desktop tab/window
+surface, so Shift maps to the same background target behavior. This is a Glass
+profile choice because the HTML hyperlink algorithm does not define platform
+modifier gestures. Right/middle-button behavior is not covered here.
+
+Slice 770 threads these flags through the semantic action and native click
+event path, including local, process-backed, and same-origin-frame documents.
+It does not claim full pointer-event conformance or complete browser input.
+
+### Image-map hit testing and activation (slice 771)
+
+Slice 771 implements client-side `<img usemap>` hit testing through existing
+browser owners: `NativeLayoutSnapshot` supplies the displayed image box,
+`NativeDocument` resolves the live map association and area geometry, and the
+semantic click owner dispatches the cancelable event and processes link
+defaults. Geometry is derived from the current document on each action, so
+map/area mutations cannot leave stale hit targets. Earlier `<area>` elements
+win overlapping hits, including non-linked areas that intercept a point.
+Linked areas reuse native hyperlink, URL-policy, target/download, and
+accessibility-name paths. Local, HTTP(S) content-process, and same-origin-frame
+tests cover shape normalization, live attributes, cancellation, background
+target creation, download filename/bytes, and accessible names. This does not
+claim server-side `ismap`, complete area keyboard focus behavior, full WPT
+coverage, cross-platform certification, or complete image-map conformance.
+
+### Image-map keyboard focus and activation (slice 772)
+
+Slice 772 adds linked image-map areas to native sequential keyboard focus. A
+linked area contributes one focus anchor for each attached associated image;
+positive `tabindex` values precede natural order, explicit zero participates in
+natural order, and negative, dead, hidden, and empty-shape areas are skipped.
+The area retains focused state while `document.activeElement` and key events
+resolve to the selected image anchor. Enter dispatches a cancelable click to
+the area; canceling keydown suppresses click, canceling click suppresses the
+link default, and Space does not activate the area. After event listeners, the
+existing owner revalidates focus and live link state before applying navigation,
+target, or download behavior. Local, HTTP(S) content-process, and same-origin
+frame tests cover Tab/Shift+Tab order, multiple image anchors, event targets,
+cancellation, live `href`/`target`, `_blank`, download filename and bytes, and
+frame navigation. Full focus-chain and keyboard conformance, WPT, platform, and
+remote-CI certification remain open; see the
+[slice 772 task](../../internal-docs/docs/plan/tasks/native-engine-browser-772.md).
+
+### Explicit `tabindex` focus (slice 773)
+
+Slice 773 extends sequential and programmatic focus to attached, rendered
+elements with a valid explicit `tabindex`, independent of interactive semantic
+role. Positive values sort before natural-order values; ties and zero retain
+tree order. Negative values can receive programmatic focus but do not enter
+Tab order. Supported native disabled controls and non-rendered targets remain
+excluded; image-map areas retain their image-anchor path. Keyboard events
+target the focused generic element, and Enter does not synthesize a click
+without native activation behavior. Local, HTTP(S) content-process, and
+same-origin-frame regressions exercise the shared behavior. This does not
+establish complete focus-chain, shadow-DOM, inertness, form-associated
+custom-element disabled state, keyboard, WPT, platform, or issue #40
+conformance; see the
+[slice 773 task](../../internal-docs/docs/plan/tasks/native-engine-browser-773.md).
+
+### `tabIndex` reflection (slice 774)
+
+The native element projection reflects `tabIndex` through the shared HTML
+attribute owner. A valid signed-long `tabindex` value is returned directly;
+missing, invalid, and out-of-range values use the HTML element-specific
+default, including the first `summary` child of `details`. The setter applies
+Web IDL `long` conversion and writes the canonical decimal value to the live
+attribute, so native focus traversal sees property assignments after the
+script turn. Local, HTTP(S) process, and same-origin-frame regressions exercise
+the getter, setter, persisted attribute, and resulting focus order. This is not
+complete focus or Web IDL conformance; see the
+[slice 774 task](../../internal-docs/docs/plan/tasks/native-engine-browser-774.md).
+
+### Form-associated custom-element disabled focus state (slice 775)
+
+The custom-element lifecycle reconciler publishes its computed disabled state
+through a bounded native script command. Rust retains that state in the
+document node and content-process wire projection, and both Tab traversal and
+programmatic focus consult it. The JavaScript focus projection also keeps a
+disabled form-associated custom element from becoming locally focused before
+the command reaches the Rust owner. Fieldset inheritance follows the existing
+first-legend exception; ordinary custom elements remain focusable even if
+their markup contains a `disabled` attribute. Local and same-origin-frame
+process-backed regressions cover initialization, dynamic disable/enable, and
+the command-state persistence boundary. See
+[`native-engine-browser-775`](../../internal-docs/docs/plan/tasks/native-engine-browser-775.md).
+This is not full focus-chain, shadow-scope, inertness, keyboard, WPT, platform,
+or remote-CI conformance.
+
+### Light-DOM inert focus (slice 776)
+
+Native focus checks the candidate and its DOM ancestors for the no-namespace
+`inert` attribute. The shared `HTMLElement.inert` property reflects that
+boolean attribute, so script property writes use the normal Rust-owned
+attribute command and are visible to the next sequential/programmatic focus
+operation. Local JavaScript focus projections suppress event delivery before
+they could optimistically focus an inert descendant; the Rust owner performs
+the same check, including image-map DOM anchors. Local and HTTP(S)
+same-origin-frame process-backed tests cover reflection, inherited inertness,
+dynamic changes, and focus order. This is not full flattened-tree or
+modal-dialog inertness, nor the pointer, editing, selection, find-in-page, or
+accessibility behavior of inert subtrees. See
+[`native-engine-browser-776`](../../internal-docs/docs/plan/tasks/native-engine-browser-776.md).
+
+### Bubbling focus transition events (slice 777)
+
+Native focus state changes produce `blur` then bubbling `focusout` for the old
+target, followed by `focus` then bubbling `focusin` for the new target. The
+paired events carry the opposite endpoint as `relatedTarget`; unmatched entry
+or exit uses null. Direct script focus/blur, Rust-owned keyboard traversal,
+content-process event delivery, and same-origin parent-frame projection use
+the same event names and ordering. Focus events are projected as `FocusEvent`
+instances with `UIEvent.view` and `detail`. Native keyboard transitions retain
+one-event-at-a-time dispatch so listener commands are reconciled before the
+next event, while the complete pair supplies relation metadata to each event.
+Local, HTTP(S) child-process, and parent-projection regressions cover this
+behavior. Complete focus Web IDL/reentrancy, shadow retargeting, platform
+focus-chain behavior, WPT, and remote CI remain open. See
+[`native-engine-browser-777`](../../internal-docs/docs/plan/tasks/native-engine-browser-777.md).
+
+### Focus event-handler IDL properties (slice 778)
+
+Ordinary HTML elements expose `onfocus` and `onblur` properties through the
+shared native event-owner path. Handler state is keyed by that owner, so a
+refreshed frame projection reads and updates the existing handler rather than
+leaving a callback on an obsolete projection object. Assigning a replacement
+function updates the handler in place, preserving its listener order;
+assigning null removes it. The property handler receives the event's current
+target as `this`. Local, process-backed, and same-origin parent-frame tests
+cover these properties together with the existing native focus transitions.
+The existing generic `on*` inline-content-attribute path is unchanged; this
+slice does not independently establish focus-specific CSP or projection
+parity. It does not remap `body`/`frameset` handlers to Window and is not a
+complete `GlobalEventHandlers` implementation. See
+[`native-engine-browser-778`](../../internal-docs/docs/plan/tasks/native-engine-browser-778.md).
+
+### Window, Document, and element event-handler IDL properties (slice 780)
+
+The current `GlobalEventHandlers` property set is inherited by ordinary HTML
+elements, `Window`, and `Document`. `Window` also exposes `WindowEventHandlers`;
+`Document` adds `onreadystatechange` and `onvisibilitychange`. `body` and
+`frameset` expose `WindowEventHandlers`, and their IDL handler properties for
+those event types plus the six Window-reflecting names (`blur`, `error`,
+`focus`, `load`, `resize`, `scroll`) resolve to the owning Document's
+`defaultView`. Other global event handlers on those elements remain local.
+State is allocated only after assignment and keyed by the resolved event
+owner, preserving replacement order, null removal, and same-origin parent
+frame projection behavior. Local and process-backed tests verify the property
+surfaces, initial null values, dispatch target/`this`, Window aliasing, and
+element-local click handlers. The generic inline `on*` content-attribute
+compiler still registers directly on its element and does not use the
+body/frameset Window-target mapping. Event-source completeness, full Web IDL
+conversion and legacy return behavior, content-attribute/CSP parity, WPT, and
+cross-platform conformance remain open. See
+[`native-engine-browser-780`](../../internal-docs/docs/plan/tasks/native-engine-browser-780.md),
+[`native-engine-browser-779`](../../internal-docs/docs/plan/tasks/native-engine-browser-779.md), and
+[`native-engine-browser-778`](../../internal-docs/docs/plan/tasks/native-engine-browser-778.md).
+
+### Body and frameset inline event-handler targets (slice 781)
+
+For event types already mapped to Window by slice 780, body/frameset inline
+content attributes use the same owner-keyed event-handler value and registered
+listener as the corresponding body/frameset and Window IDL properties. An
+attribute update replaces the value without registering a second listener;
+attribute removal deactivates the shared entry. CSP authorization is checked
+against the element and exact source before installation, and a blocked value
+does not replace an active routed handler. An unchanged attribute in a
+refreshed host snapshot does not move the listener's order. Other element
+content attributes remain on their element-owned path. Local and process-backed
+tests cover aliasing, dispatch, ordering, CSP, and same-origin frame ownership.
+This is not complete inline-handler compilation, remaining Window error and
+`beforeunload` legacy behavior, or event conformance. See the
+[`native-engine-browser-781` task](../../internal-docs/docs/plan/tasks/native-engine-browser-781.md).
+
+### Script-error `Window.onerror` cancellation (slice 782)
+
+Generated script-report `ErrorEvent` instances are cancelable. When an
+`ErrorEvent` of type `error` reaches Window's event-handler slot, the callback
+receives the legacy message/source/line/column/error arguments and `this` is
+the Window; returning exactly `true` sets `defaultPrevented` and makes
+`dispatchEvent()` return false. The special behavior is gated on the event
+being an `ErrorEvent` at Window: a plain event named `error` uses the ordinary
+event argument and a true return does not cancel. A direct regression also
+checks that the special handler sets cancellation even when a synthetic
+`ErrorEvent` itself is non-cancelable. Local script-error tests cover actual
+uncaught script reports, body/Window aliasing, and continued document loading.
+General script-error reporting policy, cross-origin muted errors,
+callback-exception reporting, and `onbeforeunload` remain outside this bounded
+change. See the
+[`native-engine-browser-782` task](../../internal-docs/docs/plan/tasks/native-engine-browser-782.md).
+
+### Ordinary event-handler `false` cancellation (slice 783)
+
+Ordinary `EventHandler` callbacks installed through the shared DOM IDL slots
+and HTML content attributes now set the event's canceled state when they
+return exactly `false`, independently of the event's `cancelable` flag. Thus
+`defaultPrevented` is true and `dispatchEvent()` returns false even for a
+non-cancelable event. Later listeners still run and observe the canceled
+state. This preserves slice 782's special Window `onerror` return-`true` path
+and the existing separate `onbeforeunload` path. Worker, XHR, WebSocket, and
+EventSource-specific dispatch wrappers are not changed. Local regression
+coverage exercises IDL and content-attribute handlers, non-cancelable events,
+continued listeners, non-false returns, and the Window error exception. See
+the [`native-engine-browser-783` task](../../internal-docs/docs/plan/tasks/native-engine-browser-783.md).
+
+### Typed `onbeforeunload` return handling (slice 784)
+
+Host-generated Window `beforeunload` events now expose `BeforeUnloadEvent` and
+its initially empty, DOMString-converting `returnValue`. Window handler returns
+of `null`/`undefined` do not cancel; any other value is converted to
+`DOMString` and cancels, including an empty string. A converted callback return
+fills `returnValue` only when it is empty, preserving an explicit value already
+set by the handler. The beforeunload brand map persists across document-script
+bootstrap refreshes so cached event-handler listeners and newly created host
+events share the same brand. A plain `Event("beforeunload")` does not take the
+special path and retains ordinary exact-`false` handler cancellation.
+
+This only feeds the existing canceled-state/prompt path: sticky activation,
+generic browser-controlled prompt copy, authorization, and host decisions do
+not change. Conversion exception reporting remains separate. The
+process-backed regression covers conversions, body/Window aliasing, synthetic
+plain events, and both prompt dismissal and acceptance. See the
+[`native-engine-browser-784` task](../../internal-docs/docs/plan/tasks/native-engine-browser-784.md).
+
+### Worker-global message handler cancellation (slice 785)
+
+The worker bootstrap's dedicated worker-global message dispatcher now creates
+a worker-realm `MessageEvent` and applies the ordinary HTML `EventHandler`
+exact-`false` cancellation rule to `WorkerGlobalScope.onmessage` before
+continuing through registered listeners. The worker message event is
+non-cancelable, but an exact-false handler still sets its canceled state; later
+listeners run and observe it, while ordinary listener return values remain
+ignored. The local regression also checks the event interface, target/current
+target, and non-false handler returns. This does not change worker scheduling
+or extend the rule to shared-worker `connect`, worker CSP/error handlers, or
+specialized XHR, WebSocket, EventSource, and other worker EventTarget dispatch
+wrappers. See the
+[`native-engine-browser-785` task](../../internal-docs/docs/plan/tasks/native-engine-browser-785.md).
+
+### Shared-worker connect `MessageEvent` (slice 786)
+
+Shared-worker `connect` dispatch now creates the worker-realm `MessageEvent`
+required by the HTML connection algorithm: empty `data`, the inside
+`MessagePort` as both `source` and the sole member of a frozen `ports` array,
+and worker-global event targets. The event is non-bubbling and non-cancelable;
+an exact-false `onconnect` result is nevertheless visible as canceled state to
+later listeners, while listener callback returns remain ignored. Two local
+connections verify the event shape, cancellation ordering, and existing port
+request/reply behavior. Connection scheduling, port ownership, broader worker
+EventTarget semantics, and WPT conformance are unchanged or remain open; see
+the [`native-engine-browser-786` task](../../internal-docs/docs/plan/tasks/native-engine-browser-786.md)
+for exact local evidence.
+
+### Classic dedicated-worker startup runtime errors (slice 787, completed)
+
+An uncaught runtime error from a classic dedicated worker's initial script is
+reported first to the worker global as a cancelable `ErrorEvent`. The worker
+global `onerror` uses its legacy five-argument callback and only an exact
+`true` return cancels forwarding; registered error listeners still run. An
+uncanceled report is forwarded to the owning `Worker` as an `ErrorEvent`, and
+the worker remains available for later messages. The focused regression checks
+handled and unhandled exceptions, owner-side event ordering and cancellation,
+worker survival, and the separate syntax-error path. This bounded task covers
+the initial classic-script path; the module-evaluation counterpart is slice
+788. Resource/parse failures, later callback exceptions, and full error-source
+metadata remain separate. See the
+[`native-engine-browser-787` task](../../internal-docs/docs/plan/tasks/native-engine-browser-787.md).
+
+### Dedicated module-worker startup runtime errors (slice 788, completed)
+
+Initial dedicated module-worker evaluation now shares the worker-global
+`ErrorEvent` path from slice 787 once the module is loaded, parsed, and linked.
+Module syntax and missing-export link failures remain on the owning `Worker`
+startup-error path. Handled and unhandled exceptions preserve cancellation,
+owner event ordering, and later worker messages; existing module-graph tests
+continue to pass. Pending top-level-await evaluation retains its bounded
+`WouldBlock` behavior and is not sent through this reporter. Later settlement,
+shared/service-worker errors, and later event-turn exceptions remain separate.
+See the
+[`native-engine-browser-788` task](../../internal-docs/docs/plan/tasks/native-engine-browser-788.md).
+
+### Dedicated-worker message callback exceptions (slice 789, completed locally)
+
+Dedicated-worker `message` delivery reports each exception thrown by the
+`onmessage` handler or an `addEventListener("message", …)` callback at that
+worker's global through the existing cancelable `ErrorEvent` reporter.
+Worker-global `onerror` and registered `error` listeners run before the
+original message dispatch continues, and later message listeners still run.
+Exact-`true` worker-global `onerror` cancellation suppresses forwarding for
+that exception; otherwise an owner-side `ErrorEvent` is queued in command
+order relative to messages posted by the callbacks. Focused classic/module
+regressions verify callback order, cancellation, forwarding, and worker
+survival. The contract does not generalize to shared/service workers,
+MessagePort dispatch, promise rejections, or specialized
+XHR/WebSocket/EventSource targets. This local slice is not browser-completion
+evidence; remote CI and issue #40 gates remain open. See the
+[`native-engine-browser-789` task](../../internal-docs/docs/plan/tasks/native-engine-browser-789.md).
+
+## Cookie authority and process boundary
+
+The target contract is for the parent native browser backend to own the
+authoritative cookie jar for each browser context and be the only component
+that performs cookie matching, accepts or rejects `Set-Cookie`, mutates durable
+cookie profiles, or publishes shared-profile cookie changes. The sandboxed
+content process and its page and worker realms are not cookie authorities or
+durable writers.
+
+The parent exposes only a document-URL-scoped, non-HttpOnly
+`document.cookie` projection to script. Cookie setter lines return to the
+parent with their context, frame, document generation, and source URL so the
+parent can validate the write and refresh the projection. Eligible Fetch
+requests created by page or worker code, ServiceWorker message-event Fetches
+delivered during a parent-owned page turn, and page/dedicated-Worker EventSource
+requests go through a bounded parent broker; cookie credentials are selected
+for each request and redirect hop by the parent. Dedicated Worker EventSource
+carries the worker-script URL as the network initiator while its IPC stream
+remains scoped to the captured page owner. For those parent-brokered requests,
+cookie profiles, HttpOnly values, raw `Cookie`/`Set-Cookie` headers, and
+cookie-bearing profile paths stay in the parent; broker failure is explicit and
+never triggers a direct child retry. Request classes not yet covered by that
+broker are rejected by the content-loader transport guard and remain
+unavailable until parent-brokered.
+
+Captured top-level navigation preload requests are correlated with their
+content-operation and Fetch IDs. If the Service Worker settles its own response
+first, the child cancels the parent request; the parent cancels unfinished
+network work and acknowledges the cancellation. If the network response wins
+that race, the child drains the exact late reply instead of treating it as a
+new typed command. This keeps cancellation and response-cookie effects inside
+the parent broker without making a fast Service Worker response wait for an
+unused preload.
+
+The on-disk profile is split: accepted cookies live in a parent-managed
+`<profile>.cookies` sidecar, while the shared Web Storage profile has an empty
+cookie field. Before launching a content worker, the parent migrates cookies
+out of a legacy combined profile. The child loader neither hydrates cookies
+from its storage path nor writes cookie data. Cookie import, updates, and clear
+operations send only an owner-checked, URL-scoped visible projection; they do
+not send full cookie profiles or change batches. The child receives the
+non-cookie storage-profile path and can update Web Storage, IndexedDB,
+CacheStorage, and Service Worker state there. Direct HTTP(S) attempts outside
+the parent broker fail closed. The complete acceptance boundary is versioned in
+the [Glass Core Web Profile](../plan/native-engine-browser-profile.md#parent-owned-cookie-authority).
+
+## HTML parser ownership
+
+Navigation documents and HTML XHR response documents use `html5ever` and a
+Glass-owned `TreeSink`; XHR parsing sets `scripting_enabled = false`. The
+upstream test-only `markup5ever_rcdom` is not a production dependency. The
+adapter keeps template contents in a distinct temporary fragment while tree
+construction runs, then converts the result to the bounded Glass node arena.
+It counts temporary nodes during parsing, rejects growth above twice the
+configured Glass node cap, and enforces element depth on every attach or
+reparent. The published Glass arena independently enforces its node/depth
+limits, and no limit failure publishes a partial document. html5ever parse
+errors become a bounded sanitized `MalformedHtml` diagnostic. Parsed quirks
+mode is carried through content-process snapshots and exposed as
+`document.compatMode`. XHR receives the same full-document tree construction
+but is materialized as a detached read-only document; it does not enter the
+page's resource, CSP, style, or script pipeline. For example, `</p>` and
+`</br>` in column-group insertion mode are reprocessed through table rules,
+creating foster-parented HTML `<p>`/`<br>` nodes before the table; a later
+`<col>` belongs to an implied anonymous `<colgroup>`. Fragment parsing remains
+context-sensitive and uses its separate html5ever fragment algorithm.
+
+HTML fragments use the bounded html5ever context-fragment algorithm. The
+synchronous JavaScript and frame projection consumes the structured parse
+result; the authoritative Rust `innerHTML` commit reparses the same source
+with the actual context element, including namespace and attributes. That
+commit is transactional: parser, node, or depth-limit failure leaves the
+previous subtree attached. Template contents remain distinct inert
+`DocumentFragment` nodes across navigation documents, XHR response documents,
+cloning, import, adoption, and same-origin frame projections.
+
+The token-aware TreeSink bridge also preserves MathML `annotation-xml` as the
+HTML integration boundary during `</p>` and `</br>` foreign-content breakouts.
+For each matching boundary query, the adapter reports the parser-only MathML
+`mtext` integration name, then immediately returns the stored `annotation-xml`
+QName for subsequent decisions. This keeps the published tree aligned with the
+HTML integration-point rules without making the upstream test-only DOM a
+production dependency.
+
 ## Purpose and boundary
 
 The native engine owns a deterministic, headless browser-platform kernel. The
@@ -197,7 +626,7 @@ existing justification/alignment/artifact consumers, and stacks maximum-height
 lines through root overflow while leaving cross-line distribution, row/column
 gaps, flex sizing, and `wrap-reverse` outside the boundary. The design is
 `8772a6a`, the implementation is `5c16185`, and local validation evidence is
-recorded in `docs/plan/tasks/native-engine-070.md`; remote CI remains pending
+recorded in `internal-docs/docs/plan/tasks/native-engine-070.md`; remote CI remains pending
 because the branch is local-only.
 The completed 071 boundary adds bounded non-inherited
 `align-content:flex-start|center|flex-end|space-between` to wrapped rows. It
@@ -205,7 +634,7 @@ distributes only positive explicit-content-height remainder before or between
 the existing physical lines, translates complete line artifact ranges after
 per-line `align-items`, and leaves `nowrap` and auto-height geometry
 unchanged. The contract is recorded in
-`docs/plan/tasks/native-engine-071.md`; design is `71bd380`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-071.md`; design is `71bd380`, implementation is
 `cc1d602`, the final single-line coverage test is `050d41b`, and local
 validation and cleanup evidence are recorded in the task file. Remote CI
 remains pending because the branch is local-only.
@@ -213,7 +642,7 @@ The completed 072 boundary adds bounded non-inherited
 `align-content:space-around` to wrapped rows. It uses saturating integer
 slot-center offsets from positive explicit-content-height remainder while
 preserving the 071 line-record, artifact, overflow, and semantic owners. The
-contract is recorded in `docs/plan/tasks/native-engine-072.md`; design is
+contract is recorded in `internal-docs/docs/plan/tasks/native-engine-072.md`; design is
 `c8e5170`, implementation is `a1c8b56`, and local validation and cleanup
 evidence are recorded in the task file. Remote CI remains pending because the
 branch is local-only.
@@ -222,7 +651,7 @@ The completed 073 boundary adds bounded non-inherited
 inter-line, and trailing integer slots from positive explicit-content-height
 remainder while preserving the 072 line-record, artifact, overflow, and
 semantic owners. The contract is recorded in
-`docs/plan/tasks/native-engine-073.md`; design is `23b62a3`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-073.md`; design is `23b62a3`, implementation is
 `b4833a9`, and local validation and cleanup evidence are recorded in the task
 file. The default-stack overflow in one existing large-Clap parser test is
 documented there; the full native library suite passes with an explicit 8 MiB
@@ -232,7 +661,7 @@ The completed 074 boundary adds bounded non-inherited
 line formation, reflects physical line origins from the cross-axis end, reuses
 all bounded `align-content` offsets, and translates each complete line artifact
 range with a signed document-pixel delta. The contract is recorded in
-`docs/plan/tasks/native-engine-074.md`; design is `5f6c61a`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-074.md`; design is `5f6c61a`, implementation is
 `96fd15c`, and local validation and cleanup evidence are recorded in the task
 file. The previously documented default-stack issue in one large-Clap parser
 test remains a harness follow-up; the full native library suite passes with an
@@ -243,7 +672,7 @@ The completed 075 boundary adds explicit bounded non-inherited
 cross-axis remainder expands formed line boxes by deterministic integer shares,
 then the existing `align-items` and complete-artifact passes place normal and
 wrap-reverse rows through one coordinate owner. The contract is recorded in
-`docs/plan/tasks/native-engine-075.md`; design is `4637863`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-075.md`; design is `4637863`, implementation is
 `e26c0a4` with the diagnostics-fixture correction in `cc8b538`, and local
 validation and cleanup evidence are recorded in that task file. Remote CI
 remains pending because the branch is local-only.
@@ -252,7 +681,7 @@ The completed 076 boundary adds the explicit bounded non-inherited
 positive explicit cross-axis remainder through the completed stretch line-box
 owner for normal and wrap-reverse stacking while preserving the established
 omitted-value `flex-start` fallback. Its contract is recorded in
-`docs/plan/tasks/native-engine-076.md`; design is `b6c647e`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-076.md`; design is `b6c647e`, implementation is
 `e3933b3`, and local validation and cleanup evidence are recorded in that task
 file. Remote CI remains pending because the branch is local-only.
 The completed 077 boundary adds explicit bounded non-inherited `row-gap`
@@ -260,7 +689,7 @@ spacing between adjacent formed lines in eligible wrapped fixed-width flex
 rows. It accounts for that cross-line space once before the existing
 `align-content` free-space owner and preserves the current main-axis-only `gap`
 behavior. The contract is recorded in
-`docs/plan/tasks/native-engine-077.md`; design is `99d70ef`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-077.md`; design is `99d70ef`, implementation is
 `4b27b15`, and local validation and cleanup evidence are recorded in that task
 file. Remote CI remains pending because the branch is local-only.
 The completed 078 boundary completes the bounded flex gap family with one- and
@@ -268,14 +697,14 @@ two-value integer-pixel `gap`, explicit `row-gap`/`column-gap` longhands, and
 source-order-aware shorthand/longhand cascade. One-value `gap` intentionally
 supplies both axes, superseding the 077 compatibility behavior where it only
 supplied the main axis. Its contract is recorded in
-`docs/plan/tasks/native-engine-078.md`; design is `c6ebecd`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-078.md`; design is `c6ebecd`, implementation is
 `1bca33f`, and local validation and cleanup evidence are recorded in that task
 file. Remote CI remains pending because the branch is local-only.
 The completed 079 boundary adds bounded non-inherited integer `flex-grow`
 weights to eligible row-flex items. Positive line free space is allocated
 before justification with deterministic prefix-floor shares, while max-width
 caps freeze and redistribute remainder through the same geometry owner. Its
-contract is recorded in `docs/plan/tasks/native-engine-079.md`; design is
+contract is recorded in `internal-docs/docs/plan/tasks/native-engine-079.md`; design is
 `a45fb01`, implementation is `1a930a3`, and local validation and cleanup
 evidence are recorded in that task file. Remote CI remains pending because the
 branch is local-only.
@@ -284,7 +713,7 @@ weights to eligible row-flex items. Negative line free space is allocated using
 original-base-width weighted prefix-floor shares, while effective outer
 `min-width` floors freeze and redistribute the remaining deficit through the
 same geometry owner. Its contract is recorded in
-`docs/plan/tasks/native-engine-080.md`; design is `46227de5`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-080.md`; design is `46227de5`, implementation is
 `b1414931`, and local validation and cleanup evidence are recorded in that task
 file. Remote CI remains pending because the branch is local-only.
 The completed 081 boundary defines bounded `flex-basis:auto|Npx` for eligible
@@ -293,7 +722,7 @@ box-sizing and min/max conversion helpers, remain available to the completed
 grow/shrink owner before line formation, and preserve one coordinate/state
 owner across descendants and all visual, overflow, interaction, and semantic
 consumers. The contract is recorded in
-`docs/plan/tasks/native-engine-081.md`; design is `04cc4a3e`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-081.md`; design is `04cc4a3e`, implementation is
 `299c93f9`, and local validation and cleanup evidence are recorded in that task
 file. Remote CI remains pending because the branch is local-only.
 The completed 082 boundary defines bounded `flex` shorthand expansion into the
@@ -302,7 +731,7 @@ components. Common `none`, `auto`, bounded integer-factor, and bounded
 pixel/`auto` basis forms share the existing declaration precedence, while
 unsupported CSS-wide, percentage, fractional, and ambiguous forms remain
 typed diagnostics. The contract is recorded in
-`docs/plan/tasks/native-engine-082.md`; design is `71d1060d`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-082.md`; design is `71d1060d`, implementation is
 `40f6fb1c`, and local validation and cleanup evidence are recorded there.
 Remote CI remains pending because the branch is local-only.
 The completed 083 boundary defines bounded `flex-flow` shorthand expansion into
@@ -311,7 +740,7 @@ components. One-token forms reset the omitted component to its initial row or
 nowrap value; two-token forms accept one bounded direction and one bounded wrap
 keyword in either order. Unsupported columns, duplicates, CSS-wide, logical,
 and ambiguous forms remain typed diagnostics. The contract is recorded in
-`docs/plan/tasks/native-engine-083.md`; design is `80c6836e`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-083.md`; design is `80c6836e`, implementation is
 `0291bf90`, and the strict-Clippy fix is `16e6d9aa`. Local validation and exact
 target-cleanup evidence are recorded there. Remote CI remains pending because
 the branch is local-only.
@@ -321,7 +750,7 @@ center|flex-end` for eligible direct flex items. `auto` resolves to the parent
 values override only that item and translate its complete subtree artifacts.
 Stretch, baseline, logical, CSS-wide, and ambiguous forms remain typed
 diagnostics. The contract is recorded in
-`docs/plan/tasks/native-engine-084.md`; design is `36085e9c`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-084.md`; design is `36085e9c`, implementation is
 `f2f99f66`, and focused/full/strict/documentation/cleanup evidence is recorded
 there. Remote CI remains pending because the branch is local-only.
 The completed 085 boundary expands bounded `place-content` shorthand into the
@@ -329,7 +758,7 @@ existing `align-content` and `justify-content` computed components. One shared
 token is limited to values valid in both bounded axes; two tokens use explicit
 cross-axis/main-axis order. Unsupported CSS-wide, logical, safe/unsafe,
 ambiguous, and unsupported justify forms remain typed diagnostics. The
-contract is recorded in `docs/plan/tasks/native-engine-085.md`; design is
+contract is recorded in `internal-docs/docs/plan/tasks/native-engine-085.md`; design is
 `adc61a1f`, implementation is `02f866e6`, and focused/full/strict/documentation/
 cleanup evidence is recorded there. Remote CI remains pending because the
 branch is local-only.
@@ -337,7 +766,7 @@ The completed 086 boundary extends bounded non-inherited `align-self` with
 `stretch` for eligible direct flex items. Auto-height items fill the existing
 line cross size through the current box-model and complete-artifact owners;
 explicit heights remain unchanged and use the bounded flex-start fallback.
-The contract is recorded in `docs/plan/tasks/native-engine-086.md`; design is
+The contract is recorded in `internal-docs/docs/plan/tasks/native-engine-086.md`; design is
 `f92b7b9a`, implementation is `5ea2c8d1`, and strict layout lint cleanup is
 `2c07c749`. Focused, full, strict, documentation, release-certification, and
 exact target-cleanup evidence are recorded in the task file. Remote CI remains
@@ -347,7 +776,7 @@ explicit `stretch`. Children whose `align-self` remains `auto` reuse the 086
 used-size and complete-artifact owner; explicit child overrides remain
 authoritative and explicit heights stay fixed under the bounded flex-start
 fallback. The omitted native fallback remains `flex-start`. The contract is
-recorded in `docs/plan/tasks/native-engine-087.md`; design is `4708f663` and
+recorded in `internal-docs/docs/plan/tasks/native-engine-087.md`; design is `4708f663` and
 implementation is `e0d051ce`. Focused/full/strict/release-certificate,
 documentation, and exact-target evidence are recorded in the task file. The
 first all-in-one certification run exposed one environment-sensitive Rust
@@ -357,7 +786,7 @@ The completed 088 boundary adds explicit parent `align-items:normal`. In the
 supported row/row-reverse flex context, `normal` resolves `align-self:auto`
 through the completed stretch used-size owner while retaining a distinct
 computed keyword; the omitted native fallback remains `flex-start`. The
-contract and evidence are recorded in `docs/plan/tasks/native-engine-088.md`;
+contract and evidence are recorded in `internal-docs/docs/plan/tasks/native-engine-088.md`;
 design is `162543f1` and implementation is `19d8d3f6`. Remote CI remains
 pending because the branch is local-only.
 The completed 089 boundary adds explicit child `align-self:normal`. In the
@@ -365,7 +794,7 @@ supported row/row-reverse flex context, the explicit item value reuses the
 completed stretch used-size owner regardless of parent `align-items`, while
 `align-self:auto` remains parent-controlled and the computed keyword remains
 distinct. The contract and evidence are recorded in
-`docs/plan/tasks/native-engine-089.md`; design is `95caf4a9` and
+`internal-docs/docs/plan/tasks/native-engine-089.md`; design is `95caf4a9` and
 implementation is `1ee55c43`. Remote CI remains pending because the branch is
 local-only.
 The completed 090 boundary adds explicit `justify-content:space-around` to the
@@ -373,7 +802,7 @@ bounded fixed-width row/row-reverse flex-line owner. Positive main-axis free
 space is distributed with deterministic integer cumulative offsets around the
 existing item, gap, margin, and flex-sizing geometry; row-reverse mirrors the
 same offsets and downstream artifacts remain shared. The complete contract and
-evidence are recorded in `docs/plan/tasks/native-engine-090.md`; design is
+evidence are recorded in `internal-docs/docs/plan/tasks/native-engine-090.md`; design is
 `97c69d9d` and implementation is `d814784f`. Remote CI remains pending because
 the branch is local-only.
 The completed 091 boundary adds explicit `justify-content:space-evenly` to that
@@ -381,14 +810,14 @@ same bounded fixed-width row/row-reverse owner. Positive main-axis free space
 is distributed into equal deterministic integer slots after existing item,
 gap, margin, and flex-sizing geometry, with row-reverse mirroring and the same
 shared downstream artifact consumers. Its contract and evidence are recorded
-in `docs/plan/tasks/native-engine-091.md`; design is `be1a8e20` and
+in `internal-docs/docs/plan/tasks/native-engine-091.md`; design is `be1a8e20` and
 implementation is `118590f7`. Remote CI remains pending because the branch is
 local-only.
 The completed 092 boundary adds explicit `justify-content:normal` to that
 owner. The computed keyword remains distinct while used placement reuses the
 completed `flex-start` path, including explicit gaps, margins, row-reverse,
 wrapping, and shared downstream artifacts. Its contract and evidence are
-recorded in `docs/plan/tasks/native-engine-092.md`; design is `4cbaf338` and
+recorded in `internal-docs/docs/plan/tasks/native-engine-092.md`; design is `4cbaf338` and
 implementation is `ce19db39`. Remote CI remains pending because the branch is
 local-only.
 The completed 093 boundary adds explicit `justify-content:stretch` to that
@@ -396,7 +825,7 @@ owner. The computed keyword remains distinct while used placement reuses the
 completed `flex-start` path, including explicit gaps, margins, row-reverse,
 wrapping, and shared downstream artifacts; the shared one-token and two-token
 `place-content:stretch` forms are also covered. Its contract and evidence are
-recorded in `docs/plan/tasks/native-engine-093.md`; design is `273b31db` and
+recorded in `internal-docs/docs/plan/tasks/native-engine-093.md`; design is `273b31db` and
 implementation is `653f025e`. Remote CI remains pending because the branch is
 local-only.
 The completed 094 boundary extends that same owner to explicit
@@ -406,7 +835,7 @@ grow/shrink/basis, horizontal item alignment, reverse placement, and complete
 descendant/artifact consumers are mapped through the existing state owner.
 Auto-height columns, wrapping, column-gap line distribution, logical writing
 modes, and browser-wide Flexbox remain outside the contract recorded in
-`docs/plan/tasks/native-engine-094.md`; design is `aea47b17`, implementation
+`internal-docs/docs/plan/tasks/native-engine-094.md`; design is `aea47b17`, implementation
 checkpoints are `7dc92517` and `4e212151`, and local certification/cleanup
 evidence is recorded there. Remote CI remains pending because the branch is
 local-only.
@@ -416,7 +845,7 @@ uses `column-gap` between horizontal line boxes, reuses per-line bounded
 flex-sizing/justification and existing `align-content`, and keeps complete
 descendant/artifact consumers on the shared geometry path. `wrap-reverse`,
 auto-height columns, and browser-wide Flexbox remain outside the contract
-recorded in `docs/plan/tasks/native-engine-095.md`. Design is `598228a7`,
+recorded in `internal-docs/docs/plan/tasks/native-engine-095.md`. Design is `598228a7`,
 implementation is `96ea62a3`, and local certification evidence is recorded in
 the task file. Remote CI remains pending because the branch is local-only.
 The completed 096 boundary extends that same fixed-height column owner to
@@ -424,7 +853,7 @@ The completed 096 boundary extends that same fixed-height column owner to
 cross-axis `align-items`/`align-self` placement from the physical cross-end,
 reuses 095 line formation, `column-gap`, `align-content`, main-axis direction,
 and shared descendant/artifact consumers, and preserves source/semantic order.
-The contract is recorded in `docs/plan/tasks/native-engine-096.md`; design is
+The contract is recorded in `internal-docs/docs/plan/tasks/native-engine-096.md`; design is
 `f5026f3c`, implementation is `6862aff6`, and local certification/cleanup
 evidence is recorded in the task file. Remote CI remains pending because the
 branch is local-only.
@@ -438,7 +867,7 @@ while retaining auto-edge provenance, resolves positive main-axis space before
 keeps reverse directions and complete descendant/artifact consumers on the
 shared geometry path. Wrapped lines, auto-height columns, intrinsic or
 percentage sizing, and normal-flow auto margins remain outside the contract
-recorded in `docs/plan/tasks/native-engine-097.md`; design is `2901c830`,
+recorded in `internal-docs/docs/plan/tasks/native-engine-097.md`; design is `2901c830`,
 implementation is `815794ce`, and local certification/cleanup evidence is
 recorded there. Remote CI remains pending because the branch is local-only.
 The completed 098 boundary extends that auto-edge owner into eligible
@@ -450,7 +879,7 @@ wrap-reverse physical reflection, deterministic integer shares, and complete
 descendant/artifact consumers remain shared; auto-height columns, new
 intrinsic/percentage sizing, normal-flow auto margins, logical writing modes,
 baseline alignment, grid, and browser-wide Flexbox remain outside
-`docs/plan/tasks/native-engine-098.md`. The design is `a4b05f07`, the
+`internal-docs/docs/plan/tasks/native-engine-098.md`. The design is `a4b05f07`, the
 implementation is `77a4b629`, and the final test-only checkpoint is `866a8862`;
 local certification and cleanup evidence are recorded in the task file. Remote
 CI remains pending because the branch is local-only.
@@ -461,14 +890,14 @@ their vertical main axis while reflecting horizontal cross-axis alignment and
 wrapped line stacking, and reverse/wrap-reverse combinations remain on the
 same owner. Source/semantic order, non-flex text bidi, logical properties,
 vertical writing modes, and browser-wide directionality remain outside
-`docs/plan/tasks/native-engine-099.md`. The design is `2f18abb4`, the
+`internal-docs/docs/plan/tasks/native-engine-099.md`. The design is `2f18abb4`, the
 implementation is `3bf658e8`, and local gate evidence is recorded in the task
 file. Remote CI remains pending because the branch is local-only.
 The completed 100 boundary adds inherited `text-align:start|end` to the
 existing fixed-cell inline-flow owner. Logical start/end resolve through
 inherited `direction:ltr|rtl`; physical `left|right`, center, source order,
 wrapped-line placement, and the fixed-cell no-bidi/shaping boundary remain
-unchanged. The contract is `docs/plan/tasks/native-engine-100.md`; its design
+unchanged. The contract is `internal-docs/docs/plan/tasks/native-engine-100.md`; its design
 is `2dae80fc`, implementation is `3380978c`, and local gate evidence is
 recorded in the task file. Remote CI remains pending because the branch is
 local-only.
@@ -477,7 +906,7 @@ fixed-cell inline-flow owner. Only emitted collapsed ASCII separators on
 soft-wrapped non-final lines receive deterministic source-order integer extra
 advance; final and hard-break lines, preformatted flow, bidi/shaping, and
 language-specific line breaking remain outside the contract. The contract is
-`docs/plan/tasks/native-engine-101.md`; design is `959cbbc9`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-101.md`; design is `959cbbc9`, implementation is
 `8ff29aa1`, and the explicit word-spacing acceptance test is `15cf0c85`. Local
 gate evidence is recorded in the task file, with exact isolated-target cleanup
 recorded in the final cleanup checkpoint. Remote CI remains pending because
@@ -487,7 +916,7 @@ fixed-cell inline-flow owner. Only the final non-empty line flushed by a
 block's normal completion path resolves the bounded `auto|left|center|right|
 start|end` value; 101 soft-wrap justification, forced-break paths,
 bidi/shaping, and language-specific line breaking remain outside the contract.
-The completed contract is `docs/plan/tasks/native-engine-102.md`; design is
+The completed contract is `internal-docs/docs/plan/tasks/native-engine-102.md`; design is
 `fc396200`, implementation is `1157bf49`, and complete local gate plus
 exact-target cleanup evidence is recorded in the task file. Remote CI remains
 pending because the branch is local-only.
@@ -497,7 +926,7 @@ reaching the normal block completion flush may distribute positive free space
 across eligible collapsed ASCII separators through the 101 spacing fields;
 ordinary soft-wrap justification, preformatted/break-all paths, bidi/shaping,
 and full text conformance remain outside the contract. The completed contract
-is `docs/plan/tasks/native-engine-103.md`; design is `f261773f`, implementation
+is `internal-docs/docs/plan/tasks/native-engine-103.md`; design is `f261773f`, implementation
 is `be5757ae`, and complete local gate plus exact-target cleanup evidence is
 recorded in the task file. Remote CI remains pending because the branch is
 local-only.
@@ -507,7 +936,7 @@ separator expansion for both ordinary `text-align:justify` soft wraps and
 explicit `text-align-last:justify` final lines; `auto` and `inter-word` retain
 the bounded ASCII-space algorithm. Inter-character spacing, shaping, bidi,
 language-specific line breaking, and full text conformance remain outside the
-contract. The completed contract is `docs/plan/tasks/native-engine-104.md`;
+contract. The completed contract is `internal-docs/docs/plan/tasks/native-engine-104.md`;
 design is `6ca523f1`, implementation is `d83b24e4`, and complete local gate
 plus exact-target cleanup evidence is recorded in the task file. Remote CI
 remains pending because the branch is local-only.
@@ -518,7 +947,7 @@ state through immutable text commands and fixed-pixel software replay without
 changing layout, source order, or semantic projections. Decoration colors,
 thickness, style, offsets, combinations, font metrics, shaping, bidi, vertical
 writing, and full text conformance remain outside the contract. The completed
-contract is `docs/plan/tasks/native-engine-105.md`; design is `9002ae13`,
+contract is `internal-docs/docs/plan/tasks/native-engine-105.md`; design is `9002ae13`,
 implementation is `ebfefefa`, and complete local gate plus exact-target
 cleanup evidence is recorded in the task file. Remote CI remains pending
 because the branch is local-only.
@@ -530,7 +959,7 @@ overflow, hit testing, and semantic/source order. `text-decoration-line`
 longhand semantics, decoration colors, thickness, style, offsets, font
 metrics, shaping, bidi, vertical writing, and full text conformance remain
 outside the contract. The completed contract is
-`docs/plan/tasks/native-engine-106.md`; design is `c0525afb`, implementation
+`internal-docs/docs/plan/tasks/native-engine-106.md`; design is `c0525afb`, implementation
 is `baf680ee`, and complete local gate plus exact-target cleanup evidence is
 recorded in the task file. Remote CI remains pending because the branch is
 local-only.
@@ -540,7 +969,7 @@ feeds a separate decoration color beside glyph color in one immutable text
 command, so line pixels remain coupled to the existing origin, width, clip,
 scroll, opacity, capture, and raster consumers while glyph pixels retain their
 resolved text color. Explicit `transparent` remains meaningful. The completed
-contract is `docs/plan/tasks/native-engine-107.md`; design is recorded in
+contract is `internal-docs/docs/plan/tasks/native-engine-107.md`; design is recorded in
 `c5177215`, implementation is `2474efe6`, and local documentation/gate
 closeout is recorded in the task file. The local implementation passed 144/144
 native integration tests and the full current workspace gates; an ancillary
@@ -555,7 +984,7 @@ shorthand slot and one immutable text command, preserving the 107 color path
 and all shared geometry, clipping, scrolling, opacity, capture, hit-test, and
 semantic consumers. Full CSS longhand inheritance/decoration propagation,
 style, thickness, offsets, and text conformance remain outside the contract.
-The completed contract is `docs/plan/tasks/native-engine-108.md`; design is
+The completed contract is `internal-docs/docs/plan/tasks/native-engine-108.md`; design is
 `ea1bf881`, implementation is `4981ff82`, and complete local gate evidence is
 recorded in the task file. The local native integration suite passed 145/145;
 the full browser and glass-dev suites plus the strict documentation, package,
@@ -570,7 +999,7 @@ and source-order consumers. Wavy/double styles, thickness, offsets,
 decoration-origin propagation, and full CSS conformance remain outside the
 contract. Design `93034cbf`, implementation `81069084`, inherited-style
 coverage `b8ae87dc`, and local gate/cleanup evidence are recorded in
-`docs/plan/tasks/native-engine-109.md`. Remote CI remains pending because the
+`internal-docs/docs/plan/tasks/native-engine-109.md`. Remote CI remains pending because the
 branch is local-only.
 The completed 110 boundary adds bounded inherited `text-decoration-thickness`
 in the fixed-pixel range `1px` through `4px`. Each selected decoration keeps
@@ -580,7 +1009,7 @@ periods scaled by thickness, and replay clamps externally constructed values to
 the same 4px ceiling. Arbitrary lengths, font-derived values, centering,
 offsets, baseline metrics, fragment continuity, and full CSS conformance remain
 outside the contract. The contract is recorded in
-`docs/plan/tasks/native-engine-110.md`; design is `1623c5f1`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-110.md`; design is `1623c5f1`, implementation is
 `157da4ad`, and complete local gate and cleanup evidence are recorded in the
 task file. Remote CI remains pending because the branch is local-only.
 The completed 111 boundary adds bounded inherited signed fixed-pixel
@@ -591,7 +1020,7 @@ line-through origins remain unchanged, and the 110 thickness/style helper is
 reused. `auto`, percentages, fractional/font-derived metrics,
 decoration-origin propagation, fragment continuity, and full CSS conformance
 remain outside the contract. The contract is recorded in
-`docs/plan/tasks/native-engine-111.md`; design is `e2651dfd`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-111.md`; design is `e2651dfd`, implementation is
 `215b02a8`, current-claim docs are `e76a732a`, and complete local gate and
 cleanup evidence are recorded in the task file. Remote CI remains pending
 because the branch is local-only.
@@ -603,7 +1032,7 @@ x anchoring, clipping, scrolling, opacity, capture, and immutable text command
 remain shared; border styling, layout, fragment continuity, and browser-wide
 conformance remain outside the boundary. Implementation is `3bdd3b54`; final
 local gate and cleanup evidence are recorded in
-`docs/plan/tasks/native-engine-112.md`. Remote CI remains pending because the
+`internal-docs/docs/plan/tasks/native-engine-112.md`. Remote CI remains pending because the
 branch is local-only.
 The completed dependency-ordered 113 boundary adds inherited
 `text-decoration-style:wavy` through the dedicated text-decoration style type,
@@ -614,11 +1043,11 @@ line origins, clipping, scrolling, opacity, capture, and semantic consumers
 remain shared. CSS metric centering, fragment continuity, antialiasing, and
 browser-wide conformance remain outside the boundary. Implementation is
 `0c6a9ddc`; complete local gate and cleanup evidence are recorded in
-`docs/plan/tasks/native-engine-113.md`. Remote CI remains pending because the
+`internal-docs/docs/plan/tasks/native-engine-113.md`. Remote CI remains pending because the
 branch is local-only.
 
 The dependency-ordered 114 implementation is complete and recorded in
-`docs/plan/tasks/native-engine-114.md`. It adds inherited
+`internal-docs/docs/plan/tasks/native-engine-114.md`. It adds inherited
 `text-decoration-skip-ink:auto|none` through a dedicated value carried by the
 existing immutable text command. `auto` suppresses underline and overline
 pixels only where the same fixed-cell text run has emitted glyph ink; `none`
@@ -633,7 +1062,7 @@ boundary are recorded in the task file. Remote CI remains pending because the
 branch is local-only.
 
 The dependency-ordered 115 implementation is complete and recorded in
-`docs/plan/tasks/native-engine-115.md`. It adds inherited
+`internal-docs/docs/plan/tasks/native-engine-115.md`. It adds inherited
 `text-decoration-skip-spaces:none|all` through the existing immutable text
 command. `all` skips decoration pixels over same-run ASCII-space intervals,
 including word, letter, and final-line justification spacing, for underline,
@@ -642,13 +1071,13 @@ overline, and line-through; `none` preserves replay. The standard's `start` and
 conformance remain outside this bounded design. Implementation is checkpointed
 at `1c0bd484`; local native/dev, strict, package, fuzz, security, formatting,
 and static certification is complete and the exact cleanup is recorded in
-`docs/plan/tasks/native-engine-115.md`. The browser registry-backed publish
+`internal-docs/docs/plan/tasks/native-engine-115.md`. The browser registry-backed publish
 dry-run passed; the dev registry-backed verification is blocked by the
 immutable public `glass-browser 0.3.14` API surface, while the local dev
 no-verify packaging dry-run passed. No upload was attempted. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 116 implementation is complete and recorded in
-`docs/plan/tasks/native-engine-116.md`. It extends inherited
+`internal-docs/docs/plan/tasks/native-engine-116.md`. It extends inherited
 `text-decoration-skip-spaces` with explicit `start`, `end`, and unordered
 `start end` line-edge modes. The authoritative block-owned flow flush marks
 the first and last text items and carries immutable provenance beside the
@@ -659,7 +1088,7 @@ checkpointed at `a671a559` and `db7585f7`; focused, full-native, dev, strict,
 package, fuzz, security, formatting, and static local gates are recorded in
 the task file. Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 117 implementation is complete at `5e65aadf` and
-recorded in `docs/plan/tasks/native-engine-117.md`. The existing decoration
+recorded in `internal-docs/docs/plan/tasks/native-engine-117.md`. The existing decoration
 replay owner now classifies literal/preformatted tabs and non-breaking spaces
 with Rust's bounded `char::is_whitespace()` property for `all` and the
 selected 116 line edges, while normal collapsing, fixed-cell geometry, line
@@ -668,7 +1097,7 @@ full-native, two-crate, package, fuzz, security, and static local
 certification passed; exact evidence and cleanup are recorded in the task.
 Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 118 implementation is complete at `6f8e89fc` and
-recorded in `docs/plan/tasks/native-engine-118.md`. The parser accepts only the
+recorded in `internal-docs/docs/plan/tasks/native-engine-118.md`. The parser accepts only the
 explicit, case-insensitive `text-decoration-skip-spaces: initial` keyword and
 resolves it through the existing `StartAndEnd` value. The established
 omitted-declaration fallback remains `none`; no general CSS-wide keyword
@@ -678,7 +1107,7 @@ package, fuzz, security, formatting, and static local certification passed;
 exact evidence and cleanup are recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 119 implementation is complete at `1118bf2b` and
-recorded in `docs/plan/tasks/native-engine-119.md`. It accepts explicit,
+recorded in `internal-docs/docs/plan/tasks/native-engine-119.md`. It accepts explicit,
 case-insensitive `text-decoration-skip-spaces: inherit` through a private
 declaration-only value and resolves it at the existing parent-style boundary;
 the public finite paint enum, display-list schema, rasterizer, and omitted
@@ -687,7 +1116,7 @@ fuzz, security, formatting, and static local certification passed; exact
 evidence and cleanup are recorded in the task. Remote CI remains pending
 because the checkout is local-only.
 The dependency-ordered 120 implementation is complete at `897bd648` and
-recorded in `docs/plan/tasks/native-engine-120.md`. It accepts explicit,
+recorded in `internal-docs/docs/plan/tasks/native-engine-120.md`. It accepts explicit,
 case-insensitive `text-decoration-skip-spaces: unset` through the same private
 declaration-only boundary and resolves it as inherited parent state; the public
 finite paint enum, display-list schema, rasterizer, and omitted fallback remain
@@ -696,7 +1125,7 @@ formatting, and static local certification passed; exact evidence and cleanup
 are recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 121 implementation is complete at `f361415a` and
-recorded in `docs/plan/tasks/native-engine-121.md`. It accepts explicit,
+recorded in `internal-docs/docs/plan/tasks/native-engine-121.md`. It accepts explicit,
 case-insensitive `text-decoration-skip-spaces: revert` through a distinct
 private declaration-only state and resolves it at the existing one-author-origin
 inherited fallback boundary; the public finite paint enum, display-list,
@@ -708,7 +1137,7 @@ certification passed; exact evidence and cleanup are recorded in the task.
 Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 122 implementation is complete at `1291fc2c`, with the
 strict-Clippy parser-context follow-up at `efb5bdfc`, and is recorded in
-`docs/plan/tasks/native-engine-122.md`. It adds bounded top-level named
+`internal-docs/docs/plan/tasks/native-engine-122.md`. It adds bounded top-level named
 cascade layers with private first-appearance ordering, a 15-layer limit, an
 unlayered/inline bucket above named layers, and explicit
 `text-decoration-skip-spaces: revert-layer` rollback through lower candidates
@@ -719,7 +1148,7 @@ security, formatting, and static local certification passed; exact evidence
 and cleanup are recorded in the task. Remote CI remains pending because the
 checkout is local-only.
 The dependency-ordered 123 implementation is complete at `af644112` and is
-recorded in `docs/plan/tasks/native-engine-123.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-123.md`. It reuses the bounded layer
 registry and private rollback state for inherited
 `text-decoration-skip-ink: revert-layer`, keeping the finite `Auto|None`
 public value and existing glyph-intersection replay unchanged. Parser,
@@ -729,7 +1158,7 @@ unsupported values remain typed diagnostics. Exact local gate, issue-sync,
 and regenerable-output cleanup evidence is recorded in the task. Remote CI
 remains pending because the checkout is local-only.
 The dependency-ordered 124 implementation is complete at `d6c8bc70` and is
-recorded in `docs/plan/tasks/native-engine-124.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-124.md`. It reuses the bounded layer
 registry and private rollback state for inherited
 `text-decoration-style: revert-layer`, keeping the finite
 `Solid|Dashed|Dotted|Double|Wavy` public value and existing fixed-cell pattern
@@ -740,7 +1169,7 @@ gate, documentation-audit, issue-sync, and regenerable-output cleanup evidence
 is recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 125 implementation is complete at `271702ae` and is
-recorded in `docs/plan/tasks/native-engine-125.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-125.md`. It reuses the bounded layer
 registry and private rollback state for inherited
 `text-decoration-thickness: revert-layer`, keeping the finite `1px` through
 `4px` value and existing one-to-four-cell decoration geometry unchanged.
@@ -751,7 +1180,7 @@ diagnostics. Exact local gate, issue-sync, and regenerable-output cleanup
 evidence is recorded in the task. Remote CI remains pending because the
 checkout is local-only.
 The dependency-ordered 126 implementation is complete at `3ffe86f8` and is
-recorded in `docs/plan/tasks/native-engine-126.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-126.md`. It reuses the bounded layer
 registry and private rollback state for inherited
 `text-underline-offset: revert-layer`, keeping the finite signed `-4px`
 through `4px` value and existing underline-only translation unchanged.
@@ -761,7 +1190,7 @@ unsupported values remain typed diagnostics. Exact local gate, issue-sync, and
 regenerable-output cleanup evidence is recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 127 implementation is complete at `50a36545` and is
-recorded in `docs/plan/tasks/native-engine-127.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-127.md`. It reuses the bounded layer
 registry and private rollback state for local `text-decoration-color:
 revert-layer`, preserving the existing `Option<NativeColor>` no-candidate
 fallback and separate glyph/decoration paint owner. Parser, cascade,
@@ -771,7 +1200,7 @@ statements, and unsupported values remain typed diagnostics. Exact local gate,
 issue-sync, and regenerable-output cleanup evidence is recorded in the task.
 Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 128 implementation is complete at `15fc761c` and is
-recorded in `docs/plan/tasks/native-engine-128.md`. It reuses the bounded layer
+recorded in `internal-docs/docs/plan/tasks/native-engine-128.md`. It reuses the bounded layer
 registry for case-insensitive `text-decoration-line: revert-layer` and
 `text-decoration: revert-layer`, preserving their shared inherited three-bit
 line-state owner, declaration-order interaction, unlayered/inline bucket,
@@ -784,7 +1213,7 @@ remains pending because the checkout is local-only.
 The dependency-ordered 129 implementation is complete in `d26033af`, with the
 fixture assertion correction in `c32aeafe` and the diagnostic-classifier fix in
 `36a0f68`, and is recorded in
-`docs/plan/tasks/native-engine-129.md`. It adds private, case-insensitive
+`internal-docs/docs/plan/tasks/native-engine-129.md`. It adds private, case-insensitive
 `revert-layer` declarations for inherited `text-align`, `text-align-last`, and
 `text-justify`, reusing the existing 15-layer registry and unlayered/inline
 precedence while preserving the finite alignment values, direction mapping,
@@ -792,7 +1221,7 @@ final-line alignment, separator justification, and all existing line/artifact
 owners. The public computed values and downstream geometry remain unchanged;
 the supported-value diagnostic path recognizes the same declaration forms.
 The dependency-ordered 130 implementation is complete in `d7f4d7ca` and is
-recorded in `docs/plan/tasks/native-engine-130.md`. It adds private,
+recorded in `internal-docs/docs/plan/tasks/native-engine-130.md`. It adds private,
 case-insensitive `white-space: revert-layer` declarations through the
 existing 15-layer and unlayered/inline cascade boundary while preserving the
 five finite whitespace modes, inherited/root fallback, and all existing
@@ -802,7 +1231,7 @@ package Clippy passed locally; the package library gate used an explicit 32 MiB
 test-thread stack because one pre-existing CLI test overflows the default
 thread stack. Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 131 implementation is complete in `e35a13fd` and is
-recorded in `docs/plan/tasks/native-engine-131.md`. It adds private,
+recorded in `internal-docs/docs/plan/tasks/native-engine-131.md`. It adds private,
 case-insensitive `line-height: revert-layer` declarations through the
 existing 15-layer and unlayered/inline cascade boundary while preserving the
 positive-pixel line-height grammar, inherited/root fallback, and all existing
@@ -812,7 +1241,7 @@ package Clippy passed locally; the package library gate used an explicit 32 MiB
 test-thread stack because one pre-existing CLI test overflows the default
 thread stack. Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 132 implementation is complete in `4a46862f` and is
-recorded in `docs/plan/tasks/native-engine-132.md`. It reuses the same private
+recorded in `internal-docs/docs/plan/tasks/native-engine-132.md`. It reuses the same private
 bounded layer boundary for inherited `direction: revert-layer`, preserving
 the finite `ltr|rtl` value, logical text-edge mapping, flex directionality,
 wrapped-line placement, source/semantic order, and shared artifact owners.
@@ -820,7 +1249,7 @@ Focused, full-native, affected-library, and strict affected-package local
 gates passed; exact test and cleanup evidence is recorded in the task. Remote
 CI remains pending because the checkout is local-only.
 The dependency-ordered 133 implementation is complete in `56944c83` and is
-recorded in `docs/plan/tasks/native-engine-133.md`. It extends the bounded
+recorded in `internal-docs/docs/plan/tasks/native-engine-133.md`. It extends the bounded
 rollback boundary to non-inherited `flex-direction: revert-layer`, retaining
 the finite row/row-reverse/column/column-reverse values, local `row` fallback,
 finite `flex-flow` expansion, and existing row/column/wrapped flex owners.
@@ -828,7 +1257,7 @@ Focused, full-native, affected-library, and strict affected-package local
 gates passed; exact test and cleanup evidence is recorded in the task. Remote
 CI remains pending because the checkout is local-only.
 The dependency-ordered 134 implementation is complete in `f2e20121` and is
-recorded in `docs/plan/tasks/native-engine-134.md`. It extends the bounded
+recorded in `internal-docs/docs/plan/tasks/native-engine-134.md`. It extends the bounded
 rollback boundary to non-inherited `flex-wrap`, `justify-content`,
 `align-items`, `align-self`, and `align-content`, retaining their native
 fallbacks, finite `flex-flow`/`place-content` expansion, and existing flex
@@ -837,7 +1266,7 @@ affected-package local gates passed; exact test and cleanup evidence is
 recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 135 implementation is complete in `74195032` and is
-recorded in `docs/plan/tasks/native-engine-135.md`. It extends the bounded
+recorded in `internal-docs/docs/plan/tasks/native-engine-135.md`. It extends the bounded
 rollback boundary to non-inherited `order`, `flex-grow`, `flex-shrink`, and
 `flex-basis`, retaining finite `flex` expansion, local defaults, stable visual
 order, grow/shrink allocation, base-size selection, min/max constraints, and
@@ -846,7 +1275,7 @@ strict affected-package local gates passed; exact test and cleanup evidence is
 recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 136 implementation is complete in `710ed3bb` and is
-recorded in `docs/plan/tasks/native-engine-136.md`. It extends
+recorded in `internal-docs/docs/plan/tasks/native-engine-136.md`. It extends
 the same private bounded layer resolver to standalone case-insensitive
 `flex:revert-layer` by writing rollback candidates for the existing grow,
 shrink, and basis components, while preserving finite shorthand expansion,
@@ -858,7 +1287,7 @@ multiple origins, layer statements, intrinsic or percentage sizing, and
 browser-wide Flexbox conformance remain outside the boundary. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 137 implementation is complete in `7da4dfd5` and is
-recorded in `docs/plan/tasks/native-engine-137.md`. Design was recorded in
+recorded in `internal-docs/docs/plan/tasks/native-engine-137.md`. Design was recorded in
 `79e2d2fa`. It extends the same private bounded layer resolver to standalone,
 case-insensitive `flex-flow:revert-layer` and `place-content:revert-layer`,
 writing rollback candidates for their existing direction/wrap and
@@ -872,7 +1301,7 @@ statements, intrinsic or percentage sizing, and browser-wide Flexbox
 conformance remain outside the boundary. Remote CI remains pending because the
 checkout is local-only.
 The dependency-ordered 138 implementation is complete in `bded96ae` and is
-recorded in `docs/plan/tasks/native-engine-138.md`; design was recorded in
+recorded in `internal-docs/docs/plan/tasks/native-engine-138.md`; design was recorded in
 `656dc37d`. It extends the same private bounded layer resolver to standalone,
 case-insensitive `gap:revert-layer`, `row-gap:revert-layer`, and
 `column-gap:revert-layer`, retaining finite integer-pixel shorthand expansion,
@@ -885,7 +1314,7 @@ keywords, multiple origins, layer statements, and browser-wide gap conformance
 remain outside the boundary. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 139 implementation is complete in `0114659d` (design
-`16589ae4`) and is recorded in `docs/plan/tasks/native-engine-139.md`. It
+`16589ae4`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-139.md`. It
 extends the same private bounded layer resolver to standalone, case-insensitive
 `revert-layer` for inherited `text-transform`, `font-weight`, `font-style`, and
 `word-break`, preserving finite public values, parent/root fallback, fixed-cell
@@ -898,7 +1327,7 @@ static documentation gates passed locally; exact evidence and cleanup are
 recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 140 implementation is complete in `7d40cf87` (design
-`34f8ec1a`) and is recorded in `docs/plan/tasks/native-engine-140.md`. It
+`34f8ec1a`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-140.md`. It
 extends the same private bounded layer resolver to standalone, case-insensitive
 `revert-layer` for inherited `word-spacing` and `letter-spacing`, preserving
 finite non-negative pixel values, inherited/root fallback, and the existing
@@ -910,7 +1339,7 @@ full-native, affected-library, strict Clippy, formatting, and static
 documentation gates passed locally; exact evidence and cleanup are recorded in
 the task. Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 141 implementation is complete in `271bfaf2` (design
-`0d1f7281`) and is recorded in `docs/plan/tasks/native-engine-141.md`. It
+`0d1f7281`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-141.md`. It
 extends the same private bounded layer resolver to standalone,
 case-insensitive `revert-layer` for inherited `vertical-align`, preserving
 finite `baseline|top|middle|bottom` values, inherited/root fallback, and the
@@ -923,7 +1352,7 @@ package Clippy, formatting, and static documentation gates passed locally;
 exact evidence and cleanup are recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 142 implementation is complete in `be860447` (design
-`2794365f`) and is recorded in `docs/plan/tasks/native-engine-142.md`. It
+`2794365f`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-142.md`. It
 extends the same private bounded layer resolver to standalone,
 case-insensitive `revert-layer` for the local `text-indent` and
 `text-overflow` owners, preserving finite non-negative fixed-pixel indentation,
@@ -938,7 +1367,7 @@ package Clippy, formatting, and static documentation gates passed locally;
 exact evidence and cleanup are recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 143 implementation is complete in `b55751da` (design
-`edc29d7c`) and is recorded in `docs/plan/tasks/native-engine-143.md`. It
+`edc29d7c`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-143.md`. It
 extends the same private bounded layer resolver to standalone, case-insensitive
 `revert-layer` for local `width`, `height`, `min-width`, `max-width`,
 `min-height`, and `max-height`, preserving finite non-negative pixel dimensions,
@@ -951,7 +1380,7 @@ tests, strict affected-package Clippy, formatting, and static documentation
 gates passed locally; exact evidence and cleanup are recorded in the task.
 Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 144 implementation is complete in `7ce9c52c` (design
-`255a1ac8`) and is recorded in `docs/plan/tasks/native-engine-144.md`. It
+`255a1ac8`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-144.md`. It
 extends the same private bounded layer resolver to standalone, case-insensitive
 `revert-layer` for local `box-sizing`, physical padding and margin edges,
 including shorthand/longhand rollback and bounded `margin:auto`, preserving
@@ -965,7 +1394,7 @@ static documentation gates passed locally; exact evidence and cleanup are
 recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 145 implementation is complete in `997d4aa7` (design
-`553c5f89`) and is recorded in `docs/plan/tasks/native-engine-145.md`. It
+`553c5f89`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-145.md`. It
 extends the same private bounded layer resolver to standalone,
 case-insensitive `revert-layer` on local `background-color` and inherited
 `color`, preserving independent paint-color candidate ownership,
@@ -978,7 +1407,7 @@ package Clippy, formatting, and static documentation gates passed locally;
 exact evidence and cleanup are recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The dependency-ordered 146 implementation is complete in `462d2a70` (design
-`d1cd1eab`) and is recorded in `docs/plan/tasks/native-engine-146.md`. It
+`d1cd1eab`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-146.md`. It
 extends standalone, case-insensitive `revert-layer` to local `overflow`,
 `overflow-x`, and `overflow-y` through independent x/y candidates, preserving
 the existing visible fallback and shared paint, viewport projection, point-hit,
@@ -990,7 +1419,7 @@ strict affected-package Clippy, formatting, and static documentation gates
 passed locally; exact evidence and cleanup are recorded in the task. Remote CI
 remains pending because the checkout is local-only.
 The dependency-ordered 147 implementation is complete in `74cc1cf9` (design
-`f76720f7`) and is recorded in `docs/plan/tasks/native-engine-147.md`. It
+`f76720f7`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-147.md`. It
 extends standalone, case-insensitive `revert-layer` to the local bounded
 one-to-four-value integer `border-radius` shorthand, preserving the zero-corner
 fallback and the existing rounded fill, border, point-hit, capture, raster,
@@ -1001,7 +1430,7 @@ affected-library, strict Clippy, formatting, and static documentation gates
 passed locally; exact evidence and cleanup are recorded in the task. Remote CI
 remains pending because the checkout is local-only.
 The dependency-ordered 148 implementation is complete in `d3f89a6c` (design
-`d882d846`) and is recorded in `docs/plan/tasks/native-engine-148.md`. It
+`d882d846`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-148.md`. It
 extends the same private bounded layer resolver to standalone,
 case-insensitive `revert-layer` on the existing local 8-bit `opacity` owner,
 preserving the full-opacity fallback, reduced-opacity group markers and
@@ -1022,7 +1451,7 @@ targets; and Web IR passed at 8 fixtures/8 scenarios/11 categories. Remote CI
 remains pending because the checkout is local-only.
 The dependency-ordered 149 implementation is complete in `6a7dc305`, with the
 diagnostic compatibility fix in `3072f6e5` (design `bd3b87b3`), and is recorded
-in `docs/plan/tasks/native-engine-149.md`. It reuses the same private bounded
+in `internal-docs/docs/plan/tasks/native-engine-149.md`. It reuses the same private bounded
 layer resolver for standalone, case-insensitive `revert-layer` on the existing
 local `display` and `visibility` owners, preserving the normal-flow
 `display:auto`/visible fallbacks and the existing hidden-subtree, normal-flow,
@@ -1035,7 +1464,7 @@ affected-package Clippy, feature rustdoc, formatting, and diff checks passed
 locally; final static documentation evidence is recorded in the task. Remote
 CI remains pending because the checkout is local-only.
 The dependency-ordered 150 implementation is complete in `1fdbe75d` (design
-`27cf6c1a`) and is recorded in `docs/plan/tasks/native-engine-150.md`. It
+`27cf6c1a`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-150.md`. It
 reuses the same private bounded layer resolver for standalone, case-insensitive
 `revert-layer` on the existing physical `border`, `border-top`,
 `border-right`, `border-bottom`, and `border-left` owners, preserving the
@@ -1049,7 +1478,7 @@ formatting, and diff checks passed locally; final static documentation evidence
 is recorded in the task. Remote CI remains pending because the checkout is
 local-only.
 The dependency-ordered 151 implementation is complete in `c26482b7` (design
-`4f23d85a`) and is recorded in `docs/plan/tasks/native-engine-151.md`. It adds
+`4f23d85a`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-151.md`. It adds
 standalone, case-insensitive `border-color` and physical
 `border-top-color|border-right-color|border-bottom-color|border-left-color`
 with one-to-four-value expansion, independent private per-side color
@@ -1064,7 +1493,7 @@ Clippy, feature rustdoc, two-crate check/build, formatting, and static
 documentation gates are recorded in the task; remote CI remains pending
 because the checkout is local-only.
 The dependency-ordered 152 implementation is complete in `7dfcc7f5` (design
-`ff4d7803`) and is recorded in `docs/plan/tasks/native-engine-152.md`. It adds
+`ff4d7803`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-152.md`. It adds
 standalone, case-insensitive `border-width` and physical
 `border-top-width|border-right-width|border-bottom-width|border-left-width`
 with one-to-four-value expansion, an independent private per-side width
@@ -1079,7 +1508,7 @@ integration/library tests, strict Clippy, feature rustdoc, two-crate
 check/build, formatting, and static documentation gates are recorded in the
 task; remote CI remains pending because the checkout is local-only.
 The dependency-ordered 153 implementation is complete in `6169cabc` (design
-`77d81fdc`) and is recorded in `docs/plan/tasks/native-engine-153.md`. It adds
+`77d81fdc`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-153.md`. It adds
 standalone, case-insensitive `border-style` and physical
 `border-top-style|border-right-style|border-bottom-style|border-left-style`
 with one-to-four-value expansion, an independent private per-side style
@@ -1096,7 +1525,7 @@ feature rustdoc, two-crate check/build, formatting, and static documentation
 gates are recorded in the task; remote CI remains pending because the checkout
 is local-only.
 The dependency-ordered 154 implementation is complete in `875cdad8` (design
-`e7c9ad40`) and is recorded in `docs/plan/tasks/native-engine-154.md`. It adds
+`e7c9ad40`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-154.md`. It adds
 explicit physical `border-style:none` to the one-to-four-value shorthand and
 four physical style longhands through a private no-paint sentinel, so a
 winning `none` blocks lower styles and converts to the existing no-side/
@@ -1109,7 +1538,7 @@ feature rustdoc, two-crate check/build, formatting, and static documentation
 gates passed locally; exact evidence and bounded target cleanup are recorded
 in the task. Remote CI remains pending because the checkout is local-only.
 The dependency-ordered 155 implementation is complete in `2b07f109` (design
-`37126fa1`) and is recorded in `docs/plan/tasks/native-engine-155.md`. It adds
+`37126fa1`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-155.md`. It adds
 explicit physical `border-style:hidden` to the bounded one-to-four-value
 shorthand and four physical style longhands through a distinct private
 no-paint sentinel. In the current non-table engine, a winning `hidden` blocks
@@ -1123,7 +1552,7 @@ formatting, and static documentation gates passed locally; exact evidence and
 bounded target cleanup are recorded in the task. Remote CI remains pending
 because the checkout is local-only.
 The dependency-ordered 156 implementation is complete in `5270d013` (design
-`13c8e90f`) and is recorded in `docs/plan/tasks/native-engine-156.md`. It batches the
+`13c8e90f`) and is recorded in `internal-docs/docs/plan/tasks/native-engine-156.md`. It batches the
 painted physical styles `double`, `groove`, `ridge`, `inset`, and `outset`
 through the bounded style parser, public computed paint enum, and deterministic
 software replay. Integer-pixel double stripes and two-tone/edge-directed
@@ -1135,7 +1564,7 @@ boundary. Focused/full-native/library, strict Clippy, rustdoc, two-crate,
 formatting, and static documentation gates are recorded in the task; remote CI
 remains pending because the checkout is local-only.
 The completed dependency-ordered 157 slice is recorded in
-`docs/plan/tasks/native-engine-157.md`; design is `ab9d6628` and implementation
+`internal-docs/docs/plan/tasks/native-engine-157.md`; design is `ab9d6628` and implementation
 is `fb2c56a2`. It accepts only exact case-insensitive omitted-component `none`
 in the complete and physical border shorthands, routes it through a private
 declaration wrapper into the existing no-paint style stream, and preserves the
@@ -1148,7 +1577,7 @@ Focused/full-native/library, strict Clippy, rustdoc, two-crate, formatting,
 and static documentation gates passed locally; exact target cleanup is recorded
 in the task. Remote CI remains pending because the branch is local-only.
 The completed dependency-ordered 158 slice is recorded in
-`docs/plan/tasks/native-engine-158.md`; design is `6041a479` and implementation
+`internal-docs/docs/plan/tasks/native-engine-158.md`; design is `6041a479` and implementation
 is `f04623fc`. It accepts only exact case-insensitive omitted-component
 `hidden` in the complete and physical border shorthands, routes it through the
 existing private hidden style stream, and preserves the current public/artifact
@@ -1161,7 +1590,7 @@ Focused/full-native/library, strict Clippy, rustdoc, two-crate, formatting, and
 static documentation gates passed locally; exact target cleanup is recorded in
 the task. Remote CI remains pending because the branch is local-only.
 The completed dependency-ordered 159 slice is recorded in
-`docs/plan/tasks/native-engine-159.md`; design is `bdbdb208` and implementation
+`internal-docs/docs/plan/tasks/native-engine-159.md`; design is `bdbdb208` and implementation
 is `329b3cfb`. It accepts bounded complete `Npx hidden color` values for the
 complete and physical border shorthands, carries declared width/color through
 private component candidates, maps only style to the existing private hidden
@@ -1175,7 +1604,7 @@ two-crate, formatting, and static documentation gates passed locally; exact
 target cleanup is recorded in the task. Remote CI remains pending because the
 branch is local-only.
 The completed dependency-ordered `native-engine-160` slice is recorded in
-`docs/plan/tasks/native-engine-160.md`; design is `bf1a7236` and implementation
+`internal-docs/docs/plan/tasks/native-engine-160.md`; design is `bf1a7236` and implementation
 is `a880c570`. It accepts bounded complete `Npx none color` values on the
 complete and physical border shorthands, carries declared width/color through
 private component candidates, projects only the existing private `None` style
@@ -1188,7 +1617,7 @@ full-native/library, strict Clippy, rustdoc, two-crate, formatting, static
 documentation, and bounded cleanup gates are recorded in the task; remote CI
 remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-161` slice is recorded in
-`docs/plan/tasks/native-engine-161.md`; design is `c5a58f29` and implementation
+`internal-docs/docs/plan/tasks/native-engine-161.md`; design is `c5a58f29` and implementation
 is `299de40d` with the test-lint follow-up `2042fb3e`. It adds standalone
 physical `border-color` and `border-top|right|bottom|left-color` `currentColor`
 substitution through private declaration state, resolving against the existing
@@ -1198,7 +1627,7 @@ rustdoc, two-crate, formatting, static documentation, and bounded cleanup gates
 passed locally; exact evidence is recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-162` slice is recorded in
-`docs/plan/tasks/native-engine-162.md`; design is `4272f0fa` and implementation
+`internal-docs/docs/plan/tasks/native-engine-162.md`; design is `4272f0fa` and implementation
 is `44b887c4`. It extends the private deferred-color path to complete physical
 `Npx <style> currentColor` values for painted, `none`, and `hidden` forms,
 resolving explicit current color from the local or inherited element color while
@@ -1209,7 +1638,7 @@ full-native/library, strict Clippy, rustdoc, two-crate, formatting, static
 documentation, and bounded cleanup gates are recorded in the task; remote CI
 remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-163` slice is recorded in
-`docs/plan/tasks/native-engine-163.md`; design is `764e0c86` and implementation
+`internal-docs/docs/plan/tasks/native-engine-163.md`; design is `764e0c86` and implementation
 is `7a406855`. It extends the same private deferred-color boundary to
 `background-color: currentColor`, resolving against the element's local or
 inherited `color` only at computed-style construction while preserving the
@@ -1222,7 +1651,7 @@ formatting, static documentation, workspace all-target/all-feature, and bounded
 cleanup gates passed locally; exact evidence is recorded in the task. Remote CI
 remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-164` slice is recorded in
-`docs/plan/tasks/native-engine-164.md`; design is `e11821c5`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-164.md`; design is `e11821c5`, implementation is
 `cceb61bf`, the diagnostics follow-up is `005083c3`, and synchronized product
 documentation is `2960ecc5`. It extends the private deferred-color boundary to
 local `text-decoration-color: currentColor`, resolving against the element's
@@ -1236,7 +1665,7 @@ multiple origins, `color: currentColor`, and browser-wide text-color
 conformance remain outside the completed boundary. Remote CI remains pending
 because the checkout is local-only.
 The completed dependency-ordered `native-engine-165` slice is recorded in
-`docs/plan/tasks/native-engine-165.md`; design is `75544c39`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-165.md`; design is `75544c39`, implementation is
 `f7b5fd4e`, and synchronized product documentation is `01438316`. It extends
 the private color owner to local `color: currentColor`, resolving the
 self-reference from the already-computed inherited color or bounded initial
@@ -1250,7 +1679,7 @@ machinery beyond the existing `revert-layer`, multiple origins, animation,
 and browser-wide color conformance remain outside the completed boundary.
 Remote CI remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-166` slice is recorded in
-`docs/plan/tasks/native-engine-166.md`; design is `d148f766`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-166.md`; design is `d148f766`, implementation is
 `b57ba2b8`, and synchronized current product documentation is `d26a9059`. It
 extends the private inherited color owner with exact case-insensitive
 `inherit`, `unset`, `initial`, and one-author-origin `revert`, resolving the
@@ -1265,7 +1694,7 @@ graphs, animation, and browser-wide color conformance remain outside the
 completed boundary. Remote CI remains pending because the checkout is
 local-only.
 The completed dependency-ordered `native-engine-167` slice is recorded in
-`docs/plan/tasks/native-engine-167.md`; design is
+`internal-docs/docs/plan/tasks/native-engine-167.md`; design is
 `9e143200`, implementation is `1ae1f103`, and synchronized current product
 documentation is `debd6ab4`. It extends the private non-inherited background
 owner with exact case-insensitive `inherit`, `unset`, `initial`, and
@@ -1280,7 +1709,7 @@ graphs, animation, and browser-wide background conformance remain outside the
 completed boundary. Remote CI remains pending because the checkout is
 local-only.
 The completed dependency-ordered `native-engine-168` slice is recorded in
-`docs/plan/tasks/native-engine-168.md`; design is `0bb67e8b`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-168.md`; design is `0bb67e8b`, implementation is
 `4521f151`, and synchronized current product documentation is `2184d98`. It
 extends local `text-decoration-color` with exact case-insensitive `inherit`,
 `unset`, `initial`, and one-author-origin `revert`, copying only the parent's
@@ -1296,7 +1725,7 @@ custom-property graphs, animation, and browser-wide text-decoration
 conformance remain outside the completed boundary. Remote CI remains pending
 because the checkout is local-only.
 The completed dependency-ordered `native-engine-169` slice is recorded in
-`docs/plan/tasks/native-engine-169.md`; design is `b88177dc`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-169.md`; design is `b88177dc`, implementation is
 `4d9e6979`, test-fixture corrections are `a0e77c84` and `801f7b19`, and
 synchronized current product documentation is `07ba3dc4`. It extends the
 physical `border-color` shorthand and four color longhands with exact
@@ -1312,7 +1741,7 @@ inversion, logical sides, table conflict resolution, gradients, images,
 animation, and browser-wide border conformance remain outside the completed
 boundary. Remote CI remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-171` slice is recorded in
-`docs/plan/tasks/native-engine-171.md`; implementation is `67e04c0d`. It extends
+`internal-docs/docs/plan/tasks/native-engine-171.md`; implementation is `67e04c0d`. It extends
 the physical `border-style` shorthand and four style longhands with exact
 case-insensitive `inherit`, `unset`, `initial`, and one-author-origin `revert`.
 Only explicit `inherit` copies the parent's effective top/right/bottom/left
@@ -1328,7 +1757,7 @@ resolution, multiple origins, and browser-wide border conformance remain
 outside the completed boundary. Remote CI remains pending because the checkout
 is local-only.
 The completed dependency-ordered `native-engine-172` slice is recorded in
-`docs/plan/tasks/native-engine-172.md`; implementation is `b0bbe45a`. It extends
+`internal-docs/docs/plan/tasks/native-engine-172.md`; implementation is `b0bbe45a`. It extends
 the physical `border-radius` shorthand with exact case-insensitive `inherit`,
 `unset`, `initial`, and one-author-origin `revert`, copying only explicit
 effective parent radii while reset and ordinary omission retain the default
@@ -1341,7 +1770,7 @@ and percentage radii, multiple origins, and browser-wide border conformance
 remain outside the completed boundary. Remote CI remains pending because the
 checkout is local-only.
 The completed dependency-ordered `native-engine-173` slice is recorded in
-`docs/plan/tasks/native-engine-173.md`; implementation is `f5f53cec`. It adds
+`internal-docs/docs/plan/tasks/native-engine-173.md`; implementation is `f5f53cec`. It adds
 exact case-insensitive `inherit`, `unset`, `initial`, and one-author-origin
 `revert` to the complete physical `border`, `border-top`, `border-right`,
 `border-bottom`, and `border-left` shorthands by projecting private values into
@@ -1359,7 +1788,7 @@ multiple origins, `!important` inversion, and browser-wide border conformance
 remain outside the completed boundary. Remote CI remains pending because the
 checkout is local-only.
 The completed dependency-ordered `native-engine-174` slice is recorded in
-`docs/plan/tasks/native-engine-174.md`; implementation is `f6953813`, with the
+`internal-docs/docs/plan/tasks/native-engine-174.md`; implementation is `f6953813`, with the
 strict-cascade cleanup at `23b09864`. It adds bounded horizontal-tb logical
 `border-block`, `border-block-start`, `border-block-end`, `border-inline`,
 `border-inline-start`, and `border-inline-end` shorthands plus their
@@ -1377,7 +1806,7 @@ paired-crate check/build, and formatting gates pass locally; package, static,
 workspace, and cleanup evidence is recorded in the task. Remote CI remains
 pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-175` slice is recorded in
-`docs/plan/tasks/native-engine-175.md`; implementation is `2b082ddf`, with the
+`internal-docs/docs/plan/tasks/native-engine-175.md`; implementation is `2b082ddf`, with the
 resolver/test-shape correction at `e6f3259d`. It adds the four physical
 `border-radius` corner longhands through private per-corner candidate streams,
 preserving shorthand/longhand source order, bounded CSS-wide values,
@@ -1390,7 +1819,7 @@ task. Logical corner names, writing-mode-dependent mapping, percentages,
 elliptical radii, and browser corner fidelity remain outside the completed
 boundary. Remote CI remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-176` slice is recorded in
-`docs/plan/tasks/native-engine-176.md`; implementation is `6543b2b6`. It adds
+`internal-docs/docs/plan/tasks/native-engine-176.md`; implementation is `6543b2b6`. It adds
 the four bounded logical corner longhands through horizontal-tb ltr/rtl
 direction-aware projection into the completed physical per-corner candidate
 streams, preserving source order, CSS-wide values, `revert-layer`, and all
@@ -1402,7 +1831,7 @@ task. Vertical writing modes, text orientation, percentages, elliptical radii,
 and browser logical-radius fidelity remain outside the completed boundary.
 Remote CI remains pending because the checkout is local-only.
 The completed dependency-ordered `native-engine-177` slice is recorded in
-`docs/plan/tasks/native-engine-177.md` and implemented in `46f6499a`. It gives
+`internal-docs/docs/plan/tasks/native-engine-177.md` and implemented in `46f6499a`. It gives
 the physical and horizontal-tb logical radius family bounded author-origin
 `!important` priority through a private reversed named-layer partition:
 important radius declarations beat normal radius declarations, earliest named
@@ -1415,7 +1844,7 @@ conformance remain outside this slice. Slice-local certification passed;
 issue-level final gates, cleanup, and remote CI remain pending.
 
 The completed dependency-ordered `native-engine-178` slice is recorded in
-`docs/plan/tasks/native-engine-178.md` and implemented in `1292538c`. It
+`internal-docs/docs/plan/tasks/native-engine-178.md` and implemented in `1292538c`. It
 extends bounded author-origin `!important` priority to `background-color`,
 inherited `color`, and `text-decoration-color` through private reversed
 named-layer partitions. Existing value grammar, inheritance/defaulting,
@@ -1425,7 +1854,7 @@ semantics in this slice. Slice-local certification and task-specific cleanup
 passed; issue-level final gates, final cleanup, and remote CI remain pending.
 
 The completed dependency-ordered `native-engine-179` slice is recorded in
-`docs/plan/tasks/native-engine-179.md` and implemented in `ed1cda27`. It
+`internal-docs/docs/plan/tasks/native-engine-179.md` and implemented in `ed1cda27`. It
 extends bounded author-origin `!important` priority to the standalone physical
 `border-color` shorthand and four physical color longhands through private
 reversed named-layer partitions. Existing four-side color resolution,
@@ -1437,7 +1866,7 @@ task-specific cleanup are recorded in the task. Issue-level final gates and
 remote CI remain pending.
 
 The completed dependency-ordered `native-engine-180` slice is recorded in
-`docs/plan/tasks/native-engine-180.md` and implemented in `491f65fe`, with the
+`internal-docs/docs/plan/tasks/native-engine-180.md` and implemented in `491f65fe`, with the
 strict-lint follow-up at `100d1888`. It extends bounded author-origin
 `!important` priority to the six supported horizontal-tb logical border-color
 declarations while preserving their existing `ltr`/`rtl` projection into
@@ -1446,7 +1875,7 @@ writing modes, and other properties remain outside this slice. Slice-local
 certification passed; final documentation audit and task-specific cleanup are
 recorded in the task. Issue-level final gates and remote CI remain pending.
 The completed dependency-ordered `native-engine-181` slice is recorded in
-`docs/plan/tasks/native-engine-181.md` and implemented in `436dd02a`. It
+`internal-docs/docs/plan/tasks/native-engine-181.md` and implemented in `436dd02a`. It
 extends bounded author-origin `!important` priority to the standalone physical
 `border-width` shorthand and four physical width longhands while preserving
 one-to-four-value expansion, independent per-side resolution, and the existing
@@ -1458,7 +1887,7 @@ cleanup pass locally; issue-level final gates and remote CI remain pending
 until issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-182` slice is recorded in
-`docs/plan/tasks/native-engine-182.md` and implemented in `008a5766`. It
+`internal-docs/docs/plan/tasks/native-engine-182.md` and implemented in `008a5766`. It
 extends bounded author-origin `!important` priority to the standalone physical
 `border-style` shorthand and four physical style longhands while preserving
 one-to-four-value expansion, independent per-side no-paint/paint resolution,
@@ -1470,7 +1899,7 @@ task-specific cleanup pass locally; issue-level final gates and remote CI
 remain pending until issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-183` slice is recorded in
-`docs/plan/tasks/native-engine-183.md` and implemented at `6013d0c5`. It extends
+`internal-docs/docs/plan/tasks/native-engine-183.md` and implemented at `6013d0c5`. It extends
 the bounded author-origin `!important` partition to the six supported
 horizontal-tb logical border-width declarations, preserving their resolved
 `ltr`/`rtl` projection into physical width streams. Complete/side border
@@ -1481,7 +1910,7 @@ issue-level final gates and remote CI remain pending until issue #40 reaches
 its final validation boundary.
 
 The completed dependency-ordered `native-engine-184` slice is recorded in
-`docs/plan/tasks/native-engine-184.md` and implemented at `26fd347a`. It
+`internal-docs/docs/plan/tasks/native-engine-184.md` and implemented at `26fd347a`. It
 extends the bounded author-origin `!important` partition to the six supported
 horizontal-tb logical border-style declarations, preserving their private
 `none`/`hidden` behavior and resolved `ltr`/`rtl` projection into physical
@@ -1492,7 +1921,7 @@ and current documentation audits pass locally; issue-level final gates and
 remote CI remain pending until issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-185` slice is recorded in
-`docs/plan/tasks/native-engine-185.md` and implemented at `bfcb6dc9`. It extends
+`internal-docs/docs/plan/tasks/native-engine-185.md` and implemented at `bfcb6dc9`. It extends
 the bounded author-origin `!important` partition to the complete physical
 `border` shorthand and the four physical side-border shorthands by carrying
 one private importance bit per side into the existing doubled width/style/color
@@ -1506,7 +1935,7 @@ cleanup pass locally; issue-level final gates and remote CI remain pending until
 issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-186` slice is recorded in
-`docs/plan/tasks/native-engine-186.md` and implemented at `274441e1`, with the
+`internal-docs/docs/plan/tasks/native-engine-186.md` and implemented at `274441e1`, with the
 strict-lint helper correction at `758b891a`. It extends the bounded
 author-origin `!important` partition to the six supported horizontal-tb logical
 complete/side border shorthands by carrying one private importance bit per
@@ -1521,7 +1950,7 @@ task-specific cleanup pass locally; issue-level final gates and remote CI
 remain pending until issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-187` slice is recorded in
-`docs/plan/tasks/native-engine-187.md` and implemented at `65883117`. It
+`internal-docs/docs/plan/tasks/native-engine-187.md` and implemented at `65883117`. It
 extends the bounded author-origin `!important` partition to the supported
 text-flow and text-decoration declarations through a private doubled text
 partition, preserving important-over-normal ordering, reversed named-layer
@@ -1537,7 +1966,7 @@ cleanup pass locally; issue-level final gates and remote CI remain pending
 until issue #40 reaches its final validation boundary.
 
 The completed dependency-ordered `native-engine-188` slice is recorded in
-`docs/plan/tasks/native-engine-188.md` and implemented at `ca0b47bd`. It extends
+`internal-docs/docs/plan/tasks/native-engine-188.md` and implemented at `ca0b47bd`. It extends
 the bounded author-origin `!important` partition to local `display`,
 `visibility`, and `opacity` through a private doubled local partition,
 preserving important-over-normal ordering, reversed named-layer priority,
@@ -1550,7 +1979,7 @@ integration (226/226), strict Clippy, warning-denied rustdoc, and formatting
 gates pass locally; final issue-level gates and remote CI remain pending.
 
 The completed dependency-ordered `native-engine-189` slice is recorded in
-`docs/plan/tasks/native-engine-189.md` and implemented at `94724ab0`. It extends
+`internal-docs/docs/plan/tasks/native-engine-189.md` and implemented at `94724ab0`. It extends
 the bounded author-origin `!important` partition to the normal-only flex and
 gap declarations through private doubled flex candidate arrays and important-
 aware gap partitions. `place-content`, `flex-flow`, and `flex` carry their
@@ -1567,7 +1996,7 @@ final static, paired-crate, package, workspace, security/fuzz, cleanup,
 issue-level, and remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-190` slice is recorded in
-`docs/plan/tasks/native-engine-190.md` and implemented at `d5cc6e6b`. It extends
+`internal-docs/docs/plan/tasks/native-engine-190.md` and implemented at `d5cc6e6b`. It extends
 the bounded author-origin `!important` partition to the six normal-only local
 dimension declarations through private doubled candidate arrays and per-
 property importance bits. Important-over-normal ordering, reversed named-layer
@@ -1583,7 +2012,7 @@ workspace, security/fuzz, cleanup, issue-level, and remote-CI gates remain
 pending.
 
 The completed dependency-ordered `native-engine-191` slice is recorded in
-`docs/plan/tasks/native-engine-191.md` and implemented at `43e5f8c2`. It extends
+`internal-docs/docs/plan/tasks/native-engine-191.md` and implemented at `43e5f8c2`. It extends
 the bounded author-origin `!important` partition to the normal-only physical
 box-model declarations: `box-sizing`, four physical padding edges, and four
 physical margin edges plus their shorthand forms. Important-over-normal
@@ -1599,7 +2028,7 @@ formatting pass locally; final static, paired-crate, package, workspace,
 security/fuzz, cleanup, issue-level, and remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-192` slice is recorded in
-`docs/plan/tasks/native-engine-192.md` and implemented at `fc2c461e` (design
+`internal-docs/docs/plan/tasks/native-engine-192.md` and implemented at `fc2c461e` (design
 `7e693b79`). It extends the bounded author-origin `!important` partition to
 the normal-only `overflow`, `overflow-x`, and `overflow-y` declarations through
 private doubled x/y candidate streams and shorthand/x/y importance bits.
@@ -1616,7 +2045,7 @@ package, workspace, security/fuzz, cleanup, issue-level, and remote-CI gates
 remain pending.
 
 The completed dependency-ordered `native-engine-193` slice is recorded in
-`docs/plan/tasks/native-engine-193.md` and implemented at `3e78c246` (design
+`internal-docs/docs/plan/tasks/native-engine-193.md` and implemented at `3e78c246` (design
 `03bcf403`). It adds bounded horizontal-tb logical `padding-block`,
 `padding-inline`, `margin-block`, and `margin-inline` shorthands plus their
 block/inline start/end longhands. Resolved `ltr`/`rtl` direction projects the
@@ -1634,7 +2063,7 @@ paired-crate, package, workspace, security/fuzz, cleanup, issue-level, and
 remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-194` slice is recorded in
-`docs/plan/tasks/native-engine-194.md` and implemented at `5477fb79` (design
+`internal-docs/docs/plan/tasks/native-engine-194.md` and implemented at `5477fb79` (design
 `e643a64c`). It adds standalone case-insensitive `initial`, `unset`, and
 one-author-origin `revert` to `box-sizing`, physical padding/margin
 shorthands and longhands, and the horizontal-tb logical padding/margin family.
@@ -1651,7 +2080,7 @@ formatting pass locally; final static, paired-crate, package, workspace,
 security/fuzz, cleanup, issue-level, and remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-195` slice is recorded in
-`docs/plan/tasks/native-engine-195.md` and implemented at `0caad64b` (design
+`internal-docs/docs/plan/tasks/native-engine-195.md` and implemented at `0caad64b` (design
 `a61b9c5f`). It adds standalone case-insensitive `inherit` to
 `box-sizing`, physical padding/margin shorthands and longhands, and the
 supported horizontal-tb logical padding/margin family. Physical inheritance
@@ -1669,7 +2098,7 @@ workspace, security/fuzz, cleanup, issue-level, and remote-CI gates remain
 pending.
 
 The completed dependency-ordered `native-engine-196` slice is recorded in
-`docs/plan/tasks/native-engine-196.md` and implemented at `fd6ee415` (design
+`internal-docs/docs/plan/tasks/native-engine-196.md` and implemented at `fd6ee415` (design
 `9231d17f`). It adds standalone case-insensitive `inherit` to the six local
 dimension declarations, copying the parent's computed optional pixel value
 through the existing private DOM style walk while keeping omitted dimensions
@@ -1687,7 +2116,7 @@ package, workspace, security/fuzz, cleanup, issue-level, and remote-CI gates
 remain pending.
 
 The completed dependency-ordered `native-engine-197` slice is recorded in
-`docs/plan/tasks/native-engine-197.md` and implemented at `a0e102b5` (design
+`internal-docs/docs/plan/tasks/native-engine-197.md` and implemented at `a0e102b5` (design
 `7d71a50c`). It adds standalone case-insensitive `initial`, `unset`, and
 one-author-origin `revert` to the six local dimension declarations. Winning
 reset candidates resolve to the existing optional `None`/auto fallback without
@@ -1710,7 +2139,7 @@ version sync reports 0.3.14. Paired-crate, package, workspace, security/fuzz,
 cleanup, issue-level, and remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-198` slice is recorded in
-`docs/plan/tasks/native-engine-198.md` and implemented at `95a988d0` (design
+`internal-docs/docs/plan/tasks/native-engine-198.md` and implemented at `95a988d0` (design
 `927cccca`). It adds standalone case-insensitive `inherit`, `initial`, `unset`,
 and one-author-origin `revert` to inherited `white-space`, positive-pixel
 `line-height`, `text-transform`, `font-weight`, `font-style`, `word-break`,
@@ -1733,7 +2162,7 @@ Paired-crate, package, workspace, security/fuzz, cleanup, issue-level, and
 remote-CI gates remain pending.
 
 The completed dependency-ordered `native-engine-199` slice is recorded in
-`docs/plan/tasks/native-engine-199.md` and implemented at `4771f352` (design
+`internal-docs/docs/plan/tasks/native-engine-199.md` and implemented at `4771f352` (design
 `4b02b41b`). It extends the inherited text-alignment and direction owners with
 standalone case-insensitive `inherit`, `initial`, `unset`, and one-author-origin
 `revert`, while retaining `revert-layer` as the named-layer rollback. Parent
@@ -1752,7 +2181,7 @@ transition gate pass. Exact temporary-target cleanup and issue synchronization
 remain; remote CI is not claimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-200` slice is recorded in
-`docs/plan/tasks/native-engine-200.md` and implemented at `62525ec4` (design
+`internal-docs/docs/plan/tasks/native-engine-200.md` and implemented at `62525ec4` (design
 `9eafebc9`). It extends the inherited `text-decoration-style` owner with
 standalone case-insensitive `inherit`, `initial`, `unset`, and one-author-origin
 `revert`, retaining `revert-layer` as the named-layer rollback. Parent/root
@@ -1770,7 +2199,7 @@ no-verify route passes. Remote CI, push, release, tag, and registry
 publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-201` slice is recorded in
-`docs/plan/tasks/native-engine-201.md` and implemented at `ee7dae83` (design
+`internal-docs/docs/plan/tasks/native-engine-201.md` and implemented at `ee7dae83` (design
 `d9a763db`). It extends the inherited `text-decoration-thickness` owner with
 standalone case-insensitive `inherit`, `initial`, `unset`, and one-author-origin
 `revert`, retaining `revert-layer` as the named-layer rollback. Parent/root
@@ -1785,7 +2214,7 @@ gates pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-202` slice is recorded in
-`docs/plan/tasks/native-engine-202.md` and implemented at `65e3a76d` (design
+`internal-docs/docs/plan/tasks/native-engine-202.md` and implemented at `65e3a76d` (design
 `d435032c`). It extends the inherited `text-decoration-skip-ink` owner with
 standalone case-insensitive `inherit`, `initial`, `unset`, and one-author-origin
 `revert`, retaining `revert-layer` as the named-layer rollback. Parent/root
@@ -1802,7 +2231,7 @@ security, and formatting gates pass locally. Remote CI, push, release, tag, and
 registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-203` slice is recorded in
-`docs/plan/tasks/native-engine-203.md` and implemented at `73c00616` (design
+`internal-docs/docs/plan/tasks/native-engine-203.md` and implemented at `73c00616` (design
 `deeedd19`). It extends the inherited three-bit `text-decoration-line` owner,
 including the existing bounded `text-decoration` shorthand route, with
 standalone case-insensitive `inherit`, `initial`, `unset`, and one-author-origin
@@ -1816,7 +2245,7 @@ library (1,023 passed, 1 ignored) pass locally. Remote CI, push, release, tag,
 and registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-204` slice is recorded in
-`docs/plan/tasks/native-engine-204.md` and implemented at `c82773e2` (design
+`internal-docs/docs/plan/tasks/native-engine-204.md` and implemented at `c82773e2` (design
 `9473832f`). It extends the inherited signed `text-underline-offset` owner
 with standalone case-insensitive `inherit`, `initial`, `unset`, and
 one-author-origin `revert`, retaining finite `-4px..=4px` values and
@@ -1831,7 +2260,7 @@ release, tag, and registry publication remain unclaimed for this local-only
 checkout.
 
 The completed dependency-ordered `native-engine-205` slice is recorded in
-`docs/plan/tasks/native-engine-205.md` and implemented at `46128c2e` (design
+`internal-docs/docs/plan/tasks/native-engine-205.md` and implemented at `46128c2e` (design
 `8852adee`). It extends the local `gap`, `row-gap`, and `column-gap` owners
 with standalone case-insensitive `initial`, `unset`, and one-author-origin
 `revert`, retaining finite non-negative pixel values and `revert-layer`
@@ -1845,7 +2274,7 @@ passed, 1 ignored) pass locally. Remote CI, push, release, tag, and registry
 publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-206` slice is recorded in
-`docs/plan/tasks/native-engine-206.md` and implemented at `b7bd9ace` (design
+`internal-docs/docs/plan/tasks/native-engine-206.md` and implemented at `b7bd9ace` (design
 `82c31c9a`). It extends the local `text-indent` and `text-overflow` owners with
 standalone case-insensitive `initial`, `unset`, and one-author-origin `revert`,
 retaining finite non-negative fixed-pixel indentation, `clip|ellipsis`, and
@@ -1860,7 +2289,7 @@ passed, 1 ignored) pass locally. Remote CI, push, release, tag, and registry
 publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-207` slice is recorded in
-`docs/plan/tasks/native-engine-207.md` and implemented at `1a43c150` (design
+`internal-docs/docs/plan/tasks/native-engine-207.md` and implemented at `1a43c150` (design
 `6d98fb3f`). It extends the local `flex`, `flex-grow`, `flex-shrink`, and
 `flex-basis` owners with standalone case-insensitive `initial`, `unset`, and
 one-author-origin `revert`, retaining finite shorthand expansion,
@@ -1876,7 +2305,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-208` slice is recorded in
-`docs/plan/tasks/native-engine-208.md` and implemented at `fcadc99c` (design
+`internal-docs/docs/plan/tasks/native-engine-208.md` and implemented at `fcadc99c` (design
 `e91a358b`). It extends the local `flex-direction`, `flex-wrap`, and
 `flex-flow` owners with standalone case-insensitive `initial`, `unset`, and
 one-author-origin `revert`, retaining finite row/column direction values,
@@ -1890,7 +2319,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-209` slice is recorded in
-`docs/plan/tasks/native-engine-209.md` and implemented at `0bfbc8f9` (design
+`internal-docs/docs/plan/tasks/native-engine-209.md` and implemented at `0bfbc8f9` (design
 `89373bb1`). It extends the local flex-item `order` owner with standalone,
 case-insensitive `initial`, `unset`, and one-author-origin `revert`, retaining
 the signed finite range and named-layer `revert-layer`. Reset forms resolve
@@ -1903,7 +2332,7 @@ Remote CI, push, release, tag, and registry publication remain unclaimed for
 this local-only checkout.
 
 The completed dependency-ordered `native-engine-210` slice is recorded in
-`docs/plan/tasks/native-engine-210.md` and implemented at `e9ac0b1c` (design
+`internal-docs/docs/plan/tasks/native-engine-210.md` and implemented at `e9ac0b1c` (design
 `e44ce4ec`). It extends the local `justify-content` owner with standalone,
 case-insensitive `initial`, `unset`, and one-author-origin `revert`, retaining
 finite distribution values and named-layer `revert-layer`. Reset forms reuse
@@ -1916,7 +2345,7 @@ push, release, tag, and registry publication remain unclaimed for this
 local-only checkout.
 
 The completed dependency-ordered `native-engine-211` slice is recorded in
-`docs/plan/tasks/native-engine-211.md` and implemented at `29e23b4a` (design
+`internal-docs/docs/plan/tasks/native-engine-211.md` and implemented at `29e23b4a` (design
 `c5c36b40`). It extends the local `align-items` owner with standalone,
 case-insensitive `initial`, `unset`, and one-author-origin `revert`, retaining
 finite cross-axis values and named-layer `revert-layer`. Reset forms reuse the
@@ -1929,7 +2358,7 @@ release, tag, and registry publication remain unclaimed for this local-only
 checkout.
 
 The completed dependency-ordered `native-engine-212` slice is recorded in
-`docs/plan/tasks/native-engine-212.md` and implemented at `0a624642` (design
+`internal-docs/docs/plan/tasks/native-engine-212.md` and implemented at `0a624642` (design
 `68f42ebe`). It extends the local `align-self` owner with standalone,
 case-insensitive `initial`, `unset`, and one-author-origin `revert`, retaining
 finite item values and named-layer `revert-layer`. Reset forms reuse the
@@ -1942,7 +2371,7 @@ Remote CI, push, release, tag, and registry publication remain unclaimed for
 this local-only checkout.
 
 The completed dependency-ordered `native-engine-213` slice is recorded in
-`docs/plan/tasks/native-engine-213.md` and implemented at `337da7c5` (design
+`internal-docs/docs/plan/tasks/native-engine-213.md` and implemented at `337da7c5` (design
 `e82eea50`). It extends the local `align-content` owner with standalone,
 case-insensitive `initial`, `unset`, and one-author-origin `revert`, retaining
 finite wrapped-line distribution values and named-layer `revert-layer` rollback.
@@ -1955,7 +2384,7 @@ locally. Remote CI, push, release, tag, and registry publication remain
 unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-214` slice is recorded in
-`docs/plan/tasks/native-engine-214.md` and implemented at `24ae15a7` (design
+`internal-docs/docs/plan/tasks/native-engine-214.md` and implemented at `24ae15a7` (design
 `9f26239d`). It extends the local `place-content` shorthand projection with
 standalone, case-insensitive `initial`, `unset`, and one-author-origin `revert`,
 retaining finite one-/two-value expansion and named-layer `revert-layer`
@@ -1969,7 +2398,7 @@ passed, 1 ignored) pass locally. Remote CI, push, release, tag, and registry
 publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-215` slice is recorded in
-`docs/plan/tasks/native-engine-215.md` and implemented at `a66f474b` (design
+`internal-docs/docs/plan/tasks/native-engine-215.md` and implemented at `a66f474b` (design
 `0cd2040d`). It adds standalone, case-insensitive `align-content: inherit`
 through the existing private ancestor-style chain while keeping omitted
 `align-content` non-inherited with the bounded `flex-start` fallback. Mixed
@@ -1980,7 +2409,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry
 publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-216` slice is recorded in
-`docs/plan/tasks/native-engine-216.md` and implemented at `c3dc1faf` (design
+`internal-docs/docs/plan/tasks/native-engine-216.md` and implemented at `c3dc1faf` (design
 `485c5750`). It adds standalone, case-insensitive `justify-content: inherit`
 through the existing private ancestor-style chain while keeping omitted
 `justify-content` non-inherited with the bounded `flex-start` fallback. Mixed
@@ -1991,7 +2420,7 @@ locally. Remote CI, push, release, tag, and registry publication remain
 unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-217` slice is recorded in
-`docs/plan/tasks/native-engine-217.md` and implemented at `feb6b607` (design
+`internal-docs/docs/plan/tasks/native-engine-217.md` and implemented at `feb6b607` (design
 `5ee75fcb`). It adds standalone, case-insensitive `align-items: inherit`
 through the existing private ancestor-style chain while keeping omitted
 `align-items` non-inherited with the bounded `flex-start` fallback. Mixed
@@ -2002,7 +2431,7 @@ library (1,038 passed, 1 ignored) pass locally. Remote CI, push, release, tag,
 and registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-218` slice is recorded in
-`docs/plan/tasks/native-engine-218.md` and implemented at `52adc7d1` (design
+`internal-docs/docs/plan/tasks/native-engine-218.md` and implemented at `52adc7d1` (design
 `ca9afd5f`). It adds standalone, case-insensitive `align-self: inherit`
 through the existing private ancestor-style chain while keeping omitted
 `align-self` local `auto`; explicit `auto` continues to delegate to the
@@ -2014,7 +2443,7 @@ locally. Remote CI, push, release, tag, and registry publication remain
 unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-219` slice is recorded in
-`docs/plan/tasks/native-engine-219.md` and implemented at `23703765` (design
+`internal-docs/docs/plan/tasks/native-engine-219.md` and implemented at `23703765` (design
 `0b9e784b`). It adds standalone, case-insensitive `place-content: inherit`
 through the existing private `align-content` and `justify-content` ancestor-
 style owners, copying both computed parent components only when explicitly
@@ -2027,7 +2456,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-220` slice is recorded in
-`docs/plan/tasks/native-engine-220.md` and implemented at `1f64f232` (design
+`internal-docs/docs/plan/tasks/native-engine-220.md` and implemented at `1f64f232` (design
 `8ffe1f17`). It adds standalone, case-insensitive `flex-direction: inherit`
 through the existing private parent-style chain, copying the computed parent
 direction while keeping omitted `flex-direction` local with the bounded `row`
@@ -2040,7 +2469,7 @@ library (1,041 passed, 1 ignored) pass locally. Remote CI, push, release, tag,
 and registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-221` slice is recorded in
-`docs/plan/tasks/native-engine-221.md` and implemented at `ebeb8443` (design
+`internal-docs/docs/plan/tasks/native-engine-221.md` and implemented at `ebeb8443` (design
 `2925cc3a`). It adds standalone, case-insensitive `flex-wrap: inherit`
 through the existing private parent-style chain, copying the computed parent
 wrap mode while keeping omitted `flex-wrap` local with the bounded `nowrap`
@@ -2054,7 +2483,7 @@ Remote CI, push, release, tag, and registry publication remain unclaimed for
 this local-only checkout.
 
 The completed dependency-ordered `native-engine-222` slice is recorded in
-`docs/plan/tasks/native-engine-222.md` and implemented at `87465d23` (design
+`internal-docs/docs/plan/tasks/native-engine-222.md` and implemented at `87465d23` (design
 `cae84efb`). It adds standalone, case-insensitive `flex-flow: inherit` by
 projecting to the existing private `flex-direction` and `flex-wrap`
 inheritance owners, copying both computed parent components while keeping
@@ -2069,7 +2498,7 @@ release, tag, and registry publication remain unclaimed for this local-only
 checkout.
 
 The completed dependency-ordered `native-engine-223` slice is recorded in
-`docs/plan/tasks/native-engine-223.md` and implemented at `c94b6006` (design
+`internal-docs/docs/plan/tasks/native-engine-223.md` and implemented at `c94b6006` (design
 `f97ac088`). It adds standalone, case-insensitive `flex: inherit` by
 projecting to the existing private `flex-grow`, `flex-shrink`, and `flex-basis`
 inheritance owners, copying all three computed parent components while keeping
@@ -2082,7 +2511,7 @@ remain bounded. Full native integration (261/261) and the feature library
 registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-224` slice is recorded in
-`docs/plan/tasks/native-engine-224.md` and implemented at `bc8de568` (design
+`internal-docs/docs/plan/tasks/native-engine-224.md` and implemented at `bc8de568` (design
 `4402c331`). It adds standalone, case-insensitive `flex-grow: inherit` through
 the existing private grow component and ancestor-style chain, copying the
 computed parent grow value while keeping omitted `flex-grow` local with the
@@ -2095,7 +2524,7 @@ locally. Remote CI, push, release, tag, and registry publication remain
 unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-225` slice is recorded in
-`docs/plan/tasks/native-engine-225.md` and implemented at `b4f465db` (design
+`internal-docs/docs/plan/tasks/native-engine-225.md` and implemented at `b4f465db` (design
 `7064801b`). It adds standalone, case-insensitive `flex-shrink: inherit`
 through the existing private shrink component and ancestor-style chain,
 copying the computed parent shrink value while keeping omitted `flex-shrink`
@@ -2108,7 +2537,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-226` slice is recorded in
-`docs/plan/tasks/native-engine-226.md` and implemented at `4ee2e1ed` (design
+`internal-docs/docs/plan/tasks/native-engine-226.md` and implemented at `4ee2e1ed` (design
 `c52398fd`). It adds standalone, case-insensitive `flex-basis: inherit` through
 the existing private basis component and ancestor-style chain, copying the
 computed parent basis value—including the bounded `auto` fallback—while
@@ -2121,7 +2550,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-227` slice is recorded in
-`docs/plan/tasks/native-engine-227.md` and implemented at `6dde525a` (design
+`internal-docs/docs/plan/tasks/native-engine-227.md` and implemented at `6dde525a` (design
 `330680b6`), with compatibility coverage retained at `1e7663c1`. It adds
 standalone, case-insensitive `order: inherit` through the existing private
 parent-style chain, copying the computed parent order while keeping omitted
@@ -2134,7 +2563,7 @@ remain bounded. Full native integration (265/265) and the feature library
 registry publication remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-228` slice is recorded in
-`docs/plan/tasks/native-engine-228.md` and implemented at `978ae3b5` (design
+`internal-docs/docs/plan/tasks/native-engine-228.md` and implemented at `978ae3b5` (design
 `8241ef68`), with compatibility coverage retained at `b645585b`. It adds
 standalone, case-insensitive `gap: inherit` through the existing private
 parent-style chain, copying computed parent row and column gap components while
@@ -2148,7 +2577,7 @@ ignored) pass locally. Remote CI, push, release, tag, and registry publication
 remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-229` slice is recorded in
-`docs/plan/tasks/native-engine-229.md` and implemented at `6c4116e4` (design
+`internal-docs/docs/plan/tasks/native-engine-229.md` and implemented at `6c4116e4` (design
 `0e2916c9`). It adds standalone, case-insensitive `row-gap: inherit` and
 `column-gap: inherit` through the existing private parent-style chain, copying
 the corresponding computed parent gap component only when explicitly authored
@@ -2162,7 +2591,7 @@ push, release, tag, and registry publication remain unclaimed for this
 local-only checkout.
 
 The completed dependency-ordered `native-engine-230` slice is recorded in
-`docs/plan/tasks/native-engine-230.md` and implemented at `5d214fee` (design
+`internal-docs/docs/plan/tasks/native-engine-230.md` and implemented at `5d214fee` (design
 `3782eb4b`). It adds standalone, case-insensitive `text-indent: inherit`
 through the existing private parent-style chain, copying the computed parent
 first-line indent only when explicitly authored while omitted `text-indent`
@@ -2177,7 +2606,7 @@ tag, registry publication, browser-parity, security-boundary certification,
 and promotion remain unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-231` slice is recorded in
-`docs/plan/tasks/native-engine-231.md` and implemented at `9a9ef2c7` (design
+`internal-docs/docs/plan/tasks/native-engine-231.md` and implemented at `9a9ef2c7` (design
 `57e37dfe`). It adds standalone, case-insensitive `text-overflow: inherit`
 through the existing private parent-style chain, copying the computed parent
 `clip|ellipsis` value only when explicitly authored while omitted
@@ -2193,7 +2622,7 @@ browser-parity, security-boundary certification, and promotion remain
 unclaimed for this local-only checkout.
 
 The completed dependency-ordered `native-engine-232` slice is recorded in
-`docs/plan/tasks/native-engine-232.md` and implemented at `1a7df31b` (design
+`internal-docs/docs/plan/tasks/native-engine-232.md` and implemented at `1a7df31b` (design
 `0a617b8c`, contract clarification `2e8bcf9a`). It adds standalone,
 case-insensitive `overflow: inherit`, `overflow-x: inherit`, and
 `overflow-y: inherit` through the existing private ancestor-style chain,
@@ -2907,7 +3336,7 @@ reverse, reorder, distribute free space, or stretch across the cross axis.
 Meaningful direct text, `display: contents`, and visible `<br>` children use
 the established normal-flow fallback so the bounded mode never drops source
 content. The contract is recorded in
-`docs/plan/tasks/native-engine-064.md`; implementation `7c38354` and local
+`internal-docs/docs/plan/tasks/native-engine-064.md`; implementation `7c38354` and local
 validation evidence are recorded in that task file. Remote CI remains pending
 until this branch is pushed.
 
@@ -2917,7 +3346,7 @@ visible direct element items in an eligible bounded flex row. Hidden and
 the existing normal-flow fallback. Multi-value and percentage gap grammar,
 `row-gap`, `column-gap`, flex distribution, wrapping, and general Flexbox
 remain outside the claim. The contract is recorded in
-`docs/plan/tasks/native-engine-065.md`; implementation `28735c4` and local
+`internal-docs/docs/plan/tasks/native-engine-065.md`; implementation `28735c4` and local
 validation evidence are recorded in that task file. Remote CI remains pending
 until this branch is pushed.
 
@@ -2927,7 +3356,7 @@ fixed-width flex rows. Positive free space is placed before the row or
 distributed across the existing gaps with deterministic integer rounding;
 overflowing rows retain a zero leading offset and the existing root-scroll
 path. The contract is recorded in
-`docs/plan/tasks/native-engine-066.md`; design is `a53b10f`,
+`internal-docs/docs/plan/tasks/native-engine-066.md`; design is `a53b10f`,
 implementation is `3fe5306`, and the current-source documentation closeout
 is recorded in this checkpoint. Remote CI remains pending because the branch
 is local-only.
@@ -2937,7 +3366,7 @@ the inclusive range `-1024..=1024` for eligible fixed-width flex rows. Visual
 items sort by `(order, source_index)` before the existing gap and
 `justify-content` distribution, while semantic DOM/source order remains
 unchanged. The contract is recorded in
-`docs/plan/tasks/native-engine-067.md`; design is `09f3b00`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-067.md`; design is `09f3b00`, implementation is
 `a713b6e`, and current-source documentation closeout is recorded in this
 checkpoint. Remote CI remains pending because the branch is local-only.
 
@@ -2947,7 +3376,7 @@ flex rows. It aligns complete visual item subtrees within an explicit content
 height or the auto row's maximum item outer height using deterministic integer
 offsets, while preserving horizontal and semantic/source order. The contract
 and exclusions are recorded in
-`docs/plan/tasks/native-engine-068.md`; design is `a0488ef`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-068.md`; design is `a0488ef`, implementation is
 `6b55b9c`, and current-source documentation closeout is recorded in this
 checkpoint. Remote CI remains pending because the branch is local-only.
 
@@ -2958,7 +3387,7 @@ order-sorted visual sequence from the physical right edge while preserving
 margins, gap, justification, cross-axis alignment, shared subtree artifacts,
 non-negative coordinates, root horizontal scrolling, and semantic/source
 order. The contract and exclusions are recorded in
-`docs/plan/tasks/native-engine-069.md`; design is `7fea901`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-069.md`; design is `7fea901`, implementation is
 `be11f49`, and local validation evidence is recorded in the task file. Remote
 CI remains pending because the branch is local-only.
 
@@ -2969,7 +3398,7 @@ physical lines from measured item outer widths plus the existing gap, reuses
 per-line row/reverse placement, justification, and cross-axis alignment, and
 preserves complete subtree artifacts, root overflow, and semantic/source order.
 The contract and exclusions are recorded in
-`docs/plan/tasks/native-engine-070.md`; design is `8772a6a`, implementation is
+`internal-docs/docs/plan/tasks/native-engine-070.md`; design is `8772a6a`, implementation is
 `5c16185`, and local validation evidence is recorded in the task file. Remote
 CI remains pending because the branch is local-only.
 
@@ -3104,7 +3533,7 @@ behaviors beyond bounded Document import-map registration.
 | effects | available | current revision and changed signal; bounded event metadata is Rust-only |
 | script | available | bounded QuickJS ECMAScript with a refreshed `window`/`document` snapshot, bounded inline/classic/module-root page-script loading and parser/lifecycle ordering, HTTP(S) static module graphs and invocation-driven dynamic imports with JSON options/type identity across page, dedicated/shared Worker, classic importScripts dependencies, and rooted-file owners, bounded due-time `setTimeout`/`setInterval` turns, policy-owned bounded GET, same-origin string-body POST, and bounded cross-origin simple/preflighted POST `fetch()` promises with independent text/json/blob/UTF-8 arrayBuffer/bytes response reads and bounded demand-driven transport-backed incremental `ReadableStream` response bodies split into 8 KiB chunks with one-part reader demand, reader lock/release/cancel, transport cancellation, and bounded per-branch clone queues, bounded response bodyUsed and clone ownership, bounded Request bodyUsed, clone ownership, static ReadableStream bodies, and text/json/blob/arrayBuffer/bytes/formData consumers for bounded URL-encoded and multipart bodies, and bounded underlying-source ReadableStream start/pull/cancel controllers with queue backpressure, bounded byte-source strategies and BYOB readers/controllers with partial-buffer delivery through Fetch and tee owners, a bounded read-only response Headers view with validated response names, duplicate-name combination, deterministic sorted iteration, same-origin/CORS-exposed filtering, and script-unreadable `Set-Cookie`, plus canonical HTTP `statusText` propagation, and raw bounded byte-preserving response payloads for response body variants and binary Blob slicing, bounded Blob/File construction from ArrayBuffer and typed-array parts, bounded raw-byte-backed Blob/File request bodies for Fetch and synchronous/asynchronous XHR, bounded mutable Fetch Headers records with live owner-backed iterators plus plain-object custom request headers with JavaScript/Rust validation, forbidden/internal-header protection, same-origin transfer, and sorted multi-header CORS preflight authorization with bounded positive-`Access-Control-Max-Age` caching, bounded Fetch `cors`/`no-cors`/`same-origin` mode policy with fail-closed same-origin and no-cors request checks plus opaque cross-origin no-cors response projection, bounded Fetch `follow`/`error`/`manual` redirect policy with `redirected` and filtered `opaqueredirect` response projection, direct text-backed Blob/File request bodies with normalized MIME propagation and bounded observable fetch AbortController/AbortSignal cancellation with static abort/timeout/any composition, bounded text-only `FormData(form)` construction, text-backed and raw-byte-backed Blob/File parts, and multipart bodies with Rust-owned form association plus bounded live owner-backed `entries()`/`keys()`/`values()`/`[Symbol.iterator]()` iterators, and bounded URLSearchParams construction from strings, records, pair arrays, and pair iterables, mutation, sorting, live entries/keys/values iteration, and URL-encoded bodies, plus bounded GET/POST `XMLHttpRequest` with string, text-backed, and raw-byte-backed Blob/File request bodies, bounded `arraybuffer`/`blob`/`json` response types, page XML MIME `responseXML`/`document` responses, and page and worker buffered upload `ProgressEvent` lifecycle, canonical case-insensitive response-type selection with state-gated mutation, bounded non-zero timeout with zero disabling the extra deadline, request-local abort/reset state, bounded `readystatechange`/`abort`/`timeout` callbacks, response-header validation/filtering/sorting, and stale-continuation suppression, bounded synchronous XHR for fixture and HTTP(S) page/worker owners with the existing loader policy and terminal lifecycle, bounded persistent WebSocket text/binary/Ping-Pong transport and EventSource/SSE stream transport with serialized open/message/error/close delivery, bounded classic/module service-worker registration, install/activate lifecycle, longest-scope navigation/Fetch interception, validated worker-generated responses, and page registration/controller state, from explicit evaluations and initial page scripts, typed click/form-submit/attribute/focus commands, persistent listener records, bounded Event/CustomEvent capture/target/bubble dispatch, cancelable click preflight, transactional type/input/change event re-entry, bounded common constraint validation for required/email/URL/length/numeric/date/month/time/datetime-local/pattern controls, bounded `validity`/`validationMessage`/`willValidate` snapshots with `checkValidity()`/`reportValidity()` and custom validity, submitter event metadata and successful-control serialization, bounded external form ownership, bounded multipart/text/plain form encodings and validated `formaction`/`formmethod`/`formenctype` overrides, bounded `readyState`/`readystatechange`/DOMContentLoaded/load phase ordering, form `novalidate`/`formnovalidate` bypass, top-level link/form navigation handoff, and relative HTTP(S)/same-document resolution; no live Web IDL identity, complete child-frame lifecycle/resource parity, beforeinput/composition, full JavaScript RegExp `v`-flag/Unicode-set and file constraint validation or picker/UI parity, full live `ValidityState` identity, private-network access, streaming FormData body parity, complete XHR/Streams Web IDL semantics, complete Fetch Streams/Web IDL semantics, invalid raw response-header bytes, response trailers, full WebSocket/EventSource Web IDL identity, bounded requestAnimationFrame/cancelAnimationFrame and requestIdleCallback/cancelIdleCallback delivery with scheduled-callback error isolation, autonomous rendering opportunities, task-source fairness, background page scheduling, module types other than JavaScript/JSON, complete module scheduling, dynamic registration beyond bounded Document import maps, or browser-wide complete page-loading parity |
 | capture | available | bounded PNG, JPEG, WebP, or PDF of the current logical page surface with viewport, clip, scale, full-page, and semantic element options; screenshot-containing evidence remains a separate image-bearing capture surface |
-| storage | partial | Parent owns durable cookies and sends only owner-checked, URL-scoped script-visible projections; setter writes return to the parent. The sandboxed content-process loader has no cookie authority, rejects nonempty child journals, and fails closed on direct HTTP(S) requests. Covered targets use the parent broker regardless of owner URL scheme; local-owner documents run in the browser engine with its parent loader, and local non-network resources remain local. Remaining request classes need parent-broker wiring before their network behavior is available. Web Storage profile/event support and bounded IndexedDB exist; full cookie-policy and IndexedDB parity remain open. See the [cookie authority contract](../plan/native-engine-browser-profile.md#parent-owned-cookie-authority), Slice 843 audit, and Slice 845 waitUntil regression. |
+| storage | partial | Parent owns durable cookies and sends only owner-checked, URL-scoped script-visible projections; setter writes return to the parent. The sandboxed content-process loader has no cookie authority, rejects nonempty child journals, and fails closed on direct HTTP(S) requests. Covered targets use the parent broker regardless of owner URL scheme; local-owner documents run in the browser engine with its parent loader, and local non-network resources remain local. Remaining request classes need parent-broker wiring before their network behavior is available. Web Storage profile/event support and bounded IndexedDB exist; full cookie-policy and IndexedDB parity remain open. See the [cookie authority contract](../plan/native-engine-browser-profile.md#parent-owned-cookie-authority), [Slice 843 audit](../../internal-docs/docs/plan/tasks/native-engine-browser-843.md), and [Slice 845 waitUntil regression](../../internal-docs/docs/plan/tasks/native-engine-browser-845.md). |
 | prompts | partial | bounded alert/confirm/prompt metadata, FIFO pending state, `dialogOpen`, process-backed exact-ID modal continuation through opt-in Rust/resident-service controllers, terminal CLI/TUI, and standalone/persistent MCP, plus sticky-activation-gated top-level and bounded descendant-frame `beforeunload` handling with inherited sandboxed-modals checks and generic browser copy; in-process JavaScript modal realms and cross-platform certification remain open |
 | downloads | available | bounded HTTP(S) anchor `download` attributes queue a parent-owned transfer; runtime, CLI, and MCP complete the oldest queued download for the selected target into an existing directory with sanitized collision-free file creation, SHA-256 evidence, stable completion IDs, and bounded cancellation/listing; chooser UI, programmatic/object-URL downloads, streaming/progress, service-worker interception, and cross-target/frame parity remain open |
 
@@ -3533,7 +3962,7 @@ creates bounded `DocumentType` nodes with metadata, cloning, document-root
 insertion, duplicate/hierarchy validation, frame batching, and persistent
 identity refresh across local, HTTP(S) content-worker, same-origin frame, and
 nested-frame realms. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-194.md`; broader DOMImplementation,
+`internal-docs/docs/plan/tasks/native-engine-browser-194.md`; broader DOMImplementation,
 tree-builder, and Web IDL/conformance promotion remain issue #40 work. The
 bounded malformed-input recovery subset is recorded in the later
 `native-engine-browser-195` checkpoint.
@@ -3544,7 +3973,7 @@ detached node accessors, clone/equality behavior, empty child collections, and
 root/connectivity semantics while retaining `ownerElement` as their sole
 ownership link. Local, content-worker, and same-origin frame realms use the
 same host implementation. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-197.md`. Namespace-aware storage, XML
+`internal-docs/docs/plan/tasks/native-engine-browser-197.md`. Namespace-aware storage, XML
 documents, complete Web IDL descriptor parity, and browser-wide conformance
 remain issue #40 work.
 
@@ -3558,7 +3987,7 @@ Unsupported namespace URIs and reserved-prefix mismatches fail closed with
 `NamespaceError`. XML documents, namespace-aware CSS selectors, complete Web
 IDL descriptor parity, and browser-wide conformance remain issue #40 promotion
 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-201.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-201.md`.
 
 The completed native-engine-browser-202 slice adds a typed `SvgStroke` display
 command for the existing SVG `rect`, `circle`, and `ellipse` layout families.
@@ -3567,7 +3996,7 @@ scroll translation, clipping, alpha blending, fill-less behavior, bounded
 numeric/`px` widths, `stroke="none"`, and `currentColor` resolution. SVG paths,
 line caps/joins, transforms, viewBox mapping, gradients, markers, and external
 resources remain later issue #40 promotion work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-202.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-202.md`.
 
 The completed native-engine-browser-203 slice adds bounded SVG `line`,
 `polyline`, and `polygon` geometry. Shared point parsing feeds layout bounds,
@@ -3577,7 +4006,7 @@ composition, and hit-test ownership. Malformed or over-limit point lists fail
 closed. SVG paths, explicit cap/join styles, dash arrays, transforms, viewBox
 mapping, gradients, markers, and external resources remain later issue #40
 promotion work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-203.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-203.md`.
 
 The completed native-engine-browser-204 slice adds bounded straight SVG path
 support for absolute/relative `M`, `L`, `H`, `V`, and `Z` commands. Parsed
@@ -3586,7 +4015,7 @@ even-odd fill, segment-distance stroke coverage, clipping, scroll translation,
 alpha composition, and hit-test ownership. Curves, arcs, dash arrays,
 explicit cap/join styles, transforms, viewBox mapping, gradients, markers, and
 external resources remain later issue #40 promotion work. Exact evidence is
-recorded in `docs/plan/tasks/native-engine-browser-204.md`.
+recorded in `internal-docs/docs/plan/tasks/native-engine-browser-204.md`.
 
 The completed native-engine-browser-205 slice adds bounded quadratic and cubic
 SVG path curves through absolute/relative `Q` and `C` commands. Fixed-count
@@ -3596,7 +4025,7 @@ translation, alpha composition, capture, and hit-test ownership. Smooth or
 reflected commands, elliptical arcs, dash arrays, explicit cap/join styles,
 transforms, viewBox mapping, gradients, markers, and external resources remain
 later issue #40 promotion work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-205.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-205.md`.
 
 The completed native-engine-browser-206 slice adds bounded smooth/reflected
 `S`/`T` and elliptical-arc `A` SVG path commands. The evaluator reflects only
@@ -3609,7 +4038,7 @@ fill/stroke, clipping, scroll, alpha, capture, and hit-test consumers remain
 the single geometry path. Adaptive flattening, viewBox mapping, dash arrays,
 explicit cap/join styles, gradients, markers, and external resources remain
 later issue #40 promotion work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-206.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-206.md`.
 
 The completed native-engine-browser-207 slice adds bounded affine SVG
 transforms. `matrix`, `translate`, `scale`, `rotate`, `skewX`, and `skewY`
@@ -3622,7 +4051,7 @@ non-finite, unknown, and over-limit output fails closed. CSS transforms,
 dash arrays, explicit cap/join styles,
 gradients, markers, and external resources remain later issue #40 promotion
 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-207.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-207.md`.
 
 The completed native-engine-browser-208 slice adds bounded SVG `viewBox` and
 `preserveAspectRatio` mapping to the same affine transform owner. The default
@@ -3635,7 +4064,7 @@ Malformed viewBox/viewport data fails closed. CSS sizing/percentages, nested
 viewport placement, dash arrays, explicit cap/join styles,
 gradients, markers, and external resources remain later issue #40 promotion
 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-208.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-208.md`.
 
 The completed native-engine-browser-209 slice adds SVG viewport clipping to
 the shared rectangle clip owner. Each supported descendant now receives the
@@ -3647,7 +4076,7 @@ win shape hit ownership. Rounded clip paths, nested viewport placement,
 clip-path/mask semantics, dash arrays, explicit cap/join styles, gradients,
 markers, and external resources remain later issue #40 promotion work. Exact
 evidence is recorded in
-`docs/plan/tasks/native-engine-browser-209.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-209.md`.
 
 The completed native-engine-browser-210 slice adds bounded inline PNG data-URL
 image replay to the shared native artifact path. Validated image elements now
@@ -3657,7 +4086,7 @@ alpha, clipping, scrolling, hit testing, and PNG capture. External image
 resources, transfer/cache ownership, one CSS background-image URL layer, SVG image resources,
 and animated formats remain active browser-completeness work. Exact evidence is
 recorded in
-`docs/plan/tasks/native-engine-browser-210.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-210.md`.
 
 The completed native-engine-browser-211 slice adds bounded external PNG image
 resources through the content-owner boundary. Static external image sources
@@ -3671,7 +4100,7 @@ failed images are non-fatal broken-image results. Decoded caching, responsive
 sources, additional CSS image layers beyond the single background-image URL,
 SVG image resources, animation, and additional formats remain
 later issue #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-211.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-211.md`.
 
 The completed native-engine-browser-212 slice extends external PNG resources
 through script mutation. The content owner rewalks the current static image
@@ -3684,7 +4113,7 @@ Decoded caching, recursive handler loads, responsive sources, additional CSS
 image layers beyond the single background-image URL, SVG image resources,
 animation, and additional formats remain later issue #40 work.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-212.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-212.md`.
 
 The completed native-engine-browser-213 slice adds bounded decoded PNG caching
 to the shared external-image loader. Cacheable successful responses are keyed
@@ -3698,7 +4127,7 @@ later 347 slice; stylesheet, script, Fetch, and Service-Worker CacheStorage
 freshness, concurrent coalescing, responsive sources, additional CSS image layers beyond the single
 background-image URL, SVG image resources, animation, and other formats
 remain active issue #40 work. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-213.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-213.md`.
 
 The completed native-engine-browser-214 slice adds shared URL-reflected DOM
 properties. Anchors, areas, bases, and links resolve `href`; image, script,
@@ -3706,7 +4135,7 @@ frame, embed, source, track, audio, and video elements resolve `src`; and forms
 resolve `action` against the active document or same-origin frame URL. Setters
 stringify and persist the author attribute through the existing typed command
 bridge, so image `src` writes use the native resource path. Exact evidence is
-in `docs/plan/tasks/native-engine-browser-214.md`.
+in `internal-docs/docs/plan/tasks/native-engine-browser-214.md`.
 
 The completed native-engine-browser-215 slice adds one native CSS
 `background-image` URL layer. Inline PNG data URLs and external PNG resources
@@ -3715,7 +4144,7 @@ decoded caching, typed document-wire validation, software paint, clipping,
 scrolling, capture, and script-driven style mutation. CSS repeat/position/size,
 multiple layers, gradients, masks, filters, responsive selection, SVG image
 resources, animation, and additional formats remain separate issue #40 work.
-Exact evidence is in `docs/plan/tasks/native-engine-browser-215.md`.
+Exact evidence is in `internal-docs/docs/plan/tasks/native-engine-browser-215.md`.
 
 The completed native-engine-browser-216 slice adds bounded image lifecycle
 state to the same native host and content-process contract. `HTMLImageElement`
@@ -3725,7 +4154,7 @@ external image attempts transfer validated source state alongside decoded
 resources so successful and broken loads both reach a terminal state. `src`
 mutation/removal resets the per-element state and stale node/source entries are
 discarded before publication. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-216.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-216.md`.
 
 The completed native-engine-browser-217 slice extends that image owner with
 terminal error delivery. External image discovery and script mutation now
@@ -3734,14 +4163,14 @@ PNG decoding rejects the attempt; the content realm dispatches it with the
 same validated host-event path as `load`, as a non-bubbling and
 non-cancelable event. Existing successful image, background-image, lifecycle,
 and wire-validation behavior remains unchanged. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-217.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-217.md`.
 
 The completed native-engine-browser-218 slice adds the image event-handler
 properties `onload` and `onerror`. They are backed by the same target-local
 listener registry as `addEventListener`, with replacement and non-callable
 removal semantics, and receive the typed non-bubbling resource events emitted
 by initial and script-mutated external image loading. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-218.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-218.md`.
 
 The completed native-engine-browser-219 slice adds the standard `img` semantic
 role and derives its accessible name from the `alt` attribute. An explicit
@@ -3749,7 +4178,7 @@ empty `alt` remains an empty accessible name while preserving the image role;
 existing `aria-label` and `aria-labelledby` precedence is unchanged. The
 shared semantic owner means local documents and validated content-process
 snapshots expose the same image projection. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-219.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-219.md`.
 
 The completed native-engine-browser-220 slice adds bounded responsive image
 selection. Width (`w`) and density (`x`) candidates are selected against the
@@ -3758,7 +4187,7 @@ configured viewport/device scale, with simple `sizes` media conditions and
 fetched and transferred through the existing image lifecycle, so intrinsic
 dimensions and `currentSrc` remain coherent after initial load and script
 mutation. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-220.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-220.md`.
 
 The completed native-engine-browser-221 slice extends that owner to
 `<picture>`. Direct preceding `<source>` children are considered in document
@@ -3772,7 +4201,7 @@ picture selection through the same native refresh path. Complex media queries,
 non-PNG decoders, complete preload destination matching/fetch-priority
 scheduling, and full source-element
 Web IDL remain explicit promotion work. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-221.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-221.md`.
 
 The completed native-engine-browser-222 slice extends the image decoder owner
 to JPEG. Data URLs and external HTTP(S) responses with `image/jpeg` now use a
@@ -3783,7 +4212,7 @@ cache, typed document-wire, and terminal load/error paths. The picture type
 gate accepts `image/jpeg` in addition to PNG. Unsupported formats, malformed
 bytes, oversized decoded output, and over-limit progressive images remain
 non-fatal broken-image results. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-222.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-222.md`.
 
 The completed native-engine-browser-223 slice extends the image decoder owner
 to static WebP. Local data URLs and external HTTP(S) `image/webp` responses
@@ -3792,7 +4221,7 @@ paint, software replay, clipping, capture, cache, typed-wire, and terminal
 load/error behavior with PNG and JPEG. The picture type gate accepts WebP when
 the source is static; animated WebP is rejected until a native frame/timing
 owner exists, avoiding a false first-frame-only playback claim. Exact evidence
-is in `docs/plan/tasks/native-engine-browser-223.md`.
+is in `internal-docs/docs/plan/tasks/native-engine-browser-223.md`.
 
 The completed native-engine-browser-224 slice extends the image decoder owner
 to static GIF. Local data URLs and external HTTP(S) `image/gif` responses now
@@ -3802,7 +4231,7 @@ dimensions, pixel count, and transfer size validated before publication.
 intrinsic-state, display-list, capture, and terminal load/error path. Multi-
 frame, sub-rect, malformed, and over-limit GIFs remain broken until native
 frame timing, compositing, and repaint invalidation are owned. Exact evidence
-is in `docs/plan/tasks/native-engine-browser-224.md`.
+is in `internal-docs/docs/plan/tasks/native-engine-browser-224.md`.
 
 The completed native-engine-browser-225 slice extends that owner to animated
 GIF playback. The decoder composites bounded sub-rect frames onto a logical
@@ -3812,7 +4241,7 @@ frame from a monotonic animation clock for local data URLs and HTTP(S)
 content-process resources; the typed wire validates every frame before
 publication. Frame count, decoded-byte, encoded-transfer, and delay limits
 fail closed without creating an unbounded animation allocation. Exact evidence
-is in `docs/plan/tasks/native-engine-browser-225.md`.
+is in `internal-docs/docs/plan/tasks/native-engine-browser-225.md`.
 
 The completed native-engine-browser-226 slice extends the same owner to
 animated WebP. The existing pure-Rust WebP decoder yields bounded
@@ -3821,7 +4250,7 @@ delays, and finite/infinite loop metadata. Image and CSS background display
 commands sample those frames through the monotonic animation clock, while
 local and HTTP(S) content-process paths share exact dimension, frame-count,
 decoded-byte, and typed-wire validation. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-226.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-226.md`.
 
 The completed native-engine-browser-227 slice adds APNG to the animated image
 owner without a new dependency. The PNG decoder supplies bounded raw
@@ -3830,7 +4259,7 @@ none/background/previous disposal, normalized delays, and finite/infinite loop
 metadata before storing full-canvas RGBA snapshots. Local data URLs,
 HTTP(S) content-process resources, image paint, CSS background paint, and the
 typed wire share the same validation and retained-byte budget. Exact evidence
-is in `docs/plan/tasks/native-engine-browser-227.md`.
+is in `internal-docs/docs/plan/tasks/native-engine-browser-227.md`.
 
 The completed native-engine-browser-228 slice connects image/svg+xml to the
 existing SVG document and software-raster owners. Bounded local data URLs and
@@ -3839,7 +4268,7 @@ dimensions, common `px` viewport lengths, and one-sided viewBox ratios through
 `<img>`, CSS background paint, and `<picture>` source selection. The existing
 image lifecycle, typed wire, transfer budget, clipping, capture, and load/error
 owners remain shared; recursive data-SVG graphs are rejected before nested
-decode. Exact evidence is in `docs/plan/tasks/native-engine-browser-228.md`.
+decode. Exact evidence is in `internal-docs/docs/plan/tasks/native-engine-browser-228.md`.
 
 The completed native-engine-browser-844 slice handles image subresources in a
 live inline SVG. `<image href>` and `<image xlink:href>` reuse the existing
@@ -3849,7 +4278,7 @@ parent broker, which alone selects profile cookies and persists response
 feed SVG viewport geometry, clipping, display-list replay, and capture. This
 does not permit recursive network fetches from a standalone SVG decoded as an
 image. Parent-cookie persistence/source-replacement and CSP-denial integration
-witnesses pass locally. See `docs/plan/tasks/native-engine-browser-844.md`;
+witnesses pass locally. See `internal-docs/docs/plan/tasks/native-engine-browser-844.md`;
 Issue #40 remains open.
 
 The completed native-engine-browser-229 slice adds the first geometry-aware
@@ -3858,14 +4287,14 @@ explicit and aspect-ratio-preserving sizes, and partial edge-tile source
 rectangles are resolved in the shared computed-style and display-list owners.
 The software rasterizer validates those source rectangles and shares decoded
 RGBA storage between repeated commands. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-229.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-229.md`.
 
 The completed native-engine-browser-230 slice adds a one-layer CSS background
 shorthand expansion over the shared computed-style, source-registry,
 content-process, display-list, and raster owners. Common component order and
 `center/cover no-repeat` syntax are accepted, while omitted components retain
 their CSS initial resets and unsupported subproperties remain diagnostic.
-Exact evidence is in `docs/plan/tasks/native-engine-browser-230.md`.
+Exact evidence is in `internal-docs/docs/plan/tasks/native-engine-browser-230.md`.
 
 The completed native-engine-browser-231 slice adds the first positioned-layout
 primitive to those shared owners. `position: relative` and bounded signed
@@ -3873,7 +4302,7 @@ pixel `top`/`right`/`bottom`/`left` offsets translate an element and its
 descendant layout range after final sizing, leaving sibling flow allocation
 unchanged. The resulting boxes drive display-list paint, scrolling, capture,
 overflow clipping, and hit testing through the existing geometry path. Exact
-evidence is in `docs/plan/tasks/native-engine-browser-231.md`.
+evidence is in `internal-docs/docs/plan/tasks/native-engine-browser-231.md`.
 
 The completed native-engine-browser-232 slice adds the first out-of-flow
 positioned layout owner. `position: absolute` accepts bounded signed pixel
@@ -3885,7 +4314,7 @@ overflow, scroll, capture, and hit-test owners therefore consume one source of
 truth. `position: fixed` is intentionally not accepted yet: viewport-anchored
 boxes need an explicit shared projection/lifecycle representation so scrolling
 cannot turn them into ordinary document-space boxes. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-232.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-232.md`.
 
 The completed native-engine-browser-233 slice adds that shared viewport
 projection representation for `position: fixed`. Fixed children are placed
@@ -3896,7 +4325,7 @@ cached clips are rebased by that offset before the existing document-to-
 viewport subtraction; fixed roots also stop ordinary ancestor overflow clips.
 This keeps paint, raster, capture, script geometry, and hit testing anchored at
 the viewport without a second rendering path. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-233.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-233.md`.
 
 The completed native-engine-browser-234 slice adds the first scroll-anchored
 flow projection for `position: sticky`. Sticky roots remain in normal block,
@@ -3907,7 +4336,7 @@ clips are rebuilt from the projected boxes so sticky-owned clips move with the
 subtree while ancestor clips do not. The existing display-list, software
 raster, capture, script-geometry, and hit-test owners consume the same output;
 no second renderer or process boundary is introduced. Exact evidence is in
-`docs/plan/tasks/native-engine-browser-234.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-234.md`.
 
 The completed native-engine-browser-235 slice adds the first explicit stacking
 order owner. Bounded integer/`auto` `z-index` values cascade into effective
@@ -3915,7 +4344,7 @@ layout levels for positioned elements and direct flex/grid items; the display
 list stably orders those levels, opacity groups stay atomic at their outer
 level, and hit testing applies the same level/depth/source-order precedence.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-235.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-235.md`.
 
 The completed native-engine-browser-236 slice adds inherited
 `pointer-events:auto|none` to the shared CSS and hit-test contract. Resolved
@@ -3923,7 +4352,7 @@ targetability is carried by layout boxes, so a visual overlay can remain
 painted while pointer targeting passes through it; an explicit `auto`
 descendant can still receive the target through an inherited `none` ancestor.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-236.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-236.md`.
 
 The completed native-engine-browser-237 slice adds bounded nested scrolling to
 the shared browser surface. Typed axis-specific `overflow` values derive
@@ -3933,7 +4362,7 @@ all consume the same nested projection. Element scroll events target the
 scroller without bubbling, root events target the window realm, and initial
 page-script scroll commands survive local and content-process navigation
 commit. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-237.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-237.md`.
 
 The completed native-engine-browser-238 slice adds history ownership for that
 same nested scroll state. Each entry now retains root and non-zero element
@@ -3941,7 +4370,7 @@ offsets; same-document and full-resource activation clamps them against the
 target layout and discards stale scrollers. The content process receives the
 restored pair before `popstate` and later script evaluation, so local and
 HTTP(S) traversal expose the same scroll state. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-238.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-238.md`.
 
 The completed native-engine-browser-239 slice connects the existing live frame
 owners to capture. Async native capture reconciles the selected frame tree,
@@ -3951,7 +4380,7 @@ capture routes use the same discovery/composition owner, and the public
 capability profile no longer claims nested scrolling or IndexedDB are absent.
 Integer-pixel scaling, transforms, parent-overlay stacking, and full browser
 frame paint ordering remain later promotion work. Exact evidence is recorded
-in `docs/plan/tasks/native-engine-browser-239.md`.
+in `internal-docs/docs/plan/tasks/native-engine-browser-239.md`.
 
 The completed native-engine-browser-240 slice connects the same frame owners to
 point input. The backend hit-tests parent owner geometry, recursively finds the
@@ -3960,7 +4389,7 @@ dispatches the action through that child engine's existing event, navigation,
 popup, and script-effect pipeline. Capture and input therefore share one
 projection alignment contract. Automatic keyboard focus routing and complete
 compositor transforms remain later promotion work. Exact evidence is recorded
-in `docs/plan/tasks/native-engine-browser-240.md`.
+in `internal-docs/docs/plan/tasks/native-engine-browser-240.md`.
 
 The completed native-engine-browser-241 slice gives the frame tree focused
 keyboard ownership. Successful point clicks record the deepest child frame;
@@ -3968,27 +4397,27 @@ subsequent key actions route through that child engine and its existing
 content-process, event, navigation, popup, and script-effect owners. Frame
 generation rebuilds clear detached focus identities, and explicit frame
 selection establishes the selected frame. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-241.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-241.md`.
 
 The completed native-engine-browser-242 slice negotiates each embedded frame's
 viewport from its parent's owner content box while preserving the inherited
 device scale. Nested frame engines therefore share the dimensions used by
 parent layout, capture, hit-testing, and local input; missing owner geometry
 retains a bounded validated base viewport. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-242.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-242.md`.
 
 The completed native-engine-browser-243 slice adds frame-local sequential
 keyboard focus traversal. `Tab` and `Shift+Tab` use the attached semantic
 control sequence with positive-`tabindex` ordering, preserve keydown
 preventDefault and blur/focus event effects, and execute through the same
 local and content-process action owners. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-243.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-243.md`.
 
 The completed native-engine-browser-244 slice routes semantic targeted actions
 through the selected frame subtree. A unique child locator can receive click,
 type, clear, check, uncheck, or select through the same parked-frame action
 and effect owners; duplicates across frame documents are rejected. Exact
-evidence is recorded in `docs/plan/tasks/native-engine-browser-244.md`.
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-244.md`.
 
 The completed native-engine-browser-245 slice carries frame identity through
 the semantic surface. Inspection snapshots cover the selected frame subtree,
@@ -3997,7 +4426,7 @@ revisions bind resolution to that observed topology, and preflight plus
 semantic actions dispatch through the exact winning frame. Popup intent clicks
 use the same ownership, and wrong-frame revision references become structured
 stale results during subtree search. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-245.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-245.md`.
 
 The completed native-engine-browser-246 slice carries the shared pointer
 action contract through the native owner. Double-click reuses two existing
@@ -4005,7 +4434,7 @@ click transactions; hover emits `mouseover`/`mouseenter`; and drag emits the
 bounded `dragstart`/`dragenter`/`dragover`/`drop`/`dragend` sequence. Local and
 HTTP(S) content-worker listeners receive the same event metadata, and child
 frame actions resolve both drag endpoints within one owner frame. Exact
-evidence is recorded in `docs/plan/tasks/native-engine-browser-246.md`.
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-246.md`.
 
 The completed native-engine-browser-247 slice carries bounded file selection
 through the native owner. `NativeFile` copies a regular file into a bounded
@@ -4016,7 +4445,7 @@ semantic actions. The JavaScript host exposes live `FileList` and `File`
 objects, `input.value` uses the browser fake path, `FormData` sees the selected
 file, and `input`/`change` listeners run before the revision is committed.
 CLI and MCP path handling remains policy-gated before filesystem reads. Exact
-evidence is recorded in `docs/plan/tasks/native-engine-browser-247.md`.
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-247.md`.
 
 The completed native-engine-browser-248 slice carries bounded binary request
 bodies through the same native transport. `NativeRequestBody` preserves text
@@ -4027,7 +4456,7 @@ multipart form navigation with exact bytes, filenames, media types, and
 boundaries. `ArrayBuffer` and `ArrayBufferView` fetch bodies share the byte
 path, and the reusable DOM wrapper refreshes `File`/`FileList` objects against
 the current realm constructors. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-248.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-248.md`.
 
 The completed native-engine-browser-249 slice extends the shared fetch/XHR/
 `Request` method contract from GET/POST to HEAD, PUT, PATCH, DELETE, and
@@ -4038,7 +4467,7 @@ redirects rewrite body-bearing methods to GET while 307/308 preserve the
 method and body. The content-worker wire, reqwest transport, and JavaScript
 surface use one typed method owner, with server-observed coverage for all five
 new methods. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-249.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-249.md`.
 
 The completed native-engine-browser-250 slice makes top-level JavaScript
 `await` compatible with the content-process fetch owner. A pending QuickJS
@@ -4048,7 +4477,7 @@ requests, drains continuation jobs, and returns the settled value or a typed
 script error. The same path retains the existing synchronous completion
 behavior for already-settled promises and does not add a thread-unsafe
 cross-backend handle. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-250.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-250.md`.
 
 The completed native-engine-browser-251 slice adds a bounded host event-loop
 turn for pending top-level JavaScript evaluation. The content process now
@@ -4061,7 +4490,7 @@ outer promise is published. The loop has bounded turn and effect limits and
 retains the existing script timeout; workers, WebSocket/EventSource,
 background-page scheduling, and full browser event-loop conformance remain
 issue #40 promotion work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-251.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-251.md`.
 
 The completed native-engine-browser-252 slice adds persistent WebSocket
 transport to the process-backed page realm. Page `WebSocket` objects now emit
@@ -4072,7 +4501,7 @@ close events. The existing connect-src/default-src and mixed-content policy is
 shared with the loader, and event callbacks run through the serialized
 JavaScript/mutation owner; later ordinary evaluations drain already-queued
 socket events as well. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-252.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-252.md`.
 
 The completed native-engine-browser-253 slice introduced persistent
 EventSource/SSE transport to the process-backed page realm. Slice 843 moves
@@ -4089,8 +4518,8 @@ also verifies the parent-selected request cookie and parent-persisted HttpOnly
 response cookie; other request classes still need parent-broker coverage and
 now fail closed at the child transport boundary until that coverage lands.
 The original transport foundation is recorded in
-`docs/plan/tasks/native-engine-browser-253.md`; current cookie authority
-evidence is recorded in `docs/plan/tasks/native-engine-browser-843.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-253.md`; current cookie authority
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-843.md`.
 
 The completed native-engine-browser-254 slice gives authorized page Fetches a
 transport-backed response body. The shared loader now returns response
@@ -4103,7 +4532,7 @@ survive bootstrap turns. Demand-driven transport, reader/stream cancellation,
 body disturbance, and complete Fetch Streams/Web IDL behavior remain open at
 that checkpoint.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-254.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-254.md`.
 
 The completed native-engine-browser-255 slice aligns semantic native actions
 with the browser action contract's visibility step. Resolved element targets
@@ -4113,7 +4542,7 @@ the scroll state is synchronized before the existing action/event owner runs
 and does not create a second revision. Explicit point clicks remain stable and
 outside points return typed action errors, while read-only preflight remains
 non-scrolling. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-255.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-255.md`.
 
 The completed native-engine-browser-256 slice adds bounded pull control to
 transport-backed Fetch response bodies. The content worker reads and emits
@@ -4122,7 +4551,7 @@ stream cancellation now removes the native stream owner and drops the live
 HTTP response body. Body disturbance, shared tee/backpressure semantics,
 BYOB/piping, trailers, and complete Fetch Streams/Web IDL behavior remain open;
 exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-256.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-256.md`.
 
 The completed native-engine-browser-257 slice adds bounded response body
 ownership. Native `Response.bodyUsed` reflects body disturbance, body methods
@@ -4131,7 +4560,7 @@ clones made before consumption retain independent bounded body readers. The
 existing filtered/null-body behavior remains intact. Shared tee ownership,
 BYOB/piping, trailers, and complete Fetch Streams/Web IDL behavior remain open;
 exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-257.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-257.md`.
 
 The completed native-engine-browser-258 slice adds bounded clone-branch
 backpressure. Each live response-body branch receives its own bounded queue,
@@ -4140,7 +4569,7 @@ reaches that bound, and a shared transport is canceled only after every live
 branch releases it. This is still a bounded tee approximation; complete tee
 algorithms, BYOB/piping, trailers, and Fetch Streams/Web IDL parity remain
 open. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-258.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-258.md`.
 
 The completed native-engine-browser-259 slice adds bounded Request body
 ownership. Native Request objects expose `bodyUsed`, a source body is claimed
@@ -4149,7 +4578,7 @@ explicit fetch body override does not consume the source body, and clones
 created before use retain independent ownership. Full Request body streams,
 body convenience methods, and complete Fetch Streams/Web IDL parity remain
 open. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-259.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-259.md`.
 
 The completed native-engine-browser-260 slice adds the bounded Request body
 surface. Non-null Requests expose static native `ReadableStream` bodies and
@@ -4158,7 +4587,7 @@ stream disturbance and locking feed the same body-used/clone checks, and
 Fetch uses the captured payload snapshot. Caller-supplied streaming uploads,
 `Request.formData()`, and complete Fetch Streams/Web IDL parity remain open.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-260.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-260.md`.
 
 The completed native-engine-browser-261 slice adds bounded Request
 `formData()` parsing for `application/x-www-form-urlencoded` and multipart
@@ -4166,7 +4595,7 @@ payloads. Multipart files retain bounded raw bytes, names, and content types;
 unsupported media types and malformed boundaries reject explicitly. Streaming
 upload sources and complete Fetch Streams/Web IDL parity remain open. Exact
 evidence is recorded in
-`docs/plan/tasks/native-engine-browser-261.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-261.md`.
 
 The completed native-engine-browser-262 slice adds bounded underlying-source
 support to the native `ReadableStream` owner. `start`, demand-driven `pull`,
@@ -4175,7 +4604,7 @@ backpressure now work for page-created streams while the existing Fetch
 transport streams retain their ownership path. BYOB readers, piping, transfer
 strategies, and complete Streams/Web IDL parity remain open. Exact evidence
 is recorded in
-`docs/plan/tasks/native-engine-browser-262.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-262.md`.
 
 The completed native-engine-browser-263 slice completes the bounded terminal
 notification path for native `ReadableStream` readers. Stream close, source
@@ -4183,7 +4612,7 @@ error, and cancellation now settle all registered reader `closed` promises,
 including a reader released before the stream becomes terminal; later readers
 observe the already-settled state, and source errors reject both `closed` and
 pending reads. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-263.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-263.md`.
 
 The completed native-engine-browser-264 slice adds a bounded
 `ReadableStream.prototype.tee()` owner. One upstream reader feeds two branch
@@ -4192,7 +4621,7 @@ close/error is propagated to both live branches, and upstream cancellation is
 deferred until both branches cancel. This supports page-created and
 Fetch-backed stream branching without claiming full Streams tee, BYOB, or Web
 IDL parity. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-264.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-264.md`.
 
 The completed native-engine-browser-265 slice connects page-created streams to
 the existing Request/Fetch body path. Request construction accepts only
@@ -4202,7 +4631,7 @@ Request-owned and direct options-owned streams before issuing the existing
 Rust request command. The body remains bounded and buffered at the transport
 boundary; full upload streaming/progress, BYOB, piping, and complete Fetch
 Streams/Web IDL parity remain open. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-265.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-265.md`.
 
 The completed native-engine-browser-266 slice connects page-created streams to
 the Response body path. `new Response(stream)` validates usable native input,
@@ -4211,7 +4640,7 @@ blob/arrayBuffer/bytes consumers drain the stream through the bounded byte
 collector while preserving `bodyUsed` and lock semantics. Fetch-created
 responses retain their existing transport owner; full Streams/Web IDL parity
 remains open. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-266.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-266.md`.
 
 The completed native-engine-browser-267 slice adds a bounded writable stream
 owner and readable-to-writable pipelines. `WritableStream` serializes sink
@@ -4220,7 +4649,7 @@ finite queue demand, and `ReadableStream.pipeTo()`/`pipeThrough()` transfer
 values with normal close, source cancellation, sink abort, and optional
 prevention flags. The owner remains distinct from the Fetch transport path;
 full WritableStream/TransformStream/Web IDL parity remains open. Exact
-evidence is recorded in `docs/plan/tasks/native-engine-browser-267.md`.
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-267.md`.
 
 The completed native-engine-browser-268 slice adds a connected bounded
 `TransformStream` primitive. Its writable side invokes transformer
@@ -4229,7 +4658,7 @@ error, terminate, and desired-size state, and its readable side is consumed by
 the existing pipeline owner. This makes ordinary `pipeThrough()` transforms
 usable while full strategy/controller/Web IDL parity remains open. Exact
 evidence is recorded in
-`docs/plan/tasks/native-engine-browser-268.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-268.md`.
 
 The completed native-engine-browser-269 slice adds the byte-stream and BYOB
 owner behind the existing Fetch and Request stream paths. Byte sources now
@@ -4240,7 +4669,7 @@ and support controller `byobRequest.respond()` and
 and tee branches retain byte mode, while ordinary `ReadableStream` instances
 still reject BYOB readers. Full Web IDL descriptors, transfer strategies,
 upload progress, and complete Fetch Streams parity remain open. Exact evidence
-is recorded in `docs/plan/tasks/native-engine-browser-269.md`.
+is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-269.md`.
 
 The completed native-engine-browser-270 slice isolates optional resource
 failures from document navigation. External HTTP(S) stylesheets and scripts
@@ -4251,7 +4680,7 @@ and child-frame `pagehide`/`pageshow` events expose `persisted: false`, which
 accurately identifies the non-BFCache path. Static module dependency failure
 policy, resource scheduling/timing, BFCache restoration, and complete
 lifecycle/Web IDL parity remain open. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-270.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-270.md`.
 
 The completed native-engine-browser-271 slice isolates static module dependency
 failures. A successfully fetched external module root is now evaluated only
@@ -4260,7 +4689,7 @@ invalid, or over-limit dependency discards that graph and dispatches one
 non-bubbling `error` event on the root script while the HTML document proceeds
 through commit and ready/load. Static graph limits and inline-module
 error-event identity remain bounded follow-up work. Exact evidence is recorded
-in `docs/plan/tasks/native-engine-browser-271.md`.
+in `internal-docs/docs/plan/tasks/native-engine-browser-271.md`.
 
 The completed native-engine-browser-272 slice completes the external script
 failure boundary through evaluation. External classic and module roots carry
@@ -4269,7 +4698,7 @@ failure now dispatches one non-bubbling root-element `error` event and removes
 the provisional `load` event, while the document continues through its normal
 commit and ready/load phases. Full window error reporting and inline-script
 Web IDL identity remain issue #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-272.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-272.md`.
 
 The completed native-engine-browser-273 slice closes the corresponding inline
 script-root identity gap. Inline classic and module roots now carry their
@@ -4278,7 +4707,7 @@ evaluation; an ignorable failure dispatches one non-bubbling root-element
 `error`, stops that root, and preserves document commit and ready/load
 processing. Full window error reporting, parser-accurate timing, and complete
 script/Web IDL semantics remain issue #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-273.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-273.md`.
 
 The completed native-engine-browser-274 slice adds page-window reporting for
 ignorable script evaluation failures. The content owner serializes only
@@ -4288,7 +4717,7 @@ the window, and adapts `window.onerror` to its five callback arguments. The
 owning script-element `error`, failed-root suppression, and document
 continuation contracts remain unchanged. Parser-accurate timing and complete
 script/Web IDL semantics remain issue #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-274.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-274.md`.
 
 The completed native-engine-browser-275 slice adds host-tracked unhandled
 Promise rejection delivery to the persistent page realm. The QuickJS runtime
@@ -4301,7 +4730,7 @@ current bridge intentionally exposes bounded text reasons and
 `promise === null`; `rejectionhandled`, structured reason/promise identity,
 parser-accurate timing, and complete Promise/Web IDL semantics remain issue
 #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-275.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-275.md`.
 
 The completed native-engine-browser-276 slice adds bounded settlement
 notification for previously reported Promise rejections. The runtime keeps
@@ -4313,7 +4742,7 @@ bounded text reason and `promise === null` bridge remain explicit. Reported
 state eviction, structured identity, parser-accurate timing, complete event
 loop scheduling, and complete Promise/Web IDL semantics remain issue #40 work.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-276.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-276.md`.
 
 The completed native-engine-browser-277 slice fixes the bounded page-script
 schedule so parser-blocking and async sources remain in discovery order,
@@ -4324,7 +4753,7 @@ The resource loader still resolves sources sequentially before evaluation;
 true network completion-order scheduling, parser-stream execution, task
 timing, and complete script/lifecycle/Web IDL semantics remain issue #40 work.
 Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-277.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-277.md`.
 
 The completed native-engine-browser-278 slice adds bounded idle callbacks to
 the shared QuickJS host scheduler. Idle work is retained in a persistent map,
@@ -4335,7 +4764,7 @@ animation frames on both local and content-process turns. This does not yet
 provide background-page scheduling, visibility throttling, fair task-source
 arbitration, or complete animation/idle Web IDL semantics; those remain issue
 #40 work. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-278.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-278.md`.
 
 The completed native-engine-browser-279 slice adds the dynamic page-script
 owner. A connected classic inline script inserted by page JavaScript executes
@@ -4350,7 +4779,7 @@ executing script still requires asynchronous loader handoff, and dynamic
 Fetch/WebSocket/EventSource effects fail explicitly at that boundary. Parser
 streaming, network completion scheduling, and complete script/lifecycle/Web IDL
 semantics remain issue #40 promotion gates. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-279.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-279.md`.
 
 The completed native-engine-browser-280 slice completes that nested external/
 module source handoff. The shared dynamic scheduler returns newly discovered
@@ -4361,7 +4790,7 @@ is covered end to end, including the child mutation. Dynamic
 Fetch/WebSocket/EventSource effects still require event-loop integration, and
 parser streaming, network completion scheduling, and complete
 script/lifecycle/Web IDL semantics remain Issue #40 promotion gates. Exact
-evidence is recorded in `docs/plan/tasks/native-engine-browser-280.md`.
+evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-280.md`.
 
 The completed native-engine-browser-281 slice completes that dynamic network
 handoff. Dynamic Fetch/WebSocket/EventSource commands now leave the shared
@@ -4375,7 +4804,7 @@ external loading, page Fetch, timer Fetch, WebSocket, and EventSource witnesses
 are green. Parser streaming, network completion scheduling, complete
 stream/body Web IDL semantics, worker/service-worker ownership, and full
 native/CDP parity remain Issue #40 promotion gates. Exact evidence is recorded
-in `docs/plan/tasks/native-engine-browser-281.md`.
+in `internal-docs/docs/plan/tasks/native-engine-browser-281.md`.
 
 The completed native-engine-browser-283 slice adds the first executable
 dedicated-worker owner. Page-created classic `Worker` objects emit typed
@@ -4392,7 +4821,7 @@ module/shared/service workers, full worker-side network/Web IDL parity, and
 complete Worker Web IDL semantics for later Issue #40 work. Bounded worker
 timers, static importScripts dependencies, and worker Fetch are covered by the
 following 284 through 288 slices. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-283.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-283.md`.
 
 The completed native-engine-browser-286 slice adds a real worker-side Fetch
 boundary. Classic dedicated workers emit owner-tagged `fetch()` commands with
@@ -4400,7 +4829,7 @@ bounded methods, string bodies, custom headers, credentials, CORS mode, and
 redirect mode. The worker registry routes those requests through the shared
 HTTP(S) loader and resolves bounded response metadata plus text/JSON consumers
 back into the isolated worker promise realm. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-286.md`.
+`internal-docs/docs/plan/tasks/native-engine-browser-286.md`.
 
 The completed native-engine-browser-287 slice preserves raw bytes through the
 worker Fetch boundary. Bounded string, `ArrayBuffer`, typed-array, Blob, and
@@ -4409,14 +4838,14 @@ responses expose byte-preserving `bytes()`, `arrayBuffer()`, and `blob()` reads
 with one-shot body ownership and independent clones. Transport-demand worker
 streams, full Request/Response Web IDL identity, XHR, module/shared service
 workers, and complete native/CDP parity remain Issue #40 promotion gates.
-Exact evidence is recorded in `docs/plan/tasks/native-engine-browser-287.md`.
+Exact evidence is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-287.md`.
 
 The completed native-engine-browser-288 slice exposes the worker Fetch response
 body as a bounded byte-preserving `ReadableStream` over the host-buffered
 snapshot. Default/BYOB readers, cancellation, async iteration, disturbance,
 and clone independence are covered; transport-demand streaming and the wider
 worker/native parity gates remain Issue #40 promotion work. Exact evidence is
-recorded in `docs/plan/tasks/native-engine-browser-288.md`.
+recorded in `internal-docs/docs/plan/tasks/native-engine-browser-288.md`.
 
 The completed native-engine-browser-196 slice closes the bounded attribute-node
 Web IDL surface. `document.createAttribute()` creates persistent `Attr`
@@ -4425,7 +4854,7 @@ identity, and `element.attributes` exposes a live indexed/iterable
 `NamedNodeMap`. The shared host surface is installed for local elements,
 content-worker projections, and same-origin frame elements; at that checkpoint
 unsupported namespace-qualified attributes failed explicitly. Exact evidence
-is recorded in `docs/plan/tasks/native-engine-browser-196.md`. Namespace-aware
+is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-196.md`. Namespace-aware
 storage is now covered by slice 201; complete Web IDL descriptor parity, XML
 documents, and browser-wide conformance remain issue #40 work.
 
@@ -4435,7 +4864,7 @@ unterminated comments, bogus declarations, and EOF-terminated tags without
 publishing partial elements; first duplicate HTML attributes win; duplicate or
 late doctypes are ignored; and common paragraph/list/option/ruby/table implied
 end tags close in the native owner. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-195.md`. Full WHATWG insertion modes,
+`internal-docs/docs/plan/tasks/native-engine-browser-195.md`. Full WHATWG insertion modes,
 foreign content, table foster parenting, and Web IDL/conformance promotion
 remain issue #40 work.
 
@@ -4446,7 +4875,7 @@ with CharacterData accessors, insertion/removal, mutation, clone, serialization,
 and persistent identity; detached `innerHTML` now materializes comments rather
 than dropping them. Comment data remains outside visible text, layout, and
 paint. Exact evidence is recorded in
-`docs/plan/tasks/native-engine-browser-193.md`; document-type construction, full
+`internal-docs/docs/plan/tasks/native-engine-browser-193.md`; document-type construction, full
 malformed-comment recovery, and Web IDL/conformance promotion remain issue #40
 work.
 
@@ -4457,7 +4886,7 @@ the supported CharacterData mutation path but are excluded from visible text,
 layout, and paint; doctypes expose `document.doctype`, node metadata, and
 parentage. The typed document wire, persistent script snapshot, serializer,
 and frame projection now carry these node kinds, while exact local evidence is
-recorded in `docs/plan/tasks/native-engine-browser-192.md`. Complete malformed
+recorded in `internal-docs/docs/plan/tasks/native-engine-browser-192.md`. Complete malformed
 HTML recovery, raw-text/foreign-content parsing, script-created comment/doctype
 construction, and Web IDL conformance remain issue #40 promotion work.
 
@@ -4469,7 +4898,7 @@ identities, while each JavaScript realm keeps the original wrappers and
 rebinds them to the projected native arena nodes. Queries and later mutations
 therefore retain `===` identity and native ownership after a host refresh, and
 a failed typed transaction does not publish an updated mapping. Exact evidence
-is recorded in `docs/plan/tasks/native-engine-browser-191.md`; ordinary
+is recorded in `internal-docs/docs/plan/tasks/native-engine-browser-191.md`; ordinary
 detached-node persistence, complete HTML tree-builder, and Web IDL conformance
 remain issue #40 promotion work.
 
@@ -4483,7 +4912,7 @@ empty text nodes and merges adjacent text through the existing typed mutation
 transaction. The Rust transaction recognizes current-batch script-created
 nodes when detaching a child of a detached constructed tree, while ordinary
 stale references retain the attached-node guard. Exact evidence is recorded
-in `docs/plan/tasks/native-engine-browser-190.md`; complete HTML tree-builder
+in `internal-docs/docs/plan/tasks/native-engine-browser-190.md`; complete HTML tree-builder
 and Web IDL conformance remain issue #40 promotion work.
 
 The completed native-engine-browser-189 slice adds structural DOM primitives
@@ -4494,7 +4923,7 @@ replace themselves with bounded parsed element/text subtrees. The replacement
 path reuses existing parent ownership, collection traversal, mutation command,
 and host-refresh machinery; the temporary-node allocator is persistent across
 bootstrap refreshes so reused wrappers cannot collide. Exact evidence is
-recorded in `docs/plan/tasks/native-engine-browser-189.md`; complete HTML
+recorded in `internal-docs/docs/plan/tasks/native-engine-browser-189.md`; complete HTML
 tree-builder and Web IDL conformance remain issue #40 promotion work.
 
 The completed native-engine-browser-188 slice makes document titles live across
@@ -4505,7 +4934,7 @@ head/title pair when possible, and sends a typed `setDocumentTitle` command to
 the Rust owner when no HTML root can host the node. The Rust path validates the
 title bound and creates the durable title node without adding a second DOM
 model. Exact local evidence is recorded in
-`docs/plan/tasks/native-engine-browser-188.md`; full Web IDL descriptors,
+`internal-docs/docs/plan/tasks/native-engine-browser-188.md`; full Web IDL descriptors,
 complete HTML tree-builder semantics, and the remaining issue #40 promotion
 gates remain open.
 

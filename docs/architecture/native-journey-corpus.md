@@ -33,7 +33,7 @@ multiple exact-name targets point to different destinations. The public
 Wikipedia journey uses this selector after its article observation exposed
 multiple links containing “computer science.”
 The repository's broader authored fixture coverage remains grouped under
-`tests/native_engine_tests/`; this corpus is an acceptance entry point, not a
+`crates/glass-browser/tests/native_engine_tests/`; this corpus is an acceptance entry point, not a
 replacement for those focused regressions.
 
 Run the optional network journeys with
@@ -76,6 +76,65 @@ network fetch failure from a decode failure. Image inspection is capped at
 intrinsic dimensions only; it does not claim painted-pixel or screenshot
 evidence.
 
+## Native video capability boundary
+
+The native engine currently supports a narrow silent-video path for WebM files
+with a VP8 track. `matroska-demuxer` demuxes the container and the pure Rust
+`zvidlib-vp8` decoder produces RGBA frames; `canPlayType()` reports `maybe` for
+`video/webm` and `video/webm; codecs="vp8"`. The native media clock advances,
+pauses, seeks, and selects the decoded frame painted by the display list. An
+authored local two-color clip verifies that seeking and elapsed playback show
+the blue second frame. This is one deterministic local capability result, not
+a claim of broad public-site compatibility.
+
+The decoder is bounded: encoded media remains capped at 16 MiB; VP8 dimensions
+at 640 by 640; decoded video data at 2 MiB per resource and 4 MiB per document;
+and retained frames at 60 per resource and 120 per document. Media outside
+those caps or without a VP8 track is not advertised as playable.
+
+The native engine also decodes integer PCM WAV audio (8-, 16-, 24-, or 32-bit)
+with one or two channels, sample rates from 8 to 96 kHz, and duration no longer
+than 30 seconds. Decoded samples are bounded to 2 MiB per resource and 4 MiB
+per document. The Glass Remote View publishes a token-scoped `audio/wav`
+artifact with native browser provenance and ordinary user-controlled audio
+controls; it does not autoplay or require a sound device on the host. This
+lets the user's client play the decoded samples. It does not claim audio is
+played through the headless Glass process. Compressed audio, multichannel WAV,
+captions, and full media Web IDL behavior remain unsupported. Poster fetch and
+paint remains an independent image path.
+
+The decoder dependencies are optional through `glass-browser-core/native-engine`.
+[`zvidlib-vp8`](https://docs.rs/zvidlib-vp8/0.5.0) is MIT-licensed and built
+with default features disabled, selecting its software decoder across supported
+targets. [`matroska-demuxer`](https://docs.rs/matroska-demuxer/0.8.1) is
+available under Zlib, MIT, or Apache-2.0. The engine does not invoke a system FFmpeg
+binary, link libvpx, or claim an audio output device. The fixture file is a
+locally generated two-frame test pattern; FFmpeg is only a fixture-generation
+tool and is not a runtime dependency.
+
+An alternative Rust VP8/VP9 candidate inspected earlier was
+[`media-codec-vpx`](https://crates.io/crates/media-codec-vpx),
+which is MIT/Apache-2.0 licensed, but its `media-codec-vpx-sys` build script uses
+`pkg-config` to require system `libvpx` 1.15.2 or later and runs `bindgen` over
+the system headers. It does not bundle the decoder. The 25 October development audit found no
+`vpx.pc` metadata, and the existing Linux/macOS/Windows release matrix does not
+provision libvpx development/runtime packages. Adding the crate as-is would
+therefore make native-engine builds depend on an undeclared per-platform
+library install; it would still leave WebM demuxing, bounded frame delivery,
+playback scheduling, and audio or explicit silent-video policy to implement.
+This candidate is not yet a validated distributable route.
+
+### Current dependency and output audit
+
+`symphonia`, FFmpeg bindings, GStreamer, `cpal`, and `rodio` are not part of
+this narrow video path. The system `ffmpeg` executable available in this
+development environment reports a GPL build with GPL-enabled codecs,
+including `libx264`; it is not a runtime dependency or redistributable decoder
+choice. FFmpeg's [license guidance](https://www.ffmpeg.org/legal.html)
+distinguishes its LGPL build from optional GPL components. The chosen VP8
+software decoder and WebM demuxer are Rust crates with permissive licenses and
+need no system multimedia package.
+
 ## Coverage map
 
 | Journey surface | Evidence source | Current status |
@@ -92,6 +151,6 @@ evidence.
 | Public YouTube playback | No passing public-site playback result | Unverified. The local VP8 fixture does not establish YouTube playback; require decoded-frame progression and pause/seek evidence before claiming it. |
 | WAV decode and client-side audio playback | `local-audio-wav-decode-and-client-playback`, `native_local_data_media_loads_during_navigation`, and `wav_artifact_is_token_scoped_current_only_and_user_controlled` | Pass: authored 250 ms sine wave becomes bounded non-silent PCM, then a non-autoplay WAV artifact is served to the client's audio controls; no host sound device required |
 | Dynamic disclosure, search form, and result history | `versioned_native_disclosure_search_form_and_history_journey` | Pass: click an observed disclosure control, verify hidden-state/content update, type a GET query, verify result URL/content, and go back |
-| Menus, frames, SPA routes, and additional form patterns | Focused authored fixture tests under `tests/native_engine_tests/` | Add journeys where a measured gap is demonstrated |
+| Menus, frames, SPA routes, and additional form patterns | Focused authored fixture tests under `crates/glass-browser/tests/native_engine_tests/` | Add journeys where a measured gap is demonstrated |
 
 This corpus does not assert universal compatibility with public websites.

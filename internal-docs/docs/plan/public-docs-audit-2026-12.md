@@ -6,24 +6,24 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 
 | File | Lines | Status | Claims checked / changes |
 |---|---:|---|---|
-| `AGENTS.md` | 89 | pending | — |
-| `CHANGELOG.md` | 1222 | pending | — |
-| `CONTRIBUTING.md` | 133 | pending | — |
-| `README.md` | 109 | pending | — |
-| `SECURITY.md` | 155 | pending | — |
-| `benchmarks/README.md` | 537 | pending | — |
-| `benchmarks/adapters/README.md` | 30 | pending | — |
-| `clients/python/README.md` | 115 | pending | — |
-| `clients/typescript/README.md` | 117 | pending | — |
-| `crates/glass-browser-core/README.md` | 22 | pending | — |
-| `crates/glass-browser/README.md` | 669 | pending | — |
-| `crates/glass-core/README.md` | 48 | pending | — |
-| `crates/glass-dev/README.md` | 276 | pending | — |
-| `crates/glass-dev/assets/glass-core-system.md` | 129 | pending | — |
-| `crates/glass-marble/README.md` | 266 | pending | — |
-| `crates/glass-mod-api/README.md` | 13 | pending | — |
-| `crates/glass-runtime-client/README.md` | 72 | pending | — |
-| `crates/glass-tui/README.md` | 12 | pending | — |
+| `AGENTS.md` | 89 | updated | Checked module paths, resident harness files, Cargo workspace/default members/profiles, cargo test filter arity, bare cargo run behavior, browser smoke package, benchmark example package, fmt/clippy/ci commands. Corrected invalid two-filter cargo test command, ambiguous cargo run invocations, missing package/binary selectors, default-member-vs-workspace scope, smoke test package, and benchmark example selector.|
+| `CHANGELOG.md` | 1222 | pending | Read entire record. Historical entries are out of current-behavior rewrite scope by audit rule; still need link/typo scan and check of Unreleased-only factual consistency before completion.|
+| `CONTRIBUTING.md` | 133 | pending | Read fully. Checked existence of docs style/maintainer index links, check-rust-workspace fast-check/build/test modes, native-binaries workflow, ci-local script and browser smoke command. Need decide whether full-certification command list matches actual release-certify and workspace scope.|
+| `README.md` | 109 | pending | Read fully. Checked workspace package versions, package binary ownership in Cargo manifests, native-content-worker ownership, binstall release workflow targets, v0.3.14 asset state, Core source/product split, and linked docs existence. Need final semantic review of package command wording for gc.|
+| `SECURITY.md` | 155 | pending | Read fully. High-risk claims identified for verification: policy presets/capabilities, hardened host resolution and denied operations, raw CDP grant behavior, project canonicalization/revisions, Core host-tool ownership, mutation confirmation, daemon leases, loopback Remote View, profile/artifact sensitivity.|
+| `benchmarks/README.md` | 537 | pending | Read fully. Checked benchmark/example file existence, environment variables, acceptance pins playwright@1.61.1/@playwright/mcp@0.0.78/agent-browser@0.33.0, target-mode wrong support, corpus/report-schema paths, iteration caps, attach opt-in, mode names, page-class labels, and capture examples. Confirmed stale MCP schema section: fixture now has 346 development tools and 104 browser-only tools, not 284/133; current byte count must be measured.|
+| `benchmarks/adapters/README.md` | 30 | pending | Read fully. Checked report schema path, shared-control requirements, wrong_action definition, external dependency rule, resource/null semantics, checkpoint/deadline contract, and adapter list against benchmark scripts. Need final comparison of adapter versions and acceptance runner details.|
+| `clients/python/README.md` | 115 | pending | Read fully. Checked package metadata/version, standard-library implementation, smoke test, initialize/manifest behavior, daemon_socket constructor, 4 MiB default frame cap, mutation lease methods, glass.* runtime calls used by smoke, and close semantics. Need final pass on “complete” helper wording and uninstall command accuracy.|
+| `clients/typescript/README.md` | 117 | pending | Read fully. Checked package metadata/version, dependency-free TypeScript client, daemonSocket constructor, 4 MiB default frame cap, initialize/listTools/capability methods, lease methods, smoke fixture comparison, glass.* runtime calls, and build/typecheck scripts. Need final close/API naming verification.|
+| `crates/glass-browser-core/README.md` | 22 | verified-accurate | Checked crate feature defaults in Cargo.toml, native-engine feature contents, private implementation role, distinction from glass-core resident engine, rustdoc/package metadata, and architecture-guide link; no change needed.|
+| `crates/glass-browser/README.md` | 669 | pending | Read fully. File is structurally incoherent: hundreds of lines of native CSS/layout assertions interrupt the Major contracts table without a heading, and agent-profile count is dubious for native runtime. High-level truths checked: package bins/features, native default, CDP explicit, runtime APIs in lib.rs. Rewrite planned around verified lib rustdoc, Cargo features, CLI/MCP/TUI facts, and safety boundaries.|
+| `crates/glass-core/README.md` | 48 | pending | Read fully. Verified runtime accepts protocolVersion 1 or 2 and textBlockBoundaries optional capability in runtime.rs. Need verify provider adapter boundary, TypeScript/Rust client opt-out statement, and exact event/channel semantics before completion.|
+| `crates/glass-dev/README.md` | 276 | pending | Read fully. Claims queued for verification include installed binaries/update ownership, five primary destinations and layout breakpoints, project command examples, composer and attention shortcuts, editor commands/proposals, live backends/quality, browser target/start behavior, MCP framing, external harness/delegation boundary, Core resident integration, native tool semantics, browser examples, and docs.rs publication wording.|
+| `crates/glass-dev/assets/glass-core-system.md` | 129 | pending | Read fully. Checked advertised host tool naming examples against current MCP fixture concepts and Core native tool guidance. Need verify glass.tools.search/native state capabilities, browser start/act/attach schemas, desktop tool names and web_search/web_fetch behavior against code.|
+| `crates/glass-marble/README.md` | 266 | pending | Read fully. Very dense product contract; claims queued for verification include mixed protocol v2, governed tools, posture/queue/audit, memory/routines/notifications/voice, state durability/locking/health, install-service behavior, env vars, build metadata, optimistic-send IDs, text-block behavior, Everyone settlement, paging cursors, and cargo check/test/clippy commands.|
+| `crates/glass-mod-api/README.md` | 13 | verified-accurate | Checked crate has zero dependencies, is a workspace API package rather than executable, src/lib.rs exists, and extension/customization guide links resolve; no change needed.|
+| `crates/glass-runtime-client/README.md` | 72 | pending | Read fully. Verified RuntimeClient uses newline JSON-RPC, 1 MiB frames, protocol constants 1 and mixed 2, drop kills child, spawn/runtime interface. Need verify example protocolVersion=1 remains valid (it is accepted), typed protocol methods, resume_session ToolMode requirement, core-release test path, and Python host link.|
+| `crates/glass-tui/README.md` | 12 | verified-accurate | Checked crate role/dependencies, internal workspace status, editor/layout/transcript/Markdown/syntax/terminal modules, and linked architecture/product docs; no change needed.|
 | `docs/INDEX.md` | 429 | pending | — |
 | `docs/action-contract.md` | 104 | pending | — |
 | `docs/actions.md` | 180 | pending | — |
@@ -122,8 +122,8 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/task-dag.md` | 241 | pending | — |
 | `docs/workflow-authoring.md` | 94 | pending | — |
 | `docs/workflows.md` | 225 | pending | — |
-| `fuzz/README.md` | 23 | pending | — |
-| `products/glass-core/README.md` | 155 | pending | — |
+| `fuzz/README.md` | 23 | verified-accurate | Checked all six fuzz target filenames (mcp_frame, cdp_message, ax_dom, locator, url_policy, semantic_contracts), pull-request 512-run smoke, and scheduled 120-second workflow in .github/workflows/fuzz.yml; no change needed.|
+| `products/glass-core/README.md` | 155 | pending | Read fully while verifying root package claims. Checked installer creates glass-core plus relative gc symlink, Rust implementation is workspace crate version 0.3.14, product scripts/docs exist, runtime clients and protocol docs exist, web search/fetch/tools/security docs exist. Needs full product-area verification before completion.|
 | `products/glass-core/THIRD_PARTY.md` | 38 | pending | — |
 | `products/glass-core/docs/INDEX.md` | 57 | pending | — |
 | `products/glass-core/docs/agents.md` | 143 | pending | — |

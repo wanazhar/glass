@@ -37,21 +37,21 @@ collaborator.
 
 - `cargo check -p glass-browser --lib --locked` and `cargo check -p glass-dev --lib --bins --locked` are the fast package-scoped edit checks.
 - `cargo check -p glass-core --locked` checks the separately installable Core package from the shared root workspace.
-- `cargo test -p glass-dev --lib core_runtime resident_harness --locked` runs the resident harness adapter tests, including the offline fake-engine fixture.
+- `cargo test -p glass-dev --lib core_runtime --locked` and `cargo test -p glass-dev --lib resident_harness --locked` run the resident harness adapter tests, including the offline fake-engine fixture. Cargo accepts only one test-name filter per invocation.
 - `cargo build -p glass-dev --bin glass --locked` builds the development TUI without examples or integration-test binaries.
-- `cargo build` compiles the Glass-only default members; use an explicit package and binary when iterating.
+- `cargo build` compiles the workspace default members; use an explicit package and binary when iterating.
 - `cargo build --profile core-release -p glass-core --bin glass-core --locked` builds the Core binary with its size-oriented full-LTO profile.
-- `cargo run -- --help` lists the implemented CLI options and subcommands.
-- `cargo run -- install-chromium` downloads the managed Chromium build; browser flows otherwise require Chrome/Chromium and use CDP port `9222` by default.
-- `cargo run -- "navigate to https://example.com"` runs a one-shot browser prompt; subcommands include `navigate`, `click`, `type`, `screenshot`, `text`, `dom`, `observe`, `scroll`, and `evaluate`.
-- `cargo run -- profiles` and `cargo run -- delete-profile NAME` manage profiles; `cargo run -- --mcp` starts the real MCP server over stdio; `cargo run` starts the TUI.
+- `cargo run -p glass-dev --bin glass -- --help` lists the implemented CLI options and subcommands. A bare workspace `cargo run` is ambiguous because the workspace has several binaries.
+- `cargo run -p glass-dev --bin glass -- install-chromium` downloads the managed Chromium build; Chromium-backed flows otherwise require Chrome/Chromium and use CDP port `9222` by default.
+- `cargo run -p glass-dev --bin glass -- "navigate to https://example.com"` runs a one-shot browser prompt; subcommands include `navigate`, `click`, `type`, `screenshot`, `text`, `dom`, `observe`, `scroll`, and `evaluate`.
+- `cargo run -p glass-dev --bin glass -- profiles` and `cargo run -p glass-dev --bin glass -- delete-profile NAME` manage profiles; `cargo run -p glass-dev --bin glass -- --mcp` starts the real MCP server over stdio; `cargo run -p glass-dev --bin glass` starts the TUI.
 - `--interaction human` (default) sends bounded smooth pointer paths; `--interaction fast` sends direct pointer events for throughput tests.
-- `cargo test` runs the current unit tests; `cargo test --all-targets --locked` is the full target validation; coverage has no enforced threshold.
-- `GLASS_E2E=1 cargo test --test browser_smoke -- --nocapture` runs the local-Chrome end-to-end smoke test.
-- `cargo fmt --all -- --check` verifies formatting; `cargo clippy --all-targets --all-features -- -D warnings` checks lint cleanliness.
-- `cargo build --release` builds the performance-oriented Glass release; `cargo build --profile release-size` builds the stripped Glass size-oriented profile.
+- `cargo test` tests the workspace default members; `cargo test --workspace --all-targets --locked` is the full workspace target validation; coverage has no enforced threshold.
+- `GLASS_E2E=1 cargo test -p glass-browser --test browser_smoke -- --nocapture` runs the local-Chrome end-to-end smoke test.
+- `cargo fmt --all -- --check` verifies formatting; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks lint cleanliness.
+- `cargo build --release` builds the performance-oriented default-member release; `cargo build --profile release-size` builds the stripped default-member size-oriented profile.
 - `scripts/ci-local.sh` runs the Linux fmt, clippy, nextest, deny/audit, and Glass Core smoke gates locally, using mold and sccache when they are available.
-- `GLASS_BENCH_ITERATIONS=50 cargo run --release --example benchmark` measures warm-session operations; see benchmarks/README.md for Playwright comparison.
+- `GLASS_BENCH_ITERATIONS=50 cargo run -p glass-browser --release --example benchmark` measures warm-session operations; see benchmarks/README.md for Playwright comparison.
 
 ## Coding Style & Naming Conventions
 

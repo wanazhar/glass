@@ -5,7 +5,7 @@
 //! small terminal client: it replays the conversation, streams live output,
 //! submits prompts, and cancels; detaching never stops the server. Ported
 //! from Crush's shared workspaces, `claude attach`, and Amp's threads
-//! (research/harness-features-2026.md).
+//!.
 //!
 //! Protocol (one JSON object per line):
 //!

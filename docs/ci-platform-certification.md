@@ -77,5 +77,5 @@ Unix socket evidence cannot substitute for it.
 
 A later dependency, browser, runner-image, or platform change invalidates the
 affected evidence until it is refreshed. Store the bounded record in
-release evidence; do not infer current support from a
+the release notes; do not infer current support from a
 historical green workflow badge.

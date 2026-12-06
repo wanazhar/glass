@@ -155,7 +155,7 @@ While waiting for evidence, the task is `waiting`. `DevelopmentWorkspace::tasks(
 | Token budget | Optional; failure when observed tokens reach the limit |
 | Agent capacity | 32 resident agents; task records also consume an agent while assigned |
 
-A task worktree must canonicalize successfully. The root or a Git worktree is accepted; `/` and unrelated non-Git paths are rejected. The task scheduler does not itself create or delete Git worktrees. Use [Experiments](experiments.md) or Git tools to prepare a worktree before task creation.
+A task worktree must canonicalize successfully. The root or a Git worktree is accepted; `/` and unrelated non-Git paths are rejected. Ordinary tasks may also own a scheduler-provisioned Git worktree under `.glass/worktrees/managed-tasks`, with durable pending/ready/release state and branch/base validation. Crew tasks use explicitly prepared shared/implementer trees under `.glass/worktrees`; use [Experiments](experiments.md) or Git tools for other experimental worktree orchestration.
 
 ## Retry, failure, and recovery
 

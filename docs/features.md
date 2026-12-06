@@ -594,9 +594,8 @@ background browsing context under the Glass Core Web Profile.
 Rust embedders can opt into process-backed, script-blocking native JavaScript
 dialogs through `BrowserSession::connect_native_with_modal_dialogs` and the
 out-of-band `NativeDialogController`. The default native constructors remain
-nonblocking. Current hosts wire this controller into the interactive CLI,
-MCP elicitation, persistent-session control channel, and Development TUI
-overlay; in-process modal execution and full cross-surface browser parity
+nonblocking. The interactive CLI, MCP elicitation, persistent-session control channel,
+and Development TUI now wire this controller; in-process modal execution and full cross-surface browser parity
 remain issue #40 work.
 
 `--interaction human` sends bounded smooth pointer movement; `fast` sends

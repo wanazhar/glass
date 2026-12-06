@@ -294,6 +294,81 @@ operations explicitly and treat their output as sensitive.
 Continue with [Semantic observations](semantic-observation.md), [Actions and
 revisions](actions.md), and [Policy](policy.md).
 
+## Path D: use Glass from an iPhone or remote shell
+
+Connect to the machine that owns the project and credentials, then start the
+mobile layout:
+
+```console
+ssh you@workstation
+cd /path/to/project
+glass --tui-layout mobile
+```
+
+Glass separates terminal geometry, network transport, graphics capability,
+shell, and multiplexer. A phone-sized terminal does not by itself lower local
+render policy, and an SSH environment variable does not prove graphics
+support.
+
+The semantic-first phone UI works without pixels. Use Herdr or tmux to retain
+the PTY across detach. In the development TUI, use `browser view` from `Ctrl-K` for the
+selected live backend. For the private iPhone browser, choose `browser remote-open`
+from the general command palette; Glass prints a tokenized loopback URL and a hint equivalent to:
+
+```console
+ssh -N -L PORT:127.0.0.1:PORT USER@HOST
+```
+
+Run that forward from the iPhone-side network, then open the printed local URL
+in Safari. Use `browser remote-status` from `Ctrl-K` while sharing and
+`browser remote-revoke` when finished. Never expose Chrome CDP publicly.
+
+Follow [Mobile and remote development](mobile-remote.md) for forwarding,
+Herdr, Mosh, Remote View, browser recovery, terminal compatibility, and
+troubleshooting.
+
+## Path E: connect an MCP client
+
+Generate configuration with an absolute executable path:
+
+```console
+glass mcp-config --client generic
+glass mcp-config --client claude-code
+glass mcp-config --client codex
+```
+
+The client must:
+
+1. start `glass --mcp` with stdout reserved for protocol frames;
+2. send `initialize` and accept the returned version/capability contract;
+3. send `notifications/initialized`;
+4. inspect `tools/list` for the exact installed schemas; and
+5. cancel bounded waits when the calling task is abandoned.
+
+Browser and project tools share the resident server's state. Mutating daemon
+operations additionally require the current mutation lease. Read [MCP
+integration](mcp.md) before writing a client.
+
+## Path F: embed the Rust library
+
+Add the focused package:
+
+```toml
+[dependencies]
+glass = { package = "glass-browser", version = "0.3" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+The crate name is `glass_browser` unless Cargo renames it. The embedding
+application owns the native `BrowserSession` lifecycle and should call
+`close().await` to release its context. The explicit `CdpBrowserSession`
+migration API owns or attaches to Chrome; close owned sessions so Chrome can
+flush profile state, and never close an attached external browser.
+
+Read the [Rust SDK guide](rust-sdk.md) for launch/attach, policy, observations,
+actions, semantic execution, workflows, knowledge, backends, presentation,
+errors, and optional development-runtime APIs.
+
 ## Common first-run failures
 
 | Symptom | Meaning | Recovery |

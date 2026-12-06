@@ -2658,6 +2658,30 @@ impl MarbleServer {
                 .filter(|e| e.conversation_id == id)
                 .cloned()
                 .collect();
+            let mut hidden_facts = source.hidden_facts.clone();
+            if let Some(target) = up_to_entry {
+                let branch_from = copied_sources
+                    .iter()
+                    .position(|entry| entry.id == target)
+                    .and_then(|pos| {
+                        let kept_task = &copied_sources[pos].task_id;
+                        copied_sources[pos + 1..]
+                            .iter()
+                            .find(|entry| !entry.task_id.is_empty() && entry.task_id != *kept_task)
+                            .map(|entry| entry.at)
+                    });
+                if let Some(branch_from) = branch_from {
+                    let added = state
+                        .memory
+                        .facts
+                        .iter()
+                        .filter(|fact| fact.conversation_id == id && fact.created_at >= branch_from)
+                        .filter(|fact| !hidden_facts.contains(&fact.id))
+                        .map(|fact| fact.id.clone())
+                        .collect::<Vec<_>>();
+                    hidden_facts.extend(added);
+                }
+            }
             let mut copied: Vec<crate::state::TranscriptEntry> = Vec::new();
             let mut renamed = std::collections::HashMap::new();
             for entry in state.transcript.iter().filter(|e| e.conversation_id == id) {
@@ -2692,6 +2716,7 @@ impl MarbleServer {
                     })
                 })
                 .collect();
+            record.hidden_facts = hidden_facts;
             // A chat with its own Core store forks inside a copy of that store,
             // so Core still owns the forked context.
             let store_ready = !source.private_storage
@@ -2820,10 +2845,11 @@ impl MarbleServer {
                 return Response::error(404, "unknown_entry");
             };
             let kept_task = entries[pos].task_id.clone();
-            let later_task = entries[pos + 1..]
+            let later_entry = entries[pos + 1..]
                 .iter()
-                .map(|e| e.task_id.clone())
-                .find(|task| !task.is_empty() && *task != kept_task);
+                .find(|entry| !entry.task_id.is_empty() && entry.task_id != kept_task);
+            let later_task = later_entry.map(|entry| entry.task_id.clone());
+            let undone_from = later_entry.map(|entry| entry.at);
             let rewound = entries[pos + 1..]
                 .iter()
                 .filter(|e| matches!(e.kind.as_str(), "user" | "assistant"))
@@ -2872,6 +2898,12 @@ impl MarbleServer {
                 at: now_millis(),
                 ..Default::default()
             });
+            if let Some(undone_from) = undone_from {
+                state
+                    .memory
+                    .facts
+                    .retain(|fact| fact.conversation_id != id || fact.created_at < undone_from);
+            }
             state.bump();
             (rewound, forked)
         };

@@ -2034,12 +2034,29 @@ impl Conversation {
                         .teaching_instructions(&self.knowledge_owner, prompt),
                 );
             } else {
-                instructions.push_str(&state.memory.turn_instructions(
-                    &self.knowledge_owner,
-                    thread,
-                    shared_chat,
-                    prompt,
-                ));
+                let hidden_facts = state
+                    .conversations
+                    .iter()
+                    .find(|record| record.id == conversation_id)
+                    .map(|record| record.hidden_facts.clone())
+                    .unwrap_or_default();
+                if hidden_facts.is_empty() {
+                    instructions.push_str(&state.memory.turn_instructions(
+                        &self.knowledge_owner,
+                        thread,
+                        shared_chat,
+                        prompt,
+                    ));
+                } else {
+                    let mut memory = state.memory.clone();
+                    memory.facts.retain(|fact| !hidden_facts.contains(&fact.id));
+                    instructions.push_str(&memory.turn_instructions(
+                        &self.knowledge_owner,
+                        thread,
+                        shared_chat,
+                        prompt,
+                    ));
+                }
             }
             agent["instructions"] = value!(instructions);
         }

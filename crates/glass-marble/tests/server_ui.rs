@@ -10167,6 +10167,209 @@ fn shared_everyone_and_group_chats_persist_and_mirror_attachments_for_all_respon
 }
 
 #[test]
+fn rewind_forgets_facts_learned_after_the_kept_task_only_in_that_chat() {
+    let mut state = ProductState::default();
+    state.conversations.push(glass_marble::ConversationRecord {
+        id: "rewind-memory-chat".into(),
+        ..Default::default()
+    });
+    state.transcript.extend([
+        TranscriptEntry {
+            id: "kept-reply".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "assistant".into(),
+            task_id: "kept-task".into(),
+            at: 100,
+            ..Default::default()
+        },
+        TranscriptEntry {
+            id: "later-user".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "user".into(),
+            task_id: "later-task".into(),
+            at: 200,
+            ..Default::default()
+        },
+        TranscriptEntry {
+            id: "later-reply".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "assistant".into(),
+            task_id: "later-task".into(),
+            at: 300,
+            ..Default::default()
+        },
+    ]);
+    let fact = |id: &str, conversation_id: &str, created_at| glass_marble::memory::MemoryFact {
+        id: id.into(),
+        text: id.into(),
+        kind: "fact".into(),
+        created_at,
+        updated_at: created_at,
+        uses: 0,
+        explicit: true,
+        conversation_id: conversation_id.into(),
+        owner: "marble".into(),
+        thread_id: None,
+        source_entry_id: None,
+        permitted_threads: Vec::new(),
+        shared: false,
+    };
+    state.memory.facts = vec![
+        fact("kept-fact", "rewind-memory-chat", 150),
+        fact("later-fact", "rewind-memory-chat", 250),
+        fact("other-chat-fact", "another-chat", 250),
+    ];
+    let server = server_with(
+        state,
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(None),
+    );
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/rewind-memory-chat/rewind",
+        &json!({"entryId": "kept-reply"}).to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    let facts = server.state().memory.facts;
+    let ids = facts
+        .iter()
+        .map(|fact| fact.id.as_str())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&"kept-fact"));
+    assert!(!ids.contains(&"later-fact"));
+    assert!(ids.contains(&"other-chat-fact"));
+}
+
+#[test]
+fn a_fork_hides_later_chat_facts_from_its_instructions() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence(
+        "fork-memory-boundary",
+        vec!["--knowledge".into()],
+        true,
+    );
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+    let first_prompt = "Before the fact was learned";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": first_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let first_task = fixture.completed(first_prompt);
+    let first_reply = fixture
+        .state
+        .lock()
+        .unwrap()
+        .transcript
+        .iter()
+        .find(|entry| {
+            entry.conversation_id == source_id
+                && entry.task_id == first_task.id
+                && entry.kind == "assistant"
+        })
+        .expect("the source chat has an earlier reply")
+        .id
+        .clone();
+
+    let later_prompt = "Record my lasting preference";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": later_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(later_prompt);
+    let fact = fixture
+        .state
+        .lock()
+        .unwrap()
+        .memory
+        .facts
+        .iter()
+        .find(|fact| fact.conversation_id == source_id)
+        .expect("the later task saved a durable fact")
+        .clone();
+
+    let (status, fork_body) = fixture.post(
+        &format!("/api/conversations/{source_id}/fork"),
+        json!({"entryId": first_reply}),
+    );
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        fork_body["conversation"]["hiddenFacts"]
+            .as_array()
+            .is_some_and(|facts| facts.iter().any(|id| id.as_str() == Some(&fact.id)))
+    );
+    let fork_prompt = "What do I remember in the fork?";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": fork_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(fork_prompt);
+    let fork_engine = fixture
+        .state
+        .lock()
+        .unwrap()
+        .conversations
+        .iter()
+        .find(|conversation| conversation.id == fork_id)
+        .unwrap()
+        .engine_conversation_id
+        .clone();
+    let fork_history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&fork_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let fork_instructions = fork_history["agents"][fork_engine.as_str()]["instructions"]
+        .as_str()
+        .unwrap();
+    assert!(!fork_instructions.contains(&fact.text));
+
+    let source_prompt = "What do I remember in the source?";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": source_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(source_prompt);
+    let source_engine = fixture
+        .state
+        .lock()
+        .unwrap()
+        .conversations
+        .iter()
+        .find(|conversation| conversation.id == source_id)
+        .unwrap()
+        .engine_conversation_id
+        .clone();
+    let source_history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&source_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let source_instructions = source_history["agents"][source_engine.as_str()]["instructions"]
+        .as_str()
+        .unwrap();
+    assert!(source_instructions.contains(&fact.text));
+    assert!(fixture.state.lock().unwrap().memory.facts.contains(&fact));
+}
+
+#[test]
 fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
     if !python3_available() {
         return;

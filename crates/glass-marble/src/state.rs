@@ -136,6 +136,10 @@ pub struct ConversationRecord {
     /// notice stay visible but are out of context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rewinds: Vec<Rewind>,
+    /// Durable facts this chat must not see: they were learned after the point
+    /// it was forked from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_facts: Vec<String>,
 }
 
 /// One rewind: the entry the chat went back to and the notice it left.

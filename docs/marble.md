@@ -205,6 +205,10 @@ code disagree, so this table cannot drift.
 | Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
 | Inline FIM completion | — | Not used in chat | — |
 
+A rewind also forgets durable facts the Marble learned in the undone part of
+the chat, and a fork does not see facts the source chat learned after the fork
+point; facts from the Marble's other chats stay shared on purpose.
+
 ## Prism protocol: several marbles at once
 
 One marble is one assistant, and one engine process runs one turn at a time.

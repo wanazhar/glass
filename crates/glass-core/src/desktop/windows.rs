@@ -489,7 +489,7 @@ fn run(
     session_id: &str,
     request: Request<'_>,
 ) -> Result<Value, String> {
-    let windows = application_windows(
+    let mut windows = application_windows(
         parse_list(&wmctrl(display, xauthority, &["-l", "-x", "-G"])?),
         |id| {
             x11_command(
@@ -500,6 +500,23 @@ fn run(
             )
         },
     )?;
+    let focused = x11_command(
+        "xprop",
+        display,
+        xauthority,
+        &["-root", "_NET_ACTIVE_WINDOW"],
+    )
+    .ok()
+    .and_then(|output| {
+        property_numbers(&output, "_NET_ACTIVE_WINDOW")
+            .first()
+            .copied()
+            .and_then(|id| u64::try_from(id).ok())
+    });
+    for window in &mut windows {
+        let is_focused = focused.is_some_and(|id| window_number(window) == Some(id));
+        window["focused"] = json!(is_focused);
+    }
     let (flag, id, done) = match request {
         Request::List => return Ok(json!({"sessionId": session_id, "windows": windows})),
         Request::Focus(id) => ("-a", id, "focused"),

@@ -6284,11 +6284,32 @@ impl MarbleServer {
                 return Response::json(400, json!({"error": "unknown_action", "action": other}));
             }
         };
+        let parsed_body = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+        if approval == Approval::Approve
+            && let Some(credentials) = parsed_body.get("credentials").and_then(Value::as_object)
+        {
+            let credentials = credentials
+                .iter()
+                .map(|(field, value)| Some((field.clone(), value.as_str()?.to_owned())))
+                .collect::<Option<std::collections::BTreeMap<_, _>>>();
+            let Some(credentials) = credentials.filter(|credentials| {
+                !credentials.is_empty()
+                    && credentials.len() <= 16
+                    && credentials.iter().all(|(field, value)| {
+                        !field.is_empty() && field.len() <= 256 && value.len() <= 4096
+                    })
+            }) else {
+                return Response::error(400, "invalid_sign_in_credentials");
+            };
+            if !self.approvals.provide_credentials(request_id, credentials) {
+                return Response::error(400, "credentials_not_expected");
+            }
+        }
         // "Allow and remember" widens one decision into a standing grant for the
         // directory it was approved in, which the human can revoke later.
-        let remember = serde_json::from_str::<Value>(body)
-            .ok()
-            .and_then(|value| value.get("remember").and_then(Value::as_bool))
+        let remember = parsed_body
+            .get("remember")
+            .and_then(Value::as_bool)
             .unwrap_or(false);
         let mut granted = None;
         if approval == Approval::Approve
@@ -6314,9 +6335,15 @@ impl MarbleServer {
             };
             let outcome = {
                 let mut guard = self.lock_state();
-                let outcome = guard
-                    .control
-                    .grant_scoped(&pending.tool, scope_kind, &scope);
+                let outcome = if scope_kind == crate::control::GrantScopeKind::App
+                    && scope.trim().is_empty()
+                {
+                    Err("an app grant requires a resolved focused application".into())
+                } else {
+                    guard
+                        .control
+                        .grant_scoped(&pending.tool, scope_kind, &scope)
+                };
                 if outcome.is_ok() {
                     guard.bump();
                 }

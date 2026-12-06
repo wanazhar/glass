@@ -1241,6 +1241,21 @@ mod tests {
         let jpeg = [0xff, 0xd8, 0xff, 0xd9];
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
         let server = std::thread::spawn(move || {
+            let (status, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(status.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["action"],
+                "status"
+            );
+            status
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"sessionId\":\"session-1\"}\n")
+                .unwrap();
+            drop(status);
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())

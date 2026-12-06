@@ -483,10 +483,11 @@ pub struct SteerRequest {
 }
 
 /// Awaiting tool request plus the explicit host decision channel.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ApprovalInbox {
     pending: Arc<Mutex<BTreeMap<String, PendingApproval>>>,
     senders: Arc<Mutex<HashMap<String, mpsc::Sender<Approval>>>>,
+    credentials: Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -551,6 +552,33 @@ impl ApprovalInbox {
         }
         let pending = self.pending_map().remove(request_id).is_some();
         delivered || pending
+    }
+
+    pub fn provide_credentials(
+        &self,
+        request_id: &str,
+        credentials: BTreeMap<String, String>,
+    ) -> bool {
+        let pending = self.pending_map().get(request_id).cloned();
+        if !pending.is_some_and(|pending| {
+            pending.category.as_deref() == Some("sign_in")
+                && pending.tool.starts_with("glass.browser.")
+        }) || credentials.is_empty()
+        {
+            return false;
+        }
+        self.credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(request_id.to_owned(), credentials);
+        true
+    }
+
+    fn take_credentials(&self, request_id: &str) -> Option<BTreeMap<String, String>> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(request_id)
     }
 
     /// Snapshot of tool requests still awaiting an explicit decision.
@@ -2978,7 +3006,7 @@ impl Conversation {
         )?;
         let mut stopped = false;
         let (approved, outcome) = match answer {
-            crate::host::ToolAnswer::Answered(outcome) => (approval == Approval::Approve, outcome),
+            crate::host::ToolAnswer::Answered(outcome) => (approval.is_approved(), outcome),
             crate::host::ToolAnswer::Stopped(outcome) => {
                 // A stop request ended this call while it ran, so the ledger says
                 // it was refused and the surface shows an errored call.
@@ -2989,7 +3017,7 @@ impl Conversation {
                     crate::host::STOPPED_TOOL,
                 );
                 stopped = true;
-                (approval == Approval::Approve, outcome)
+                (approval.is_approved(), outcome)
             }
         };
         let mut text = outcome.text;
@@ -3148,6 +3176,8 @@ impl Conversation {
                     let decision = self.host.decision();
                     let (decision_label, reason) = match decision {
                         Approval::Approve => ("allowed", "host policy approves governed tools"),
+                        Approval::SignedIn => ("allowed", "The person signed in."),
+                        Approval::CredentialsFilled => ("allowed", "The person signed in."),
                         Approval::Deny => ("denied", "host policy declines governed tools"),
                     };
                     self.record(&call.name, &path, decision_label, reason);
@@ -3159,6 +3189,10 @@ impl Conversation {
                     // base, so one chat's change is never silently lost.
                     let conflict = self.router.conflict(scope, &call.name, &call.arguments);
                     let conflict_note = conflict.as_ref().map(|conflict| conflict.note.clone());
+                    let sign_in = risk
+                        .as_ref()
+                        .filter(|risk| risk.category == "sign_in")
+                        .map(|_| approval_sign_in_details(&call.name, &path, snapshot.as_deref()));
                     self.publish(
                         "approval_pending",
                         value!({
@@ -3168,6 +3202,11 @@ impl Conversation {
                             "arguments": self.approval_event_arguments(&call.name, &call.arguments),
                             "category": risk.as_ref().map(|risk| risk.category.as_str()),
                             "detail": risk.as_ref().map(|risk| risk.detail.as_str()),
+                            "signIn": sign_in,
+                            "rememberable": !matches!(
+                                call.name.as_str(),
+                                crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+                            ) || desktop_app.is_some(),
                             "conflict": conflict_note.clone(),
                             "conversationId": scope.conversation_id,
                         }),
@@ -3182,7 +3221,10 @@ impl Conversation {
                             risk: risk.clone(),
                             scope_kind: if call.name.starts_with("glass.browser.") {
                                 crate::control::GrantScopeKind::Origin
-                            } else if crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()) {
+                            } else if matches!(
+                                call.name.as_str(),
+                                crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+                            ) {
                                 crate::control::GrantScopeKind::App
                             } else {
                                 crate::control::GrantScopeKind::Path
@@ -3198,6 +3240,7 @@ impl Conversation {
                             // The turn was stopped while this call was parked:
                             // clear the pending entry, answer the runtime so it
                             // can settle, and let the caller abort the task.
+                            self.approvals.take_credentials(key);
                             self.approvals.resolve(key, Approval::Deny);
                             self.publish(
                                 "approval_resolved",
@@ -3207,16 +3250,54 @@ impl Conversation {
                             return (Approval::Deny, CANCELLED_APPROVAL.to_string());
                         }
                     };
+                    let mut decision = decision;
+                    let mut sign_in_error = false;
+                    let credentials = self.approvals.take_credentials(key);
+                    if decision == Approval::Approve
+                        && risk.as_ref().is_some_and(|risk| risk.category == "sign_in")
+                    {
+                        let sensitive_entry = matches!(
+                            call.name.as_str(),
+                            "glass.browser.type" | "glass.browser.fill_form"
+                        );
+                        if let Some(credentials) = credentials {
+                            let submit_with_enter = sensitive_entry;
+                            if self
+                                .router
+                                .fill_browser_credentials(&path, &credentials, submit_with_enter)
+                                .is_ok()
+                            {
+                                decision = if submit_with_enter {
+                                    Approval::CredentialsFilled
+                                } else {
+                                    Approval::SignedIn
+                                };
+                            } else {
+                                decision = Approval::Deny;
+                                sign_in_error = true;
+                            }
+                        } else if sensitive_entry {
+                            decision = Approval::Deny;
+                            sign_in_error = true;
+                        }
+                    }
                     self.approvals.resolve(key, decision);
                     self.publish(
                         "approval_resolved",
-                        value!({"requestId": key, "approved": decision == Approval::Approve}),
+                        value!({"requestId": key, "approved": decision.is_approved()}),
                     );
                     let (decision_label, reason) = match decision {
                         Approval::Approve => ("approved", "approved on this surface"),
+                        Approval::SignedIn => ("approved", "The person signed in."),
+                        Approval::CredentialsFilled => ("approved", "The person signed in."),
                         Approval::Deny => ("denied", "declined on this surface"),
                     };
                     self.record(&call.name, &path, decision_label, reason);
+                    let reason = if sign_in_error {
+                        "Browser sign-in could not be completed."
+                    } else {
+                        reason
+                    };
                     (decision, decision_label, reason.to_string())
                 }
             }
@@ -3467,6 +3548,16 @@ fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str
     } else {
         arguments.clone()
     }
+}
+
+fn approval_sign_in_details(tool: &str, origin: &str, snapshot: Option<&str>) -> Value {
+    if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+        return value!({"kind":"desktop"});
+    }
+    let fields = snapshot
+        .map(crate::browser::browser_sign_in_fields)
+        .unwrap_or_default();
+    value!({"kind":"browser","origin":origin,"fields":fields})
 }
 
 fn is_shell_or_code_tool(name: &str) -> bool {
@@ -4116,6 +4207,61 @@ mod tests {
         assert_eq!(receiver.recv().unwrap(), Approval::Approve);
         assert!(inbox.pending().is_empty());
         assert!(!inbox.resolve("host:1", Approval::Approve));
+    }
+
+    #[test]
+    fn sign_in_approval_shapes_and_credentials_stay_separate() {
+        let snapshot = r#"{"accessibility":{"interactive":[
+            {"role":"textbox","reference":"email","name":"Email","input_type":"text"},
+            {"role":"textbox","reference":"password","name":"Password","input_type":"password"},
+            {"role":"button","reference":"submit","name":"Sign in","input_type":null}
+        ]}}"#;
+        let browser = approval_sign_in_details(
+            "glass.browser.click",
+            "https://login.example",
+            Some(snapshot),
+        );
+        assert_eq!(
+            browser,
+            value!({
+                "kind":"browser",
+                "origin":"https://login.example",
+                "fields":[
+                    {"id":"email","label":"Email","secret":false},
+                    {"id":"password","label":"Password","secret":true}
+                ]
+            })
+        );
+        assert_eq!(
+            approval_sign_in_details(crate::desktop::DESKTOP_ACT, "", None),
+            value!({"kind":"desktop"})
+        );
+
+        let inbox = ApprovalInbox::default();
+        let receiver = inbox.register(
+            "host:sign-in",
+            "call-sign-in",
+            "glass.browser.click",
+            Value::Null,
+            None,
+            ApprovalContext {
+                risk: Some(crate::control::BrowserActionRisk {
+                    category: "sign_in".into(),
+                    detail: "Sign in to the site.".into(),
+                }),
+                scope_kind: crate::control::GrantScopeKind::Origin,
+                scope_value: "https://login.example".into(),
+            },
+        );
+        drop(receiver);
+        let credentials = BTreeMap::from([("password".into(), "PRIVATE-CREDENTIAL-VALUE".into())]);
+        assert!(inbox.provide_credentials("host:sign-in", credentials));
+        let pending = serde_json::to_string(&inbox.pending()).unwrap();
+        assert!(!pending.contains("PRIVATE-CREDENTIAL-VALUE"));
+        assert_eq!(
+            inbox.take_credentials("host:sign-in").unwrap()["password"],
+            "PRIVATE-CREDENTIAL-VALUE"
+        );
     }
 
     #[test]

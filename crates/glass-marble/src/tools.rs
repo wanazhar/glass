@@ -922,6 +922,24 @@ impl ToolRouter {
         self.desktop.as_ref()?.focused_app()
     }
 
+    pub(crate) fn fill_browser_credentials(
+        &self,
+        origin: &str,
+        credentials: &std::collections::BTreeMap<String, String>,
+        submit_with_enter: bool,
+    ) -> Result<(), String> {
+        self.browser
+            .as_ref()
+            .ok_or("browser session is unavailable")?
+            .fill_approved_credentials(
+                &self.root,
+                origin,
+                credentials,
+                &self.browser_hosts,
+                submit_with_enter,
+            )
+    }
+
     pub(crate) fn in_workspace(&self, root: &Path) -> Result<Self, MarbleError> {
         let mut router = Self::new(root)?;
         router.ask = self.ask.clone();

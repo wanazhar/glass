@@ -235,7 +235,10 @@ impl DesktopProxy {
         if let Some(app) = focused_app_from_status(&status) {
             return Some(app);
         }
-        let windows = self.call("windows", json!({"action":"list"})).ok()?;
+        let session_id = status["sessionId"].as_str()?;
+        let windows = self
+            .call("windows", json!({"action":"list","sessionId":session_id}))
+            .ok()?;
         focused_app_from_status(&windows)
     }
 
@@ -317,28 +320,41 @@ impl DesktopProxy {
         {
             return ToolOutcome::error("The desktop is busy; your turn remains queued.");
         }
+        let session_id = if name == DESKTOP_STATUS {
+            None
+        } else {
+            match self.current_session_id() {
+                Ok(session_id) => Some(session_id),
+                Err(error) => return ToolOutcome::error(error),
+            }
+        };
         let mut forwarded = arguments.clone();
         if let Some(object) = forwarded.as_object_mut() {
             object.remove("app");
+            if let Some(session_id) = &session_id {
+                object.insert("sessionId".into(), json!(session_id));
+            }
+        } else if session_id.is_some() {
+            return ToolOutcome::error("Desktop tool arguments must be an object");
         }
         let outcome = match name {
             DESKTOP_STATUS => self.call("status", json!({})),
-            DESKTOP_SCREENSHOT => self.call("frame", json!({"sessionId":arguments["sessionId"]})),
+            DESKTOP_SCREENSHOT => self.call("frame", json!({"sessionId":forwarded["sessionId"]})),
             DESKTOP_OBSERVE => self.call(
                 "observe",
-                json!({"sessionId":arguments["sessionId"],"query":arguments["query"]}),
+                json!({"sessionId":forwarded["sessionId"],"query":forwarded["query"]}),
             ),
             DESKTOP_ACT => self.call("act", forwarded.clone()),
             DESKTOP_INPUT => self.call("input", forwarded.clone()),
             DESKTOP_LAUNCH_APP => self.call(
                 "launch_app",
-                json!({"action":"launch","sessionId":arguments["sessionId"],"desktopEntryId":arguments["desktopEntryId"]}),
+                json!({"action":"launch","sessionId":forwarded["sessionId"],"desktopEntryId":forwarded["desktopEntryId"]}),
             ),
             DESKTOP_WINDOWS => self.call(
                 "windows",
-                json!({"action":"list","sessionId":arguments["sessionId"]}),
+                json!({"action":"list","sessionId":forwarded["sessionId"]}),
             ),
-            DESKTOP_WAIT => self.wait_for_frame(arguments),
+            DESKTOP_WAIT => self.wait_for_frame(&forwarded),
             _ => return ToolOutcome::error(format!("unknown desktop tool {name}")),
         };
         match outcome {
@@ -425,6 +441,15 @@ impl DesktopProxy {
         }
     }
 
+    fn current_session_id(&self) -> Result<String, String> {
+        let status = self.call("status", json!({}))?;
+        status["sessionId"]
+            .as_str()
+            .filter(|session_id| !session_id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "desktop session is unavailable".into())
+    }
+
     pub fn request(&self, action: &str, value: Value) -> Result<Value, String> {
         self.call(action, value)
     }
@@ -500,7 +525,9 @@ fn focused_app_from_status(value: &Value) -> Option<String> {
     value["windows"]
         .as_array()?
         .iter()
-        .find(|window| window["focused"] == true || window["isFocused"] == true)
+        .find(|window| {
+            window["focused"] == true || window["isFocused"] == true || window["active"] == true
+        })
         .and_then(|window| {
             ["app", "application", "processName", "owner"]
                 .iter()
@@ -599,16 +626,28 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
+            let mut status = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut status)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&status).unwrap()["action"],
+                "status"
+            );
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"sessionId\":\"session-current\"}\n")
+                .unwrap();
+            drop(stream);
+            let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
-            stream
-                .try_clone()
-                .unwrap()
-                .write_all(b"{\"ok\":true}\n")
-                .unwrap();
+            assert_eq!(request["value"]["sessionId"], "session-current");
+            stream.try_clone().unwrap().write_all(b"{}\n").unwrap();
             request
         });
         let proxy = DesktopProxy::new(socket.clone());
@@ -649,6 +688,17 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
+            let mut status = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut status)
+                .unwrap();
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"sessionId\":\"session-7\"}\n")
+                .unwrap();
+            drop(stream);
+            let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
@@ -680,6 +730,53 @@ mod tests {
                 .next()
                 .is_some()
         );
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn focused_app_uses_the_core_status_session_and_focused_window_shape() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-desktop-focus-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut status = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut status)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&status).unwrap()["action"],
+                "status"
+            );
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"sessionId\":\"session-focus\"}\n")
+                .unwrap();
+            drop(stream);
+            let (stream, _) = listener.accept().unwrap();
+            let mut windows = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut windows)
+                .unwrap();
+            let request: Value = serde_json::from_str(&windows).unwrap();
+            assert_eq!(request["action"], "windows");
+            assert_eq!(request["value"]["sessionId"], "session-focus");
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"windows\":[{\"app\":\"Firefox\",\"focused\":true}]}\n")
+                .unwrap();
+        });
+        let proxy = DesktopProxy::new(socket);
+        assert_eq!(proxy.focused_app().as_deref(), Some("Firefox"));
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(root);
     }

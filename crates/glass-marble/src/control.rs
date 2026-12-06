@@ -482,12 +482,38 @@ fn browser_form_fields(snapshot: &str) -> Vec<Value> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                if ["textbox", "input", "password", "searchbox"]
+                let input_type = ["inputType", "input_type", "type"]
                     .iter()
-                    .any(|kind| role.contains(kind))
-                    || ["inputType", "input_type", "autocomplete", "placeholder"]
-                        .iter()
-                        .any(|key| object.contains_key(*key))
+                    .filter_map(|key| value.get(*key).and_then(Value::as_str))
+                    .find(|value| !value.is_empty());
+                let autocomplete = object
+                    .get("autocomplete")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                let placeholder = object
+                    .get("placeholder")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                if [
+                    "textbox",
+                    "input",
+                    "password",
+                    "searchbox",
+                    "combobox",
+                    "checkbox",
+                    "radio",
+                    "spinbutton",
+                ]
+                .iter()
+                .any(|kind| role.contains(kind))
+                    || input_type.is_some_and(|input_type| {
+                        !matches!(
+                            input_type.to_ascii_lowercase().as_str(),
+                            "button" | "submit" | "reset" | "image"
+                        )
+                    })
+                    || autocomplete.is_some()
+                    || placeholder.is_some()
                 {
                     fields.push(value.clone());
                 }
@@ -513,10 +539,18 @@ fn browser_form_fields(snapshot: &str) -> Vec<Value> {
 }
 
 fn form_target(value: &Value) -> Option<String> {
-    ["target", "selector", "ref", "name", "label"]
-        .iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::to_ascii_lowercase)
+    [
+        "target",
+        "selector",
+        "reference",
+        "ref",
+        "id",
+        "name",
+        "label",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key).and_then(Value::as_str))
+    .map(str::to_ascii_lowercase)
 }
 
 fn form_target_matches(field: &Value, target: &str) -> bool {
@@ -533,7 +567,9 @@ fn form_target_matches(field: &Value, target: &str) -> bool {
             let values = match key.to_ascii_lowercase().as_str() {
                 "role" => vec!["role", "type"],
                 "name" => vec!["name", "label", "placeholder", "ariaLabel", "aria_label"],
-                "id" | "selector" | "ref" => vec!["id", "selector", "ref"],
+                "id" | "selector" | "ref" | "reference" => {
+                    vec!["id", "selector", "reference", "ref"]
+                }
                 _ => vec![
                     "role",
                     "type",
@@ -547,6 +583,7 @@ fn form_target_matches(field: &Value, target: &str) -> bool {
                     "aria_label",
                     "id",
                     "selector",
+                    "reference",
                     "ref",
                 ],
             };
@@ -1299,34 +1336,34 @@ mod tests {
     fn browser_secret_entry_checks_only_the_resolved_target_field() {
         let snapshot = r#"{
             "fields": [
-                {"role":"textbox","name":"Search","type":"search"},
-                {"role":"textbox","name":"Password","type":"password"},
-                {"role":"textbox","name":"Code","autocomplete":"section-login one-time-code"}
+                {"role":"textbox","name":"Search","type":"search","reference":"search-ref"},
+                {"role":"textbox","name":"Password","type":"password","reference":"password-ref"},
+                {"role":"textbox","name":"Code","autocomplete":"section-login one-time-code","reference":"code-ref"}
             ]
         }"#;
         assert!(!browser_secret_entry(
             "glass.browser.type",
-            &serde_json::json!({"target":"role=textbox;name=Search","text":"reset password"}),
+            &serde_json::json!({"target":"ref=search-ref","text":"reset password"}),
             Some(snapshot),
         ));
         assert!(!browser_secret_entry(
             "glass.browser.fill_form",
-            &serde_json::json!({"fields":[{"target":"name=Search","value":"reset password"}]}),
+            &serde_json::json!({"fields":[{"target":"ref=search-ref","value":"reset password"}]}),
             Some(snapshot),
         ));
         assert!(browser_secret_entry(
             "glass.browser.type",
-            &serde_json::json!({"target":"name=Password","text":"sensitive"}),
+            &serde_json::json!({"target":"ref=password-ref","text":"sensitive"}),
             Some(snapshot),
         ));
         assert!(browser_secret_entry(
             "glass.browser.fill_form",
-            &serde_json::json!({"fields":[{"target":"name=Unknown","value":"x"}]}),
+            &serde_json::json!({"fields":[{"target":"ref=unknown-ref","value":"x"}]}),
             Some(snapshot),
         ));
         assert!(browser_secret_entry(
             "glass.browser.type",
-            &serde_json::json!({"target":"name=Code","text":"123456"}),
+            &serde_json::json!({"target":"ref=code-ref","text":"123456"}),
             Some(snapshot),
         ));
         assert!(browser_secret_entry(
@@ -1392,14 +1429,16 @@ mod tests {
 
     #[test]
     fn host_autonomy_settings_round_trip_and_accept_snake_case() {
-        let mut state = ControlState::default();
-        state.autonomy = AutonomySettings {
-            sign_in: true,
-            payment: true,
-            send_as_user: false,
-            delete: true,
-            irreversible: false,
-            ask_before_everything: true,
+        let state = ControlState {
+            autonomy: AutonomySettings {
+                sign_in: true,
+                payment: true,
+                send_as_user: false,
+                delete: true,
+                irreversible: false,
+                ask_before_everything: true,
+            },
+            ..ControlState::default()
         };
         let encoded = serde_json::to_value(&state).unwrap();
         assert_eq!(encoded["autonomy"]["sendAsUser"], false);
@@ -1429,8 +1468,10 @@ mod tests {
 
     #[test]
     fn shared_browser_policy_returns_the_restricted_origin_grants() {
-        let mut state = ControlState::default();
-        state.browser_restricted = true;
+        let mut state = ControlState {
+            browser_restricted: true,
+            ..ControlState::default()
+        };
         state.grants.push(ControlGrant {
             id: "grant".into(),
             tool: "glass.browser.navigate".into(),

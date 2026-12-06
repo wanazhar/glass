@@ -10033,19 +10033,29 @@ fn lead_ask_mirrors_researcher_chart_attachment_into_thread_history() {
         drop(state);
         std::thread::sleep(Duration::from_millis(20));
     };
-    let asked = state
-        .lock()
-        .unwrap()
-        .transcript
-        .iter()
-        .find(|entry| {
-            entry.kind == "handoff"
-                && entry.handoff.as_ref().is_some_and(|handoff| {
-                    handoff.to == "researcher" && handoff.status == "finished"
-                })
-        })
-        .cloned()
-        .expect("the asker has a settled handoff row");
+    let handoff_deadline = Instant::now() + Duration::from_secs(15);
+    let asked = loop {
+        let state = state.lock().unwrap();
+        if let Some(entry) = state
+            .transcript
+            .iter()
+            .find(|entry| {
+                entry.kind == "handoff"
+                    && entry.handoff.as_ref().is_some_and(|handoff| {
+                        handoff.to == "researcher" && handoff.status == "finished"
+                    })
+            })
+            .cloned()
+        {
+            break entry;
+        }
+        assert!(
+            Instant::now() < handoff_deadline,
+            "the asker's handoff did not settle"
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let handoff = asked.handoff.unwrap();
     assert!(!handoff.batch_id.is_empty());
     assert_eq!(handoff.worker_task_id, task_id);

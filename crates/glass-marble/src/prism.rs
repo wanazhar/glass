@@ -417,10 +417,12 @@ impl PrismState {
     /// Bring saved cards to build 20 access: built-in roles get their role
     /// tools, every Marble can ask, and the old fixed budgets are dropped.
     fn upgrade_tools(&mut self) -> bool {
+        if self.tools_version >= TOOLS_VERSION {
+            return false;
+        }
         let custom_lists = self.tools_version >= CUSTOM_TOOLS_VERSION;
-        let migrating = self.tools_version < TOOLS_VERSION;
         let upgrade = |id: &str, card: &mut AgentCard| {
-            let mut changed = retire_core_desktop_tools(card);
+            retire_core_desktop_tools(card);
             if let Some((native, allowed)) = role_tools(id) {
                 if custom_lists {
                     for tool in native.iter().filter(|tool| {
@@ -429,7 +431,6 @@ impl PrismState {
                     }) {
                         if !card.tools.native.contains(tool) {
                             card.tools.native.push(tool.clone());
-                            changed = true;
                         }
                     }
                     for tool in allowed.iter().filter(|tool| {
@@ -437,35 +438,27 @@ impl PrismState {
                     }) {
                         if !card.tools.allowed.iter().any(|existing| existing == tool) {
                             card.tools.allowed.push((*tool).into());
-                            changed = true;
                         }
                     }
                 } else {
                     card.tools.native = native;
                     card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
-                    changed = true;
                 }
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
-                changed = true;
             }
             let _ = card.tools.validate();
-            changed
         };
-        let mut changed = false;
         for agent in &mut self.marbles {
             if let Some(card) = agent.card.as_mut() {
-                changed |= upgrade(&agent.id, card);
+                upgrade(&agent.id, card);
             }
         }
         if let Some(card) = self.default_card.as_mut() {
-            changed |= upgrade("marble", card);
+            upgrade("marble", card);
         }
-        if migrating {
-            self.tools_version = TOOLS_VERSION;
-            changed = true;
-        }
-        changed
+        self.tools_version = TOOLS_VERSION;
+        true
     }
 
     pub fn install_template(&mut self) -> bool {
@@ -3523,6 +3516,40 @@ mod tests {
                 .native
                 .contains(&crate::tools::DESKTOP_CONTROL.into())
         );
+    }
+
+    #[test]
+    fn current_tool_version_keeps_browser_read_disabled_after_restart() {
+        let mut state = PrismState::default();
+        state.install_template();
+        assert_eq!(state.tools_version, TOOLS_VERSION);
+        let researcher = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        researcher.tools.native = vec!["web_search".into(), crate::tools::BROWSER_ACT.into()];
+        researcher
+            .tools
+            .allowed
+            .retain(|tool| !tool.starts_with("glass.browser."));
+
+        let serialized = serde_json::to_value(&state).unwrap();
+        let mut restarted = serde_json::from_value::<PrismState>(serialized).unwrap();
+        assert!(!restarted.install_template());
+        let researcher = restarted
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!researcher.tools.browser_read());
+        assert!(!researcher.tools.allows_host_tool("glass.browser.snapshot"));
     }
 
     #[test]

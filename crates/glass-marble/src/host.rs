@@ -27,6 +27,17 @@ pub enum Approval {
     #[default]
     Deny,
     Approve,
+    SignedIn,
+    CredentialsFilled,
+}
+
+impl Approval {
+    pub fn is_approved(self) -> bool {
+        matches!(
+            self,
+            Self::Approve | Self::SignedIn | Self::CredentialsFilled
+        )
+    }
 }
 
 /// Selectable host posture for one durable conversation.
@@ -85,7 +96,11 @@ impl HostPolicy {
 
     /// Record an explicit Allow/Deny decision from the host surface.
     pub fn decide(&mut self, approval: Approval) {
-        self.mode = approval;
+        self.mode = if approval.is_approved() && approval != Approval::Approve {
+            Approval::Approve
+        } else {
+            approval
+        };
     }
 }
 
@@ -152,8 +167,32 @@ pub fn answer_tool(
     note: Option<&str>,
     cancel: Option<CancelToken<'_>>,
 ) -> Result<ToolAnswer, MarbleError> {
+    if approval == Approval::CredentialsFilled {
+        let outcome = ToolOutcome::ok("The person signed in.");
+        answer(client, request_id, &outcome)?;
+        return Ok(ToolAnswer::Answered(outcome));
+    }
     if approval != Approval::Approve {
         let outcome = refusal(call, note);
+        answer(client, request_id, &outcome)?;
+        return Ok(ToolAnswer::Answered(outcome));
+    }
+    if approval == Approval::SignedIn {
+        let outcome = match execute_interruptibly(router, call, cancel, scope) {
+            Some(outcome) if outcome.is_error => {
+                ToolOutcome::error("Browser sign-in could not be completed.")
+            }
+            Some(_) => ToolOutcome::ok("The person signed in."),
+            None => {
+                let outcome =
+                    ToolOutcome::error(format!("marble stopped {}: {STOPPED_TOOL}", call.name));
+                client
+                    .acknowledge_cancel(&call.session_id, request_id.clone(), "unknown")
+                    .map_err(MarbleError::Io)?;
+                answer(client, request_id, &outcome)?;
+                return Ok(ToolAnswer::Stopped(outcome));
+            }
+        };
         answer(client, request_id, &outcome)?;
         return Ok(ToolAnswer::Answered(outcome));
     }

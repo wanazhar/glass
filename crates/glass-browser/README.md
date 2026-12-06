@@ -9,7 +9,7 @@ remote browser service, or infer an autonomous action plan.
 
 **Status: Current source checkout.** The workspace package version is `0.3.14`;
 this checkout includes changes after the published `0.3.14` release. See the
-[release evidence](https://github.com/wanazhar/glass/blob/main/docs/release-evidence.md)
+[release notes](https://github.com/wanazhar/glass/blob/main/docs/releases/0.3.14.md)
 for the published source and artifacts. This is the browser-only package. The complete development TUI,
 project runtime, resident-agent harness, editor, PTYs, and Remote View belong to
 `glass-dev` and are not exported here.

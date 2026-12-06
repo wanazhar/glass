@@ -92,15 +92,15 @@ To automate a browser without the full workspace, install `glass-browser` instea
 - [Package and feature comparison](docs/features.md) — supported interfaces
   and package boundaries.
 
-## Current source and release evidence
+## Current source and release status
 
 | Source package versions | Status |
 |---|---|
-| `glass-browser 0.3.14`, `glass-dev 0.3.14` | Current source checkout; see [release evidence](docs/release-evidence.md) for publication status. |
+| `glass-browser 0.3.14`, `glass-dev 0.3.14` | Current source checkout; see the [0.3.14 release notes](docs/releases/0.3.14.md) for the public release boundary. |
 
 The package version does not change the early-alpha status of the product.
 See [platform feature parity](docs/feature-parity.md) for tested platform
-coverage and [release evidence](docs/release-evidence.md) for publication
+coverage and the [changelog](CHANGELOG.md) for publication
 status. Current guides describe this checkout; release records describe the
 source and artifacts they name.
 

@@ -20,6 +20,7 @@ clients/typescript/dist/
 clients/typescript/node_modules/
 **/node_modules/
 /.glass/
+/internal-docs/
 .cursor/
 clients/python/build/
 clients/python/*.egg-info/

@@ -1,7 +1,7 @@
 # Standalone Browser TUI
 
 Status: Current source checkout (workspace version `0.3.14`). See the
-[release evidence](../release-evidence.md) for published scope.
+the [0.3.14 release notes](../releases/0.3.14.md) for published scope.
 
 This is the independently installable browser-only terminal product. It owns a
 native runtime session by default and a `BrowserWorkspaceController` with the `Standalone`

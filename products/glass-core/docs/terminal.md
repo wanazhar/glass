@@ -256,8 +256,7 @@ Inline Markdown supports underscore emphasis, strikethrough, nested emphasis,
 multi-backtick code, and links with visible destinations. Image references show
 the label and path; they do not fetch or display an image. Numbered lists accept
 both `1.` and `1)`, and nested quotes retain their rails. Raw HTML and reference
-link definitions remain text. See the [rendering audit](plan/reviews/rendering-audit-2026-10-15.md)
-for supported cases and verification.
+link definitions remain text.
 
 Small terminals use shorter labels and fewer decorative rows. Commands and usage
 wrap within their regions. Unicode width handling accounts for wide characters

@@ -1,9 +1,5 @@
 # Glass documentation
 
-Installed locally: [shared chat resumption](plan/analysis/shared-chat-resumption.md) and
-its [delivery task](plan/tasks/shared-chat-resume-001.md) cover TUI/WebUI cross-app
-resumption and stable creation-origin labels.
-
 The [Connect guide](../products/glass-core/docs/connect.md) covers unified conversation and Settings navigation, suite diagnostics, installed conversation-worker checks, startup traces, compact mobile inputs, task-scoped phased checklists, collapsed execution activity and reasoning readers, bundled-font dropdowns, saved WebUI agent activity, live teammate status and delivery receipts, compact history pagination, on-demand saved results, and conversation handoff.
 
 The [development runtime guide](development-runtime.md) explains process completion without model polling, ranked Glass tool discovery, resumed-session catalog refresh, and shared conversation resumption across Glass, GC, and Connect WebUI. `glass resume` continues chats in the Glass interface.
@@ -12,29 +8,19 @@ The [development runtime guide](development-runtime.md) explains process complet
 the shared `glass-ui` schema, per-turn client render capabilities, and the
 Markdown fallback that keeps component replies readable in the terminal.
 
-The [native iOS parity plan](GLASS-IOS-FULL-PLAN.md) records gateway contracts,
-shared-client design, milestone acceptance checks, and verification limits.
-
 The [Core terminal guide](../products/glass-core/docs/terminal.md#desktop-management)
 describes the shared desktop picker and quick, reusable, status, and stop commands.
 
-Proposed design: [task-backed agent coordination](plan/analysis/task-agent-coordination.md)
-and its [delivery checklist](plan/tasks/task-agent-coordination-001.md) describe
-the broader task-backed coordination proposal. Bounded nested completion
-continuations and read-only viewers are implemented; see the
-[current delegation guide](../products/glass-core/docs/agents.md) for shipped
-behavior, read-only inspection capabilities, budget admission, and restart limits. The proposal includes additional task-ledger work.
-
 These guides describe the current Glass source tree. They do not claim that
 every change in this tree is part of a published release. The
-[release evidence](release-evidence.md) records which packages and artifacts
-were published. The [feature parity guide](feature-parity.md) records platform
-checks and their limits.
+[current release notes](releases/0.3.14.md) and [changelog](../CHANGELOG.md)
+record the public release boundary. The [feature parity guide](feature-parity.md)
+records platform checks and their limits.
 
 The [installation guide](installation.md#install-from-source) documents the
 official GNU Linux binaries' glibc 2.34+ requirement and source-install fallback.
 
-The release evidence records `glass-dev` and `glass-browser` as the Glass
+The current release notes record `glass-dev` and `glass-browser` as the Glass
 `0.3.14` registry products. The root workspace also contains the `glass-core`
 resident engine and `glass-browser-core`, an internal browser implementation
 crate. Glass Core is installed from this checkout:
@@ -71,11 +57,6 @@ class, topic, canonical route, and heading anchors. Run the
 [documentation change check](../scripts/check-documentation-wiki.py) to see
 page, section, anchor, and body-only changes against a base commit.
 
-The [workspace implementation matrix](../BUG_HUNT_REPORT.md) records
-ownership, implementation evidence, and open findings for the changes under
-review. It distinguishes local checks from public-site and provider results.
-The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
-
 ## Choose your path
 
 | You are… | Start here | Then read |
@@ -90,7 +71,6 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 | Searching the web or reading an online source | [Glass Core web tools](../products/glass-core/docs/web-tools.md) | [Glass Core resident harness](glass-core-harness.md) |
 | Understanding Core ownership and Glass command dispatch | [Glass Core resident harness](glass-core-harness.md) | [Development TUI](architecture/development-tui.md), [Development Runtime](development-runtime.md) |
 | Building or installing the standalone coding harness | [Standalone Glass Core](glass-core-product.md) | [Glass Core resident harness](glass-core-harness.md) |
-| Reviewing the repository migration evidence | [Glass Core monorepo migration](migration/glass-core-monorepo.md) | [Maintainer handbook](maintainers/README.md) |
 | Automating a repair DAG | [Autonomous task DAGs](task-dag.md) | [Glass Core resident harness](glass-core-harness.md), [daemon](daemon.md) |
 | Running persistent analysis code | [Persistent kernels](kernels.md) | [MCP tool catalog](mcp-tools.md), [Security](../SECURITY.md) |
 | Debugging a resident process | [Resident debugger](debugger.md) | [Development Runtime](development-runtime.md), [Persistent kernels](kernels.md) |
@@ -106,9 +86,9 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 | Connecting an AI/MCP client | [MCP integration](mcp.md) | [Complete MCP tool catalog, including navigation history](mcp-tools.md), [policy](policy.md) |
 | Embedding Glass in Rust | [Rust SDK](rust-sdk.md) | [Examples](examples.md), [glass-browser docs.rs](https://docs.rs/glass-browser), [glass-dev docs.rs](https://docs.rs/glass-dev) |
 | Building a browser workflow | [Semantic observations](semantic-observation.md) | [Actions](actions.md), [workflows](workflows.md), [semantic execution](semantic-execution.md) |
-| Reviewing native browser journeys and scale profiles | [Native browser journey corpus](architecture/native-journey-corpus.md#native-browser-journey-corpus) | [Native browser engine](architecture/native-engine.md), [backend capability matrix](backend-capability-matrix.json) |
+| Reviewing native browser behavior and scale profiles | [Browser data plane](architecture/browser.md) | [Backend capability matrix](backend-capability-matrix.json), [Browser Host RFC](browser-host-rfc.md) |
 | Operating authenticated sessions | [Profiles](profile-ergonomics.md) | [Security](../SECURITY.md), [policy](policy.md) |
-| Maintaining or releasing Glass | [Build and test](../CONTRIBUTING.md#build-and-test) | [Release checklist](release-checklist.md), [release evidence](release-evidence.md) |
+| Maintaining or releasing Glass | [Build and test](../CONTRIBUTING.md#build-and-test) | [Maintainer handbook](maintainers/README.md), [release notes](releases/0.3.14.md) |
 
 ## Product and package boundaries
 
@@ -197,9 +177,8 @@ this supported and how do I invoke it?”
 
 Core workflow guides state prerequisites, commands, state ownership, limits,
 failure behavior, recovery, and verification. Dense catalogs such as the CLI,
-MCP tool, feature, and SDK references optimize for exact lookup. Historical
-records under `docs/plan/` preserve their original version claims and are not
-current user instructions.
+MCP tool, feature, and SDK references optimize for exact lookup. Internal
+planning and verification records are kept outside the tracked documentation.
 
 ## Core user guides
 
@@ -224,8 +203,6 @@ current user instructions.
 - [Glass Core product](glass-core-product.md) — build and install the
   standalone coding harness, whose Rust packages share Glass's root workspace
   and version source.
-- [Glass Core monorepo migration](migration/glass-core-monorepo.md) — source
-  refs, history preservation, security and license audit, and migration checks.
 - [Autonomous task DAGs](task-dag.md) — automatic dispatch, verification,
   dependency wakeup, retries, budgets, controls, and durable scheduling.
 - [Measured experiments](experiments.md) — isolated approaches, automatic
@@ -269,8 +246,6 @@ current user instructions.
   negotiated conformance inventory grouped by domain.
 - [MCP schema budget and live source measurements, including history tools and opt-in console text](mcp-schema-budget.md) and [registry metadata](mcp-registry.json)
   — inventory-size policy and distribution metadata.
-- [Browser and computer-use audit](BROWSER-CU-AUDIT.md) — Linux tool surfaces,
-  gaps, prioritized plan, and the tool-selection eval.
 - [Protocol](protocol.md) and [schema compatibility](schema-compatibility.md) —
   canonical request/response envelopes and additive version rules.
 - [Experience Layer CLI](cli/experience.md) — shared response projections and
@@ -306,9 +281,8 @@ current user instructions.
 - [Cross-platform feature parity](feature-parity.md) and
   [machine-readable parity matrix](feature-parity.json) — source inventory
   versus target certification.
-- [Platform certification](ci-platform-certification.md) and
-  [recorded platform evidence](local-platform.md) — evidence boundaries and
-  reproduction.
+- [Platform certification](ci-platform-certification.md) — evidence boundaries
+  and reproduction.
 - [Positioning](positioning.md) — Glass versus planners, hosted browsers,
   WebDriver frameworks, and raw CDP.
 - [Semantic resource budgets](architecture/semantic-resource-budgets.md) —
@@ -329,14 +303,6 @@ current user instructions.
   [backend capability matrix](backend-capability-matrix.json) — backend
   registration, capability evidence, BiDi boundary, and survivability.
 - [Browser core crate](architecture/browser-core.md) — engine ownership, the one-way crate boundary, feature gating, and integration surface.
-- [Native browser engine](architecture/native-engine.md) — the Glass-owned
-  engine kernel, host-view performance, runtime limits, and promotion gates
-  for issue #40. Its versioned contract is the [Glass Core Web
-  Profile](plan/native-engine-browser-profile.md).
-- [Native browser journey corpus](architecture/native-journey-corpus.md) —
-  versioned local and public journeys, performance evidence, evidence
-  boundaries, privacy-safe worker diagnostics, capability coverage, and
-  explicit public media failure status.
 - [Alternative browser runtimes](browser-host-rfc.md#current-browser-runtime-mapping) —
   experimental Firefox BiDi and Safari WebDriver support, plus the native
   browser feasibility boundary.
@@ -367,8 +333,6 @@ current user instructions.
 - [v0.3.2 development surface atlas](design/v0.3.2/development-surface-atlas.svg)
   — editor, live app, search, process, review, diff, replay, graph, workflow,
   experiment, and collaboration wireframes.
-- [v0.3.3 remote cockpit design evidence](design/v0.3.3/README.md) — pinned
-  phone concepts, renderer validation, and interaction-reference rationale.
 
 ## Credits and project references
 
@@ -388,11 +352,6 @@ current user instructions.
   review expectations.
 - [Agent working instructions](../AGENTS.md) — repository structure, build and
   test commands, coding style, and documentation expectations for agents.
-- [Release checklist](release-checklist.md) — repeatable two-package release.
-- [Release evidence](release-evidence.md) — package, source release, platform,
-  client, and validation evidence.
-- [Tag signing](tag-signing.md) — current `unknown_key` evidence, maintainer
-  identity repair, and the GitHub-verification release gate.
 - [Glass 0.3.14 release notes](releases/0.3.14.md) — current dated release
   source record; exact publication evidence is maintained separately.
 - [Glass 0.3.13 release notes](releases/0.3.13.md) — previous published
@@ -433,33 +392,8 @@ current user instructions.
 - [Migrate 0.3.4 to 0.3.5](migration/0.3.5.md) — previous package, trust,
   runtime, and tooling transition.
 - [30-second demo](demo.md) — short operator demonstration.
-- [Delivery plans](plan/README.md) — current-source navigation, proposed work,
-  and historical implementation records; these are not current user
-  instructions.
-
 ## Historical, generated, and evidence records
 
-- [Glass iOS round 6 review](../apps/glass-ios/PR-round6.md) — Lens consistency pass, simulator evidence, and unsigned build.
-- [Glass iOS round 7 review](../apps/glass-ios/PR-round7.md) — Live Activity schema fix, single-panel sidebar, steady streaming, simulator evidence, and unsigned build.
-- [Glass iOS round 8 review](../apps/glass-ios/PR-round8.md) — Native agent cards, child conversations, simulator evidence, and unsigned build.
-
-- [Glass iOS round 4 design proposal](../design/round4/README.md) — Lens identity, SF Pro typography,
-  component prototypes, and visual acceptance criteria; not shipped behavior.
-- [Marble iOS round 1 design proposal](../design/marble-round1/README.md) —
-  companion identity, home alternatives and native design evidence; not
-  shipped behavior.
-- [Marble iOS round 2 pull request record](../design/marble-round1/PR-round2.md) —
-  implementation summary, local verification and simulator evidence.
-- [Marble iOS named-chat steering pull request record](../design/marble-round1/PR-steer.md) —
-  host routing, local verification, and simulator evidence for correcting a running reply.
-- [Lifecycle invariant audit pull request record](plan/analysis/state-machine-invariants-issue-draft.md) —
-  historical record of reproduced failure paths, fixes, and verification limits.
-- [Delivery plan archive](plan/README.md) — distinguishes active plans from
-  completed and historical implementation evidence; follow current guides for
-  present behavior.
-- [Glass Core implementation plan](../products/glass-core/docs/plan/README.md)
-  and [research index](../products/glass-core/research/README.md) — Core-owned
-  proposal, implementation, and dated research records.
 - [Migration records](migration/0.3.14.md) — current upgrade contract and
   links to previous versioned migration records. These records document
   historical changes; they do not describe supported compatibility routes.
@@ -469,17 +403,15 @@ current user instructions.
 - [Retired workspace trust controls](migration/workspace-trust.md) — historical
   account of the former project gate; follow current guides for present
   workspace behavior.
-- [Release notes](releases/0.3.14.md) and
-  [release evidence](release-evidence.md) — source records and publication
-  evidence with version boundaries intact.
-- [Changelog](../CHANGELOG.md) — unreleased changes, including the Marble web
-  redesign, and historical release
+- [Release notes](releases/0.3.14.md) — public source records with version
+  boundaries intact.
+- [Changelog](../CHANGELOG.md) — unreleased changes and historical release
   entries.
 - Generated and fixture Markdown is classified as `generated` in the catalog;
   those files are consumed by tools, tests, or product builds, not user guides.
 - [Complete per-file and section inventory](documentation-catalog.json) — all
-  repository Markdown, including package docs, research, plans, reviews,
-  generated records, and historical evidence.
+  tracked repository Markdown, including package docs, generated records, and
+  public historical documentation.
 
 The generated catalog is intentionally compact structured data rather than a
 second prose copy of every page. Each catalog entry links to its canonical
@@ -488,9 +420,6 @@ that file. The existing CLI, MCP, examples, Rust API, release-truth, and
 documentation-depth checks remain the authorities for their code-derived and
 substantive inventories.
 
-Plan and research files retain the status and evidence written in each record;
-their presence does not mean a proposal is implemented. If a historical page
-names a successor, follow that page's explicit link. The index does not infer
-one-to-one replacements for records that have none.
-
-The [agentic chat component design](plan/analysis/webui-agentic-chat.md) documents the composer, native checklist, activity traces, source links, code cards, and accessible file explorer.
+Internal plans, research notes, reviews, handoffs, audits, and verification
+reports are local working material and are intentionally absent from this
+tracked index.

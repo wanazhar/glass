@@ -227,7 +227,7 @@ Scheduler tests use a fake agent backend and do not consume a model request:
 - `checkpoint_capacity_rejects_task_and_evidence_before_mutation_or_dispatch` checks aggregate-capacity preflight; `oversized_runtime_event_is_summarized_and_cursor_advances_after_checkpoint` and `checkpoint_saturation_drops_old_event_evidence_and_advances_cursor` check bounded evidence and safe refresh under saturation across two tasks.
 - `oversized_event_summary_only_copies_bounded_verifier_scalars` checks that oversized values do not survive in the summary under verifier-field names.
 
-The daemon workspace actor test `daemon::tests::workspace_actors_do_not_serialize_unrelated_long_operations` checks that a one-second operation in one workspace does not block another actor. The daemon tick is 50 ms with missed ticks skipped. Run these targeted tests when changing scheduler behavior; keep release claims tied to [release evidence](release-evidence.md).
+The daemon workspace actor test `daemon::tests::workspace_actors_do_not_serialize_unrelated_long_operations` checks that a one-second operation in one workspace does not block another actor. The daemon tick is 50 ms with missed ticks skipped. Run these targeted tests when changing scheduler behavior; keep release claims tied to release evidence.
 
 ## Related guides
 

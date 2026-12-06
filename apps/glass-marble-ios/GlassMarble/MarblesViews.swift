@@ -569,7 +569,6 @@ private struct MarbleAgentTextField: View {
 private struct MarbleAgentCardFields: View {
     @Binding var card: MarbleAgentCard
     @Binding var persona: String
-    var marbleId: String? = nil
 
     var body: some View {
         Section {
@@ -620,35 +619,16 @@ private struct MarbleAgentCardFields: View {
     private var tools: some View {
         Group {
             ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
-                if tool == "desktop" {
-                    Toggle(label, isOn: Binding(
-                        get: {
-                            MarbleAgentTools.computerAccessEnabled(
-                                native: card.tools.native,
-                                configured: card.tools.nativeConfigured,
-                                marbleId: marbleId ?? ""
-                            )
-                        },
-                        set: { enabled in
-                            card.tools.native = MarbleAgentTools.nativeTools(
-                                card.tools.native, computerAccess: enabled
-                            )
-                            card.tools.nativeConfigured = true
+                Toggle(label, isOn: Binding(
+                    get: { card.tools.native.contains(tool) },
+                    set: { held in
+                        if held {
+                            card.tools.native.append(tool)
+                        } else {
+                            card.tools.native.removeAll { $0 == tool }
                         }
-                    ))
-                    .accessibilityIdentifier("agent.native.desktop")
-                } else {
-                    Toggle(label, isOn: Binding(
-                        get: { card.tools.native.contains(tool) },
-                        set: { held in
-                            if held {
-                                card.tools.native.append(tool)
-                            } else {
-                                card.tools.native.removeAll { $0 == tool }
-                            }
-                        }
-                    ))
-                }
+                    }
+                ))
             }
             if card.tools.native.contains("subagent") {
                 Stepper(value: Binding(
@@ -657,6 +637,20 @@ private struct MarbleAgentCardFields: View {
                 ), in: 1...MarbleAgentCard.Tools.maxPebbles) {
                     Text("Pebbles at once: \(card.tools.pebbles ?? MarbleAgentCard.Tools.defaultPebbles)")
                 }
+            }
+            ForEach(MarbleAgentTools.accessGroups) { group in
+                Toggle(group.title, isOn: Binding(
+                    get: {
+                        MarbleAgentTools.accessGroupEnabled(group, allowed: card.tools.allowed)
+                    },
+                    set: { enabled in
+                        card.tools.allowed = MarbleAgentTools.allowedTools(
+                            card.tools.allowed, group: group, enabled: enabled
+                        )
+                        card.tools.allowedConfigured = true
+                    }
+                ))
+                .accessibilityIdentifier("agent.allowed.\(group.id)")
             }
             ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                 Toggle(label, isOn: Binding(
@@ -667,6 +661,7 @@ private struct MarbleAgentCardFields: View {
                         } else {
                             card.tools.allowed.removeAll { $0 == tool }
                         }
+                        card.tools.allowedConfigured = true
                     }
                 ))
             }
@@ -944,7 +939,7 @@ struct MarbleInfoView: View {
                         let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
                         MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
                         NavigationLink("Tools") {
-                            ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools, marbleId: marble.id)
+                            ConfiguredAgentToolsView(agentName: marble.name, tools: marble.card?.tools)
                         }
                         NavigationLink("What this Marble can do on its own") {
                             MarbleAutonomySettingsView(marbleId: marble.id)
@@ -991,7 +986,7 @@ struct MarbleInfoView: View {
                     }
                     .marbleRowBackground()
                 }
-                MarbleAgentCardFields(card: $card, persona: $persona, marbleId: marble.id)
+                MarbleAgentCardFields(card: $card, persona: $persona)
                 Section {
                     Button("Duplicate agent") { duplicate = marble }
                     if !marble.isDefault {
@@ -1019,9 +1014,11 @@ struct MarbleInfoView: View {
             name = marble.name
             role = marble.role
             card = marble.card ?? .init()
-            if marble.id == "lead", !card.tools.nativeConfigured {
-                card.tools.native = MarbleAgentTools.nativeTools(card.tools.native, computerAccess: true)
-                card.tools.nativeConfigured = true
+            if !card.tools.allowedConfigured {
+                card.tools.allowed = MarbleAgentTools.allowedWithDefaults(
+                    card.tools.allowed, configured: false, marbleId: marble.id
+                )
+                card.tools.allowedConfigured = true
             }
             let style = store.rosterStyle(for: marble)
             glyph = style.glyph

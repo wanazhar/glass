@@ -72,7 +72,7 @@ struct MarbleDesktopActivity: Equatable, Identifiable {
     var summary: String
     var thumbnailAttachmentID: String?
 
-    static func from(_ event: MarbleEvent) -> MarbleDesktopActivity? {
+    static func from(_ event: MarbleEvent, receivedAt: Date = .now) -> MarbleDesktopActivity? {
         let kind: Kind
         switch event.kind {
         case "browser.step": kind = .browser
@@ -86,7 +86,7 @@ struct MarbleDesktopActivity: Equatable, Identifiable {
             conversationID: event.conversationId,
             taskID: event.taskId,
             sequence: event.sequence,
-            at: .now,
+            at: (event.at?.iso8601 ?? event.data.at?.iso8601).flatMap(parseDate) ?? receivedAt,
             marble: marble,
             tool: event.data.tool ?? "",
             origin: event.data.origin,
@@ -94,6 +94,14 @@ struct MarbleDesktopActivity: Equatable, Identifiable {
             summary: summary,
             thumbnailAttachmentID: event.data.thumbnailAttachmentId
         )
+    }
+
+    private static func parseDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
     }
 
     static func faviconURL(origin: String?) -> URL? {

@@ -90,16 +90,19 @@ final class MarbleDesktopTests: XCTestCase {
     }
 
     func testDesktopAndBrowserStepEventsDecodeTheirContractFields() throws {
-        let browser = try decodeEvent(#"{"sequence":1,"conversationId":"chat","taskId":"turn","kind":"browser.step","data":{"marble":"researcher","tool":"navigate","origin":"https://example.com","summary":"Opened example.com","thumbnailAttachmentId":"image-1"}}"#)
+        let browser = try decodeEvent(#"{"sequence":1,"conversationId":"chat","taskId":"turn","kind":"browser.step","at":"2026-02-03T04:05:06Z","data":{"marble":"researcher","tool":"navigate","origin":"https://example.com","summary":"Opened example.com","thumbnailAttachmentId":"image-1"}}"#)
         let browserStep = try XCTUnwrap(MarbleDesktopActivity.from(browser))
         XCTAssertEqual(browserStep.kind, .browser)
         XCTAssertEqual(browserStep.origin, "https://example.com")
         XCTAssertEqual(browserStep.thumbnailAttachmentID, "image-1")
+        XCTAssertEqual(browserStep.at, try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-02-03T04:05:06Z")))
 
         let desktop = try decodeEvent(#"{"sequence":2,"conversationId":"chat","taskId":"turn","kind":"desktop.step","data":{"marble":"lead","tool":"click","app":"Chromium","summary":"Opened order page"}}"#)
         let desktopStep = try XCTUnwrap(MarbleDesktopActivity.from(desktop))
         XCTAssertEqual(desktopStep.kind, .desktop)
         XCTAssertEqual(desktopStep.app, "Chromium")
+        let receivedAt = Date(timeIntervalSince1970: 123)
+        XCTAssertEqual(try XCTUnwrap(MarbleDesktopActivity.from(desktop, receivedAt: receivedAt)).at, receivedAt)
         XCTAssertNil(MarbleDesktopActivity.from(try decodeEvent(#"{"sequence":3,"conversationId":"chat","taskId":"turn","kind":"tool_start","data":{}}"#)))
     }
 
@@ -129,33 +132,61 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertTrue(attemptedUnlock.sendAsUser)
     }
 
-    func testComputerAccessUsesHostDesktopToolNamesAndLeadDefault() throws {
-        XCTAssertTrue(MarbleAgentTools.computerAccessEnabled(native: [], configured: false, marbleId: "lead"))
-        XCTAssertFalse(MarbleAgentTools.computerAccessEnabled(native: [], configured: false, marbleId: "researcher"))
-        XCTAssertFalse(MarbleAgentTools.computerAccessEnabled(native: [], configured: true, marbleId: "lead"))
+    func testToolAccessGroupsToggleAsAUnitAndPreserveOtherTools() throws {
+        let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
+        let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
+        let otherTools = ["glass.workspace.read", "custom.tool"]
 
-        let enabled = MarbleAgentTools.nativeTools(["web_fetch"], computerAccess: true)
-        XCTAssertEqual(enabled.first, "web_fetch")
-        XCTAssertTrue(Set(MarbleAgentTools.computerToolIDs).isSubset(of: Set(enabled)))
-        XCTAssertFalse(enabled.contains("desktop"))
-        XCTAssertEqual(MarbleAgentTools.nativeTools(enabled, computerAccess: false), ["web_fetch"])
+        let enabled = MarbleAgentTools.allowedTools(otherTools, group: computer, enabled: true)
+        XCTAssertEqual(Array(enabled.prefix(otherTools.count)), otherTools)
+        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(enabled)))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(computer, allowed: enabled))
+        XCTAssertFalse(MarbleAgentTools.accessGroupEnabled(computer, allowed: Array(enabled.dropLast())))
+
+        let bothEnabled = MarbleAgentTools.allowedTools(enabled, group: browse, enabled: true)
+        let computerDisabled = MarbleAgentTools.allowedTools(bothEnabled, group: computer, enabled: false)
+        XCTAssertTrue(computer.toolIDs.allSatisfy { !computerDisabled.contains($0) })
+        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(computerDisabled)))
+        XCTAssertTrue(otherTools.allSatisfy { computerDisabled.contains($0) })
     }
 
-    func testLegacyAllToolsExpandsComputerGroupAndExplicitEmptyIsOff() throws {
+    func testComputerAccessDefaultsOnlyForLeadAndExplicitEmptyStaysOff() throws {
+        let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
+        let leadDefaults = MarbleAgentTools.allowedWithDefaults([], configured: false, marbleId: "lead")
+        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(leadDefaults)))
+        XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(computer, allowed: leadDefaults))
+        XCTAssertEqual(MarbleAgentTools.allowedWithDefaults([], configured: false, marbleId: "researcher"), [])
+
+        let explicitEmpty = try JSONDecoder().decode(
+            MarbleAgentCard.Tools.self, from: Data(#"{"allowed":[]}"#.utf8)
+        )
+        XCTAssertTrue(explicitEmpty.allowedConfigured)
+        XCTAssertEqual(
+            MarbleAgentTools.allowedWithDefaults(
+                explicitEmpty.allowed, configured: explicitEmpty.allowedConfigured, marbleId: "lead"
+            ),
+            []
+        )
+    }
+
+    func testLegacyDesktopKeysAreRemovedFromNativeTools() throws {
         let legacy = try JSONDecoder().decode(
             MarbleAgentCard.Tools.self,
-            from: Data(#"{"native":true}"#.utf8)
+            from: Data(#"{"native":["desktop_status","desktop_act","desktop","browser","web_fetch"]}"#.utf8)
         )
-        XCTAssertTrue(Set(MarbleAgentTools.computerToolIDs).isSubset(of: Set(legacy.native)))
-        XCTAssertFalse(legacy.native.contains("desktop"))
+        XCTAssertEqual(legacy.native, ["web_fetch"])
+        let computer = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "computer" })
+        let browse = try XCTUnwrap(MarbleAgentTools.accessGroups.first { $0.id == "browse" })
+        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(legacy.allowed)))
+        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(legacy.allowed)))
+        let encoded = String(data: try JSONEncoder().encode(legacy), encoding: .utf8)
+        XCTAssertFalse(try XCTUnwrap(encoded).contains("desktop_"))
 
-        let absent = try JSONDecoder().decode(MarbleAgentCard.Tools.self, from: Data("{}".utf8))
-        let empty = try JSONDecoder().decode(MarbleAgentCard.Tools.self, from: Data(#"{"native":[]}"#.utf8))
-        XCTAssertFalse(absent.nativeConfigured)
-        XCTAssertTrue(empty.nativeConfigured)
-        XCTAssertFalse(MarbleAgentTools.computerAccessEnabled(
-            native: empty.native, configured: empty.nativeConfigured, marbleId: "lead"
-        ))
+        let allLegacyTools = try JSONDecoder().decode(
+            MarbleAgentCard.Tools.self, from: Data(#"{"native":true}"#.utf8)
+        )
+        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
+        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
     }
 
     func testNeedsYouActionsAndDestructiveRolesByCategory() {

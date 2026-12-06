@@ -262,11 +262,17 @@ private struct MarbleDesktopActivityLine: View {
         HStack(alignment: .top, spacing: 8) {
             icon
                 .frame(width: 24, height: 24)
-                .accessibilityHidden(true)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(speaker)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(MarbleTheme.muted)
+                HStack {
+                    Text(speaker)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MarbleTheme.muted)
+                    Spacer(minLength: 4)
+                    Text(activity.at.formatted(date: .omitted, time: .shortened))
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
                 Text(activity.summary)
                     .font(.footnote)
                     .foregroundStyle(MarbleTheme.ink)

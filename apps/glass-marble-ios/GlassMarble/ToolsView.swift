@@ -3,19 +3,13 @@ import SwiftUI
 struct ConfiguredAgentToolsView: View {
     var agentName: String
     var tools: MarbleAgentCard.Tools?
-    var marbleId: String? = nil
 
     var body: some View {
         List {
             if let tools {
                 Section {
                     ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
-                        let isOn = tool == "desktop"
-                            ? MarbleAgentTools.computerAccessEnabled(
-                                native: tools.native, configured: tools.nativeConfigured, marbleId: marbleId ?? ""
-                            )
-                            : tools.native.contains(tool)
-                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: isOn)
+                        ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.native.contains(tool))
                             .accessibilityIdentifier("agent.native.\(tool)")
                     }
                     MarbleValueRow("Pebbles at once", value: "\(tools.pebbleLimit)")
@@ -26,12 +20,20 @@ struct ConfiguredAgentToolsView: View {
                 }
                 .marbleRowBackground()
                 Section {
+                    ForEach(MarbleAgentTools.accessGroups) { group in
+                        ConfiguredToolStateRow(
+                            title: LocalizedStringKey(group.title),
+                            isOn: MarbleAgentTools.accessGroupEnabled(group, allowed: tools.allowed)
+                        )
+                        .accessibilityIdentifier("agent.allowed.\(group.id)")
+                    }
                     ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
                             .accessibilityIdentifier("agent.tool.\(tool)")
                     }
                     ForEach(tools.allowed.filter { allowed in
                         !(MarbleAgentTools.choices + MarbleAgentTools.alwaysHeld).contains { $0.1 == allowed }
+                            && !MarbleAgentTools.accessGroupToolIDs.contains(allowed)
                     }, id: \.self) { tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(MarbleAgentTools.label(for: tool)), isOn: true)
                     }

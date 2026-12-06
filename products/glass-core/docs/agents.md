@@ -32,8 +32,9 @@ gc agent --session MAIN_ID transcript review
 Workers inherit the parent agent's enabled tools by default. Use `--read-only`
 for an explicit inspection-only worker; `--write` records explicit write intent
 under the remaining applicable policy. A read-only parent cannot create a
-writing child. A role selects its configured workspace model and token budget;
-it does not by itself make the worker read-only. CLI workers created explicitly
+writing child. A role selects its configured workspace model; its retained numeric preset does
+not currently impose a cumulative token ceiling. It does not by itself make the
+worker read-only. CLI workers created explicitly
 by the human do not trigger unsolicited main-model turns. Model-created
 children return completion reports to their owning parent.
 

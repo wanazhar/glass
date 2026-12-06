@@ -3665,7 +3665,7 @@ sent to the client.
 Parent-request cancellation or stdio EOF cancels any nested elicitation and
 dismisses its pending page dialog through the live operation, allowing the
 content-process IPC exchange to finish in order. If that exchange does not
-drain within two seconds, Glass drops the owned native session instead of
+drain within ten seconds, Glass drops the owned native session instead of
 reusing a potentially desynchronized process.
 
 Slice 740 extends this contract to a named persistent native session using the

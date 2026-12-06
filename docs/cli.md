@@ -116,37 +116,19 @@ cargo run -p glass-browser --features native-engine -- \
 The CLI accepts `about:blank`, bounded percent-decoded `data:text/html`, and
 external HTTP(S) documents through the native content worker. Registered
 `fixture://` documents remain available through the Rust `NativeEngineConfig`
-constructor; the CLI does not read fixture files. Native currently supports
-this semantic command set:
+constructor; the CLI does not read fixture files. Native currently supports these command families; exact flags and positional
+syntax remain the `--help` contract:
 
 ```text
-navigate URL
-recover [--expected-revision N]
-click SEMANTIC_LOCATOR_OR_POINT
-type TEXT --target SEMANTIC_LOCATOR
-clear SEMANTIC_LOCATOR
-check SEMANTIC_LOCATOR
-uncheck SEMANTIC_LOCATOR
-select SEMANTIC_LOCATOR VALUE
-key KEY
-key-down KEY
-key-up KEY
-shortcut MODIFIER+KEY
-preflight SEMANTIC_LOCATOR [--action click|hover|type|check|select]
-text
-observe
-targets
-dom
-evaluate EXPRESSION
-scroll --dy DY
-screenshot --output PATH --format png [--scale 0.1..4.0] [--full-page]
-  [--clip X,Y,WIDTH,HEIGHT | --target LOCATOR]
-inspect-page
-extract-web-ir [REQUEST]
-find-target INPUT
-verify PREDICATE_JSON [--timeout-ms MS]
-wait CONDITION [--timeout-ms MS]
-act-and-verify INPUT [--predicate PREDICATE_JSON] [--timeout-ms MS]
+navigate, recover, click, click-at, double-click, hover, drag,
+click-expect-popup, type, clear, check, uncheck, select, fill-form, upload,
+key, key-down, key-up, shortcut, accept-dialog, dismiss-dialog,
+dismiss-consent, preflight, text, observe, targets, archive-targets,
+new-target, select-target, close-target, frames, select-frame, dom, evaluate,
+scroll, screenshot, pdf, clipboard-read, clipboard-write, download, cookies,
+export-cookies, import-cookies, snapshot create, batch, script, task execute,
+inspect-page, extract-web-ir, find-target, reconcile-refs, verify, wait, and
+act-and-verify.
 ```
 
 Native locators use `ref`, `id`, `role`, `name`, or `text` forms, plus the

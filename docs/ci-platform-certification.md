@@ -1,23 +1,28 @@
 # Platform support and target certification
 
-The release path publishes the crates.io package and a source-only GitHub
-Release containing generated notes. It does not build or publish native release
-binaries. Cross-compilation or source-level CI proves that code can build; it
-does not prove browser launch, terminal startup, Unix-socket behavior,
-filesystem permissions, or native sandbox behavior on another OS.
+The release path publishes the crates.io package and creates the GitHub
+Release record. The tagged release-binary workflow then builds size-optimized
+archives, verifies their SHA-256 checksums, and attaches them to that Release.
+The manual native-binaries workflow is validation-only and does not publish a
+Release. A packaged archive or cross-compilation proves that code can build and
+start far enough to report its version; it does not prove browser launch,
+terminal startup, Unix-socket behavior, filesystem permissions, or native
+sandbox behavior on another OS.
 
 ## Declared target inventory
 
-The feature parity file is a declared implementation inventory. It does not
-certify these targets by itself:
+The feature parity file is a declared implementation inventory for the four
+Linux and macOS targets. It does not certify any target by itself. Windows is
+outside that matrix but has a release archive and browser-free certification
+row:
 
-| Target | Native runner | Rust target | Browser source |
+| Target | Release-binary runner | Rust target | Native evidence boundary |
 |---|---|---|---|
-| Linux x86-64 | `ubuntu-latest` | `x86_64-unknown-linux-gnu` | Managed Chrome for Testing |
-| Linux arm64 | `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` | Installed system Chromium |
-| macOS x86-64 | `macos-15-intel` | `x86_64-apple-darwin` | Managed Chrome for Testing |
-| macOS arm64 | `macos-14` | `aarch64-apple-darwin` | Managed Chrome for Testing |
-| Windows x86-64 | `windows-latest` | `x86_64-pc-windows-msvc` | Browser-free daemon contract |
+| Linux x86-64 | `ubuntu-24.04` | `x86_64-unknown-linux-gnu` | Browser certification requires a separate supported Chrome/Chromium run |
+| Linux arm64 | `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` | Browser certification requires a separate supported Chrome/Chromium run |
+| macOS x86-64 | `macos-15-intel` | `x86_64-apple-darwin` | Browser certification requires a separate supported Chrome/Chromium run |
+| macOS arm64 | `macos-15` | `aarch64-apple-darwin` | Browser certification requires a separate supported Chrome/Chromium run |
+| Windows x86-64 | `windows-2022` | `x86_64-pc-windows-msvc` | Browser-free daemon contract |
 
 Linux ARM64 may also be reproduced on the project’s native OCI ARM64
 environment when the hosted ARM64 runner is unavailable. That evidence is a

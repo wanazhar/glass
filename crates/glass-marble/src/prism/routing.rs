@@ -915,9 +915,28 @@ fn attach_target(
     artifacts: Option<&Path>,
     path: &str,
 ) -> Result<(PathBuf, PathBuf), AttachError> {
-    let chat = chat.and_then(|base| base.join("workspace").canonicalize().ok());
+    let mut outside = false;
+    let chat_root = chat.and_then(|root| root.canonicalize().ok());
+    let chat = chat.and_then(|root| {
+        let workspace = root.join("workspace");
+        match canonical_directory(&workspace, chat_root.as_deref()) {
+            Some(workspace) => Some(workspace),
+            None if workspace.exists() || std::fs::symlink_metadata(&workspace).is_ok() => {
+                outside = true;
+                None
+            }
+            None => None,
+        }
+    });
     let workspace = workspace.and_then(|base| base.canonicalize().ok());
-    let artifacts = artifacts.and_then(|base| base.canonicalize().ok());
+    let artifacts = artifacts.and_then(|base| match canonical_directory(base, base.parent()) {
+        Some(artifacts) => Some(artifacts),
+        None if base.exists() || std::fs::symlink_metadata(base).is_ok() => {
+            outside = true;
+            None
+        }
+        None => None,
+    });
     let bases: Vec<_> = chat
         .iter()
         .chain(workspace.iter())
@@ -930,7 +949,7 @@ fn attach_target(
         if !file.is_file() {
             return Err(AttachError::Missing);
         }
-        if is_core_private_path(&file) {
+        if is_core_private_path(&file, chat_root.as_deref()) {
             return Err(AttachError::Outside);
         }
         return bases
@@ -939,7 +958,6 @@ fn attach_target(
             .map(|base| (file, base))
             .ok_or(AttachError::Outside);
     }
-    let mut outside = false;
     let searches: Vec<_> = chat
         .iter()
         .map(|base| (base.clone(), base.clone()))
@@ -958,7 +976,7 @@ fn attach_target(
         if !file.is_file() {
             continue;
         }
-        if is_core_private_path(&file) {
+        if is_core_private_path(&file, chat_root.as_deref()) {
             outside = true;
             continue;
         }
@@ -974,22 +992,70 @@ fn attach_target(
     })
 }
 
-fn is_core_private_path(path: &Path) -> bool {
-    path.components().any(|component| {
-        let component = component.as_os_str().to_string_lossy();
-        component == ".core-data"
-            || component == ".core-config"
-            || component.starts_with(".core-config-")
-            || matches!(
-                component.as_ref(),
-                "credentials"
-                    | "credentials.toml"
-                    | ".credentials"
-                    | "secret"
-                    | "secrets"
-                    | ".secrets"
-            )
-    })
+fn canonical_directory(path: &Path, boundary: Option<&Path>) -> Option<PathBuf> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    if boundary
+        .and_then(|boundary| boundary.canonicalize().ok())
+        .is_some_and(|boundary| !canonical.starts_with(boundary))
+    {
+        return None;
+    }
+    Some(canonical)
+}
+
+fn is_core_private_path(path: &Path, chat_root: Option<&Path>) -> bool {
+    let mut roots = Vec::new();
+    if let Some(chat_root) = chat_root
+        && let Ok(entries) = std::fs::read_dir(chat_root)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let path = entry.path();
+            if (matches!(name.as_ref(), ".core-data" | ".core-config")
+                || name.starts_with(".core-config-"))
+                && canonical_directory(&path, Some(chat_root)).is_some()
+                && let Ok(root) = path.canonicalize()
+            {
+                roots.push(root);
+            }
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for (variable, suffix) in [
+        ("XDG_CONFIG_HOME", vec![".config", "glass-core"]),
+        ("XDG_DATA_HOME", vec![".local", "share", "glass-core"]),
+    ] {
+        let base = std::env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(|path| PathBuf::from(path).join("glass-core"))
+            .or_else(|| {
+                home.as_ref().map(|home| {
+                    suffix
+                        .iter()
+                        .fold(home.clone(), |path, part| path.join(part))
+                })
+            });
+        if let Some(base) = base.and_then(|path| path.canonicalize().ok()) {
+            roots.push(base);
+        }
+    }
+    let cargo = std::env::var_os("CARGO_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|home| home.join(".cargo")));
+    if let Some(cargo) = cargo {
+        for name in ["credentials.toml", "credentials"] {
+            if let Ok(credentials) = cargo.join(name).canonicalize() {
+                roots.push(credentials);
+            }
+        }
+    }
+    roots.iter().any(|root| path.starts_with(root))
 }
 
 #[cfg(test)]
@@ -1037,6 +1103,18 @@ mod tests {
             attach_target(Some(&chat_root), Some(&root), None, "missing.txt"),
             Err(AttachError::Missing)
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn attaching_a_file_under_a_secrets_directory_in_the_workspace_is_allowed() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-attach-secrets-{}", std::process::id()));
+        let chat = dir.join("chat");
+        let file = chat.join("workspace/secrets/README.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "not a credential").unwrap();
+        assert!(attach_target(Some(&chat), None, None, "secrets/README.md").is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1100,36 +1178,43 @@ mod tests {
         let artifacts = dir.join("attachments/current");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&artifacts).unwrap();
-        for relative in [
-            ".core-config-123/glass-core/config.toml",
-            ".core-data/glass-core/chat.json",
-            "credentials/token",
-            "secrets/provider-key",
-        ] {
-            let file = workspace.join(relative);
+        for directory in [".core-config", ".core-data"] {
+            let file = chat.join(directory).join("private");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, b"private").unwrap();
             assert_eq!(
-                attach_target(Some(&chat), None, Some(&artifacts), relative),
-                Err(AttachError::Outside),
-                "{relative}"
-            );
-            assert_eq!(
                 attach_target(Some(&chat), None, Some(&artifacts), file.to_str().unwrap()),
                 Err(AttachError::Outside),
-                "{relative}"
             );
         }
-        let session_config = chat.join(".core-config-123/glass-core/config.toml");
-        std::fs::create_dir_all(session_config.parent().unwrap()).unwrap();
-        std::fs::write(&session_config, b"private").unwrap();
+        let scoped_config = chat.join(".core-config-123/glass-core/config.toml");
+        std::fs::create_dir_all(scoped_config.parent().unwrap()).unwrap();
+        std::fs::write(&scoped_config, b"private").unwrap();
         assert_eq!(
             attach_target(
                 Some(&chat),
                 None,
                 Some(&artifacts),
-                session_config.to_str().unwrap()
+                scoped_config.to_str().unwrap()
             ),
+            Err(AttachError::Outside)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_from_a_redirected_chat_workspace_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-attach-redirected-{}", std::process::id()));
+        let chat = dir.join("chat");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, chat.join("workspace")).unwrap();
+        assert_eq!(
+            attach_target(Some(&chat), None, None, "secret.txt"),
             Err(AttachError::Outside)
         );
         let _ = std::fs::remove_dir_all(dir);

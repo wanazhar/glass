@@ -1,20 +1,9 @@
 use super::syntax::SyntaxHighlighter;
+use glass_tui::theme::workspace::colors;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use std::collections::BTreeMap;
 
-const TEXT: Color = Color::Rgb(230, 237, 243);
-const MUTED: Color = Color::Rgb(139, 148, 158);
-const ACCENT: Color = Color::Rgb(88, 166, 255);
-const ACCENT_BRIGHT: Color = Color::Rgb(121, 192, 255);
-const SUCCESS: Color = Color::Rgb(126, 231, 135);
-const WARNING: Color = Color::Rgb(210, 153, 34);
-const ERROR: Color = Color::Rgb(255, 123, 114);
-const PURPLE: Color = Color::Rgb(210, 168, 255);
-const PANEL_INSET: Color = Color::Rgb(13, 17, 23);
-const ACTIVE_BACKGROUND: Color = Color::Rgb(31, 50, 72);
-const DIFF_ADD: Color = Color::Rgb(20, 64, 39);
-const DIFF_REMOVE: Color = Color::Rgb(75, 32, 32);
 const MAX_HIGHLIGHT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,11 +131,11 @@ pub(crate) fn render_editor(
             .find(|line| editor_header_path(line) == Some(path))
         {
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(ACCENT)),
+                Span::styled("▎ ", Style::default().fg(colors().accent)),
                 Span::styled(
                     header.to_string(),
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
@@ -170,11 +159,11 @@ pub(crate) fn render_editor(
             markdown_highlighter = None;
             saw_editor_header = true;
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(ACCENT)),
+                Span::styled("▎ ", Style::default().fg(colors().accent)),
                 Span::styled(
                     line.to_string(),
                     Style::default()
-                        .fg(ACCENT_BRIGHT)
+                        .fg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
@@ -186,9 +175,9 @@ pub(crate) fn render_editor(
             let mut rendered = vec![Span::styled(
                 format!("{gutter} │ "),
                 Style::default().fg(if gutter.trim_start().starts_with('▶') {
-                    SUCCESS
+                    colors().success
                 } else {
-                    MUTED
+                    colors().muted
                 }),
             )];
             let source_spans = editor_source_spans(
@@ -235,16 +224,55 @@ pub(crate) fn render_editor(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No file open · choose a file from the list",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
 }
 
 pub(crate) struct EditorDecorations<'a> {
+    pub semantic: &'a [super::code_structure::Semantic],
     pub marks: &'a [(u32, String)],
-    pub inlays: &'a [(u32, String)],
+    pub inlays: &'a [super::editor::EditorInlay],
     pub extra_selections: &'a [crate::development::TextSelection],
+}
+
+fn semantic_spans(
+    spans: Vec<Span<'static>>,
+    line: u32,
+    tokens: &[super::code_structure::Semantic],
+) -> Vec<Span<'static>> {
+    let start = tokens.partition_point(|t| t.line < line);
+    let end = tokens.partition_point(|t| t.line <= line);
+    let mut colors = tokens[start..end].iter().peekable();
+    if colors.peek().is_none() {
+        return spans;
+    }
+    let mut result = Vec::new();
+    let mut index = 0;
+    let mut chunk = String::new();
+    let mut style = None;
+    for span in spans {
+        for c in span.content.chars() {
+            while colors.peek().is_some_and(|t| t.end <= index) {
+                colors.next();
+            }
+            let current = colors
+                .peek()
+                .filter(|t| t.start <= index && index < t.end)
+                .map_or(span.style, |t| span.style.patch(t.style));
+            if style.is_some_and(|s| s != current) && !chunk.is_empty() {
+                result.push(Span::styled(std::mem::take(&mut chunk), style.unwrap()));
+            }
+            style = Some(current);
+            chunk.push(c);
+            index += 1;
+        }
+    }
+    if !chunk.is_empty() {
+        result.push(Span::styled(chunk, style.unwrap_or_default()));
+    }
+    result
 }
 
 pub(crate) fn editor_gutter_prefix_width(line_count: usize, marks: &[(u32, String)]) -> usize {
@@ -269,6 +297,85 @@ pub(crate) fn coalesce_editor_marks(
         }
     }
     by_line.into_iter().collect()
+}
+
+fn byte_index_for_character(text: &str, character: usize) -> usize {
+    text.char_indices()
+        .nth(character)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len())
+}
+
+fn inlay_display(label: &str) -> String {
+    format!(" {} ", label.trim())
+}
+
+fn insert_inlay_span(
+    spans: &[Span<'static>],
+    column: usize,
+    label: &str,
+    style: Style,
+) -> Vec<Span<'static>> {
+    let display = inlay_display(label);
+    let mut output = Vec::with_capacity(spans.len() + 2);
+    let mut position = 0usize;
+    let mut inserted = false;
+    for span in spans {
+        let length = span.content.chars().count();
+        if !inserted && column <= position + length {
+            let offset = byte_index_for_character(&span.content, column.saturating_sub(position));
+            let (before, after) = span.content.split_at(offset);
+            if !before.is_empty() {
+                output.push(Span::styled(before.to_string(), span.style));
+            }
+            output.push(Span::styled(display.clone(), style));
+            if !after.is_empty() {
+                output.push(Span::styled(after.to_string(), span.style));
+            }
+            inserted = true;
+        } else {
+            output.push(span.clone());
+        }
+        position += length;
+    }
+    if !inserted {
+        output.push(Span::styled(display, style));
+    }
+    output
+}
+
+fn position_line_inlays(
+    source_spans: Vec<Span<'static>>,
+    inlays: &[super::editor::EditorInlay],
+    line_number: u32,
+) -> Vec<Span<'static>> {
+    let style = Style::default()
+        .fg(colors().muted)
+        .add_modifier(Modifier::ITALIC);
+    let mut positioned = inlays
+        .iter()
+        .filter(|hint| hint.line == line_number && hint.column.is_some())
+        .collect::<Vec<_>>();
+    positioned.sort_by_key(|hint| hint.column.unwrap_or(0));
+    let mut spans = source_spans;
+    for hint in positioned.iter().rev() {
+        spans = insert_inlay_span(
+            &spans,
+            hint.column.unwrap_or(0) as usize,
+            &hint.label,
+            style,
+        );
+    }
+    spans
+}
+
+fn suffix_line_inlays(inlays: &[super::editor::EditorInlay], line_number: u32) -> Option<String> {
+    let labels = inlays
+        .iter()
+        .filter(|hint| hint.line == line_number && hint.column.is_none())
+        .map(|hint| hint.label.clone())
+        .collect::<Vec<_>>();
+    (!labels.is_empty()).then(|| labels.join("  "))
 }
 
 pub(crate) fn render_editable_source(
@@ -310,6 +417,7 @@ pub(crate) fn render_editable_source(
                 &mut highlighter,
             )
         };
+        let source_spans = semantic_spans(source_spans, line_number, decorations.semantic);
         let mut source_spans = apply_selection_background(
             source_spans,
             selection_columns(selection, line_number, source),
@@ -332,11 +440,11 @@ pub(crate) fn render_editable_source(
         );
         let gutter_style = if active {
             Style::default()
-                .fg(ACCENT_BRIGHT)
-                .bg(ACTIVE_BACKGROUND)
+                .fg(colors().accent_bright)
+                .bg(colors().selection)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(MUTED)
+            Style::default().fg(colors().muted)
         };
         let mark = decorations
             .marks
@@ -355,15 +463,14 @@ pub(crate) fn render_editable_source(
             ),
             gutter_style,
         )];
+        let source_spans = position_line_inlays(source_spans, decorations.inlays, line_number);
         rendered.extend(source_spans);
-        if let Some((_, hint)) = decorations
-            .inlays
-            .iter()
-            .find(|(line, _)| *line == line_number)
-        {
+        if let Some(hint) = suffix_line_inlays(decorations.inlays, line_number) {
             rendered.push(Span::styled(
                 format!("  {hint}"),
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().muted)
+                    .add_modifier(Modifier::ITALIC),
             ));
         }
         lines.push(Line::from(rendered));
@@ -371,7 +478,7 @@ pub(crate) fn render_editable_source(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No file open",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
@@ -400,7 +507,7 @@ pub(crate) fn insert_ghost_at_cursor(source: &mut WrappedEditorSource, ghost: &s
     let mut column = 0;
     let mut inserted = false;
     for span in old_spans {
-        for character in span.content.chars() {
+        for cluster in glass_tui::text::graphemes(&span.content) {
             if !inserted && column == cursor.column {
                 spans.push(Span::styled(ghost.to_string(), style));
                 inserted = true;
@@ -408,14 +515,15 @@ pub(crate) fn insert_ghost_at_cursor(source: &mut WrappedEditorSource, ghost: &s
             append_unit(
                 &mut spans,
                 &StyledUnit {
-                    character,
+                    text: cluster.to_string(),
                     style: span.style,
                     source_index: None,
-                    width: display_width(character),
-                    whitespace: character.is_whitespace(),
+                    source_end: None,
+                    width: display_width(cluster),
+                    whitespace: cluster.chars().all(char::is_whitespace),
                 },
             );
-            column = column.saturating_add(display_width(character));
+            column = column.saturating_add(display_width(cluster));
         }
     }
     if !inserted {
@@ -474,9 +582,10 @@ pub(crate) fn insert_ghost_at_source_cursor(
 
 #[derive(Clone)]
 struct StyledUnit {
-    character: char,
+    text: String,
     style: Style,
     source_index: Option<usize>,
+    source_end: Option<usize>,
     width: usize,
     whitespace: bool,
 }
@@ -528,35 +637,72 @@ pub(crate) fn render_editable_source_wrapped(
         let active = line_index + 1 == cursor_line as usize;
         let mut source_units = Vec::new();
         let mut source_index = 0;
+        let mut positional_hints = decorations
+            .inlays
+            .iter()
+            .filter(|hint| hint.line as usize == line_index + 1 && hint.column.is_some())
+            .map(|hint| inlay_display(&hint.label))
+            .collect::<Vec<_>>();
         for span in source_spans {
-            for character in span.content.chars() {
-                let unit_index = if source_index < actual_source_length {
+            let is_positional_hint = positional_hints
+                .iter()
+                .position(|hint| hint == span.content.as_ref())
+                .map(|index| {
+                    positional_hints.remove(index);
+                })
+                .is_some();
+            for cluster in glass_tui::text::graphemes(&span.content) {
+                let cluster_chars = cluster.chars().count();
+                let unit_index = if is_positional_hint {
+                    None
+                } else if source_index < actual_source_length {
                     Some(source_index)
                 } else if active && cursor_index >= actual_source_length {
                     Some(cursor_index)
                 } else {
                     None
                 };
-                source_units.push(StyledUnit {
-                    character,
-                    style: span.style,
-                    source_index: unit_index,
-                    width: display_width(character),
-                    whitespace: character.is_whitespace(),
+                let unit_end = unit_index.map(|start| {
+                    if start == cursor_index && cursor_index >= actual_source_length {
+                        start.saturating_add(1)
+                    } else {
+                        start.saturating_add(cluster_chars)
+                    }
                 });
-                source_index += 1;
+                for _ in 0..if cluster == "\t" { 4 } else { 1 } {
+                    source_units.push(StyledUnit {
+                        text: if cluster == "\t" {
+                            " ".into()
+                        } else {
+                            cluster.into()
+                        },
+                        style: span.style,
+                        source_index: unit_index,
+                        source_end: unit_end,
+                        width: if cluster == "\t" {
+                            1
+                        } else {
+                            display_width(cluster)
+                        },
+                        whitespace: cluster.chars().all(char::is_whitespace),
+                    });
+                }
+                if !is_positional_hint {
+                    source_index += cluster_chars;
+                }
             }
         }
         let chunks = wrap_units(source_units, source_width);
         for (chunk_index, mut chunk) in chunks.into_iter().enumerate() {
             if chunk.is_empty() && active && cursor_index >= actual_source_length {
                 chunk.push(StyledUnit {
-                    character: ' ',
+                    text: " ".into(),
                     style: Style::default()
-                        .fg(Color::Black)
-                        .bg(ACCENT_BRIGHT)
+                        .fg(colors().on_accent)
+                        .bg(colors().accent_bright)
                         .add_modifier(Modifier::BOLD),
                     source_index: Some(cursor_index),
+                    source_end: Some(cursor_index.saturating_add(1)),
                     width: 1,
                     whitespace: true,
                 });
@@ -565,11 +711,20 @@ pub(crate) fn render_editable_source_wrapped(
             if chunk_index == 0 {
                 append_units(&mut spans, &prefix_units);
             } else {
-                append_blank_cells(&mut spans, prefix_width, prefix.style);
+                spans.push(Span::styled(
+                    continuation_prefix(prefix_width),
+                    Style::default().fg(colors().muted),
+                ));
             }
             let mut column = prefix_width;
             for unit in chunk {
-                if active && unit.source_index == Some(cursor_index) {
+                if active
+                    && unit.source_index.is_some_and(|start| {
+                        start <= cursor_index
+                            && unit.source_end.is_some_and(|end| cursor_index < end)
+                    })
+                    && cursor.is_none()
+                {
                     cursor = Some(EditorVisualCursor {
                         row: lines.len(),
                         column,
@@ -596,21 +751,133 @@ pub(crate) fn render_editable_source_wrapped(
     }
 }
 
+fn continuation_prefix(width: usize) -> String {
+    if width < 3 {
+        return " ".repeat(width);
+    }
+    format!("{:>padding$}│ ", "↪", padding = width - 2)
+}
+
+/// Wrap a diff in visual rows without letting continuations escape its gutter.
+pub(crate) fn render_diff_wrapped(path: &str, content: &str, width: u16) -> Text<'static> {
+    render_diff_wrapped_mapped(path, content, width).0
+}
+
+/// Width-wrap a diff while retaining the original logical diff row for every
+/// visual row. Review surfaces use the mapping to keep anchors and selection
+/// attached to wrapped source text rather than to whichever fragment is first.
+pub(crate) fn render_diff_wrapped_mapped(
+    path: &str,
+    content: &str,
+    width: u16,
+) -> (Text<'static>, Vec<usize>) {
+    let mut text = render_diff(path, content);
+    let width = usize::from(width.max(1));
+    let compact = width < 64;
+    let digits = text
+        .lines
+        .iter()
+        .filter_map(|line| line.spans.first())
+        .flat_map(|span| span.content.split_whitespace())
+        .filter(|value| value.parse::<u32>().is_ok())
+        .map(str::len)
+        .max()
+        .unwrap_or(2)
+        .max(2);
+    let mut rows = Vec::new();
+    let mut logical_rows = Vec::new();
+    let source_lines = std::mem::take(&mut text.lines);
+    for (source_index, line) in source_lines.into_iter().enumerate() {
+        let body_line =
+            line.spans.len() >= 2 && matches!(line.spans[1].content.as_ref(), "+" | "-" | " ");
+        let mut spans = line.spans;
+        let prefix_count = if body_line { 2 } else { 0 };
+        if body_line && compact {
+            let number = spans[0]
+                .content
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .to_string();
+            spans[0].content = format!("{number:>digits$} ").into();
+        } else if !body_line && spans.len() == 1 && spans[0].content.trim_start().starts_with("@@")
+        {
+            spans[0].content = spans[0].content.trim_start().to_string().into();
+        }
+        let prefix = spans.iter().take(prefix_count).cloned().collect::<Vec<_>>();
+        let prefix_width = prefix.iter().map(Span::width).sum::<usize>();
+        let units = spans
+            .iter()
+            .skip(prefix_count)
+            .flat_map(styled_units)
+            .collect();
+        let chunks = wrap_units(units, width.saturating_sub(prefix_width).max(1));
+        let background = prefix.first().and_then(|s| s.style.bg);
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut rendered = if index == 0 {
+                prefix.clone()
+            } else if body_line {
+                let mut p = vec![Span::styled(
+                    format!(
+                        "{:>padding$} ",
+                        "↪",
+                        padding = prefix_width.saturating_sub(2)
+                    ),
+                    prefix[0].style,
+                )];
+                p.push(prefix[1].clone());
+                p
+            } else {
+                Vec::new()
+            };
+            append_units(&mut rendered, &chunk);
+            let mut row = Line::from(rendered).style(line.style);
+            if let Some(bg) = background {
+                row = row.style(Style::default().bg(bg));
+            }
+            rows.push(row);
+            logical_rows.push(source_index);
+        }
+    }
+    text.lines = rows;
+    (text, logical_rows)
+}
+
 fn styled_units(span: &Span<'_>) -> Vec<StyledUnit> {
-    span.content
-        .chars()
-        .map(|character| StyledUnit {
-            character,
-            style: span.style,
-            source_index: None,
-            width: display_width(character),
-            whitespace: character.is_whitespace(),
+    glass_tui::text::graphemes(&span.content)
+        .flat_map(|cluster| {
+            (0..if cluster == "\t" { 4 } else { 1 }).map(move |_| StyledUnit {
+                text: if cluster == "\t" {
+                    " ".into()
+                } else {
+                    cluster.into()
+                },
+                style: span.style,
+                source_index: None,
+                source_end: None,
+                width: if cluster == "\t" {
+                    1
+                } else {
+                    display_width(cluster)
+                },
+                whitespace: cluster.chars().all(char::is_whitespace),
+            })
         })
         .collect()
 }
 
-fn display_width(character: char) -> usize {
-    Span::raw(character.to_string()).width().max(1)
+pub(crate) fn expand_source_tabs(text: &mut Text<'static>) {
+    for line in &mut text.lines {
+        for span in &mut line.spans {
+            if span.content.contains('\t') {
+                span.content = span.content.replace('\t', "    ").into();
+            }
+        }
+    }
+}
+
+fn display_width(text: &str) -> usize {
+    glass_tui::text::width(text)
 }
 
 fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
@@ -635,6 +902,9 @@ fn wrap_units(units: Vec<StyledUnit>, width: usize) -> Vec<Vec<StyledUnit>> {
                 last_break = Some(index);
             }
             if used >= width {
+                while index < units.len() && units[index].width == 0 {
+                    index += 1;
+                }
                 break;
             }
         }
@@ -658,34 +928,17 @@ fn append_units(spans: &mut Vec<Span<'static>>, units: &[StyledUnit]) {
     }
 }
 
-fn append_blank_cells(spans: &mut Vec<Span<'static>>, width: usize, style: Style) {
-    for _ in 0..width {
-        append_unit(
-            spans,
-            &StyledUnit {
-                character: ' ',
-                style,
-                source_index: None,
-                width: 1,
-                whitespace: true,
-            },
-        );
-    }
-}
-
 fn append_unit(spans: &mut Vec<Span<'static>>, unit: &StyledUnit) {
     if let Some(previous) = spans.last_mut()
         && previous.style == unit.style
     {
         let mut content = previous.content.to_string();
-        content.push(unit.character);
+        content.push_str(&unit.text);
         *previous = Span::styled(content, unit.style);
     } else {
-        spans.push(Span::styled(unit.character.to_string(), unit.style));
+        spans.push(Span::styled(unit.text.clone(), unit.style));
     }
 }
-
-const ACTIVE_LINE_BACKGROUND: Color = Color::Rgb(24, 34, 46);
 
 fn apply_active_line_background(spans: Vec<Span<'static>>, active: bool) -> Vec<Span<'static>> {
     if !active {
@@ -695,7 +948,7 @@ fn apply_active_line_background(spans: Vec<Span<'static>>, active: bool) -> Vec<
         .into_iter()
         .map(|span| {
             let style = if span.style.bg.is_none() {
-                span.style.bg(ACTIVE_LINE_BACKGROUND)
+                span.style.bg(colors().current_line)
             } else {
                 span.style
             };
@@ -723,23 +976,38 @@ fn apply_cursor_style(
     }
     let cursor_index = cursor_column.saturating_sub(1) as usize;
     let primary_style = Style::default()
-        .fg(Color::Black)
-        .bg(ACCENT_BRIGHT)
+        .fg(colors().on_accent)
+        .bg(colors().accent_bright)
         .add_modifier(Modifier::BOLD);
+    let primary_style = if colors().accent_bright == Color::Reset {
+        primary_style.add_modifier(Modifier::REVERSED)
+    } else {
+        primary_style
+    };
     let extra_style = Style::default()
-        .fg(Color::Black)
-        .bg(PURPLE)
+        .fg(colors().on_accent)
+        .bg(colors().core)
         .add_modifier(Modifier::BOLD);
+    let extra_style = if colors().core == Color::Reset {
+        extra_style.add_modifier(Modifier::REVERSED)
+    } else {
+        extra_style
+    };
     let mut rendered = Vec::with_capacity(spans.len() + 1);
-    let mut position = 0;
+    let mut position = 0usize;
     for span in spans {
         let style = span.style;
         let mut chunk = String::new();
         let mut chunk_kind = None::<u8>;
-        for character in span.content.chars() {
-            let kind = if active && position == cursor_index {
+        for cluster in glass_tui::text::graphemes(&span.content) {
+            let cluster_chars = cluster.chars().count();
+            let cluster_end = position.saturating_add(cluster_chars);
+            let kind = if active && position <= cursor_index && cursor_index < cluster_end {
                 1
-            } else if extra_columns.contains(&position) {
+            } else if extra_columns
+                .iter()
+                .any(|column| position <= *column && *column < cluster_end)
+            {
                 2
             } else {
                 0
@@ -755,8 +1023,8 @@ fn apply_cursor_style(
                 ));
             }
             chunk_kind = Some(kind);
-            chunk.push(character);
-            position += 1;
+            chunk.push_str(cluster);
+            position = cluster_end;
         }
         if !chunk.is_empty() {
             rendered.push(Span::styled(
@@ -805,6 +1073,14 @@ fn selection_columns(
     (start_column < end_column).then_some((start_column, end_column))
 }
 
+fn selection_style(style: Style) -> Style {
+    if colors().selection == Color::Reset {
+        style.add_modifier(Modifier::REVERSED)
+    } else {
+        style.bg(colors().selection)
+    }
+}
+
 fn apply_selection_background(
     spans: Vec<Span<'static>>,
     range: Option<(usize, usize)>,
@@ -813,28 +1089,30 @@ fn apply_selection_background(
         return spans;
     };
     let mut rendered = Vec::with_capacity(spans.len() + 2);
-    let mut position = 0;
+    let mut position = 0usize;
     for span in spans {
         let style = span.style;
         let mut chunk = String::new();
         let mut chunk_selected = None;
-        for character in span.content.chars() {
-            let selected = (selection_start..selection_end).contains(&position);
+        for cluster in glass_tui::text::graphemes(&span.content) {
+            let cluster_chars = cluster.chars().count();
+            let cluster_end = position.saturating_add(cluster_chars);
+            let selected = position < selection_end && cluster_end > selection_start;
             if chunk_selected != Some(selected) && !chunk.is_empty() {
                 let chunk_style = if chunk_selected == Some(true) {
-                    style.bg(ACTIVE_BACKGROUND)
+                    selection_style(style)
                 } else {
                     style
                 };
                 rendered.push(Span::styled(std::mem::take(&mut chunk), chunk_style));
             }
             chunk_selected = Some(selected);
-            chunk.push(character);
-            position += 1;
+            chunk.push_str(cluster);
+            position = cluster_end;
         }
         if !chunk.is_empty() {
             let chunk_style = if chunk_selected == Some(true) {
-                style.bg(ACTIVE_BACKGROUND)
+                selection_style(style)
             } else {
                 style
             };
@@ -945,8 +1223,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
             lines.push(Line::from(Span::styled(
                 format!("        {line}"),
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
-                    .bg(ACTIVE_BACKGROUND)
+                    .fg(colors().accent_bright)
+                    .bg(colors().selection)
                     .add_modifier(Modifier::BOLD),
             )));
             continue;
@@ -960,8 +1238,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     "+",
                     line.strip_prefix('+').unwrap_or_default(),
-                    DIFF_ADD,
-                    SUCCESS,
+                    colors().diff_add,
+                    colors().success,
                 )
             } else if line.starts_with('-') && !line.starts_with("---") {
                 let number = format!("{old_line:>4}      ");
@@ -970,8 +1248,8 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     "-",
                     line.strip_prefix('-').unwrap_or_default(),
-                    DIFF_REMOVE,
-                    ERROR,
+                    colors().diff_remove,
+                    colors().error,
                 )
             } else if line.starts_with(' ') {
                 let number = format!("{old_line:>4} {new_line:>4} ");
@@ -981,23 +1259,23 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
                     number,
                     " ",
                     line.strip_prefix(' ').unwrap_or_default(),
-                    PANEL_INSET,
-                    MUTED,
+                    colors().inset,
+                    colors().muted,
                 )
             } else {
                 lines.push(Line::from(Span::styled(
                     line.to_string(),
                     Style::default().fg(if line.starts_with("diff ") {
-                        ACCENT_BRIGHT
+                        colors().accent_bright
                     } else {
-                        MUTED
+                        colors().muted
                     }),
                 )));
                 continue;
             };
 
         let mut rendered = vec![
-            Span::styled(gutter, Style::default().fg(MUTED).bg(background)),
+            Span::styled(gutter, Style::default().fg(colors().muted).bg(background)),
             Span::styled(
                 marker,
                 Style::default()
@@ -1032,7 +1310,7 @@ pub(crate) fn render_diff(path: &str, content: &str) -> Text<'static> {
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "No diff",
-            Style::default().fg(MUTED),
+            Style::default().fg(colors().muted),
         )));
     }
     Text::from(lines)
@@ -1068,7 +1346,12 @@ fn diff_hunk_start(line: &str, marker: char) -> Option<u32> {
 
 fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> Vec<Span<'static>> {
     if kind == FileKind::Plain {
-        return vec![span(line.to_string(), TEXT, background, Modifier::empty())];
+        return vec![span(
+            line.to_string(),
+            colors().text,
+            background,
+            Modifier::empty(),
+        )];
     }
     let chars = line.chars().collect::<Vec<_>>();
     let mut spans = Vec::new();
@@ -1077,7 +1360,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         if let Some(end) = comment_end(kind, &chars, index) {
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                MUTED,
+                colors().muted,
                 background,
                 Modifier::ITALIC,
             ));
@@ -1103,7 +1386,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                SUCCESS,
+                colors().success,
                 background,
                 Modifier::empty(),
             ));
@@ -1121,7 +1404,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                PURPLE,
+                colors().number,
                 background,
                 Modifier::empty(),
             ));
@@ -1135,9 +1418,9 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
             }
             let token = chars[index..end].iter().collect::<String>();
             let color = if is_keyword(kind, &token) {
-                ACCENT_BRIGHT
+                colors().keyword
             } else {
-                TEXT
+                colors().text
             };
             let modifier = if is_keyword(kind, &token) {
                 Modifier::BOLD
@@ -1151,7 +1434,7 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         if is_punctuation(character) {
             spans.push(span(
                 character.to_string(),
-                ACCENT,
+                colors().function,
                 background,
                 Modifier::empty(),
             ));
@@ -1171,14 +1454,19 @@ fn source_line_spans(kind: FileKind, line: &str, background: Option<Color>) -> V
         }
         spans.push(span(
             chars[index..end].iter().collect::<String>(),
-            TEXT,
+            colors().text,
             background,
             Modifier::empty(),
         ));
         index = end;
     }
     if spans.is_empty() {
-        spans.push(span(String::new(), TEXT, background, Modifier::empty()));
+        spans.push(span(
+            String::new(),
+            colors().text,
+            background,
+            Modifier::empty(),
+        ));
     }
     spans
 }
@@ -1524,7 +1812,9 @@ fn render_markdown_line(
         }
         return Line::from(Span::styled(
             line.to_string(),
-            Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().warning)
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if let Some(kind) = *fence {
@@ -1535,26 +1825,31 @@ fn render_markdown_line(
     }
     if trimmed.starts_with('#') {
         return Line::from(vec![
-            Span::styled("▎ ", Style::default().fg(ACCENT)),
+            Span::styled("▎ ", Style::default().fg(colors().accent)),
             Span::styled(
                 line.to_string(),
                 Style::default()
-                    .fg(ACCENT_BRIGHT)
+                    .fg(colors().accent_bright)
                     .add_modifier(Modifier::BOLD),
             ),
         ]);
     }
     if trimmed.starts_with('>') {
         return Line::from(vec![
-            Span::styled("> ", Style::default().fg(PURPLE)),
+            Span::styled("> ", Style::default().fg(colors().core)),
             Span::styled(
                 trimmed.trim_start_matches('>').trim_start().to_string(),
-                Style::default().fg(PURPLE).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(colors().core)
+                    .add_modifier(Modifier::ITALIC),
             ),
         ]);
     }
     if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-        return Line::from(Span::styled(line.to_string(), Style::default().fg(MUTED)));
+        return Line::from(Span::styled(
+            line.to_string(),
+            Style::default().fg(colors().muted),
+        ));
     }
     let indent = &line[..line.len() - trimmed.len()];
     let marker_len = trimmed
@@ -1567,7 +1862,9 @@ fn render_markdown_line(
         let body = &trimmed[marker_len..];
         let mut spans = vec![Span::styled(
             format!("{indent}{marker}"),
-            Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().success)
+                .add_modifier(Modifier::BOLD),
         )];
         spans.extend(markdown_inline_spans(body));
         return Line::from(spans);
@@ -1588,7 +1885,7 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
             let end = index + end + 2;
             spans.push(span(
                 chars[index..end].iter().collect::<String>(),
-                WARNING,
+                colors().warning,
                 None,
                 Modifier::empty(),
             ));
@@ -1609,7 +1906,7 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
                 let end = close + end + 3;
                 spans.push(span(
                     chars[index..end].iter().collect::<String>(),
-                    ACCENT,
+                    colors().accent,
                     None,
                     Modifier::UNDERLINED,
                 ));
@@ -1623,14 +1920,14 @@ fn markdown_inline_spans(line: &str) -> Vec<Span<'static>> {
         }
         spans.push(span(
             chars[index..end].iter().collect::<String>(),
-            TEXT,
+            colors().text,
             None,
             Modifier::empty(),
         ));
         index = end;
     }
     if spans.is_empty() {
-        spans.push(span(String::new(), TEXT, None, Modifier::empty()));
+        spans.push(span(String::new(), colors().text, None, Modifier::empty()));
     }
     spans
 }
@@ -1640,7 +1937,9 @@ fn render_mermaid_source_line(line: &str) -> Line<'static> {
     if trimmed.starts_with("%%") {
         return Line::from(Span::styled(
             line.to_string(),
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default()
+                .fg(colors().muted)
+                .add_modifier(Modifier::ITALIC),
         ));
     }
     if trimmed.starts_with("flowchart")
@@ -1651,18 +1950,18 @@ fn render_mermaid_source_line(line: &str) -> Line<'static> {
         return Line::from(Span::styled(
             line.to_string(),
             Style::default()
-                .fg(ACCENT_BRIGHT)
+                .fg(colors().accent_bright)
                 .add_modifier(Modifier::BOLD),
         ));
     }
     let mut spans = Vec::new();
     for token in line.split_inclusive(|character: char| character.is_whitespace()) {
         let color = if token.contains("-->") || token.contains("->") || token.contains("==") {
-            SUCCESS
+            colors().success
         } else if token.contains('[') || token.contains('{') || token.contains('(') {
-            ACCENT
+            colors().accent
         } else {
-            TEXT
+            colors().text
         };
         spans.push(Span::styled(token.to_string(), Style::default().fg(color)));
     }
@@ -1681,13 +1980,21 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
             .filter_map(parse_sequence_edge)
             .map(|(from, to, label)| {
                 Line::from(vec![
-                    Span::styled(format!("{from:<16}"), Style::default().fg(ACCENT_BRIGHT)),
+                    Span::styled(
+                        format!("{from:<16}"),
+                        Style::default().fg(colors().accent_bright),
+                    ),
                     Span::styled(
                         " ──▶ ",
-                        Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(colors().success)
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(format!("{to:<16}"), Style::default().fg(ACCENT_BRIGHT)),
-                    Span::styled(label, Style::default().fg(TEXT)),
+                    Span::styled(
+                        format!("{to:<16}"),
+                        Style::default().fg(colors().accent_bright),
+                    ),
+                    Span::styled(label, Style::default().fg(colors().text)),
                 ])
             })
             .collect::<Vec<_>>();
@@ -1717,9 +2024,11 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
     let mut rows = vec![Line::from(vec![
         Span::styled(
             "DIAGRAM ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(colors().accent)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(direction.to_string(), Style::default().fg(MUTED)),
+        Span::styled(direction.to_string(), Style::default().fg(colors().muted)),
     ])];
     for (from, to, label) in edges {
         let from_label = nodes.get(&from).map(String::as_str).unwrap_or(&from);
@@ -1736,21 +2045,23 @@ fn render_mermaid(content: &str) -> Option<Vec<Line<'static>>> {
         let mut line = vec![
             Span::styled(
                 format!("[{}]", from_label),
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ),
             Span::styled(
                 arrow.to_string(),
-                Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(colors().success)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("[{}]", to_label),
-                Style::default().fg(ACCENT_BRIGHT),
+                Style::default().fg(colors().accent_bright),
             ),
         ];
         if let Some(label) = label {
             line.push(Span::styled(
                 format!("  {label}"),
-                Style::default().fg(PURPLE),
+                Style::default().fg(colors().core),
             ));
         }
         rows.push(Line::from(line));
@@ -1852,6 +2163,12 @@ mod tests {
             .join("\n")
     }
 
+    fn has_selection_treatment(span: &Span<'static>) -> bool {
+        span.style.bg == Some(colors().selection)
+            || (colors().selection == Color::Reset
+                && span.style.add_modifier.contains(Modifier::REVERSED))
+    }
+
     #[test]
     fn classifies_common_development_files() {
         assert_eq!(classify("src/lib.rs"), FileKind::Rust);
@@ -1938,12 +2255,7 @@ mod tests {
             "○ src/main.rs · cursor 1:8 · actor local · 1 lines\n▶  1 │ fn main() { true }",
             Some(&selection),
         );
-        assert!(
-            output.lines[1]
-                .spans
-                .iter()
-                .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
-        );
+        assert!(output.lines[1].spans.iter().any(has_selection_treatment));
     }
 
     #[test]
@@ -1960,11 +2272,12 @@ mod tests {
         let rendered = symbols(output.clone());
         assert!(!rendered.contains("DIAGRAM LR"));
         assert!(rendered.contains("flowchart LR"));
-        assert!(output.lines.iter().any(|line| {
-            line.spans
+        assert!(
+            output
+                .lines
                 .iter()
-                .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
-        }));
+                .any(|line| { line.spans.iter().any(has_selection_treatment) })
+        );
     }
 
     #[test]
@@ -1978,6 +2291,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -1986,7 +2300,7 @@ mod tests {
             output.lines[0]
                 .spans
                 .iter()
-                .any(|span| span.style.bg == Some(ACCENT_BRIGHT)),
+                .any(|span| span.style.bg == Some(colors().accent_bright)),
             "cursor cell should be visibly highlighted"
         );
         assert_eq!(output.lines[0].spans[0].content, "▶   1 │ ");
@@ -2007,6 +2321,7 @@ mod tests {
             &EditorDecorations {
                 marks: &marks,
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2020,7 +2335,11 @@ mod tests {
 
     #[test]
     fn editable_renderer_appends_muted_inlay_suffixes() {
-        let inlays = [(1, ": ()".into())];
+        let inlays = [super::super::editor::EditorInlay {
+            line: 1,
+            column: None,
+            label: ": ()".into(),
+        }];
         let output = render_editable_source(
             "src/main.rs",
             "fn main() {}\n",
@@ -2030,6 +2349,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &inlays,
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2044,6 +2364,138 @@ mod tests {
     }
 
     #[test]
+    fn editable_renderer_places_argument_inlays_at_their_source_columns() {
+        let inlays = [
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(4),
+                label: "left:".into(),
+            },
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(11),
+                label: "right:".into(),
+            },
+        ];
+        let output = render_editable_source(
+            "src/main.rs",
+            "sum(alpha, beta)\n",
+            1,
+            1,
+            None,
+            &EditorDecorations {
+                marks: &[],
+                inlays: &inlays,
+                semantic: &[],
+                extra_selections: &[],
+            },
+        );
+        let text = output.lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(
+            text.contains("sum(") && text.contains("left:") && text.contains("right:"),
+            "{text}"
+        );
+        let left = text.find("left:").unwrap();
+        let alpha = text.find("alpha").unwrap();
+        let right = text.find("right:").unwrap();
+        let beta = text.find("beta").unwrap();
+        assert!(left < alpha && alpha < right && right < beta);
+        assert!(output.lines[0].spans.iter().any(|span| {
+            span.content.contains("left:") && span.style.add_modifier.contains(Modifier::ITALIC)
+        }));
+    }
+
+    #[test]
+    fn wrapped_editor_keeps_positional_inlays_outside_source_indices() {
+        let inlays = [
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(4),
+                label: "left:".into(),
+            },
+            super::super::editor::EditorInlay {
+                line: 1,
+                column: Some(11),
+                label: "right:".into(),
+            },
+        ];
+        let output = render_editable_source_wrapped(
+            "src/main.rs",
+            "sum(alpha, beta)\n",
+            1,
+            12,
+            None,
+            24,
+            &EditorDecorations {
+                marks: &[],
+                inlays: &inlays,
+                semantic: &[],
+                extra_selections: &[],
+            },
+        );
+        let text = output
+            .text
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.contains("left:"), "{text}");
+        assert!(text.contains("right:"), "{text}");
+        assert!(output.cursor.is_some(), "source cursor remains mapped");
+    }
+
+    #[test]
+    fn wrapped_tabs_keep_source_indices_and_cursor_cell_position() {
+        let decorations = EditorDecorations {
+            marks: &[],
+            inlays: &[],
+            semantic: &[],
+            extra_selections: &[],
+        };
+        let wrapped =
+            render_editable_source_wrapped("a.rs", "\t東京_value", 1, 2, None, 40, &decorations);
+        let cursor = wrapped.cursor.unwrap();
+        assert_eq!(cursor.column, editor_gutter_prefix_width(1, &[]) + 4);
+        assert!(
+            wrapped
+                .text
+                .lines
+                .iter()
+                .all(|line| !line.to_string().contains('\t'))
+        );
+        let diff = render_diff_wrapped("a.rs", "@@ -1 +1 @@\n-\told\n+\tnew_value\n", 18);
+        assert!(
+            diff.lines
+                .iter()
+                .all(|line| line.width() <= 18 && !line.to_string().contains('\t'))
+        );
+    }
+
+    #[test]
+    fn narrow_diff_continuations_keep_their_gutter_and_change_style() {
+        let diff = "@@ -1 +1 @@\n-    old_value = '東京東京東京東京東京'\n+    new_value = '東京東京東京東京東京'\n";
+        let text = render_diff_wrapped("a.py", diff, 24);
+        assert!(text.lines.iter().all(|line| line.width() <= 24));
+        let continued = text
+            .lines
+            .iter()
+            .filter(|line| line.spans.first().is_some_and(|s| s.content.contains('↪')))
+            .collect::<Vec<_>>();
+        assert!(continued.len() >= 2);
+        assert!(
+            continued
+                .iter()
+                .all(|line| line.spans[1].content == "+" || line.spans[1].content == "-")
+        );
+        assert!(continued.iter().all(|line| line.style.bg.is_some()));
+    }
+
+    #[test]
     fn wrapped_editable_source_renders_cursor_on_empty_active_line() {
         let wrapped = render_editable_source_wrapped(
             "src/main.rs",
@@ -2055,6 +2507,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2077,6 +2530,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2095,6 +2549,7 @@ mod tests {
         let decorations = EditorDecorations {
             marks: &[],
             inlays: &[],
+            semantic: &[],
             extra_selections: &[],
         };
         let mut plain = render_editable_source("src/main.rs", "abcdef", 1, 4, None, &decorations);
@@ -2138,6 +2593,7 @@ mod tests {
             &EditorDecorations {
                 marks: &[],
                 inlays: &[],
+                semantic: &[],
                 extra_selections: &[],
             },
         );
@@ -2145,11 +2601,7 @@ mod tests {
             .text
             .lines
             .iter()
-            .filter(|line| {
-                line.spans
-                    .iter()
-                    .any(|span| span.style.bg == Some(ACTIVE_BACKGROUND))
-            })
+            .filter(|line| line.spans.iter().any(has_selection_treatment))
             .count();
         assert!(selected_rows > 1);
     }
@@ -2226,5 +2678,77 @@ mod tests {
         let plain = symbols(rendered);
         assert!(plain.starts_with("fn main() {}"));
         assert!(plain.len() >= MAX_HIGHLIGHT_BYTES);
+    }
+}
+
+#[cfg(test)]
+mod grapheme_width_tests {
+    use super::*;
+
+    fn decorations() -> EditorDecorations<'static> {
+        EditorDecorations {
+            marks: &[],
+            inlays: &[],
+            semantic: &[],
+            extra_selections: &[],
+        }
+    }
+
+    #[test]
+    fn wrapped_editable_source_never_splits_joined_graphemes() {
+        let content = "ab👩‍💻cd界界e\u{301}xyz";
+        for width in 10..22 {
+            let wrapped = render_editable_source_wrapped(
+                "plain.txt",
+                content,
+                1,
+                1,
+                None,
+                width,
+                &decorations(),
+            );
+            assert!(
+                wrapped
+                    .text
+                    .lines
+                    .iter()
+                    .all(|line| line.width() <= usize::from(width)),
+                "width {width}"
+            );
+            for row in wrapped.text.lines.iter().map(Line::to_string) {
+                if row.contains('\u{200d}') {
+                    assert!(row.contains("👩‍💻"), "split ZWJ row: {row:?}");
+                }
+                if row.contains('\u{301}') {
+                    assert!(row.contains("e\u{301}"), "split accent row: {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cursor_and_selection_track_complete_joined_graphemes() {
+        let decorations = decorations();
+        let wrapped =
+            render_editable_source_wrapped("plain.txt", "x👩‍💻y", 1, 5, None, 12, &decorations);
+        let cursor = wrapped.cursor.expect("cursor after joined emoji");
+        assert!(cursor.column < 12);
+
+        let selection = crate::development::TextSelection {
+            anchor: crate::development::TextPosition { line: 1, column: 2 },
+            active: crate::development::TextPosition { line: 1, column: 5 },
+        };
+        let rendered =
+            render_editable_source("plain.txt", "x👩‍💻y", 1, 1, Some(&selection), &decorations);
+        for span in rendered.lines[0]
+            .spans
+            .iter()
+            .filter(|span| span.content.contains('\u{200d}'))
+        {
+            assert!(
+                span.content.contains("👩‍💻"),
+                "split selection span: {span:?}"
+            );
+        }
     }
 }

@@ -1,3 +1,5 @@
+mod recovery;
+pub(crate) mod resource_edits;
 use super::editor::{selection_offsets, text_position_at_offset, text_position_offset};
 use super::{
     Actor, DevelopmentError, DevelopmentEventKind, DevelopmentGraph, DevelopmentResult,
@@ -63,6 +65,18 @@ pub struct BrowserConfig {
 pub struct EditorConfig {
     #[serde(default)]
     pub engine: Option<String>,
+    #[serde(default)]
+    pub save_actions: SaveActionConfig,
+    #[serde(default)]
+    pub languages: BTreeMap<String, SaveActionConfig>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveActionConfig {
+    pub format: Option<bool>,
+    pub organize_imports: Option<bool>,
+    pub server: Option<String>,
+    pub tab_size: Option<u8>,
+    pub insert_spaces: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,6 +182,7 @@ pub struct ExternalFileSnapshot {
 
 pub struct ProjectWorkspace {
     root: PathBuf,
+    recovery: recovery::Journal,
     detection: ProjectDetection,
     config: GlassProjectConfig,
     buffers: BTreeMap<String, EditorBuffer>,
@@ -187,6 +202,7 @@ pub struct ProjectWorkspace {
     proposals: BTreeMap<String, super::EditorProposal>,
     checkpoints: BTreeMap<String, super::EditorCheckpoint>,
     checkpoints_path: PathBuf,
+    breakpoints: crate::debug_breakpoints::BreakpointStore,
     next_editor_id: u64,
 }
 
@@ -244,6 +260,9 @@ impl ProjectWorkspace {
         let timeline = Timeline::for_project(&root)?;
         let graph_path = timeline.path().with_file_name("graph.json");
         let checkpoints_path = timeline.path().with_file_name("editor-checkpoints.json");
+        let breakpoints = crate::debug_breakpoints::BreakpointStore::new(
+            timeline.path().parent().expect("project state directory"),
+        );
         let graph = DevelopmentGraph::load(&graph_path)?;
         let checkpoints = load_editor_checkpoints(&checkpoints_path)?;
         let comments = comments_from_timeline(&timeline);
@@ -261,6 +280,10 @@ impl ProjectWorkspace {
         }
         let mut workspace = Self {
             root: root.clone(),
+            recovery: recovery::Journal::new(
+                timeline.path().parent().unwrap().to_path_buf(),
+                root.clone(),
+            ),
             detection,
             config,
             buffers: BTreeMap::new(),
@@ -280,12 +303,14 @@ impl ProjectWorkspace {
             proposals,
             checkpoints,
             checkpoints_path,
+            breakpoints,
             next_editor_id,
         };
         let _ = workspace.record(
             DevelopmentEventKind::WorkspaceOpened,
             serde_json::json!({"root": root}),
         );
+        workspace.recover_unsaved_buffers();
         Ok(workspace)
     }
 
@@ -447,6 +472,7 @@ impl ProjectWorkspace {
         self.buffers.insert(path.to_string(), updated.clone());
         self.revision = revision;
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(updated)
     }
 
@@ -837,6 +863,7 @@ impl ProjectWorkspace {
         self.redo = redo;
         self.revision = revision;
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(restored_buffers)
     }
 
@@ -1011,7 +1038,7 @@ impl ProjectWorkspace {
         path: &str,
         actor: Actor,
     ) -> DevelopmentResult<EditorBuffer> {
-        let (_, relative) = self.resolve_path(path, false)?;
+        let (_, relative) = self.resolve_path(path, true)?;
         if let Some(existing) = self.buffers.get(&relative) {
             return Ok(existing.clone());
         }
@@ -1062,11 +1089,26 @@ impl ProjectWorkspace {
         self.buffers.insert(relative.clone(), buffer.clone());
         self.undo.remove(&relative);
         self.redo.remove(&relative);
+        self.queue_editor_recovery();
         Ok(buffer)
     }
 
     pub fn buffers(&self) -> impl Iterator<Item = &EditorBuffer> {
         self.buffers.values()
+    }
+
+    pub(crate) fn close_buffer(&mut self, path: &str) -> DevelopmentResult<EditorBuffer> {
+        let (_, relative) = self.resolve_path(path, true)?;
+        let buffer = self
+            .buffers
+            .remove(&relative)
+            .ok_or_else(|| DevelopmentError::NotFound(format!("buffer {relative}")))?;
+        self.undo.remove(&relative);
+        self.redo.remove(&relative);
+        self.revision = self.revision.saturating_add(1);
+        self.invalidate_tree_cache();
+        self.queue_editor_recovery();
+        Ok(buffer)
     }
 
     /// Reconcile only currently open buffers against their confined paths.
@@ -1156,6 +1198,90 @@ impl ProjectWorkspace {
         self.resolve_path(path, false).map(|(_, relative)| relative)
     }
 
+    fn debug_options_store(&self) -> crate::debug_options::Store {
+        crate::debug_options::Store::new(
+            self.timeline
+                .path()
+                .parent()
+                .expect("project state directory"),
+        )
+    }
+    pub(crate) fn debug_options(&self) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().load()
+    }
+    pub(crate) fn set_debug_watches(
+        &self,
+        watches: Vec<String>,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().watches(watches)
+    }
+    pub(crate) fn set_advanced_debug_settings(
+        &self,
+        settings: crate::debugger::advanced::Settings,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        self.debug_options_store().advanced(settings)
+    }
+    pub(crate) fn set_breakpoint_conditions(
+        &self,
+        path: &str,
+        line: u32,
+        conditions: crate::debug_options::Conditions,
+    ) -> DevelopmentResult<crate::debug_options::Options> {
+        let path = self.normalize_existing_file_path(path)?;
+        let buffer = self
+            .buffer(&path)
+            .filter(|buffer| !buffer.dirty)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "Save the source buffer before configuring a breakpoint".into(),
+                )
+            })?;
+        if buffer.cursor_line != line {
+            return Err(DevelopmentError::Conflict(
+                "Cursor moved. Open breakpoint conditions again.".into(),
+            ));
+        }
+        let options = self
+            .debug_options_store()
+            .condition(path.clone(), line, conditions)?;
+        self.breakpoints.ensure(path, line).map_err(|error| {
+            DevelopmentError::Config(format!(
+                "Conditions saved, but enabling the breakpoint failed: {error}"
+            ))
+        })?;
+        Ok(options)
+    }
+
+    pub(crate) fn saved_breakpoints(
+        &self,
+    ) -> DevelopmentResult<crate::debug_breakpoints::SavedBreakpoints> {
+        self.breakpoints.load()
+    }
+
+    pub(crate) fn toggle_saved_breakpoint(
+        &self,
+        path: &str,
+        expected_line: Option<u32>,
+    ) -> DevelopmentResult<(crate::debug_breakpoints::SavedBreakpoints, bool, u32)> {
+        let path = self.normalize_existing_file_path(path)?;
+        let buffer = self
+            .buffer(&path)
+            .filter(|buffer| !buffer.dirty)
+            .ok_or_else(|| {
+                DevelopmentError::InvalidInput(
+                    "open a saved source file to toggle a breakpoint".into(),
+                )
+            })?;
+        let line = buffer.cursor_line;
+        if expected_line.is_some_and(|expected| expected != line) {
+            return Err(DevelopmentError::Conflict(
+                "cursor moved while waiting to toggle the breakpoint".into(),
+            ));
+        }
+        let (saved, added) = self.breakpoints.toggle(path, line)?;
+        Ok((saved, added, line))
+    }
+
     pub(crate) fn edit_buffer(
         &mut self,
         path: &str,
@@ -1205,6 +1331,7 @@ impl ProjectWorkspace {
         buffer.actor = actor;
         self.revision = self.revision.saturating_add(1);
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(())
     }
 
@@ -1227,6 +1354,7 @@ impl ProjectWorkspace {
         saved.external_change = None;
         saved.dirty = false;
         self.buffers.insert(path.into(), saved.clone());
+        self.queue_editor_recovery();
         Ok(saved)
     }
 
@@ -1248,6 +1376,7 @@ impl ProjectWorkspace {
         self.revision = self.revision.saturating_add(1);
         let result = buffer.clone();
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(result)
     }
 
@@ -1269,6 +1398,7 @@ impl ProjectWorkspace {
         self.revision = self.revision.saturating_add(1);
         let result = buffer.clone();
         self.invalidate_tree_cache();
+        self.queue_editor_recovery();
         Ok(result)
     }
 
@@ -1349,6 +1479,7 @@ impl ProjectWorkspace {
             self.redo.insert(destination_relative.clone(), history);
         }
         self.revision = self.revision.saturating_add(1);
+        self.queue_editor_recovery();
         self.record_as(
             actor,
             DevelopmentEventKind::FileSaved,
@@ -1391,6 +1522,7 @@ impl ProjectWorkspace {
         self.undo.remove(&relative);
         self.redo.remove(&relative);
         self.revision = self.revision.saturating_add(1);
+        self.queue_editor_recovery();
         self.record_as(
             actor,
             DevelopmentEventKind::FileSaved,

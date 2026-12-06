@@ -1,4 +1,9 @@
 //! Resident test discovery and execution service.
+pub(crate) mod explorer;
+mod selection;
+mod test_cursor;
+pub(crate) use selection::supports_cursor;
+pub(crate) use test_cursor::script_test_at;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,6 +115,8 @@ pub struct TestCaseResult {
 pub struct TestRun {
     pub id: String,
     pub suite_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_filter: Option<String>,
     pub actor_id: String,
     pub workspace_revision: u64,
     pub started_at_ms: u64,
@@ -185,6 +192,66 @@ impl TestService {
         workspace_revision: u64,
         timeout: Option<Duration>,
     ) -> TestResult<TestRun> {
+        self.start_filtered(
+            run_id,
+            suite_id,
+            actor_id,
+            workspace_revision,
+            timeout,
+            None,
+        )
+    }
+
+    pub(crate) fn start_filtered(
+        &mut self,
+        run_id: &str,
+        suite_id: &str,
+        actor_id: &str,
+        workspace_revision: u64,
+        timeout: Option<Duration>,
+        test_filter: Option<&str>,
+    ) -> TestResult<TestRun> {
+        self.start_filtered_inner(
+            run_id,
+            suite_id,
+            actor_id,
+            workspace_revision,
+            timeout,
+            (test_filter, None),
+        )
+    }
+    pub(crate) fn start_explorer(
+        &mut self,
+        run_id: &str,
+        suite_id: &str,
+        revision: u64,
+        case: &explorer::Case,
+    ) -> TestResult<TestRun> {
+        let suite = self
+            .suites
+            .get(suite_id)
+            .ok_or_else(|| TestError::NotFound("Test suite disappeared".into()))?;
+        let args =
+            explorer::run_arguments(&self.root, suite, case).map_err(TestError::InvalidInput)?;
+        self.start_filtered_inner(
+            run_id,
+            suite_id,
+            "local",
+            revision,
+            None,
+            (Some(&case.filter), Some(args)),
+        )
+    }
+    fn start_filtered_inner(
+        &mut self,
+        run_id: &str,
+        suite_id: &str,
+        actor_id: &str,
+        workspace_revision: u64,
+        timeout: Option<Duration>,
+        selection: (Option<&str>, Option<Vec<String>>),
+    ) -> TestResult<TestRun> {
+        let (test_filter, explorer_args) = selection;
         validate_name(run_id, "test run")?;
         validate_name(actor_id, "test actor")?;
         if self.running.contains_key(run_id)
@@ -209,8 +276,18 @@ impl TestService {
                 "test timeout must be between 1 ms and 1 hour".into(),
             ));
         }
-        let mut child = Command::new(&suite.program)
-            .args(&suite.arguments)
+        let selected_args = match explorer_args {
+            Some(args) => Some(args),
+            None => test_filter
+                .map(|filter| selection::arguments(&self.root, suite, filter))
+                .transpose()?,
+        };
+        let mut command = Command::new(&suite.program);
+        command.args(&suite.arguments);
+        if let Some(args) = selected_args {
+            command.args(args);
+        }
+        let mut child = command
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -227,6 +304,7 @@ impl TestService {
         let snapshot = TestRun {
             id: run_id.to_string(),
             suite_id: suite_id.to_string(),
+            test_filter: test_filter.map(str::to_owned),
             actor_id: actor_id.to_string(),
             workspace_revision,
             started_at_ms: unix_time_ms(),
@@ -426,7 +504,7 @@ fn discover_suites(root: &Path) -> TestResult<Vec<TestSuite>> {
     Ok(suites)
 }
 
-fn read_bounded_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_bounded_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     if file.metadata()?.len() > limit {
         return Err(std::io::Error::new(

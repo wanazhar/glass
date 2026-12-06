@@ -14,6 +14,38 @@
       "text": "Ctrl-Shift-T  open project conversations on Agent"
     },
     {
+      "keys": ["u"],
+      "text": "Git u conflict recovery · choose regions, edit and save the result, stage, continue or abort"
+    },
+    {
+      "keys": ["l", "Shift-L", "Ctrl-Shift-L", "Ctrl-Shift-B"],
+      "text": "Git l commit history · Shift-L file history · Code Ctrl-Shift-L file history · Ctrl-Shift-B blame"
+    },
+    {
+      "keys": ["F5", "F10", "F11", "Shift-F11", "Space d"],
+      "text": "Code Space d debug actions · F5 run or continue · F10 over · F11 into · Shift-F11 out"
+    },
+    {
+      "keys": ["F9"],
+      "text": "Code F9  toggle a saved breakpoint"
+    },
+    {
+      "keys": ["Ctrl-Shift-M"],
+      "text": "Code Ctrl-Shift-M  problems and failing checks"
+    },
+    {
+      "keys": ["Ctrl-Shift-F"],
+      "text": "Ctrl-Shift-F  source search in Code · transcript search in Agent"
+    },
+    {
+      "keys": ["Ctrl-Alt-F"],
+      "text": "Ctrl-Alt-F  find messages across project threads"
+    },
+    {
+      "keys": ["Ctrl-Shift-D"],
+      "text": "Ctrl-Shift-D  review the selected thread's recorded commit"
+    },
+    {
       "keys": ["/", "Ctrl-K"],
       "text": "/  Core commands and Glass workspace actions · Ctrl-K Glass action palette"
     },

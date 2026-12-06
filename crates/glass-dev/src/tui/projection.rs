@@ -421,6 +421,66 @@ pub(super) struct SubagentActivityCard {
     pub child_session_id: String,
     pub task_index: usize,
     pub task_count: usize,
+    pub handoff: ChildHandoff,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(super) struct ChildHandoff {
+    pub result: String,
+    pub evidence: String,
+    pub blocker: String,
+}
+
+impl ChildHandoff {
+    pub fn from_row(row: &Value) -> Self {
+        let handoff = &row["handoff"];
+        let read = |key, cap| bounded_display_text(handoff[key].as_str().unwrap_or_default(), cap);
+        let mut result = read("result", 1024);
+        let mut blocker = read("blocker", 1024);
+        if handoff["truncated"].as_bool() == Some(true) {
+            if !result.is_empty() {
+                result = append_truncated(result, true);
+            } else if !blocker.is_empty() {
+                blocker = append_truncated(blocker, true);
+            }
+        }
+        Self {
+            result,
+            blocker,
+            evidence: read("evidence", 512),
+        }
+    }
+
+    pub fn record_evidence(&mut self, summary: &str, output: &str) {
+        let detail = if summary.trim().is_empty() {
+            output
+        } else {
+            summary
+        };
+        let detail = bounded_display_text(detail, 512);
+        if !detail.is_empty() {
+            self.evidence = detail;
+        }
+    }
+
+    pub fn finish(&mut self, state: &str, result: &str, error: &str, truncated: bool) {
+        if state == "failed" && error.trim().is_empty() {
+            self.blocker = append_truncated(bounded_display_text(result, 1024), truncated);
+        } else {
+            self.result = append_truncated(bounded_display_text(result, 1024), truncated);
+            self.blocker = bounded_display_text(error, 1024);
+        }
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("Child report", self.result.as_str()),
+            ("Blocker", self.blocker.as_str()),
+            ("Evidence", self.evidence.as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,7 +539,7 @@ struct ActivityAccumulator {
     state: String,
     task_text: String,
     updates: Vec<String>,
-    result: String,
+    handoff: ChildHandoff,
 }
 
 impl SubagentActivityEvent {
@@ -555,6 +615,9 @@ impl ActivityAccumulator {
                 is_error,
             } => {
                 self.state = "running".into();
+                if !is_error {
+                    self.handoff.record_evidence(&summary, &text);
+                }
                 let status = if is_error { "failed" } else { "completed" };
                 let preview = bounded_display_text(&text, 320);
                 let detail = if preview.is_empty() {
@@ -578,13 +641,9 @@ impl ActivityAccumulator {
                 error,
                 truncated,
             } => {
+                self.handoff.finish(&state, &result, &error, truncated);
                 self.state = state;
                 self.finished = true;
-                self.result =
-                    bounded_display_text(if result.is_empty() { &error } else { &result }, 1_024);
-                if truncated {
-                    self.result.push_str(" … [truncated]");
-                }
             }
         }
         true
@@ -621,9 +680,11 @@ impl ActivityAccumulator {
         };
         let mut output = vec![format!("Assigned task · {task}")];
         output.extend(self.updates);
-        if !self.result.is_empty() {
-            output.push(format!("Child report · {}", self.result));
-        }
+        output.extend(
+            self.handoff
+                .lines()
+                .map(|(label, text)| format!("{label} · {text}")),
+        );
         let call_id = format!("subagent:{}:{}", self.task_id, self.child_session_id);
         let tool_card = glass_tui::ToolCard {
             expanded: false,
@@ -655,6 +716,7 @@ impl ActivityAccumulator {
                 child_session_id: self.child_session_id,
                 task_index: self.task_index,
                 task_count: self.task_count,
+                handoff: self.handoff,
             }),
         }
     }

@@ -1485,6 +1485,8 @@ dependencies = [
  "libc",
  "portable-pty",
  "ratatui",
+ "regex",
+ "quick-xml",
  "reqwest",
  "rmpv",
  "rusqlite",
@@ -1554,6 +1556,7 @@ dependencies = [
  "ratatui",
  "ratatui-core",
  "serde_json",
+ "unicode-segmentation",
  "unicode-width 0.2.0",
  "zeroize",
 ]

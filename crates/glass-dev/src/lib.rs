@@ -127,14 +127,18 @@ pub mod browser;
 pub mod cli;
 /// Managed Glass Core runtime readiness and resident sessions.
 pub mod core_runtime;
+mod coverage;
 /// User and project customization loading.
 pub mod customization;
 /// Resident development daemon integration.
 pub mod daemon;
 /// Debugging and semantic breakpoint support.
+mod debug_breakpoints;
+mod debug_options;
 pub mod debugger;
 /// Files, editors, processes, language services, and project execution.
 pub mod development;
+mod editor_save;
 /// Experiment orchestration and comparison.
 pub mod experiments;
 /// One-shot adapters for installed external coding agents.
@@ -151,6 +155,7 @@ pub mod harness;
 pub mod intelligence;
 /// Kernel process and runtime integration.
 pub mod kernels;
+mod language_routes;
 /// LSP-facing language service integration.
 pub mod lsp;
 /// MCP server and tool integration.

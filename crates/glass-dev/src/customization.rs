@@ -58,6 +58,8 @@ pub struct AgentConfig {
 pub struct EditorConfig {
     pub engine: Option<String>,
     pub fim: FimConfig,
+    pub save_actions: crate::development::project::SaveActionConfig,
+    pub languages: BTreeMap<String, crate::development::project::SaveActionConfig>,
 }
 
 /// Optional fill-in-the-middle provider for editor ghosts.
@@ -90,6 +92,9 @@ pub struct DapServerConfig {
     pub args: Vec<String>,
     pub tcp_address: Option<String>,
     pub connect_timeout_ms: u64,
+    pub launch: Option<Value>,
+    pub attach: Option<Value>,
+    pub follow_source: bool,
 }
 
 impl Default for DapServerConfig {
@@ -99,6 +104,9 @@ impl Default for DapServerConfig {
             args: Vec::new(),
             tcp_address: None,
             connect_timeout_ms: 5_000,
+            launch: None,
+            attach: None,
+            follow_source: false,
         }
     }
 }
@@ -722,6 +730,16 @@ fn validate_config(config: &GlassConfig) -> DevelopmentResult<()> {
         validate_name(name)?;
         validate_command(command)?;
     }
+    for (name, entry) in &config.dap {
+        if let Some(launch) = &entry.launch {
+            validate_name(name)?;
+            if !launch.is_object() || serde_json::to_vec(launch)?.len() > 64 * 1024 {
+                return Err(DevelopmentError::Config(format!(
+                    "DAP launch profile {name} requires an object of at most 64 KiB"
+                )));
+            }
+        }
+    }
     for (name, tool) in &config.tools {
         validate_name(name)?;
         validate_command(&tool.command)?;
@@ -1209,6 +1227,17 @@ input_schema = {{ type = "object", required = ["text"] }}
         }
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn customization_accepts_editor_save_actions_and_language_overrides() {
+        let config: GlassConfig = toml::from_str("[editor.save_actions]\nformat=true\norganize_imports=true\n[editor.languages.python]\nserver='python'\nformat=false\n").unwrap();
+        assert_eq!(config.editor.save_actions.format, Some(true));
+        assert_eq!(
+            config.editor.languages["python"].server.as_deref(),
+            Some("python")
+        );
+        assert_eq!(config.editor.languages["python"].format, Some(false));
     }
 
     #[test]

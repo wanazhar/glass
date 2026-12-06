@@ -20,6 +20,7 @@ pub struct ToolJob {
     pub id: u64,
     pub call: crate::development::ToolCall,
     pub context: crate::tools::DevelopmentToolContext,
+    code_debug_stop: Option<super::code_debug::Stop>,
 }
 
 pub struct ToolJobResult {
@@ -36,12 +37,165 @@ pub struct VisualJobResult {
 }
 
 /// Commands the UI sends to the worker.
-pub enum ActorRequest {
+enum ActorRequest {
     /// Recompute every snapshot field immediately.
     Refresh,
     /// Recompute only conversation tail fields (cheap, high frequency).
     RefreshConversation,
     Tool(Box<ToolJob>),
+    DebugConsole {
+        request: super::debug_console::Request,
+        reply: Sender<Result<super::debug_console::Response, String>>,
+    },
+    GitSigning {
+        request: super::git_signing::Request,
+        reply: Sender<Result<super::git_signing::Response, String>>,
+    },
+    SelectiveStash {
+        request: super::selective_stash::Request,
+        reply: Sender<Result<super::selective_stash::Response, String>>,
+    },
+    GitResolve {
+        request: super::git_resolve::Request,
+        reply: Sender<Result<super::git_resolve::Response, String>>,
+    },
+    DebugWorkflows {
+        request: super::debug_workflows::Request,
+        reply: Sender<Result<super::debug_workflows::Response, String>>,
+    },
+    Coverage {
+        request: super::coverage::Request,
+        reply: Sender<Result<super::coverage::Response, String>>,
+    },
+    LanguageRoute {
+        path: String,
+        reply: Sender<Result<String, String>>,
+    },
+    CodeStructure {
+        request: super::code_structure::Request,
+        reply: Sender<Result<super::code_structure::Response, String>>,
+    },
+    TestExplorer {
+        request: super::test_explorer::Request,
+        reply: Sender<Result<super::test_explorer::Response, String>>,
+    },
+    SaveEditor {
+        buffer: crate::development::EditorBuffer,
+        reply: Sender<Result<crate::development::EditorBuffer, String>>,
+    },
+    RepositoryAssets {
+        request: super::repository_assets::Request,
+        reply: Sender<Result<super::repository_assets::Response, String>>,
+    },
+    DebugAdvanced {
+        request: super::debug_advanced::Request,
+        reply: Sender<Result<super::debug_advanced::Response, String>>,
+    },
+    CodeHierarchy {
+        request: super::code_hierarchy::Request,
+        reply: Sender<Result<super::code_hierarchy::Response, String>>,
+    },
+    CodeAssist {
+        request: super::code_assist::Request,
+        reply: Sender<Result<super::code_assist::Response, String>>,
+    },
+    DebugSettings {
+        request: super::code_watches::Request,
+        reply: Sender<Result<super::code_watches::Response, String>>,
+    },
+    InspectCodeDebug {
+        stop: super::code_debug::Stop,
+        query: super::code_debug::Query,
+        reply: Sender<Result<super::code_debug::Inspection, String>>,
+    },
+    ProjectSearch(Sender<Result<super::project_search::Archives, String>>),
+    CodeSearch {
+        pattern: String,
+        scope: String,
+        regex: bool,
+        reply: Sender<Result<super::code_search::SearchResults, String>>,
+    },
+    PreviewCodeReplacement {
+        pattern: String,
+        scope: String,
+        regex: bool,
+        replacement: String,
+        reply: Sender<Result<super::code_search::ReplacementPreview, String>>,
+    },
+    RefactorActions {
+        request: super::refactors::Request,
+        reply: Sender<Result<super::problems::QuickFixes, String>>,
+    },
+    ProblemQuickFixes {
+        diagnostic: crate::development::LanguageDiagnostic,
+        reply: Sender<Result<super::problems::QuickFixes, String>>,
+    },
+    ApplyCodeReplacement {
+        preview: Arc<super::code_search::ReplacementPreview>,
+        reply: Sender<Result<usize, String>>,
+    },
+    GitRecovery {
+        path: Option<String>,
+        reply: Sender<Result<crate::git::GitRecovery, String>>,
+    },
+    EditGitConflict {
+        edit: super::git_recovery::ConflictEdit,
+        reply: Sender<Result<crate::git::GitRecovery, String>>,
+    },
+    GitHistory {
+        tip: Option<String>,
+        path: Option<String>,
+        reply: Sender<Result<crate::git::GitHistory, String>>,
+    },
+    GitBlame {
+        path: String,
+        start: usize,
+        reply: Sender<Result<crate::git::blame::BlameSnapshot, String>>,
+    },
+    GitStash {
+        request: super::git_history::StashRequest,
+        reply: Sender<Result<super::git_history::StashResult, String>>,
+    },
+    GitWorktree {
+        request: super::git_worktrees::Request,
+        reply: Sender<Result<super::git_worktrees::Response, String>>,
+    },
+    PrReview {
+        request: super::pr_review::Request,
+        reply: Sender<Result<super::pr_review::Response, String>>,
+    },
+    RepoManager {
+        request: super::repository_manager::Request,
+        reply: Sender<Result<super::repository_manager::Response, String>>,
+    },
+    GitTools {
+        request: super::git_tools::Request,
+        reply: Sender<Result<super::git_tools::Response, String>>,
+    },
+    GitSync {
+        request: super::git_sync::Request,
+        reply: Sender<Result<super::git_sync::Response, String>>,
+    },
+    GitCommitAction {
+        request: super::git_actions::Request,
+        reply: Sender<Result<super::git_actions::Response, String>>,
+    },
+    CommitReview {
+        head: String,
+        base: Option<String>,
+        paths: Vec<String>,
+        reply: Sender<Result<crate::git::GitCommitReview, String>>,
+    },
+    BranchComparison {
+        base: String,
+        target: String,
+        reply: Sender<Result<crate::git::GitBranchComparison, String>>,
+    },
+    ComparisonSource {
+        commit: String,
+        path: String,
+        reply: Sender<Result<String, String>>,
+    },
     Screenshot {
         id: u64,
         columns: u16,
@@ -140,6 +294,7 @@ pub struct DisplaySnapshot {
     /// Typed lifecycle state for each resident agent; the TUI uses this to
     /// replace optimistic "thinking" copy when a turn actually settles.
     pub agent_states: Vec<(crate::AgentId, crate::AgentStatus)>,
+    pub(super) task_attention_items: Vec<super::state::AttentionItem>,
     pub thread_picker_items: Vec<super::state::ThreadPickerItem>,
     pub editor_proposals: Vec<crate::development::EditorProposal>,
     pub harnesses: String,
@@ -169,14 +324,23 @@ pub struct DisplaySnapshot {
     pub github: crate::github::GitHubStatus,
     pub github_review: String,
     pub tests: String,
+    pub(super) run_targets: Vec<super::run_menu::RunTarget>,
+    pub(super) problems: Vec<super::problems::Problem>,
     pub kernels: String,
     pub debugger: String,
     pub debug_sessions: Vec<DebugSessionRow>,
+    pub(super) debug_profile_frames: Vec<(String, crate::debugger::ProfileFrame)>,
+    pub(super) debug_stops: Vec<super::code_debug::Stop>,
+    pub(super) saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    pub(super) breakpoints_read_at: Option<Instant>,
+    pub(super) verified_breakpoints:
+        std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
     pub replay: String,
     pub workflow: String,
     pub workspace_status: String,
     pub experiments: String,
     pub files: Vec<String>,
+    pub ignored_files: Option<Vec<String>>,
     pub browser: String,
     pub root: String,
     pub project_revision: u64,
@@ -382,6 +546,7 @@ pub struct CoreTaskRow {
     pub parent: Option<String>,
     pub background: bool,
     pub dependency_count: usize,
+    pub dependencies: Vec<String>,
 }
 
 fn bounded_task_label(value: &serde_json::Value, fallback: &str) -> String {
@@ -442,7 +607,28 @@ fn core_task_graph(events: &[crate::AgentEvent]) -> Option<CoreTaskGraph> {
                     .collect()
             }),
             background: task["background"].as_bool().unwrap_or(false),
-            dependency_count: task["dependencyCount"].as_u64().unwrap_or(0) as usize,
+            dependency_count: task["dependencyCount"]
+                .as_u64()
+                .map(|count| count as usize)
+                .unwrap_or_else(|| task["on"].as_array().map_or(0, std::vec::Vec::len)),
+            dependencies: task["on"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(8)
+                .filter_map(|dependency| {
+                    dependency
+                        .as_str()
+                        .or_else(|| dependency["id"].as_str())
+                        .map(|id| {
+                            id.chars()
+                                .filter(|character| !character.is_control())
+                                .take(128)
+                                .collect::<String>()
+                        })
+                })
+                .filter(|id| !id.is_empty())
+                .collect(),
         })
         .collect();
     Some(CoreTaskGraph {
@@ -515,6 +701,192 @@ pub struct SnapshotWorker {
 }
 
 impl SnapshotWorker {
+    pub(super) fn refactor_actions(
+        &self,
+        request: super::refactors::Request,
+    ) -> Result<Receiver<Result<super::problems::QuickFixes, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RefactorActions { request, reply })
+            .map_err(|_| "Refactor worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn problem_quick_fixes(
+        &self,
+        diagnostic: crate::development::LanguageDiagnostic,
+    ) -> Result<Receiver<Result<super::problems::QuickFixes, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::ProblemQuickFixes { diagnostic, reply })
+            .map_err(|_| "Snapshot worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn repository_assets(
+        &self,
+        request: super::repository_assets::Request,
+    ) -> Result<Receiver<Result<super::repository_assets::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RepositoryAssets { request, reply })
+            .map_err(|_| "Repository asset worker stopped".to_owned())?;
+        Ok(result)
+    }
+    pub(super) fn debug_advanced(
+        &self,
+        request: super::debug_advanced::Request,
+    ) -> Result<Receiver<Result<super::debug_advanced::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::DebugAdvanced { request, reply })
+            .map_err(|_| "Debugger worker stopped".to_owned())?;
+        Ok(result)
+    }
+    pub(super) fn code_hierarchy(
+        &self,
+        request: super::code_hierarchy::Request,
+    ) -> Result<Receiver<Result<super::code_hierarchy::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CodeHierarchy { request, reply })
+            .map_err(|_| "Hierarchy worker stopped".to_owned())?;
+        Ok(result)
+    }
+    pub(super) fn debug_console(
+        &self,
+        request: super::debug_console::Request,
+    ) -> Result<Receiver<Result<super::debug_console::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::DebugConsole { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn git_signing(
+        &self,
+        request: super::git_signing::Request,
+    ) -> Result<Receiver<Result<super::git_signing::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::GitSigning { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn selective_stash(
+        &self,
+        request: super::selective_stash::Request,
+    ) -> Result<Receiver<Result<super::selective_stash::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::SelectiveStash { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn git_resolve(
+        &self,
+        request: super::git_resolve::Request,
+    ) -> Result<Receiver<Result<super::git_resolve::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::GitResolve { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn debug_workflows(
+        &self,
+        request: super::debug_workflows::Request,
+    ) -> Result<Receiver<Result<super::debug_workflows::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::DebugWorkflows { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn coverage(
+        &self,
+        request: super::coverage::Request,
+    ) -> Result<Receiver<Result<super::coverage::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::Coverage { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn language_route(
+        &self,
+        path: String,
+    ) -> Result<Receiver<Result<String, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::LanguageRoute { path, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn code_structure(
+        &self,
+        request: super::code_structure::Request,
+    ) -> Result<Receiver<Result<super::code_structure::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::CodeStructure { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn test_explorer(
+        &self,
+        request: super::test_explorer::Request,
+    ) -> Result<Receiver<Result<super::test_explorer::Response, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::TestExplorer { request, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn save_editor(
+        &self,
+        buffer: crate::development::EditorBuffer,
+    ) -> Result<Receiver<Result<crate::development::EditorBuffer, String>>, String> {
+        let (reply, rx) = channel();
+        self.requests
+            .send(ActorRequest::SaveEditor { buffer, reply })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+    pub(super) fn code_assist(
+        &self,
+        request: super::code_assist::Request,
+    ) -> Result<Receiver<Result<super::code_assist::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CodeAssist { request, reply })
+            .map_err(|_| "Language worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn debug_settings(
+        &self,
+        request: super::code_watches::Request,
+    ) -> Result<Receiver<Result<super::code_watches::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::DebugSettings { request, reply })
+            .map_err(|_| "Debug settings worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn inspect_code_debug(
+        &self,
+        stop: super::code_debug::Stop,
+        query: super::code_debug::Query,
+    ) -> Result<Receiver<Result<super::code_debug::Inspection, String>>, String> {
+        let (reply, response) = channel();
+        self.requests
+            .send(ActorRequest::InspectCodeDebug { stop, query, reply })
+            .map_err(|_| "Workspace worker stopped".to_owned())?;
+        Ok(response)
+    }
+
     /// Spawn the worker for one workspace. The state is only used for its
     /// shared workspace handle; the UI retains its own clone.
     pub fn spawn(state: &DevTuiState) -> Self {
@@ -596,12 +968,258 @@ impl SnapshotWorker {
         call: crate::development::ToolCall,
         context: crate::tools::DevelopmentToolContext,
     ) -> Result<u64, String> {
+        self.submit_tool_at_debug_stop(call, context, None)
+    }
+
+    pub(super) fn submit_tool_at_debug_stop(
+        &mut self,
+        call: crate::development::ToolCall,
+        context: crate::tools::DevelopmentToolContext,
+        code_debug_stop: Option<super::code_debug::Stop>,
+    ) -> Result<u64, String> {
         let id = self.next_job_id;
         self.next_job_id = self.next_job_id.saturating_add(1);
         self.requests
-            .send(ActorRequest::Tool(Box::new(ToolJob { id, call, context })))
+            .send(ActorRequest::Tool(Box::new(ToolJob {
+                id,
+                call,
+                context,
+                code_debug_stop,
+            })))
             .map_err(|_| "snapshot worker stopped".to_string())?;
         Ok(id)
+    }
+
+    pub(super) fn project_search_archives(
+        &self,
+    ) -> Result<Receiver<Result<super::project_search::Archives, String>>, String> {
+        let (send, receive) = channel();
+        self.requests
+            .send(ActorRequest::ProjectSearch(send))
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(receive)
+    }
+
+    pub(super) fn submit_code_search(
+        &self,
+        pattern: String,
+        scope: String,
+        regex: bool,
+    ) -> Result<Receiver<Result<super::code_search::SearchResults, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::CodeSearch {
+                pattern,
+                scope,
+                regex,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
+    pub(super) fn preview_code_replacement(
+        &self,
+        pattern: String,
+        scope: String,
+        regex: bool,
+        replacement: String,
+    ) -> Result<Receiver<Result<super::code_search::ReplacementPreview, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::PreviewCodeReplacement {
+                pattern,
+                scope,
+                regex,
+                replacement,
+                reply,
+            })
+            .map_err(|_| "Snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
+    pub(super) fn apply_code_replacement(
+        &self,
+        preview: Arc<super::code_search::ReplacementPreview>,
+    ) -> Result<Receiver<Result<usize, String>>, String> {
+        let (reply, receiver) = channel();
+        self.requests
+            .send(ActorRequest::ApplyCodeReplacement { preview, reply })
+            .map_err(|_| "Snapshot worker stopped".to_string())?;
+        Ok(receiver)
+    }
+
+    pub(super) fn submit_git_recovery(
+        &self,
+        path: Option<String>,
+    ) -> Result<Receiver<Result<crate::git::GitRecovery, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitRecovery { path, reply })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
+    pub(super) fn submit_git_blame(
+        &self,
+        path: String,
+        start: usize,
+    ) -> Result<Receiver<Result<crate::git::blame::BlameSnapshot, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitBlame { path, start, reply })
+            .map_err(|_| "Git blame worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn pr_review(
+        &self,
+        request: super::pr_review::Request,
+    ) -> Result<Receiver<Result<super::pr_review::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::PrReview { request, reply })
+            .map_err(|_| "PR review worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn repository_manager(
+        &self,
+        request: super::repository_manager::Request,
+    ) -> Result<Receiver<Result<super::repository_manager::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::RepoManager { request, reply })
+            .map_err(|_| "Repository worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn git_tools(
+        &self,
+        request: super::git_tools::Request,
+    ) -> Result<Receiver<Result<super::git_tools::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitTools { request, reply })
+            .map_err(|_| "Git maintenance worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn git_sync(
+        &self,
+        request: super::git_sync::Request,
+    ) -> Result<Receiver<Result<super::git_sync::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitSync { request, reply })
+            .map_err(|_| "Remote worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn commit_action(
+        &self,
+        request: super::git_actions::Request,
+    ) -> Result<Receiver<Result<super::git_actions::Response, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitCommitAction { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(result)
+    }
+
+    pub(super) fn edit_git_conflict(
+        &self,
+        edit: super::git_recovery::ConflictEdit,
+    ) -> Result<Receiver<Result<crate::git::GitRecovery, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::EditGitConflict { edit, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn submit_git_worktree(
+        &self,
+        request: super::git_worktrees::Request,
+    ) -> Result<Receiver<Result<super::git_worktrees::Response, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::GitWorktree { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn submit_git_stash(
+        &self,
+        request: super::git_history::StashRequest,
+    ) -> Result<Receiver<Result<super::git_history::StashResult, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::GitStash { request, reply })
+            .map_err(|_| "Git worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn submit_git_history(
+        &self,
+        tip: Option<String>,
+        path: Option<String>,
+    ) -> Result<Receiver<Result<crate::git::GitHistory, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::GitHistory { tip, path, reply })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
+    pub(super) fn submit_commit_review(
+        &self,
+        head: String,
+        base: Option<String>,
+        paths: Vec<String>,
+    ) -> Result<Receiver<Result<crate::git::GitCommitReview, String>>, String> {
+        let (reply, result) = channel();
+        self.requests
+            .send(ActorRequest::CommitReview {
+                head,
+                base,
+                paths,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_string())?;
+        Ok(result)
+    }
+
+    pub(super) fn submit_branch_comparison(
+        &self,
+        base: String,
+        target: String,
+    ) -> Result<Receiver<Result<crate::git::GitBranchComparison, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::BranchComparison {
+                base,
+                target,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_owned())?;
+        Ok(receipt)
+    }
+
+    pub(super) fn submit_comparison_source(
+        &self,
+        commit: String,
+        path: String,
+    ) -> Result<Receiver<Result<String, String>>, String> {
+        let (reply, receipt) = channel();
+        self.requests
+            .send(ActorRequest::ComparisonSource {
+                commit,
+                path,
+                reply,
+            })
+            .map_err(|_| "snapshot worker stopped".to_owned())?;
+        Ok(receipt)
     }
 
     pub fn try_job_result(&self) -> Result<Option<ToolJobResult>, String> {
@@ -727,15 +1345,507 @@ fn worker_loop(
             }
             ActorRequest::Tool(job) => {
                 let tool = job.call.name.clone();
-                let result = workspace
-                    .lock()
-                    .and_then(|mut locked| locked.execute_tool(&job.call, &job.context))
-                    .map_err(|error| error.to_string());
+                let result = (|| {
+                    let mut locked = workspace.lock().map_err(|error| error.to_string())?;
+                    if let Some(stop) = &job.code_debug_stop {
+                        stopped_profile(&mut locked, stop)?;
+                    }
+                    locked
+                        .execute_tool(&job.call, &job.context)
+                        .map_err(|error| error.to_string())
+                })();
                 let _ = job_results.send(ToolJobResult {
                     id: job.id,
                     tool,
                     result,
                 });
+            }
+            ActorRequest::RepositoryAssets { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::repository_assets::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::DebugAdvanced { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::debug_advanced::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::CodeHierarchy { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_hierarchy::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::DebugConsole { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::debug_console::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitSigning { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::git_signing::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::SelectiveStash { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::selective_stash::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitResolve { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::git_resolve::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::DebugWorkflows { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::debug_workflows::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::Coverage { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::coverage::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::LanguageRoute { path, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| {
+                        if ws.customization().config().lsp.is_empty()
+                            && ws.language().names().next().is_none()
+                        {
+                            Ok(String::new())
+                        } else {
+                            crate::language_routes::resolve(&mut ws, &path)
+                        }
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::CodeStructure { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_structure::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::TestExplorer { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::test_explorer::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::SaveEditor { buffer, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| crate::editor_save::save(&mut ws, &buffer));
+                let _ = reply.send(result);
+            }
+            ActorRequest::CodeAssist { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut ws| super::code_assist::execute(&mut ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::DebugSettings { request, reply } => {
+                let result =
+                    workspace
+                        .lock()
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut workspace| {
+                            super::code_watches::execute(&mut workspace, request)
+                        });
+                let _ = reply.send(result);
+            }
+            ActorRequest::InspectCodeDebug { stop, query, reply } => {
+                let result = (|| {
+                    let mut locked = workspace.lock().map_err(|error| error.to_string())?;
+                    let debugger = stopped_profile(&mut locked, &stop)?;
+                    let (stack, locals, watches) = match query {
+                        super::code_debug::Query::Stack(frame, expressions) => {
+                            let stack = debugger
+                                .editor_stack(stop.event.thread_id)
+                                .map_err(|error| error.to_string())?;
+                            let frame =
+                                frame.or_else(|| stack["stackFrames"].get(0)?["id"].as_i64());
+                            let locals = frame.map_or_else(
+                                || Ok(serde_json::json!({"variables":[]})),
+                                |frame| {
+                                    debugger
+                                        .editor_locals(frame)
+                                        .map_err(|error| error.to_string())
+                                },
+                            );
+                            let mut watches = Vec::new();
+                            for expression in expressions.into_iter().take(16) {
+                                let value = debugger
+                                    .evaluate(&expression, frame, "watch")
+                                    .map(|value| {
+                                        value["result"]
+                                            .as_str()
+                                            .unwrap_or("No value reported")
+                                            .chars()
+                                            .filter(|c| !c.is_control())
+                                            .take(4096)
+                                            .collect()
+                                    })
+                                    .map_err(|error| {
+                                        let text = match error {
+                                            crate::debugger::DebugError::Adapter(detail) => detail
+                                                .strip_prefix("evaluate: ")
+                                                .unwrap_or(&detail)
+                                                .to_owned(),
+                                            other => other.to_string(),
+                                        };
+                                        text.chars().filter(|c| !c.is_control()).take(512).collect()
+                                    });
+                                debugger
+                                    .profile_frame()
+                                    .map_err(|error| error.to_string())?;
+                                if debugger.profile_stop() != Some(stop.event) {
+                                    return Err(
+                                        "Stopped thread changed during watch evaluation".into()
+                                    );
+                                }
+                                watches.push(super::code_debug::WatchValue { expression, value });
+                            }
+                            (Some(stack), locals, Some(watches))
+                        }
+                        super::code_debug::Query::Children(reference) => (
+                            None,
+                            debugger
+                                .editor_variables(reference)
+                                .map_err(|error| error.to_string()),
+                            None,
+                        ),
+                    };
+                    stopped_profile(&mut locked, &stop)?;
+                    Ok(super::code_debug::Inspection {
+                        stack,
+                        locals,
+                        watches,
+                    })
+                })();
+                let _ = reply.send(result);
+            }
+            ActorRequest::ProjectSearch(reply) => {
+                let sources = workspace
+                    .lock()
+                    .and_then(|mut workspace| workspace.agents().project_search_journals());
+                let _ = reply.send(
+                    sources
+                        .map(super::project_search::read_archives)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            ActorRequest::CodeSearch {
+                pattern,
+                scope,
+                regex,
+                reply,
+            } => {
+                let call = crate::development::ToolCall {
+                    id: "code-search".into(),
+                    name: "glass.file.grep".into(),
+                    arguments: serde_json::json!({
+                        "path":scope,
+                        "regex":regex,
+                        "ignoreCase":true,
+                        "context":3,
+                        "limit":100
+                    }),
+                };
+                let result = workspace
+                    .lock()
+                    .and_then(|mut workspace| {
+                        crate::development::agent::grep_tool_files(
+                            workspace.project_mut(),
+                            &call,
+                            &pattern,
+                            true,
+                        )
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        serde_json::from_value(value).map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::PreviewCodeReplacement {
+                pattern,
+                scope,
+                regex,
+                replacement,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut locked| {
+                        super::code_search::preview_replacement(
+                            locked.project_mut(),
+                            &pattern,
+                            &scope,
+                            regex,
+                            &replacement,
+                        )
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::ApplyCodeReplacement { preview, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut locked| {
+                        let count = super::code_search::apply_replacement(locked.project_mut(), &preview)?;
+                        if let Some(plan) = &preview.resource {
+                            let mut retired = std::collections::BTreeSet::new();
+                            for node in &plan.nodes {
+                                if node.content.is_none() {
+                                    retired.insert(node.path.clone());
+                                }
+                                if let Some(origin) = &node.origin && origin != &node.path {
+                                    retired.insert(origin.clone());
+                                }
+                            }
+                            let names: Vec<_> = locked.language().names().map(str::to_owned).collect();
+                            for name in names {
+                                if let Ok(client) = locked.language().client_mut(&name) {
+                                    for path in &retired {
+                                        if let Err(error) = client.retire_editor_document(path) {
+                                            tracing::warn!(%error, "file refactor committed but LSP close failed");
+                                        }
+                                    }
+                                    for node in &plan.nodes {
+                                        if let Some(content) = &node.content && let Err(error) = client.sync_document_with_content(&node.path, content) {
+                                            tracing::warn!(%error, "file refactor committed but LSP refresh failed");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(count)
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitRecovery { path, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        super::git_recovery::read_recovery(&workspace, path.as_deref())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::EditGitConflict { edit, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut workspace| {
+                        super::git_recovery::apply_choice(&mut workspace, edit)
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitWorktree { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        let git = workspace.git().ok_or("Git repository unavailable")?;
+                        super::git_worktrees::execute(git, request)
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::PrReview { request, reply } => {
+                let root = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .map(|ws| ws.project().root().to_path_buf());
+                let result = root.and_then(|root| super::pr_review::execute(&root, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::RepoManager { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|ws| super::repository_manager::execute(&ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitTools { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|ws| super::git_tools::execute(&ws, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitSync { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| super::git_sync::execute(&workspace, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitCommitAction { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| super::git_actions::execute(&workspace, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitStash { request, reply } => {
+                use super::git_history::{StashRequest, StashResult};
+                let result = (|| {
+                    let locked = workspace.lock().map_err(|error| error.to_string())?;
+                    let git = locked.git().cloned().ok_or("Git repository unavailable")?;
+                    let mutation =
+                        matches!(request, StashRequest::Apply(_) | StashRequest::Create(_));
+                    if mutation && locked.project().buffers().any(|buffer| buffer.dirty) {
+                        return Err(
+                            "Save or discard unsaved Code buffers before changing stashes".into(),
+                        );
+                    }
+                    if !mutation {
+                        drop(locked);
+                    }
+                    match request {
+                        StashRequest::List => git.stash_entries().map(StashResult::List),
+                        StashRequest::Diff(id) => git.stash_diff(&id).map(StashResult::Diff),
+                        StashRequest::Apply(id) => git
+                            .apply_stash(&id)
+                            .map(|()| StashResult::Changed("Stash applied and kept in the list")),
+                        StashRequest::Create(untracked) => {
+                            git.stash_workspace_changes(untracked).map(|()| {
+                                StashResult::Changed("Stash creation finished · list refreshed")
+                            })
+                        }
+                    }
+                    .map_err(|error| error.to_string())
+                })();
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitHistory { tip, path, reply } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.history(tip.as_deref(), path.as_deref())
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::GitBlame { path, start, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|error| error.to_string())
+                    .and_then(|workspace| {
+                        let git = workspace
+                            .git()
+                            .cloned()
+                            .ok_or("Git repository unavailable")?;
+                        let content = workspace
+                            .project()
+                            .buffer_or_file_content(&path)
+                            .map_err(|error| error.to_string())?;
+                        Ok((git, content))
+                    })
+                    .and_then(|(git, content)| {
+                        git.blame_snapshot(&path, content, start)
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::CommitReview {
+                head,
+                base,
+                paths,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        match base {
+                            Some(base) if paths.is_empty() => {
+                                git.compare_history_tips(&base, &head)
+                            }
+                            Some(base) => git.compare_history_paths(&base, &head, &paths),
+                            None => git.commit_review(&head),
+                        }
+                        .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::BranchComparison {
+                base,
+                target,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.branch_comparison(&base, &target)
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::ComparisonSource {
+                commit,
+                path,
+                reply,
+            } => {
+                let result = workspace
+                    .lock()
+                    .map(|locked| locked.git().cloned())
+                    .map_err(|error| error.to_string())
+                    .and_then(|git| git.ok_or_else(|| "Git repository unavailable".into()))
+                    .and_then(|git| {
+                        git.comparison_source(&commit, &path)
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = reply.send(result);
+            }
+            ActorRequest::RefactorActions { request, reply } => {
+                let result = workspace
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut workspace| super::refactors::execute(&mut workspace, request));
+                let _ = reply.send(result);
+            }
+            ActorRequest::ProblemQuickFixes { diagnostic, reply } => {
+                let result =
+                    workspace
+                        .lock()
+                        .map_err(|err| err.to_string())
+                        .and_then(|mut workspace| {
+                            super::problems::diagnostic_fixes(&mut workspace, &diagnostic)
+                        });
+                let _ = reply.send(result);
             }
             ActorRequest::RefreshConversation => {
                 conversation_requested.store(false, Ordering::Release);
@@ -787,7 +1897,10 @@ fn worker_loop(
                 dirty.store(false, Ordering::Release);
             }
             ActorRequest::Refresh => {
-                refresh_requested.store(false, Ordering::Release);
+                // Coalesce requests throughout the pass, including timer-driven passes.
+                // Clearing this before compute queues back-to-back snapshots and can
+                // starve editor operations waiting for the workspace between passes.
+                refresh_requested.store(true, Ordering::Release);
                 let started = Instant::now();
                 let mut snapshot = compute_snapshot(
                     &workspace,
@@ -850,6 +1963,7 @@ fn worker_loop(
                     *slot = Some(snapshot);
                 }
                 dirty.store(false, Ordering::Release);
+                refresh_requested.store(false, Ordering::Release);
             }
         }
     }
@@ -857,6 +1971,23 @@ fn worker_loop(
 
 /// One full snapshot pass. Mirrors DevTuiState::refresh but never touches
 /// UI-only fields (selection, scroll, status).
+fn stopped_profile<'a>(
+    workspace: &'a mut crate::workspace::DevelopmentWorkspace,
+    stop: &super::code_debug::Stop,
+) -> Result<&'a mut crate::debugger::DebuggerSession, String> {
+    let debugger = workspace
+        .debugger_mut(&stop.session)
+        .map_err(|error| error.to_string())?;
+    debugger
+        .profile_frame()
+        .map_err(|error| error.to_string())?;
+    if debugger.adapter_pid() == stop.pid && debugger.profile_stop() == Some(stop.event) {
+        Ok(debugger)
+    } else {
+        Err("Stopped thread changed · choose the action again".into())
+    }
+}
+
 fn compute_snapshot(
     workspace: &crate::SharedDevelopmentWorkspace,
     seeded: &mut bool,
@@ -869,18 +2000,9 @@ fn compute_snapshot(
         return snapshot;
     };
     *seeded = true;
-    snapshot.files = locked
-        .project()
-        .list_files()
-        .map(|entries| {
-            entries
-                .into_iter()
-                .filter(|entry| matches!(entry.kind, crate::development::FileKind::File))
-                .map(|entry| entry.path)
-                .take(512)
-                .collect()
-        })
-        .unwrap_or_default();
+    let (files, ignored) = super::file_browser::read(&locked);
+    snapshot.files = files;
+    snapshot.ignored_files = Some(ignored);
     snapshot.harnesses = crate::harness::summary();
     let agent_snapshots = locked.agents().list();
     snapshot.pending_secret_inputs = locked.agents().pending_secret_inputs().unwrap_or_default();
@@ -889,6 +2011,7 @@ fn compute_snapshot(
         .as_ref()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    snapshot.task_attention_items = super::state::project_task_attention(picker_tasks);
     snapshot.editor_proposals = locked.project().editor_proposals();
     snapshot.agent_states = agent_snapshots
         .as_ref()
@@ -1002,8 +2125,12 @@ fn compute_snapshot(
                     crate::TaskState::Running | crate::TaskState::Verifying => "●",
                     _ => "○",
                 };
+                let worktree = task.managed_worktree.as_ref().map_or_else(String::new, |receipt| {
+                    format!("\n  worktree {} · {}\n  {}", receipt.state.label(), receipt.branch(), task.worktree.display())
+                });
+                let error = task.last_error.as_ref().map_or_else(String::new, |error| format!("\n  {error}"));
                 format!(
-                    "{glyph} {}  {}  {}\n  goal {}\n  agent {} · attempt {} · model {} · thinking {}\n  depends {}\n  verification {}\n  evidence {}",
+                    "{glyph} {}  {}  {}{worktree}{error}\n  goal {}\n  agent {} · attempt {} · model {} · thinking {}\n  depends {}\n  verification {}\n  evidence {}",
                     task.id.as_str(),
                     task.state.label(),
                     task.title,
@@ -1100,6 +2227,51 @@ fn compute_snapshot(
     };
     let _ = locked.tests_mut().poll();
     let test_runs = locked.tests().results().rev().take(32).collect::<Vec<_>>();
+    use super::run_menu::RunTarget;
+    let config = locked.customization().config();
+    snapshot.run_targets.clear();
+    snapshot.problems = super::problems::project_problems(
+        locked.project().root(),
+        locked.project().diagnostics(),
+        &test_runs,
+    );
+    if let Some((suite, filter)) = snapshot.problems.iter().find_map(|problem| {
+        problem
+            .suite
+            .as_ref()
+            .map(|suite| (suite, &problem.test_filter))
+    }) {
+        snapshot.run_targets.push(RunTarget::Tests {
+            suite: suite.clone(),
+            filter: filter.clone(),
+            rerun: true,
+            supports_filter: None,
+        });
+    }
+    snapshot
+        .run_targets
+        .extend(locked.tests().suites().map(|suite| RunTarget::Tests {
+            suite: suite.id.clone(),
+            filter: None,
+            rerun: false,
+            supports_filter: crate::testing::supports_cursor(suite).then_some(suite.framework),
+        }));
+    snapshot.run_targets.extend(
+        config
+            .commands
+            .keys()
+            .take(64)
+            .cloned()
+            .map(RunTarget::Command),
+    );
+    snapshot.run_targets.extend(
+        config
+            .dap
+            .iter()
+            .filter(|(_, adapter)| adapter.launch.is_some())
+            .take(64)
+            .map(|(name, _)| RunTarget::Debug(name.clone())),
+    );
     snapshot.tests = if test_runs.is_empty() {
         "No test runs".into()
     } else {
@@ -1149,14 +2321,28 @@ fn compute_snapshot(
         .debugger_names()
         .map(str::to_string)
         .collect::<Vec<_>>();
+    snapshot.debug_profile_frames.clear();
+    snapshot.saved_breakpoints = locked.project().saved_breakpoints().unwrap_or_default();
+    snapshot.breakpoints_read_at = Some(Instant::now());
     let debug_rows = debugger_names
         .iter()
         .filter_map(|name| {
-            locked
-                .debugger_mut(name)
-                .ok()
-                .and_then(|debugger| debugger.snapshot().ok())
-                .map(|value| (name.clone(), value))
+            let debugger = locked.debugger_mut(name).ok()?;
+            if let Ok(Some(frame)) = debugger.profile_frame() {
+                snapshot.debug_profile_frames.push((name.clone(), frame));
+            }
+            if let Some(event) = debugger.profile_stop() {
+                snapshot.debug_stops.push(super::code_debug::Stop {
+                    session: name.clone(),
+                    pid: debugger.adapter_pid(),
+                    event,
+                });
+            }
+            let verified = debugger.verified_breakpoints();
+            if !verified.is_empty() {
+                snapshot.verified_breakpoints.insert(name.clone(), verified);
+            }
+            debugger.snapshot().ok().map(|value| (name.clone(), value))
         })
         .collect::<Vec<_>>();
     snapshot.debug_sessions = debug_rows
@@ -1576,6 +2762,7 @@ mod tests {
         assert_eq!(graph.tasks[0].parent.as_deref(), Some("parent-1"));
         assert!(graph.tasks[0].background);
         assert_eq!(graph.tasks[0].dependency_count, 1);
+        assert!(graph.tasks[0].dependencies.is_empty());
         assert!(!format!("{graph:?}").contains("must not be projected"));
     }
 
@@ -1599,6 +2786,8 @@ mod tests {
                 origin: crate::thread_store::CreationOrigin::Glass,
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,

@@ -46,10 +46,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FUZZ_TARGET: ${{ matrix.target }}
         run: |
+          # Use Rust's host triple rather than the prebuilt fuzz tool's target.
+          fuzz_host="$(rustc -vV | sed -n 's/^host: //p')"
           if [[ "${EVENT_NAME}" == "schedule" ]]; then
-            cargo fuzz run "${FUZZ_TARGET}" "fuzz/corpus/${FUZZ_TARGET}" -- -max_total_time=120
+            cargo fuzz run "${FUZZ_TARGET}" "fuzz/corpus/${FUZZ_TARGET}" --target "${fuzz_host}" -- -max_total_time=120
           else
-            cargo fuzz run "${FUZZ_TARGET}" "fuzz/corpus/${FUZZ_TARGET}" -- -runs=512
+            cargo fuzz run "${FUZZ_TARGET}" "fuzz/corpus/${FUZZ_TARGET}" --target "${fuzz_host}" -- -runs=512
           fi
 
   release-certification:

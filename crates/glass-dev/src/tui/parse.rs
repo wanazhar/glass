@@ -147,6 +147,55 @@ impl IncrementalSyntax {
         )
     }
 
+    pub(super) fn rust_test_at(
+        &mut self,
+        path: &str,
+        source: &str,
+        position: TextPosition,
+    ) -> Option<String> {
+        if !path.ends_with(".rs") {
+            return None;
+        }
+        let offset = text_position_offset(source, position)?;
+        let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+        let line = source[line_start..].split('\n').next()?;
+        let offset = offset.max(line_start + line.len() - line.trim_start().len());
+        let tree = self.sync_tree(path, source)?;
+        let mut node = tree
+            .root_node()
+            .named_descendant_for_byte_range(offset, offset)?;
+        while node.kind() != "function_item" {
+            if node.kind() == "attribute_item" {
+                node = node.next_named_sibling()?;
+            } else {
+                node = node.parent()?;
+            }
+        }
+        let mut sibling = node.prev_named_sibling();
+        while let Some(attribute) = sibling {
+            match attribute.kind() {
+                "attribute_item" => {
+                    let text = attribute.utf8_text(source.as_bytes()).ok()?;
+                    if text
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .eq("#[test]".chars())
+                    {
+                        return node
+                            .child_by_field_name("name")?
+                            .utf8_text(source.as_bytes())
+                            .ok()
+                            .map(str::to_owned);
+                    }
+                }
+                "line_comment" | "block_comment" => {}
+                _ => break,
+            }
+            sibling = attribute.prev_named_sibling();
+        }
+        None
+    }
+
     fn sync_tree(&mut self, path: &str, source: &str) -> Option<&Tree> {
         if source.len() > MAX_SOURCE_BYTES {
             self.drop_path(path);
@@ -962,6 +1011,24 @@ struct Point {
         assert!(old.is_char_boundary(edit.old_end_byte));
         assert!(new.is_char_boundary(edit.new_end_byte));
         assert!(edit.start_position.row >= 1);
+    }
+
+    #[test]
+    fn rust_test_at_cursor_requires_a_test_attribute() {
+        let source = "mod tests {\n    #[test]\n    fn selected() {\n        assert!(true);\n    }\n    fn ordinary() {}\n}\n";
+        let mut syntax = IncrementalSyntax::new();
+        for line in [2, 3, 4] {
+            assert_eq!(
+                syntax
+                    .rust_test_at("src/lib.rs", source, TextPosition { line, column: 1 })
+                    .as_deref(),
+                Some("selected")
+            );
+        }
+        assert_eq!(
+            syntax.rust_test_at("src/lib.rs", source, TextPosition { line: 6, column: 1 }),
+            None
+        );
     }
 
     #[test]

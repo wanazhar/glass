@@ -10,12 +10,122 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TUI_TOOL: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct DeferredTool {
+    call: ToolCall,
+    mutating: bool,
+    generation: u64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceAction {
     pub label: &'static str,
     pub command: &'static str,
     pub key: &'static str,
     pub description: &'static str,
+}
+
+pub(super) fn action_group(action: &SurfaceAction) -> &'static str {
+    let root = action.command.split_whitespace().next().unwrap_or_default();
+    if matches!(root, "agent" | "subagents")
+        || (action.command == "i" && action.label == "Compose message")
+    {
+        "Conversation"
+    } else if root.starts_with("git") || matches!(root, "github" | "repository-assets") {
+        "Git"
+    } else if root.starts_with("code-debug")
+        || root.starts_with("debug")
+        || matches!(root, "process" | "test" | "test-explorer" | "test-coverage")
+    {
+        "Run & Debug"
+    } else if root.starts_with("code-assist") || root.starts_with("code-structure") || root == "lsp"
+    {
+        "Language"
+    } else if matches!(root, "editor" | "open" | "i" | "Ctrl-S" | "source-search")
+        && action.command != "editor ignored-files"
+    {
+        "Files"
+    } else {
+        "Workspace"
+    }
+}
+
+pub(super) fn action_aliases(action: &SurfaceAction) -> &'static [&'static str] {
+    if action.command == "source-search" {
+        &["search", "find", "find in files"]
+    } else {
+        &[]
+    }
+}
+
+fn query_match_rank(action: &SurfaceAction, query: &str) -> u8 {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return 0;
+    }
+    let label = action.label.to_lowercase();
+    let aliases = action_aliases(action)
+        .iter()
+        .map(|alias| alias.to_lowercase())
+        .collect::<Vec<_>>();
+    if label == query {
+        return 0;
+    }
+    if aliases.contains(&query) {
+        return 1;
+    }
+    let boundary_prefix = |text: &str| {
+        text.strip_prefix(&query)
+            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_alphanumeric()))
+    };
+    if boundary_prefix(&label) || aliases.iter().any(|alias| boundary_prefix(alias)) {
+        return 2;
+    }
+    let token_hit = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|token| token == query)
+    };
+    if token_hit(&label) || aliases.iter().any(|alias| token_hit(alias)) {
+        return 3;
+    }
+    if label.contains(&query) || aliases.iter().any(|alias| alias.contains(&query)) {
+        return 4;
+    }
+    if action.command.to_lowercase().contains(&query) {
+        return 5;
+    }
+    if action.description.to_lowercase().contains(&query) {
+        return 6;
+    }
+    7
+}
+
+pub(super) fn palette_rank(
+    action: &SurfaceAction,
+    surface: DevSurface,
+    has_file: bool,
+    query: &str,
+) -> (u8, u8, u8, u8) {
+    let exact = u8::from(!action.label.eq_ignore_ascii_case(query.trim()));
+    let query_rank = query_match_rank(action, query);
+    let group = action_group(action);
+    let group_rank = match (surface, group) {
+        (DevSurface::Agent, "Conversation") => 0,
+        (DevSurface::Git, "Git") | (DevSurface::Terminal, "Run & Debug") => 0,
+        (DevSurface::Code, "Files") => 0,
+        (DevSurface::Code, "Language") => 1,
+        (DevSurface::Code, "Run & Debug") => 2,
+        (_, "Workspace") => 3,
+        (_, "Files") => 4,
+        (_, "Language") => 5,
+        (_, "Run & Debug") => 6,
+        _ => 7,
+    };
+    let preferred = if has_file {
+        action.command == "editor files" || action.command == "Ctrl-S"
+    } else {
+        action.command == "i" || action.command == "open"
+    };
+    (exact, query_rank, group_rank, u8::from(!preferred))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +210,14 @@ pub fn resolve_palette_submission(
     if normalized.split_whitespace().count() > 1
         && let Some(action) = selected
         && palette_label_resolves_to_action(&normalized, action)
+    {
+        return PaletteResolution::SelectedAction(action);
+    }
+
+    if let Some(action) = selected
+        && action_aliases(&action)
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(&normalized))
     {
         return PaletteResolution::SelectedAction(action);
     }
@@ -345,6 +463,12 @@ const CORE_AGENT_ACTIONS: &[SurfaceAction] = &[
         description: "queue a verified development task",
     },
     SurfaceAction {
+        label: "Create isolated task",
+        command: "task create-isolated TITLE PROMPT",
+        key: "/",
+        description: "queue a task on its own worktree from committed HEAD",
+    },
+    SurfaceAction {
         label: "Resume task",
         command: "task resume TASK_ID",
         key: "/",
@@ -360,6 +484,12 @@ const CORE_AGENT_ACTIONS: &[SurfaceAction] = &[
 
 const CODE_ACTIONS: &[SurfaceAction] = &[
     SurfaceAction {
+        label: "Toggle ignored files",
+        command: "editor ignored-files",
+        key: ":",
+        description: "show or hide generated and ignored project files",
+    },
+    SurfaceAction {
         label: "Open selected file full-screen",
         command: "Enter",
         key: "Enter",
@@ -370,6 +500,12 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         command: "i",
         key: ":",
         description: "open the focused buffer in the full-screen editor",
+    },
+    SurfaceAction {
+        label: "Search source",
+        command: "source-search",
+        key: ":",
+        description: "find text across project source files and preview matching lines",
     },
     SurfaceAction {
         label: "Replace selection",
@@ -414,10 +550,256 @@ const CODE_ACTIONS: &[SurfaceAction] = &[
         description: "save open buffers as an undoable checkpoint",
     },
     SurfaceAction {
+        label: "Find references",
+        command: "code-assist references",
+        key: ":",
+        description: "browse and open references without losing source edits",
+    },
+    SurfaceAction {
+        label: "Find implementations",
+        command: "code-assist implementations",
+        key: ":",
+        description: "browse implementation locations",
+    },
+    SurfaceAction {
+        label: "Go to definition",
+        command: "code-assist definition",
+        key: ":",
+        description: "choose a definition and jump to source",
+    },
+    SurfaceAction {
+        label: "Hover documentation",
+        command: "code-assist hover",
+        key: ":",
+        description: "read formatted symbol documentation",
+    },
+    SurfaceAction {
+        label: "Code locations",
+        command: "code-assist results",
+        key: ":",
+        description: "return to the previous language result list",
+    },
+    SurfaceAction {
+        label: "Open files",
+        command: "editor files",
+        key: "",
+        description: "switch between open documents without losing unsaved edits",
+    },
+    SurfaceAction {
+        label: "Close document",
+        command: "editor close",
+        key: "",
+        description: "close the focused document with an explicit dirty-file resolution",
+    },
+    SurfaceAction {
+        label: "Split editor",
+        command: "editor split",
+        key: ":",
+        description: "show two independent code panes",
+    },
+    SurfaceAction {
+        label: "Focus other editor",
+        command: "editor other",
+        key: ":",
+        description: "switch the active code pane",
+    },
+    SurfaceAction {
+        label: "Close editor split",
+        command: "editor unsplit",
+        key: ":",
+        description: "keep the active code pane",
+    },
+    SurfaceAction {
+        label: "Restore editor layout",
+        command: "editor restore-layout",
+        key: ":",
+        description: "restore open files and pane positions",
+    },
+    SurfaceAction {
+        label: "Symbol outline",
+        command: "code-structure outline",
+        key: ":",
+        description: "browse a persistent document symbol outline",
+    },
+    SurfaceAction {
+        label: "Hide symbol outline",
+        command: "code-structure hide",
+        key: ":",
+        description: "return the outline space to code",
+    },
+    SurfaceAction {
+        label: "Toggle code fold",
+        command: "code-structure fold",
+        key: ":",
+        description: "collapse or expand the block at the current line",
+    },
+    SurfaceAction {
+        label: "Fold all blocks",
+        command: "code-structure fold-all",
+        key: ":",
+        description: "collapse blocks while keeping the caret visible",
+    },
+    SurfaceAction {
+        label: "Unfold all blocks",
+        command: "code-structure unfold",
+        key: ":",
+        description: "show all source lines",
+    },
+    SurfaceAction {
+        label: "Refresh semantic colors",
+        command: "code-structure refresh",
+        key: ":",
+        description: "refresh document symbols, folds and semantic tokens",
+    },
+    SurfaceAction {
+        label: "Call hierarchy",
+        command: "code-hierarchy calls",
+        key: ":",
+        description: "expand incoming callers and outgoing calls",
+    },
+    SurfaceAction {
+        label: "Type hierarchy",
+        command: "code-hierarchy types",
+        key: ":",
+        description: "expand supertypes and subtypes",
+    },
+    SurfaceAction {
+        label: "Restore code hierarchy",
+        command: "code-hierarchy restore",
+        key: ":",
+        description: "return to the previous hierarchy tree",
+    },
+    SurfaceAction {
+        label: "Insert project snippet",
+        command: "code-assist snippets",
+        key: ":",
+        description: "choose a snippet from .glass/snippets.json",
+    },
+    SurfaceAction {
+        label: "Complete code",
+        command: "code-assist complete",
+        key: ":",
+        description: "choose an LSP completion and edit snippet fields",
+    },
+    SurfaceAction {
+        label: "Signature help",
+        command: "code-assist signature",
+        key: ":",
+        description: "show the active call signature and documentation",
+    },
+    SurfaceAction {
+        label: "Refactor selected code",
+        command: "lsp actions",
+        key: ":",
+        description: "review organize imports, extract, and other LSP text actions",
+    },
+    SurfaceAction {
         label: "Diagnostics",
         command: "lsp diagnostics",
         key: ":",
         description: "refresh language-server diagnostics",
+    },
+    SurfaceAction {
+        label: "Debug actions",
+        command: "code-debug actions",
+        key: ":",
+        description: "open the Code debug menu",
+    },
+    SurfaceAction {
+        label: "Watch expressions",
+        command: "code-debug watches",
+        key: ":",
+        description: "inspect saved expressions in the selected debug frame",
+    },
+    SurfaceAction {
+        label: "Advanced breakpoints",
+        command: "advanced-breakpoints",
+        key: ":",
+        description: "review logpoints, function/data breakpoints and exception filters",
+    },
+    SurfaceAction {
+        label: "Breakpoint conditions",
+        command: "code-debug condition",
+        key: ":",
+        description: "set a conditional or hit-count breakpoint at the cursor",
+    },
+    SurfaceAction {
+        label: "Toggle breakpoint",
+        command: "code-debug breakpoint",
+        key: ":",
+        description: "toggle a saved breakpoint at the cursor",
+    },
+    SurfaceAction {
+        label: "Attach debugger to process",
+        command: "debug-workflow attach",
+        key: ":",
+        description: "pick a local process and a configured DAP adapter",
+    },
+    SurfaceAction {
+        label: "Restart debug session",
+        command: "debug-workflow restart",
+        key: ":",
+        description: "review a restart of the selected debugger",
+    },
+    SurfaceAction {
+        label: "Run to cursor",
+        command: "debug-workflow cursor",
+        key: ":",
+        description: "continue to a temporary source breakpoint",
+    },
+    SurfaceAction {
+        label: "Debug console",
+        command: "debug-console",
+        key: ":",
+        description: "evaluate expressions and edit stopped local variables",
+    },
+    SurfaceAction {
+        label: "Test coverage",
+        command: "test-coverage",
+        key: ":",
+        description: "import coverage and inspect uncovered source lines",
+    },
+    SurfaceAction {
+        label: "Test explorer",
+        command: "test-explorer",
+        key: ":",
+        description: "collect, run and inspect individual tests",
+    },
+    SurfaceAction {
+        label: "Run and Debug",
+        command: "code-debug run",
+        key: ":",
+        description: "choose a command, test suite, or debug profile",
+    },
+    SurfaceAction {
+        label: "Continue stopped thread",
+        command: "code-debug continue",
+        key: ":",
+        description: "resume the paused debugger from Code",
+    },
+    SurfaceAction {
+        label: "Step over",
+        command: "code-debug over",
+        key: ":",
+        description: "execute the next line in the stopped thread",
+    },
+    SurfaceAction {
+        label: "Step into",
+        command: "code-debug in",
+        key: ":",
+        description: "enter the next call",
+    },
+    SurfaceAction {
+        label: "Step out",
+        command: "code-debug out",
+        key: ":",
+        description: "return from the current frame",
+    },
+    SurfaceAction {
+        label: "Inspect stack and locals",
+        command: "code-debug inspect",
+        key: ":",
+        description: "show the stopped call stack and local variables",
     },
 ];
 
@@ -555,6 +937,18 @@ const TASK_ACTIONS: &[SurfaceAction] = &[
         description: "queue a verified task",
     },
     SurfaceAction {
+        label: "Create isolated task",
+        command: "task create-isolated TITLE PROMPT",
+        key: ":",
+        description: "queue a task on its own worktree from committed HEAD",
+    },
+    SurfaceAction {
+        label: "Release task worktree",
+        command: "task release-worktree TASK_ID",
+        key: ":",
+        description: "remove a finished task's clean worktree and keep its branch",
+    },
+    SurfaceAction {
         label: "Overnight crew",
         command: "task crew GOAL",
         key: ":",
@@ -598,6 +992,60 @@ const GIT_ACTIONS: &[SurfaceAction] = &[
         command: "git branches",
         key: ":",
         description: "list project branches",
+    },
+    SurfaceAction {
+        label: "Pull request workbench",
+        command: "git-tools pull-requests",
+        key: ":",
+        description: "browse PR files, review threads, checks and publish reviewed feedback",
+    },
+    SurfaceAction {
+        label: "Submodules and Git LFS",
+        command: "repository-assets",
+        key: ":",
+        description: "inspect nested repositories, review checkouts, manage LFS patterns and objects",
+    },
+    SurfaceAction {
+        label: "Configure repository signing",
+        command: "git-signing settings",
+        key: ":",
+        description: "choose SSH/OpenPGP signing settings for this repository",
+    },
+    SurfaceAction {
+        label: "Create release tag",
+        command: "git-signing tag",
+        key: ":",
+        description: "review an annotated or signed tag at an exact commit",
+    },
+    SurfaceAction {
+        label: "Verify commit or tag",
+        command: "git-signing verify",
+        key: ":",
+        description: "verify the selected object with configured signing tools",
+    },
+    SurfaceAction {
+        label: "Selective stash",
+        command: "git-selective-stash",
+        key: ":",
+        description: "stash selected files or hunks and review apply pop drop",
+    },
+    SurfaceAction {
+        label: "Resolve whole conflict",
+        command: "git-whole-conflict",
+        key: ":",
+        description: "choose whole-file sides, deletion or a rename destination",
+    },
+    SurfaceAction {
+        label: "Repository management",
+        command: "git-tools admin",
+        key: ":",
+        description: "manage branches, tags, remotes and bisect",
+    },
+    SurfaceAction {
+        label: "Reflog recovery",
+        command: "git-tools reflog",
+        key: ":",
+        description: "recover a commit as a branch or review a reset",
     },
     SurfaceAction {
         label: "Review pull request",
@@ -718,6 +1166,12 @@ const MORE_ACTIONS: &[SurfaceAction] = &[
         command: "workspace",
         key: ":",
         description: "inspect resident workspace services",
+    },
+    SurfaceAction {
+        label: "Workspace theme",
+        command: "workspace theme NAME",
+        key: ":",
+        description: "Aurora, Amber, Monochrome, Orchid, Ocean, Light or Terminal",
     },
     SurfaceAction {
         label: "Harness catalog",
@@ -1341,6 +1795,30 @@ fn execute_workspace(
     parts: Vec<&str>,
 ) -> Result<String, String> {
     let action = parts.first().copied().unwrap_or("inspect");
+    if command == "workspace" && action == "theme" {
+        if parts.len() > 2 {
+            return Err("Use workspace theme NAME".into());
+        }
+        let selection = if let Some(name) = parts.get(1) {
+            glass_tui::theme::workspace::NAMES
+                .iter()
+                .position(|theme| theme.eq_ignore_ascii_case(name))
+                .or_else(|| name.eq_ignore_ascii_case("graphite").then_some(0))
+                .ok_or_else(|| {
+                    format!(
+                        "Choose a workspace theme: {}",
+                        glass_tui::theme::workspace::NAMES.join(", ")
+                    )
+                })?
+        } else {
+            glass_tui::theme::workspace::current()
+        };
+        state.open_theme_preview(selection);
+        return Ok(format!(
+            "Theme preview {} · ↑/↓ compare · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[selection]
+        ));
+    }
     if command == "daemon" {
         let (tool, mutating) = match action {
             "status" | "doctor" => ("glass.daemon.status", false),
@@ -2295,7 +2773,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        "create" | "create-after" => {
+        "create" | "create-after" | "create-isolated" => {
             let offset = usize::from(action == "create-after");
             let title = parts
                 .get(1 + offset)
@@ -2305,6 +2783,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 return Err("task create requires TITLE PROMPT".into());
             }
             let mut spec = TaskSpec::new(*title, prompt);
+            spec.isolated_worktree = action == "create-isolated";
             if action == "create-after" {
                 spec.dependencies.push(crate::TaskId::parse(
                     *parts
@@ -2321,13 +2800,14 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        "pause" | "resume" | "cancel" | "retry" | "override" => {
+        "pause" | "resume" | "cancel" | "retry" | "override" | "release-worktree" => {
             let task_id = parts.get(1).ok_or("task action requires TASK_ID")?;
             let tool = match action {
                 "pause" => "glass.task.pause",
                 "resume" => "glass.task.resume",
                 "cancel" => "glass.task.cancel",
                 "retry" => "glass.task.retry",
+                "release-worktree" => "glass.task.release-worktree",
                 _ => "glass.task.override-blocked",
             };
             execute_named_tool(
@@ -2376,7 +2856,7 @@ fn execute_task(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Str
                 DevSurface::Tasks,
             )
         }
-        _ => Err("task actions: core graph|abort, list, get, inspect, create, create-after, crew, wake, pause, resume, cancel, retry, reassign, override, evidence, verify".into()),
+        _ => Err("task actions: core graph|abort, list, get, inspect, create, create-after, create-isolated, crew, wake, pause, resume, cancel, retry, release-worktree, reassign, override, evidence, verify".into()),
     }
 }
 
@@ -2385,6 +2865,28 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         state.surface = DevSurface::Code;
         return Ok("Opened shared editor".into());
     };
+    if action == "files" {
+        state.open_document_picker();
+        return Ok("Open files · choose a document".into());
+    }
+    if matches!(
+        action,
+        "close" | "close-save" | "close-discard" | "close-cancel"
+    ) {
+        if parts.len() != 1 {
+            return Err("editor close actions take no arguments".into());
+        }
+        return state.close_editor_document_action(action);
+    }
+    if action == "ignored-files" {
+        if parts.len() != 1 {
+            return Err("editor ignored-files takes no arguments".into());
+        }
+        return Ok(state.toggle_ignored_files());
+    }
+    if matches!(action, "split" | "other" | "unsplit" | "restore-layout") {
+        return state.editor_layout_action(action);
+    }
     if action == "edit" {
         state.surface = DevSurface::Code;
         state.enter_code_edit();
@@ -2607,7 +3109,7 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
         }
         _ => {
             return Err(
-                "editor actions: open, selection, replace, replace-selection, save, undo, redo, compare, reload, keep-local, search, comments, comment, comment-selection, comment-resolve, proposals, propose, accept, reject, checkpoints, checkpoint, restore".into(),
+                "editor actions: open, close, close-save, close-discard, close-cancel, selection, replace, replace-selection, save, undo, redo, compare, reload, keep-local, search, comments, comment, comment-selection, comment-resolve, proposals, propose, accept, reject, checkpoints, checkpoint, restore".into(),
             );
         }
     };
@@ -2618,6 +3120,16 @@ fn execute_editor(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, S
 
 fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, String> {
     let action = parts.first().copied().unwrap_or("list");
+    if action == "diagnostics" && parts.len() == 1 {
+        if state.focused_editor_path.is_empty() {
+            state.open_file_picker();
+            return Ok("Choose a source file before requesting diagnostics".into());
+        }
+        state.language_route.diagnostics = Some(state.focused_editor_path.clone());
+        state.problems.open = true;
+        state.problems.fix_notice = Some("Refreshing diagnostics…".into());
+        return Ok("Refreshing diagnostics for the active file…".into());
+    }
     let server = parts.get(1).copied();
     let (tool, arguments, mutating) = match action {
         "start" => {
@@ -2668,6 +3180,12 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
                 false,
             )
         }
+        "actions" | "refactor" => {
+            if state.focused_editor_path.is_empty() { return Err("Open a Code buffer before requesting refactors".into()); }
+            state.problems.refactor_request = Some(server.unwrap_or_default().to_owned());
+            state.status = "Requesting refactors for the Code selection…".into();
+            return Ok("Requesting refactors for the Code selection…".into());
+        }
         "workspace-symbols" => ("glass.lsp.workspace_symbols", json!({"server":server.ok_or("lsp workspace-symbols requires SERVER QUERY")?,"query":parts.get(2..).unwrap_or_default().join(" ")}), false),
         "hover" | "complete" | "definition" | "declaration" | "implementation" | "references" | "signature" => {
             let tool = match action {
@@ -2682,8 +3200,14 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             (tool, json!({"server":server.ok_or("lsp position action requires SERVER PATH LINE CHARACTER")?,"path":parts.get(2).ok_or("missing PATH")?,"line":parse_u64(parts.get(3), "LINE")?,"character":parse_u64(parts.get(4), "CHARACTER")?}), false)
         }
         "rename" => ("glass.lsp.rename", json!({"server":server.ok_or("lsp rename requires SERVER PATH LINE CHARACTER NAME")?,"path":parts.get(2).ok_or("missing PATH")?,"line":parse_u64(parts.get(3), "LINE")?,"character":parse_u64(parts.get(4), "CHARACTER")?,"newName":parts.get(5).ok_or("missing NAME")?}), false),
-        _ => return Err("lsp actions: start, stop, list, events, diagnostics, hover, complete, definition, declaration, implementation, references, symbols, workspace-symbols, inlay, signature, format, range-format, tokens, rename".into()),
+        _ => return Err("lsp actions: start, stop, list, events, diagnostics, hover, complete, definition, declaration, implementation, references, symbols, workspace-symbols, inlay, signature, format, range-format, tokens, rename, actions".into()),
     };
+    if tool == "glass.lsp.diagnostics" {
+        let (call, context) = state.tool_request(tool, arguments, false)?;
+        state.queue_tool_request(call, context)?;
+        state.surface = DevSurface::Code;
+        return Ok(format!("{tool} · queued in background"));
+    }
     if matches!(tool, "glass.lsp.formatting" | "glass.lsp.range_formatting")
         && let Some(path) = arguments.get("path").and_then(Value::as_str)
     {
@@ -2698,11 +3222,7 @@ fn execute_lsp(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             return Err(error);
         }
     };
-    state.editor = if tool == "glass.lsp.diagnostics" {
-        projection::lsp(Some(&result))
-    } else {
-        projection::first_meaningful(&result)
-    };
+    state.editor = projection::first_meaningful(&result);
     state.surface = DevSurface::Code;
     Ok(compact_result(tool, &result))
 }
@@ -3077,6 +3597,7 @@ fn execute_git(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
         return Ok("Git status refreshed".into());
     };
     if action == "diff" && parts.get(1) == Some(&"selected") {
+        state.git_diff_expanded = true;
         state.git_diff_requested = true;
         state.surface = DevSurface::Git;
         return Ok("Git diff queued · loading off-thread".into());
@@ -3141,6 +3662,9 @@ fn execute_git(state: &mut DevTuiState, parts: Vec<&str>) -> Result<String, Stri
             );
         }
     };
+    if action == "diff" {
+        state.git_diff_expanded = true;
+    }
     let result = run_tool(state, tool, arguments, mutating)?;
     if tool.contains("git") {
         state.git = format!("{}\n{}", state.git, projection::git(Some(&result)));
@@ -3259,11 +3783,43 @@ fn run_tool(
     arguments: Value,
     mutating: bool,
 ) -> Result<Value, String> {
+    if state.background_action_running() {
+        return Err("another tool action is already awaiting or running".into());
+    }
+    let call = ToolCall {
+        id: format!("tui-{}", NEXT_TUI_TOOL.fetch_add(1, Ordering::Relaxed)),
+        name: name.into(),
+        arguments,
+    };
+    if state.editor_input_pending() {
+        return Ok(defer_tool(state, call, mutating));
+    }
+    match fresh_tool_context(state, mutating) {
+        Ok(context) => prepare_tool(state, call, context, mutating),
+        Err(error) if error.contains("workspace busy") => Ok(defer_tool(state, call, mutating)),
+        Err(error) => Err(error),
+    }
+}
+
+fn defer_tool(state: &mut DevTuiState, call: ToolCall, mutating: bool) -> Value {
+    let name = call.name.clone();
+    state.deferred_native_tool = Some(DeferredTool {
+        call,
+        mutating,
+        generation: state.snapshot_generation,
+    });
+    json!({"queued":true,"tool":name,"waitingForWorkspace":true})
+}
+
+fn fresh_tool_context(
+    state: &DevTuiState,
+    mutating: bool,
+) -> Result<DevelopmentToolContext, String> {
     let workspace = state.ws()?;
     let expected_generation = workspace.generation();
     let expected_project_revision = workspace.project().revision();
     drop(workspace);
-    let context = DevelopmentToolContext {
+    Ok(DevelopmentToolContext {
         authorization: ToolAuthorization::from_user_confirmation(
             Actor::local(),
             mutating,
@@ -3272,28 +3828,74 @@ fn run_tool(
         initiator: None,
         expected_generation,
         expected_project_revision,
+    })
+}
+
+fn confirmation_argument(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(confirmation_argument)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => return None,
     };
-    let call = ToolCall {
-        id: format!("tui-{}", NEXT_TUI_TOOL.fetch_add(1, Ordering::Relaxed)),
-        name: name.into(),
-        arguments,
-    };
-    if mutating {
-        if state.background_action_running() {
-            return Err("another tool action is already awaiting or running".into());
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(180)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn confirmation_summary(name: &str, arguments: &Value) -> String {
+    let mut lines = vec![format!("Tool: {name}")];
+    if let Some(object) = arguments.as_object() {
+        let priority = [
+            "name", "command", "path", "file", "session", "url", "branch", "title", "prompt",
+        ];
+        let mut shown = std::collections::BTreeSet::new();
+        for key in priority {
+            if let Some(value) = object.get(key).and_then(confirmation_argument) {
+                lines.push(format!("{key}: {value}"));
+                shown.insert(key);
+            }
         }
-        let summary = format!(
-            "{} · {}",
-            name,
-            call.arguments
-                .as_object()
-                .map(|object| object.keys().cloned().collect::<Vec<_>>().join(", "))
-                .unwrap_or_else(|| "no arguments".into())
-        );
+        if lines.len() == 1 {
+            for (key, value) in object.iter().take(6) {
+                if shown.contains(key.as_str()) {
+                    continue;
+                }
+                if let Some(value) = confirmation_argument(value) {
+                    lines.push(format!("{key}: {value}"));
+                } else {
+                    lines.push(format!("{key}: structured value"));
+                }
+            }
+        }
+    }
+    if lines.len() == 1 {
+        lines.push("Arguments: none".into());
+    }
+    lines.join("\n")
+}
+
+fn prepare_tool(
+    state: &mut DevTuiState,
+    call: ToolCall,
+    context: DevelopmentToolContext,
+    mutating: bool,
+) -> Result<Value, String> {
+    let name = call.name.clone();
+    if mutating {
+        let summary = confirmation_summary(&name, &call.arguments);
         state.pending_confirmation = Some(super::state::PendingConfirmation {
             call,
             context,
             summary: summary.clone(),
+            scroll: 0,
         });
         return Ok(json!({"confirmationRequired":true,"summary":summary}));
     }
@@ -3301,7 +3903,56 @@ fn run_tool(
     Ok(json!({"queued": true, "tool": name}))
 }
 
+pub(super) fn resume_deferred_tool(state: &mut DevTuiState) -> bool {
+    if state.editor_input_pending() {
+        return false;
+    }
+    let Some(deferred) = state.deferred_native_tool.take() else {
+        return false;
+    };
+    if state.background_action_running() {
+        state.deferred_native_tool = Some(deferred);
+        return false;
+    }
+    let result = match fresh_tool_context(state, deferred.mutating) {
+        Err(error) if error.contains("workspace busy") => {
+            state.deferred_native_tool = Some(deferred);
+            return false;
+        }
+        Err(error) => Err(error),
+        Ok(context) if context.expected_generation != deferred.generation => {
+            Err("Workspace changed before this tool command was prepared. Submit it again.".into())
+        }
+        Ok(context) => prepare_tool(state, deferred.call, context, deferred.mutating),
+    };
+    match result {
+        Ok(value) => {
+            state.palette_error = None;
+            let name = state
+                .pending_confirmation
+                .as_ref()
+                .map(|pending| pending.call.name.as_str())
+                .or_else(|| {
+                    state
+                        .queued_tool_request
+                        .as_ref()
+                        .map(|(call, _)| call.name.as_str())
+                })
+                .unwrap_or("Tool");
+            state.status = compact_result(name, &value);
+        }
+        Err(error) => {
+            state.palette_error = Some(error.clone());
+            state.status = error;
+        }
+    }
+    true
+}
+
 fn compact_result(tool: &str, value: &Value) -> String {
+    if value["waitingForWorkspace"] == true {
+        return format!("{tool} · waiting for workspace");
+    }
     if value.get("confirmationRequired").and_then(Value::as_bool) == Some(true) {
         return format!("{tool} · one-use confirmation required");
     }
@@ -3369,6 +4020,90 @@ mod tests {
         fs::create_dir_all(&root).expect("create test root");
         let state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).expect("open state");
         (state, root)
+    }
+
+    #[test]
+    fn diagnostics_action_captures_the_active_file_and_guides_an_empty_editor() {
+        let (mut state, root) = test_state("contextual-diagnostics");
+        execute(&mut state, "lsp diagnostics").unwrap();
+        assert!(state.file_picker_open);
+        state.close_file_picker();
+        fs::write(root.join("invoice.py"), "def total(): pass\n").unwrap();
+        state.open_path("invoice.py").unwrap();
+        execute(&mut state, "lsp diagnostics").unwrap();
+        assert_eq!(
+            state.language_route.diagnostics.as_deref(),
+            Some("invoice.py")
+        );
+        assert!(state.problems.open);
+        assert!(state.pending_confirmation.is_none());
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_tool_commands_wait_for_refresh_and_keep_mutation_review() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut state, root) = test_state("deferred-tools");
+        fs::write(root.join("draft.txt"), "before\n").unwrap();
+        state.open_path("draft.txt").unwrap();
+        state.enter_code_edit();
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.edit_code_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        let result = execute(&mut state, "project read draft.txt").unwrap();
+        assert!(result.contains("waiting for workspace"));
+        assert!(state.queued_tool_request.is_none());
+        assert!(execute(&mut state, "lsp list").is_err());
+        assert!(!resume_deferred_tool(&mut state));
+        drop(guard);
+        assert!(!resume_deferred_tool(&mut state));
+        assert!(state.flush_pending_editor_input());
+        assert!(resume_deferred_tool(&mut state));
+        let (call, context) = state.queued_tool_request.take().unwrap();
+        assert_eq!(call.name, "glass.file.read");
+        assert_eq!(
+            context.expected_project_revision,
+            workspace.lock().unwrap().project().revision()
+        );
+        assert!(!resume_deferred_tool(&mut state));
+
+        let guard = workspace.lock().unwrap();
+        assert!(
+            execute(&mut state, "project edit draft.txt replacement")
+                .unwrap()
+                .contains("waiting for workspace")
+        );
+        assert!(state.pending_confirmation.is_none());
+        drop(guard);
+        assert!(resume_deferred_tool(&mut state));
+        assert_eq!(
+            state.pending_confirmation.as_ref().unwrap().call.name,
+            "glass.file.write"
+        );
+        assert!(state.queued_tool_request.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("draft.txt")).unwrap(),
+            "before\n"
+        );
+        assert!(!resume_deferred_tool(&mut state));
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deferred_tool_commands_stop_when_workspace_generation_changes() {
+        let (mut state, root) = test_state("deferred-generation");
+        let workspace = state.workspace.clone();
+        let mut guard = workspace.lock().unwrap();
+        execute(&mut state, "lsp list").unwrap();
+        guard.advance_generation().unwrap();
+        drop(guard);
+        assert!(resume_deferred_tool(&mut state));
+        assert!(state.queued_tool_request.is_none());
+        assert!(state.deferred_native_tool.is_none());
+        assert!(state.status.contains("Workspace changed"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3797,7 +4532,12 @@ mod tests {
     fn more_routes_and_palette_use_the_same_action_catalog() {
         let actions = surface_actions(DevSurface::More);
         let roots = palette_order(DevSurface::More);
-        assert_eq!(actions.len(), 8);
+        assert_eq!(actions.len(), 9);
+        assert!(
+            actions
+                .iter()
+                .any(|action| action.command == "workspace theme NAME")
+        );
         for action in actions {
             let root = action.command.split_whitespace().next().unwrap();
             assert!(
@@ -3865,6 +4605,17 @@ mod tests {
         assert!(error.contains("Select a Glass Agent conversation"));
         assert!(state.subagents_viewer.is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn confirmation_summary_identifies_process_name_and_command() {
+        let summary = confirmation_summary(
+            "glass.process.start",
+            &serde_json::json!({"name":"invoice-preview","command":["python","-u","tools/preview.py"]}),
+        );
+        assert!(summary.contains("glass.process.start"), "{summary}");
+        assert!(summary.contains("invoice-preview"), "{summary}");
+        assert!(summary.contains("python -u tools/preview.py"), "{summary}");
     }
 
     #[test]

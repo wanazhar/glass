@@ -202,7 +202,25 @@ impl Layout {
             return entry_lines(text, role, width, idx > 0);
         };
         if self.glass_presentation {
-            return glass_tool_lines(card, role, text, width);
+            let mut rows = glass_tool_lines(card, role, text, width);
+            if idx > 0 && !self.cards.contains_key(&(idx - 1)) {
+                let count = (idx..self.entries.len())
+                    .take_while(|i| self.cards.contains_key(i))
+                    .count();
+                rows.insert(
+                    0,
+                    Line::from(Span::styled(
+                        format!(
+                            "Activity · {count} tool{}",
+                            if count == 1 { "" } else { "s" }
+                        ),
+                        ratatui::style::Style::default()
+                            .fg(crate::theme::color(crate::theme::Tone::Muted)),
+                    )),
+                );
+                rows.insert(0, Line::default());
+            }
+            return rows;
         }
         let status = card.status.split(" · ").next().unwrap_or(&card.status);
         let failed = !matches!(status, "exit 0" | "completed" | "running");
@@ -309,6 +327,11 @@ impl Layout {
         self.last_width.unwrap_or(80)
     }
 
+    /// Rebuild cached presentation after a host changes its semantic palette.
+    pub fn invalidate_styles(&mut self) {
+        self.dirty = true;
+    }
+
     /// The lines visible in `area`, starting at `scroll`.
     ///
     /// Returns at most `area.height` items, which is the entire point: frame
@@ -371,6 +394,106 @@ impl Layout {
     }
 }
 
+fn completed_activity_summary(card: &crate::ToolCard, identity: &str) -> Option<String> {
+    fn count_before(text: &str, word: &str) -> Option<usize> {
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        words.windows(2).find_map(|p| {
+            (p[1].trim_matches([',', ';', '.']) == word)
+                .then(|| p[0].parse().ok())
+                .flatten()
+        })
+    }
+    let output = crate::markdown::sanitize(&card.output);
+    let command = crate::markdown::sanitize(card.command.trim());
+    let tests = identity == "Terminal"
+        && [
+            "pytest",
+            "unittest",
+            "cargo test",
+            "npm test",
+            "pnpm test",
+            "bun test",
+            "go test",
+            "dotnet test",
+            "vitest",
+            "jest",
+            "ctest",
+        ]
+        .iter()
+        .any(|runner| command.contains(runner));
+    if tests
+        && let Some(line) = output
+            .lines()
+            .rev()
+            .find(|line| line.contains(" passed") || line.contains(" failed"))
+    {
+        let failed = count_before(line, "failed").unwrap_or(0);
+        if let Some(passed) = count_before(line, "passed") {
+            return Some(format!(
+                "Tests · {passed} passed{}",
+                if failed > 0 {
+                    format!(" · {failed} failed")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    if tests
+        && output.lines().any(|line| line.trim() == "OK")
+        && let Some(count) = output.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("Ran"))
+                .then(|| words.next()?.parse::<usize>().ok())
+                .flatten()
+        })
+    {
+        return Some(format!("Tests · {count} passed"));
+    }
+    if matches!(identity, "Terminal" | "Git")
+        && command.contains("git diff")
+        && let Some(line) = output
+            .lines()
+            .rev()
+            .find(|line| line.contains(" file changed") || line.contains(" files changed"))
+    {
+        let files = count_before(line, "file").or_else(|| count_before(line, "files"))?;
+        let inserted = count_before(line, "insertion(+)")
+            .or_else(|| count_before(line, "insertions(+)"))
+            .unwrap_or(0);
+        let deleted = count_before(line, "deletion(-)")
+            .or_else(|| count_before(line, "deletions(-)"))
+            .unwrap_or(0);
+        return Some(format!(
+            "Git diff · {files} file{} · +{inserted} −{deleted}",
+            if files == 1 { "" } else { "s" }
+        ));
+    }
+    if command.is_empty() || command == "bash" || command.eq_ignore_ascii_case(identity) {
+        return None;
+    }
+    let command = command.lines().next().unwrap_or_default();
+    if matches!(identity.to_ascii_lowercase().as_str(), "read" | "files") {
+        let path = command
+            .strip_prefix("glass.file.read ")
+            .or_else(|| command.strip_prefix("read "))
+            .unwrap_or(command)
+            .trim_matches(['\"', '\'']);
+        return Some(format!(
+            "Read · {}",
+            path.rsplit('/').next().unwrap_or(path)
+        ));
+    }
+    Some(format!(
+        "{} · {command}",
+        if identity == "Terminal" {
+            "Run"
+        } else {
+            identity
+        }
+    ))
+}
+
 fn glass_tool_lines(
     card: &crate::ToolCard,
     role: Role,
@@ -430,9 +553,14 @@ fn glass_tool_lines(
         Tone::Core
     };
     let output = card.output.trim();
-    let file_path = output
-        .lines()
-        .find_map(|line| line.strip_prefix("[file ")?.strip_suffix(']'));
+    let file_path =
+        if identity.eq_ignore_ascii_case("read") || command.starts_with("glass.file.read ") {
+            None
+        } else {
+            output
+                .lines()
+                .find_map(|line| line.strip_prefix("[file ")?.strip_suffix(']'))
+        };
     let (added, removed) = output.lines().fold((0usize, 0usize), |(add, del), line| {
         if line.starts_with("+ ") && !line.starts_with("+++ ") {
             (add + 1, del)
@@ -455,6 +583,64 @@ fn glass_tool_lines(
             .fg(theme::color(tone))
             .add_modifier(Modifier::BOLD),
     ))];
+
+    // Completed activity is grouped into compact summaries. Each entry keeps
+    // its original index and card, so selection, search and expansion still
+    // refer to the exact same tool call and complete output.
+    if !card.expanded && !failed && status != "running" && !card.call_id.starts_with("subagent:") {
+        if file_path.is_none()
+            && let Some(summary) = completed_activity_summary(card, &identity)
+        {
+            let label = crate::text::clip(&format!("✓ {group} · {summary}"), width);
+            let elapsed = if crate::text::width(&label) + crate::text::width(&duration) <= width {
+                duration.as_str()
+            } else {
+                ""
+            };
+            rows[0] = Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{label}{}",
+                        " ".repeat(if elapsed.is_empty() {
+                            0
+                        } else {
+                            width.saturating_sub(
+                                crate::text::width(&label) + crate::text::width(elapsed),
+                            )
+                        })
+                    ),
+                    Style::new().fg(theme::color(tone)),
+                ),
+                Span::styled(
+                    elapsed.to_owned(),
+                    Style::new().fg(theme::color(Tone::Muted)),
+                ),
+            ]);
+        }
+        if let Some(path) = file_path
+            && crate::text::width(&header) > width
+        {
+            rows[0] = Line::from(Span::styled(
+                crate::text::clip(
+                    &format!("✓ {group} · {identity} · {state}{duration}"),
+                    width,
+                ),
+                Style::new().fg(theme::color(tone)),
+            ));
+            let basename = path.rsplit('/').next().unwrap_or(path);
+            rows.push(Line::from(Span::styled(
+                crate::text::clip(&format!("  {basename} (+{added} −{removed})"), width),
+                Style::new().fg(theme::color(Tone::Body)),
+            )));
+        }
+        if card.truncated {
+            rows.push(Line::from(Span::styled(
+                "  Output truncated in the event",
+                Style::new().fg(theme::color(Tone::Warning)),
+            )));
+        }
+        return rows;
+    }
 
     if !command.is_empty() && command != raw_identity && command != identity {
         let command_line = if card.expanded {
@@ -775,7 +961,62 @@ mod tests {
     }
 
     #[test]
-    fn glass_tool_preview_shows_diff_counts_colored_changes_and_omitted_rows() {
+    fn completed_activity_summaries_use_observed_results_and_command_identity() {
+        let mut card = crate::ToolCard {
+            expanded: false,
+            call_id: "t".into(),
+            command: "python -m unittest".into(),
+            output: "Ran 3 tests in 0.1s\n\nOK".into(),
+            status: "completed".into(),
+            elapsed_ms: None,
+            spill: None,
+            truncated: false,
+        };
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Tests · 3 passed")
+        );
+        card.command = "git diff --stat".into();
+        card.output = " 1 file changed, 2 insertions(+), 3 deletions(-)".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Git diff · 1 file · +2 −3")
+        );
+        card.output = "not a test result".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Run · git diff --stat")
+        );
+        card.command = "echo 99 passed".into();
+        card.output = "99 passed".into();
+        assert_eq!(
+            completed_activity_summary(&card, "Terminal").as_deref(),
+            Some("Run · echo 99 passed")
+        );
+        card.command = "src/billing/invoice.py".into();
+        assert_eq!(
+            completed_activity_summary(&card, "read").as_deref(),
+            Some("Read · invoice.py")
+        );
+        card.output =
+            "[file src/billing/invoice.py · revision abc · lines 11/11]\n1|def subtotal(items):\n"
+                .into();
+        for width in [42, 80] {
+            let lines = glass_tool_lines(&card, Role::Tool, "✓ read · done", width);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].to_string().contains("Read · invoice.py"));
+            assert!(!lines[0].to_string().contains("(+0"));
+        }
+        card.expanded = true;
+        assert!(
+            glass_tool_lines(&card, Role::Tool, "✓ read · done", 80)
+                .iter()
+                .any(|line| line.to_string().contains("def subtotal"))
+        );
+    }
+
+    #[test]
+    fn glass_tool_summary_retains_diff_counts_and_expands_complete_colored_changes() {
         use crate::theme::{Tone, color};
         let card = crate::ToolCard {
             expanded: false,
@@ -799,22 +1040,23 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(preview.contains("CORE · Edit · completed · 1.2s · src/parser.rs (+2 −1)"));
-        assert!(preview.contains("… +2 lines · Ctrl-O expand"));
+        assert_eq!(preview_lines.len(), 1);
         assert!(!preview.contains("+ final token"));
-        assert!(preview_lines.iter().any(|line| {
+        let mut expanded = card;
+        expanded.expanded = true;
+        layout.set_cards(HashMap::from([(0, expanded)]));
+        let expanded_lines = layout.entry_lines(0);
+        assert!(expanded_lines.iter().any(|line| {
             line.spans.iter().any(|span| {
                 span.content.contains("+ new token") && span.style.fg == Some(color(Tone::Success))
             })
         }));
-        assert!(preview_lines.iter().any(|line| {
+        assert!(expanded_lines.iter().any(|line| {
             line.spans.iter().any(|span| {
                 span.content.contains("- old token") && span.style.fg == Some(color(Tone::Error))
             })
         }));
 
-        let mut expanded = card;
-        expanded.expanded = true;
-        layout.set_cards(HashMap::from([(0, expanded)]));
         let all = layout
             .entry_lines(0)
             .iter()
@@ -884,13 +1126,15 @@ mod tests {
         let mut host = Layout::new(vec![(String::new(), Role::Tool, 0)]);
         host.set_cards(HashMap::from([(0, browser)]));
         host.set_glass_presentation(true);
+        host.set_width(120);
         let row = host
             .entry_lines(0)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(row.contains("GLASS · Browser · completed · 1.4s"));
+        assert!(row.contains("GLASS · Browser · glass.browser.act navigate"));
+        assert!(row.contains("1.4s"));
     }
     #[test]
     fn tool_cards_use_bounded_colored_renderer_until_explicit_expansion() {
@@ -910,11 +1154,7 @@ mod tests {
         layout.set_width(40);
         let lines = layout.lines(0, "✓ bash · done", Role::Bash, 40);
         assert!(lines.len() < 15);
-        assert!(
-            lines[0]
-                .to_string()
-                .contains("✓ CORE · Terminal · completed")
-        );
+        assert!(lines[0].to_string().contains("✓ CORE · Run · cat"));
         assert!(!lines.iter().any(|l| l.to_string().contains("output 29")));
         let mut truncated = card.clone();
         truncated.status = "exit 0 · truncated".into();
@@ -923,7 +1163,7 @@ mod tests {
         assert!(
             layout.lines(0, "✓ bash · done", Role::Bash, 40)[0]
                 .to_string()
-                .contains("✓ CORE · Terminal · completed")
+                .contains("✓ CORE · Run · cat")
         );
         let mut expanded = card;
         expanded.expanded = true;

@@ -32,6 +32,10 @@ pub(crate) struct ThreadRecord {
     #[serde(default)]
     pub origin: CreationOrigin,
     pub runs: Vec<RunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_git_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_worktree: Option<PathBuf>,
     #[cfg(unix)]
     #[serde(default)]
     pub send_attempts: Vec<SendAttemptRecord>,
@@ -283,8 +287,32 @@ impl ThreadStore {
         Ok(store)
     }
 
+    fn validate_managed_path(&self, thread: &ThreadRecord) -> DevelopmentResult<()> {
+        if let Some(path) = &thread.managed_worktree
+            && !crate::tasks::worktree::is_managed_path(&self.root, path)
+        {
+            return Err(config("invalid managed worktree path for this thread"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn list(&self) -> DevelopmentResult<Vec<ThreadRecord>> {
         Ok(self.load()?.threads)
+    }
+
+    pub(crate) fn record_git_commit(&self, thread_id: &str, commit: &str) -> DevelopmentResult<()> {
+        if !crate::git::is_commit_id(commit) {
+            return Err(config("invalid recorded Git commit ID"));
+        }
+        self.mutate(|doc| {
+            let thread = doc
+                .threads
+                .iter_mut()
+                .find(|thread| thread.thread_id == thread_id)
+                .ok_or_else(|| config("Git commit thread was not found"))?;
+            thread.last_git_commit = Some(commit.to_owned());
+            Ok(())
+        })
     }
 
     pub(crate) fn send_attempts(
@@ -384,6 +412,7 @@ impl ThreadStore {
 
     pub(crate) fn create(&self, thread: ThreadRecord) -> DevelopmentResult<()> {
         validate_thread(&thread)?;
+        self.validate_managed_path(&thread)?;
         self.mutate(|doc| {
             let mut candidate_runs = std::collections::BTreeSet::new();
             if thread
@@ -719,6 +748,7 @@ impl ThreadStore {
         let mut run_ids = std::collections::BTreeSet::new();
         for thread in &doc.threads {
             validate_thread(thread)?;
+            self.validate_managed_path(thread)?;
             if !thread_ids.insert(thread.thread_id.as_str()) {
                 return Err(config("duplicate thread identifier in registry"));
             }
@@ -738,13 +768,21 @@ impl ThreadStore {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(config("thread registry exceeds its size limit"));
         }
-        let (temporary, mut file) = create_temporary(&self.path)?;
-        let _cleanup = TemporaryFile(temporary.clone());
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        replace_then_sync(&temporary, &self.path, parent, sync_directory)?;
-        Ok(())
+        write_private_document(&self.path, parent, &bytes)
     }
+}
+
+pub(crate) fn write_private_document(
+    path: &Path,
+    parent: &Path,
+    bytes: &[u8],
+) -> DevelopmentResult<()> {
+    let (temporary, mut file) = create_temporary(path)?;
+    let _cleanup = TemporaryFile(temporary.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    replace_then_sync(&temporary, path, parent, sync_directory)
 }
 
 fn acquire_registry_lock(lock: &File) -> std::io::Result<()> {
@@ -790,9 +828,7 @@ fn create_temporary(path: &Path) -> DevelopmentResult<(PathBuf, fs::File)> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(config(
-        "could not allocate a unique temporary thread-registry file",
-    ))
+    Err(config("could not allocate a unique temporary state file"))
 }
 
 fn validate_store_directories(root: &Path) -> DevelopmentResult<()> {
@@ -932,6 +968,13 @@ fn validate_id(id: &str, prefix: &str) -> DevelopmentResult<()> {
 
 fn validate_thread(thread: &ThreadRecord) -> DevelopmentResult<()> {
     validate_id(&thread.thread_id, "thread")?;
+    if thread
+        .last_git_commit
+        .as_deref()
+        .is_some_and(|id| !crate::git::is_commit_id(id))
+    {
+        return Err(config("invalid recorded Git commit ID"));
+    }
     if thread.title.len() > 256
         || thread.role.len() > 128
         || thread.title.chars().any(char::is_control)
@@ -1162,6 +1205,8 @@ mod tests {
             origin: crate::thread_store::CreationOrigin::Glass,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,

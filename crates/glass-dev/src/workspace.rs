@@ -5,8 +5,8 @@ use crate::browser::BrowserService;
 use crate::customization::Customization;
 use crate::debugger::{DebugAdapterConfig, DebugError, DebugResult, DebuggerSession};
 use crate::development::{
-    Actor, ActorConnection, ActorKind, DevelopmentResult, EditorProposalState, ProjectWorkspace,
-    ToolAuthorization, ToolCall,
+    Actor, ActorConnection, ActorKind, DevelopmentError, DevelopmentResult, EditorProposalState,
+    ProjectWorkspace, ToolAuthorization, ToolCall,
 };
 use crate::experiments::ExperimentManager;
 use crate::git::{GitError, GitService};
@@ -343,7 +343,12 @@ impl DevelopmentWorkspace {
             .iter()
             .filter(|task| task.state == TaskState::Waiting)
         {
-            for (kind, passed, details) in self.collect_task_verification(&task.verification)? {
+            for (kind, passed, details) in self.collect_task_verification(
+                &task.verification,
+                task.managed_worktree
+                    .as_ref()
+                    .map(|receipt| (task.worktree.as_path(), receipt.base_commit.as_str())),
+            )? {
                 self.tasks.submit_evidence(
                     &task.id,
                     kind,
@@ -382,6 +387,10 @@ impl DevelopmentWorkspace {
         self.tasks.retry(&mut self.agents, id)
     }
 
+    pub(crate) fn release_task_worktree(&mut self, id: &TaskId) -> DevelopmentResult<()> {
+        self.tasks.release_worktree(&mut self.agents, id)
+    }
+
     pub(crate) fn override_blocked_task(&mut self, id: &TaskId) -> DevelopmentResult<()> {
         self.tasks.override_blocked(&mut self.agents, id)
     }
@@ -412,21 +421,30 @@ impl DevelopmentWorkspace {
     fn collect_task_verification(
         &self,
         requirement: &VerificationRequirement,
+        managed: Option<(&Path, &str)>,
     ) -> DevelopmentResult<Vec<(String, bool, serde_json::Value)>> {
         match requirement {
             VerificationRequirement::GitChange {
                 require_changes,
                 require_clean,
             } => {
-                let status = self.git.as_ref().ok_or_else(|| {
-                    crate::development::DevelopmentError::Conflict(
+                let git_error = |error: GitError| DevelopmentError::Process(error.to_string());
+                let isolated_git = managed
+                    .map(|(path, _)| GitService::open(path))
+                    .transpose()
+                    .map_err(git_error)?;
+                let git = isolated_git.as_ref().or(self.git.as_ref()).ok_or_else(|| {
+                    DevelopmentError::Conflict(
                         "Git task verification requires a Git workspace".into(),
                     )
                 })?;
-                let status = status.status().map_err(|error| {
-                    crate::development::DevelopmentError::Process(error.to_string())
-                })?;
-                let has_changes = !status.entries.is_empty();
+                let status = git.status().map_err(git_error)?;
+                let committed_change = if let Some((_, base)) = managed {
+                    git.commit_info("HEAD").map_err(git_error)?.id != base
+                } else {
+                    false
+                };
+                let has_changes = committed_change || !status.entries.is_empty();
                 let clean = status.entries.is_empty() && status.conflicts.is_empty();
                 let passed = has_changes == *require_changes && (!*require_clean || clean);
                 Ok(vec![(
@@ -440,6 +458,13 @@ impl DevelopmentWorkspace {
                         "source":"resident-git"
                     }),
                 )])
+            }
+            VerificationRequirement::BrowserWorkflow { .. }
+            | VerificationRequirement::SemanticRegression { .. }
+            | VerificationRequirement::TrustedCustom { .. }
+                if managed.is_some() =>
+            {
+                Ok(Vec::new())
             }
             VerificationRequirement::BrowserWorkflow { assertion } => {
                 let result = self.browser.verify_workflow();
@@ -510,7 +535,7 @@ impl DevelopmentWorkspace {
             VerificationRequirement::All { requirements } => {
                 let mut evidence = Vec::new();
                 for requirement in requirements {
-                    evidence.extend(self.collect_task_verification(requirement)?);
+                    evidence.extend(self.collect_task_verification(requirement, managed)?);
                 }
                 Ok(evidence)
             }

@@ -82,11 +82,13 @@ The [bug report note](../BUG_REPORT.md) routes readers to that matrix.
 |---|---|---|
 | Trying Glass for the first time | [Getting started](getting-started.md) | [Installation](installation.md), [CLI](cli.md) |
 | Developing a project in the terminal | [Development Runtime](development-runtime.md) | [Development TUI](architecture/development-tui.md), [daemon](daemon.md) |
-| Editing, reviewing, or collaborating on source | [Development Runtime](development-runtime.md) | [Development TUI](architecture/development-tui.md), [MCP tool catalog](mcp-tools.md) |
+| Choosing workspace themes, switching open files, reading grouped Git changes, using contextual diagnostics, and working on small terminals | [Development TUI](architecture/development-tui.md) | [Debugger and test launches](debugger.md) |
+| Routing language servers, recovering unsaved work, configuring save actions, exploring tests and coverage, folding code, browsing symbols, attaching and restarting debuggers, evaluating expressions, editing locals and using split editors, snippets, PR reviews/lifecycle, whole-file conflict resolution, selective stashing with index preservation, signing, release tags and Git assets | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md) |
+| Editing, reviewing, or replacing text across source files | [Development TUI](architecture/development-tui.md) | [Development Runtime](development-runtime.md), [MCP tool catalog](mcp-tools.md) |
 | Launching or delegating to coding harnesses | [Development Runtime](development-runtime.md) | [CLI](cli.md), [Glass Core resident harness](glass-core-harness.md) |
 | Running resident agents and inspecting GC durable tasks | [Glass Core resident harness](glass-core-harness.md) | [CLI](cli.md), [Development Runtime](development-runtime.md), [daemon](daemon.md) |
 | Searching the web or reading an online source | [Glass Core web tools](../products/glass-core/docs/web-tools.md) | [Glass Core resident harness](glass-core-harness.md) |
-| Understanding Core and Glass ownership | [Glass Core resident harness](glass-core-harness.md) | [Development TUI](architecture/development-tui.md), [Development Runtime](development-runtime.md) |
+| Understanding Core ownership and Glass command dispatch | [Glass Core resident harness](glass-core-harness.md) | [Development TUI](architecture/development-tui.md), [Development Runtime](development-runtime.md) |
 | Building or installing the standalone coding harness | [Standalone Glass Core](glass-core-product.md) | [Glass Core resident harness](glass-core-harness.md) |
 | Reviewing the repository migration evidence | [Glass Core monorepo migration](migration/glass-core-monorepo.md) | [Maintainer handbook](maintainers/README.md) |
 | Automating a repair DAG | [Autonomous task DAGs](task-dag.md) | [Glass Core resident harness](glass-core-harness.md), [daemon](daemon.md) |
@@ -231,7 +233,8 @@ current user instructions.
 - [Persistent kernels](kernels.md) — Python, JavaScript, shell, and SQL state,
   governed Glass bindings, attribution, bounds, cancellation, and security.
 - [Resident debugger](debugger.md) — stdio and loopback TCP DAP, reverse
-  requests, owned debuggee PTYs, session inspection, and adapter certification.
+  requests, owned debuggee PTYs, Code launch profiles, saved breakpoints,
+  and keyboard controls for stepping and inspecting nested locals over SSH.
 - [Development Graph and replay](development-graph.md) — typed observable
   resources, explicit evidence links, causal paths, replay bounds, and privacy.
 - [Actions and revisions](actions.md) and [action contract](action-contract.md) —

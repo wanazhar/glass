@@ -41,7 +41,7 @@ const MAX_NATIVE_GC_UI_OUTPUT_BYTES: usize = 64 * 1024;
 pub(super) const BROWSER_RECOVERY_STATUS: &str =
     "Browser recovery available · current surface preserved";
 
-fn relative_workspace_path(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(super) fn relative_workspace_path(root: &Path, path: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let mut path_components = path.components();
@@ -78,40 +78,14 @@ fn bounded_native_gc_ui_output(text: &str) -> String {
     )
 }
 
-fn apply_lsp_text_edits(original: &str, edits: &[serde_json::Value]) -> Result<String, String> {
-    if edits.len() > MAX_LSP_WORKSPACE_EDIT_EDITS {
-        return Err("LSP formatter returned too many edits".into());
-    }
-    let mut resolved = Vec::with_capacity(edits.len());
-    for edit in edits {
-        let range = edit
-            .get("range")
-            .ok_or_else(|| "LSP TextEdit omitted its range".to_string())?;
-        let start = lsp_position_byte_offset(original, &range["start"])?;
-        let end = lsp_position_byte_offset(original, &range["end"])?;
-        if start > end {
-            return Err("LSP TextEdit range ends before it starts".into());
-        }
-        let new_text = edit
-            .get("newText")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "LSP TextEdit omitted newText".to_string())?;
-        resolved.push((start, end, new_text.to_string()));
-    }
-    resolved.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
-    for pair in resolved.windows(2) {
-        if pair[1].1 > pair[0].0 || pair[1].0 == pair[0].0 {
-            return Err("LSP formatter returned overlapping edits".into());
-        }
-    }
-    let mut proposed = original.to_string();
-    for (start, end, new_text) in resolved {
-        proposed.replace_range(start..end, &new_text);
-    }
-    Ok(proposed)
+pub(super) fn apply_lsp_text_edits(
+    original: &str,
+    edits: &[serde_json::Value],
+) -> Result<String, String> {
+    crate::development::editor::apply_lsp_text_edits(original, edits)
 }
 
-fn lsp_workspace_edit_entries(
+pub(super) fn lsp_workspace_edit_entries(
     value: &serde_json::Value,
 ) -> Result<Vec<(String, Vec<serde_json::Value>)>, String> {
     let edit = value.get("result").unwrap_or(value);
@@ -179,51 +153,107 @@ fn lsp_workspace_edit_entries(
     Ok(entries)
 }
 
-fn lsp_position_byte_offset(text: &str, position: &serde_json::Value) -> Result<usize, String> {
-    let line = position
-        .get("line")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "LSP position has no numeric line".to_string())?;
-    let character = position
-        .get("character")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "LSP position has no numeric character".to_string())?;
-    let line = usize::try_from(line).map_err(|_| "LSP line exceeds platform limits".to_string())?;
-    let character = usize::try_from(character)
-        .map_err(|_| "LSP character exceeds platform limits".to_string())?;
-    let mut line_start = 0usize;
-    for _ in 0..line {
-        let newline = text[line_start..]
-            .find('\n')
-            .ok_or_else(|| "LSP position line is outside the document".to_string())?;
-        line_start += newline + 1;
-    }
-    let line_end = text[line_start..]
-        .find('\n')
-        .map(|offset| line_start + offset)
-        .unwrap_or(text.len());
-    let line_text = &text[line_start..line_end];
-    let mut utf16_offset = 0usize;
-    for (byte_offset, character_at) in line_text.char_indices() {
-        if utf16_offset == character {
-            return Ok(line_start + byte_offset);
-        }
-        utf16_offset += character_at.len_utf16();
-        if utf16_offset > character {
-            return Err("LSP position splits a UTF-16 surrogate pair".into());
-        }
-    }
-    if utf16_offset == character {
-        Ok(line_end)
-    } else {
-        Err("LSP position character is outside the line".into())
-    }
+pub(super) fn lsp_position_byte_offset(
+    text: &str,
+    position: &serde_json::Value,
+) -> Result<usize, String> {
+    crate::development::editor::lsp_position_byte_offset(text, position)
 }
 
 pub struct PendingConfirmation {
     pub call: crate::development::ToolCall,
     pub context: crate::tools::DevelopmentToolContext,
     pub summary: String,
+    pub scroll: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenFileOutcome {
+    Opened {
+        path: String,
+        already_open: bool,
+    },
+    Pending {
+        path: String,
+    },
+    Failed {
+        requested_path: String,
+        error: String,
+    },
+    NoSelection,
+}
+
+fn grapheme_suffix_cells(text: &str, limit: usize) -> String {
+    let clusters = glass_tui::text::graphemes(text).collect::<Vec<_>>();
+    let mut used = 0usize;
+    let mut suffix = Vec::new();
+    for cluster in clusters.into_iter().rev() {
+        if cluster.chars().all(char::is_control) {
+            continue;
+        }
+        let cells = glass_tui::text::grapheme_width(cluster);
+        if used.saturating_add(cells) > limit {
+            break;
+        }
+        used += cells;
+        suffix.push(cluster);
+    }
+    suffix.reverse();
+    suffix.concat()
+}
+
+fn compact_middle_cells(text: &str, width: usize) -> String {
+    if glass_tui::text::width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    if width == 1 {
+        return "…".into();
+    }
+    if width <= 4 {
+        return format!("…{}", grapheme_suffix_cells(text, width - 1));
+    }
+    let prefix_width = (width - 1) / 2;
+    let suffix_width = width - 1 - prefix_width;
+    format!(
+        "{}…{}",
+        glass_tui::text::clip(text, prefix_width),
+        grapheme_suffix_cells(text, suffix_width)
+    )
+}
+
+fn open_file_label(path: &str) -> String {
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    compact_middle_cells(if basename.is_empty() { path } else { basename }, 16)
+}
+
+fn open_failure_reason(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("no such file") || lower.contains("not found") {
+        "file does not exist".into()
+    } else if lower.contains("escapes the project workspace") {
+        "path is outside the project".into()
+    } else if lower.contains("permission denied") {
+        "permission denied".into()
+    } else if lower.contains("not valid utf-8") {
+        "file is not valid UTF-8".into()
+    } else if lower.contains("exceeds") && lower.contains("limit") {
+        "file exceeds the editor limit".into()
+    } else {
+        compact_middle_cells(error, 48)
+    }
+}
+
+fn open_failure_message(requested_path: &str, error: &str) -> String {
+    format!(
+        "Open failed · {} · {} · {} · {}",
+        open_file_label(requested_path),
+        open_failure_reason(error),
+        requested_path,
+        error
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,6 +353,22 @@ fn update_subagent_live_event(viewer: &mut SubagentViewer, event: &serde_json::V
                 .and_then(serde_json::Value::as_str)
                 == Some(child_session_id)
     });
+    let previous = child_index.and_then(|index| viewer.children.get(index));
+    let Some(sequence) = data["seq"].as_u64().filter(|sequence| *sequence > 0) else {
+        return false;
+    };
+    if let Some(previous) = previous {
+        let different_turn = event.get("parentTurnId").is_some_and(|turn| {
+            !previous["parentTurnId"].is_null() && previous["parentTurnId"] != *turn
+        });
+        if different_turn
+            || previous["lastSeq"]
+                .as_u64()
+                .is_some_and(|last| sequence <= last)
+        {
+            return false;
+        }
+    }
     let child_state = if kind == "finished" {
         data.get("state")
             .and_then(serde_json::Value::as_str)
@@ -334,21 +380,42 @@ fn update_subagent_live_event(viewer: &mut SubagentViewer, event: &serde_json::V
             .and_then(serde_json::Value::as_str)
             .unwrap_or("running")
     };
-    let row = serde_json::json!({
-        "taskId": task_id,
-        "taskText": data.get("taskText").cloned().unwrap_or(serde_json::Value::Null),
-        "parentSessionId": viewer.parent_session_id,
-        "parentTurnId": event.get("parentTurnId").cloned().unwrap_or(serde_json::Value::Null),
-        "parentCallId": parent_call_id,
-        "taskIndex": data.get("taskIndex").cloned().unwrap_or(serde_json::Value::Null),
-        "taskCount": data.get("taskCount").cloned().unwrap_or(serde_json::Value::Null),
-        "childSessionId": child_session_id,
-        "readOnly": true,
-        "state": child_state,
-        "lastSeq": data.get("seq").cloned().unwrap_or(serde_json::Value::Null),
-        "parentTaskId":data.get("parentTaskId").cloned().unwrap_or(serde_json::Value::Null),
-        "depth":data.get("depth").cloned().unwrap_or(serde_json::Value::Null),
+    let mut row = previous.cloned().unwrap_or_else(|| {
+        serde_json::json!({
+            "taskId": task_id,
+            "taskText": data.get("taskText").cloned().unwrap_or(serde_json::Value::Null),
+            "parentSessionId": viewer.parent_session_id,
+            "parentTurnId": event.get("parentTurnId").cloned().unwrap_or(serde_json::Value::Null),
+            "parentCallId": parent_call_id,
+            "taskIndex": data.get("taskIndex").cloned().unwrap_or(serde_json::Value::Null),
+            "taskCount": data.get("taskCount").cloned().unwrap_or(serde_json::Value::Null),
+            "childSessionId": child_session_id,
+            "readOnly": true,
+            "state": child_state,
+            "parentTaskId":data.get("parentTaskId").cloned().unwrap_or(serde_json::Value::Null),
+            "depth":data.get("depth").cloned().unwrap_or(serde_json::Value::Null),
+        })
     });
+    row["state"] = serde_json::json!(child_state);
+    row["lastSeq"] = serde_json::json!(sequence);
+    if kind == "finished" || (kind == "tool_end" && data["isError"].as_bool() != Some(true)) {
+        let mut handoff = super::projection::ChildHandoff::from_row(&row);
+        if kind == "finished" {
+            handoff.finish(
+                child_state,
+                data["result"].as_str().unwrap_or_default(),
+                data["error"].as_str().unwrap_or_default(),
+                data["resultTruncated"].as_bool() == Some(true)
+                    || data["errorTruncated"].as_bool() == Some(true),
+            );
+        } else {
+            handoff.record_evidence(
+                data["summary"].as_str().unwrap_or_default(),
+                data["text"].as_str().unwrap_or_default(),
+            );
+        }
+        row["handoff"] = serde_json::json!(handoff);
+    }
     if let Some(index) = child_index {
         viewer.children[index] = row;
     } else if kind == "started" && viewer.children.len() < 100 {
@@ -571,6 +638,9 @@ fn matching_resident_fim_response(
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AttentionItemKey {
+    TaskRecovery {
+        task_id: crate::TaskId,
+    },
     EditorProposal {
         proposal_id: String,
         path: String,
@@ -591,6 +661,49 @@ pub(crate) struct AttentionItem {
     pub title: String,
     pub detail: String,
     pub owner_agent_id: Option<crate::AgentId>,
+    pub owner: String,
+    pub reason: String,
+    pub action: String,
+}
+
+pub(super) fn project_task_attention(tasks: &[crate::TaskSnapshot]) -> Vec<AttentionItem> {
+    tasks
+        .iter()
+        .filter_map(|task| {
+            let pending_setup = task
+                .managed_worktree
+                .as_ref()
+                .is_some_and(|receipt| receipt.state == crate::tasks::TaskWorktreeState::Pending);
+            if task.state != crate::TaskState::Paused || !(task.recovery_pending || pending_setup) {
+                return None;
+            }
+            let id = task.id.as_str();
+            let title = if pending_setup {
+                "Worktree setup interrupted"
+            } else {
+                "Task recovery pending"
+            };
+            let reason = task
+                .last_error
+                .as_deref()
+                .unwrap_or("Inspect the task before resuming.");
+            Some(AttentionItem {
+                key: AttentionItemKey::TaskRecovery {
+                    task_id: task.id.clone(),
+                },
+                title: title.into(),
+                owner: format!("{id} · {}", task.title),
+                detail: format!("{id} · {}", task.title),
+                reason: reason
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(260)
+                    .collect(),
+                action: format!("Open Tasks · :task resume {id}"),
+                owner_agent_id: task.assigned_agent.clone(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -631,6 +744,8 @@ pub struct SessionPickerItem {
     pub label: String,
     pub origin: String,
     pub session_id: Option<String>,
+    pub recency: String,
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -638,7 +753,24 @@ pub struct ThreadPickerItem {
     pub agent_id: crate::AgentId,
     pub title: String,
     pub status: String,
+    pub(super) last_git_commit: Option<String>,
 }
+
+pub(super) struct ThreadGitReview {
+    pub(super) head: String,
+    pub(super) comparison: bool,
+    pub(super) scroll: u16,
+    pending: Option<std::sync::mpsc::Receiver<Result<crate::git::GitCommitReview, String>>>,
+    pub(super) result: Option<Result<crate::git::GitCommitReview, String>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ConversationPicker {
+    ProjectThreads,
+    SavedSessions,
+}
+
+const NO_CONVERSATION_SELECTION: usize = usize::MAX;
 
 struct TaskThreadLabel {
     assigned_agent: Option<crate::AgentId>,
@@ -679,6 +811,7 @@ pub(super) fn project_thread_picker_items(
         .iter()
         .map(|agent| ThreadPickerItem {
             agent_id: agent.id.clone(),
+            last_git_commit: agent.last_git_commit.clone(),
             title: project_thread_picker_title(&agent.role, &agent.id, &task_labels),
             status: format!(
                 "{} · {}",
@@ -733,6 +866,7 @@ pub struct DebugScopeRow {
 pub struct DebugVariableRow {
     pub name: String,
     pub value: String,
+    pub reference: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1800,6 +1934,12 @@ impl ProductMode {
 const PALETTE_INPUT_LIMIT: usize = 8 * 1024;
 const COMPOSER_INPUT_LIMIT: usize = 16 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreview {
+    pub original: usize,
+    pub selection: usize,
+}
+
 pub struct DevTuiState {
     pub workspace: SharedDevelopmentWorkspace,
     /// Cloned directly so modal status/control never needs the workspace lock.
@@ -1809,8 +1949,10 @@ pub struct DevTuiState {
     pub surface: DevSurface,
     pub layout: TuiLayout,
     pub quit_confirmation: bool,
+    pub(super) quit_check_pending: bool,
     pub quit: bool,
     pub command_mode: bool,
+    pub theme_preview: Option<ThemePreview>,
     pub command_input: String,
     pub command_cursor: usize,
     pub command_history: Vec<String>,
@@ -1853,12 +1995,30 @@ pub struct DevTuiState {
     pub file_picker_query: String,
     pub file_picker_cursor: usize,
     pub file_picker_selection: usize,
+    pub file_picker_details: bool,
+    pub(super) file_picker_buffers: bool,
     pub transcript_selection: usize,
+    pub(super) transcript_search: super::core_conversation::TranscriptSearch,
+    followed_debug_frame: Option<(u32, u64)>,
+    pub(super) code_assist: super::code_assist::View,
+    pub(super) code_debug: super::code_debug::CodeDebug,
+    saved_breakpoints: crate::debug_breakpoints::SavedBreakpoints,
+    breakpoints_changed_at: Option<std::time::Instant>,
+    pending_editor_breakpoint: Option<(String, u32)>,
+    verified_breakpoints: std::collections::BTreeMap<String, crate::debugger::VerifiedBreakpoints>,
+    run_targets: Vec<super::run_menu::RunTarget>,
+    pub(super) run_menu: super::run_menu::RunMenu,
+    pub(super) problems: super::problems::ProblemsView,
+    pub(super) code_search: super::code_search::CodeSearch,
+    pub(super) project_search: super::project_search::ProjectSearch,
     pub transcript_navigation_focus: bool,
+    pub core_task_selection: usize,
     pub transcript_expanded: bool,
     pub expanded_tool_call_id: Option<String>,
     pub tool_output_inspector_call_id: Option<String>,
     pub tool_output_scroll: usize,
+    pub tool_output_query: String,
+    pub tool_output_find_input: bool,
     pub(super) tool_output_layout: RefCell<glass_tui::layout::Layout>,
     pub(super) tool_output_card_cache: RefCell<Option<(glass_tui::ToolCard, String, u16)>>,
     /// Shows provider reasoning in isolation after an explicit Ctrl-T toggle.
@@ -1867,6 +2027,7 @@ pub struct DevTuiState {
     session_switch_cancelled: bool,
     pub session_picker_items: Vec<SessionPickerItem>,
     pub session_picker_selection: usize,
+    session_picker_query: Option<String>,
     pub conversation_items: Vec<super::projection::ConversationEntry>,
     pub(super) core_transcript: RefCell<super::core_conversation::InlineTranscript>,
     pub agent_conversations:
@@ -1882,6 +2043,7 @@ pub struct DevTuiState {
     pub git_conflicts: Vec<String>,
     pub github_review_requested: bool,
     pub pending_open_file: Option<String>,
+    pending_open_file_edit: bool,
     pub pending_chat_messages: Vec<PendingChatMessage>,
     composer_retry_message_id: Option<String>,
     pub agent_send_job: Option<u64>,
@@ -1890,12 +2052,18 @@ pub struct DevTuiState {
     pub thread_picker_open: bool,
     pub thread_picker_items: Vec<ThreadPickerItem>,
     pub thread_picker_selection: usize,
+    thread_picker_query: Option<String>,
     thread_picker_previous_status: Option<String>,
     pub attention_inbox_open: bool,
     pub attention_selection: usize,
+    pub(super) attention_query: Option<String>,
     pub(crate) attention_items: Vec<AttentionItem>,
+    task_attention_items: Vec<AttentionItem>,
+    pub(super) attention_detail_open: bool,
+    pub(super) attention_detail_scroll: u16,
     send_attempt_retry_candidate: Option<SendAttemptRetryTarget>,
     pub(super) send_attempt_retry_confirmation: Option<SendAttemptRetryTarget>,
+    pub(super) send_attempt_retry_pending: bool,
     pub follow_up_queue_open: bool,
     pub follow_up_queue_selection: usize,
     pub follow_up_queue_edit_text: String,
@@ -1950,11 +2118,13 @@ pub struct DevTuiState {
     pub process_urls: Vec<String>,
     selected_editor_proposal_id: Option<String>,
     pub editor_exit_prompt: Option<EditorExitPrompt>,
+    pub close_document_prompt: Option<String>,
     pub queued_tool_request: Option<(
         crate::development::ToolCall,
         crate::tools::DevelopmentToolContext,
     )>,
     pub running_tool_job: Option<u64>,
+    pub(super) deferred_native_tool: Option<super::command::DeferredTool>,
     active_selection_preview: Option<ActiveSelectionPreview>,
     pending_selection_preview: Option<PendingSelectionPreview>,
     pub surface_scroll: std::collections::BTreeMap<DevSurface, usize>,
@@ -1977,6 +2147,7 @@ pub struct DevTuiState {
     /// Index of the editor buffer focused by the Code surface.
     pub editor_buffer_index: usize,
     pending_editor_input: std::collections::VecDeque<PendingEditorInput>,
+    editor_projection_pending: bool,
     /// Last editor buffer projection, available while a background task owns
     /// the workspace mutex. Writes still require the live workspace.
     pub(crate) focused_editor_buffer: Option<crate::development::EditorBuffer>,
@@ -1991,7 +2162,7 @@ pub struct DevTuiState {
     pub editor_proposals: Vec<crate::development::EditorProposal>,
     pub editor_checkpoints: Vec<crate::development::EditorCheckpoint>,
     pub editor_diagnostics: Vec<crate::development::LanguageDiagnostic>,
-    pub editor_inlays: Vec<(u32, String)>,
+    pub editor_inlays: Vec<super::editor::EditorInlay>,
     pub last_crew_wake: Option<String>,
     pub agents: String,
     pub agent_readiness: String,
@@ -2031,12 +2202,24 @@ pub struct DevTuiState {
     pub tasks: String,
     pub editor: String,
     pub files: Vec<String>,
+    pub(super) file_browser: super::file_browser::View,
     pub selected_file: usize,
     pub code_edit_mode: bool,
     pub editor_soft_wrap: bool,
     pub editor_scroll_line: usize,
     pub editor_scroll_column: usize,
     pub editor_engine: EditorEngine,
+    pub(super) editor_layout: super::editor_layout::View,
+    pub(super) save_actions: super::save_actions::View,
+    pub(super) git_signing: super::git_signing::View,
+    pub(super) selective_stash: super::selective_stash::View,
+    pub(super) git_resolve: super::git_resolve::View,
+    pub(super) debug_workflows: super::debug_workflows::View,
+    pub(super) debug_console: super::debug_console::View,
+    pub(super) coverage: super::coverage::View,
+    pub(super) language_route: super::language_routes::View,
+    pub(super) code_structure: super::code_structure::View,
+    pub(super) test_explorer: super::test_explorer::View,
     pub syntax: IncrementalSyntax,
     pub last_verify: Option<String>,
     pub last_proof_ok: Option<bool>,
@@ -2056,9 +2239,22 @@ pub struct DevTuiState {
     pub selected_git_file: usize,
     selected_git_identity: Option<String>,
     pub git_diff_path: Option<String>,
+    pub(super) git_diff_side: Option<bool>,
+    pub(super) repository_assets: super::repository_assets::View,
+    pub(super) debug_advanced: super::debug_advanced::View,
+    pub(super) code_hierarchy: super::code_hierarchy::View,
+    pub(super) pr_review: super::pr_review::View,
+    pub(super) repository_manager: super::repository_manager::View,
+    pub(super) git_tools: super::git_tools::View,
+    pub(super) git_hunk: Option<usize>,
+    pub(super) git_lines: Option<super::git_lines::Selection>,
     pub git_diff: String,
     pub git_diff_open: bool,
+    pub(super) git_diff_expanded: bool,
     pub git_diff_requested: bool,
+    pub(super) git_recovery: super::git_recovery::RecoveryView,
+    pub(super) git_history: super::git_history::HistoryBrowser,
+    pub(super) thread_git_review: Option<ThreadGitReview>,
     pub tests: String,
     pub kernels: String,
     pub debugger: String,
@@ -2388,7 +2584,9 @@ impl DevTuiState {
             layout,
             quit: false,
             quit_confirmation: false,
+            quit_check_pending: false,
             command_mode: false,
+            theme_preview: None,
             command_input: String::new(),
             command_cursor: 0,
             command_history: Vec::new(),
@@ -2426,12 +2624,30 @@ impl DevTuiState {
             file_picker_query: String::new(),
             file_picker_cursor: 0,
             file_picker_selection: 0,
+            file_picker_details: false,
+            file_picker_buffers: false,
             transcript_selection: 0,
+            transcript_search: super::core_conversation::TranscriptSearch::default(),
+            followed_debug_frame: None,
+            code_debug: Default::default(),
+            code_assist: Default::default(),
+            saved_breakpoints: Default::default(),
+            breakpoints_changed_at: None,
+            pending_editor_breakpoint: None,
+            verified_breakpoints: Default::default(),
+            run_targets: Vec::new(),
+            run_menu: super::run_menu::RunMenu::default(),
+            problems: super::problems::ProblemsView::default(),
+            code_search: super::code_search::CodeSearch::default(),
+            project_search: super::project_search::ProjectSearch::default(),
             transcript_navigation_focus: false,
+            core_task_selection: 0,
             transcript_expanded: false,
             expanded_tool_call_id: None,
             tool_output_inspector_call_id: None,
             tool_output_scroll: 0,
+            tool_output_query: String::new(),
+            tool_output_find_input: false,
             tool_output_layout: RefCell::new(glass_tui::layout::Layout::default()),
             tool_output_card_cache: RefCell::new(None),
             reasoning_view_open: false,
@@ -2440,6 +2656,7 @@ impl DevTuiState {
             session_switch_cancelled: false,
             session_picker_items: Vec::new(),
             session_picker_selection: 0,
+            session_picker_query: None,
             conversation_items: Vec::new(),
             agent_conversations: std::collections::BTreeMap::new(),
             agent_model: String::new(),
@@ -2453,6 +2670,7 @@ impl DevTuiState {
             git_conflicts: Vec::new(),
             github_review_requested: false,
             pending_open_file: None,
+            pending_open_file_edit: false,
             pending_chat_messages: Vec::new(),
             composer_retry_message_id: None,
             agent_send_job: None,
@@ -2461,12 +2679,18 @@ impl DevTuiState {
             thread_picker_open: false,
             thread_picker_items: Vec::new(),
             thread_picker_selection: 0,
+            thread_picker_query: None,
             thread_picker_previous_status: None,
             attention_inbox_open: false,
             attention_selection: 0,
+            attention_query: None,
             attention_items: Vec::new(),
+            task_attention_items: Vec::new(),
+            attention_detail_open: false,
+            attention_detail_scroll: 0,
             send_attempt_retry_candidate: None,
             send_attempt_retry_confirmation: None,
+            send_attempt_retry_pending: false,
             follow_up_queue_open: false,
             follow_up_queue_selection: 0,
             follow_up_queue_edit_text: String::new(),
@@ -2510,6 +2734,7 @@ impl DevTuiState {
             pending_composer_draft_loads: std::collections::BTreeMap::new(),
             pending_confirmation: None,
             editor_exit_prompt: None,
+            close_document_prompt: None,
             selected_editor_proposal_id: None,
             pending_browser_navigation: None,
             browser_dialog: None,
@@ -2517,6 +2742,7 @@ impl DevTuiState {
             process_urls: Vec::new(),
             queued_tool_request: None,
             running_tool_job: None,
+            deferred_native_tool: None,
             active_selection_preview: None,
             pending_selection_preview: None,
             surface_scroll: std::collections::BTreeMap::new(),
@@ -2532,6 +2758,7 @@ impl DevTuiState {
             conversation_cursor: 0,
             editor_buffer_index: 0,
             pending_editor_input: std::collections::VecDeque::new(),
+            editor_projection_pending: false,
             focused_editor_buffer: None,
             focused_editor_path: String::new(),
             focused_editor_content: String::new(),
@@ -2576,9 +2803,21 @@ impl DevTuiState {
             tasks: String::new(),
             editor: String::new(),
             files: Vec::new(),
+            file_browser: super::file_browser::View::default(),
             selected_file: 0,
             code_edit_mode: false,
             editor_soft_wrap: false,
+            editor_layout: Default::default(),
+            save_actions: Default::default(),
+            git_signing: super::git_signing::View::default(),
+            selective_stash: super::selective_stash::View::default(),
+            git_resolve: super::git_resolve::View::default(),
+            debug_workflows: super::debug_workflows::View::default(),
+            debug_console: super::debug_console::View::default(),
+            coverage: super::coverage::View::default(),
+            language_route: super::language_routes::View::default(),
+            code_structure: super::code_structure::View::default(),
+            test_explorer: Default::default(),
             editor_scroll_line: 0,
             editor_scroll_column: 0,
             editor_engine: EditorEngine {
@@ -2608,9 +2847,22 @@ impl DevTuiState {
             selected_git_file: 0,
             selected_git_identity: None,
             git_diff_path: None,
+            git_diff_side: None,
+            git_hunk: None,
+            repository_assets: Default::default(),
+            debug_advanced: Default::default(),
+            code_hierarchy: Default::default(),
+            pr_review: Default::default(),
+            repository_manager: Default::default(),
+            git_tools: Default::default(),
+            git_lines: None,
             git_diff: String::new(),
             git_diff_open: false,
+            git_diff_expanded: false,
             git_diff_requested: false,
+            git_recovery: super::git_recovery::RecoveryView::default(),
+            git_history: super::git_history::HistoryBrowser::default(),
+            thread_git_review: None,
             tests: String::new(),
             kernels: String::new(),
             debugger: String::new(),
@@ -2668,6 +2920,23 @@ impl DevTuiState {
         if initial_refresh {
             state.refresh();
         }
+        state.restore_editor_layout();
+        if state
+            .workspace
+            .try_lock()
+            .ok()
+            .is_some_and(|ws| ws.project().recovered_buffer_count() > 0)
+        {
+            state.refresh_editor_projection();
+        }
+        if let Ok(ws) = state.workspace.try_lock() {
+            let count = ws.project().recovered_buffer_count();
+            if count > 0 {
+                state.status = format!(
+                    "Recovered {count} unsaved editor buffers · compare external changes before saving"
+                );
+            }
+        }
         Ok(state)
     }
 
@@ -2683,6 +2952,12 @@ impl DevTuiState {
     }
 
     pub fn request_quit(&mut self) {
+        self.quit_check_pending = false;
+        if !self.flush_pr_review_drafts() {
+            self.status =
+                "PR draft save failed · open PR review to retry or remove the local draft".into();
+            return;
+        }
         if self.quit {
             return;
         }
@@ -2743,8 +3018,9 @@ impl DevTuiState {
                     Some((self.editor_buffer_index, self.focused_editor_path.clone()))
                 }
                 Err(_) => {
-                    self.status =
-                        "Workspace busy · retry quit after editor buffers can be checked".into();
+                    self.quit_confirmation = true;
+                    self.quit_check_pending = true;
+                    self.status = "Checking unsaved editor buffers · waiting for workspace".into();
                     return;
                 }
             }
@@ -2753,6 +3029,7 @@ impl DevTuiState {
                     .then(|| (self.editor_buffer_index, self.focused_editor_path.clone()))
             });
             if let Some((index, path)) = dirty_buffer {
+                self.quit_confirmation = false;
                 self.editor_buffer_index = index;
                 if !path.is_empty() {
                     self.focused_editor_path = path;
@@ -2773,6 +3050,10 @@ impl DevTuiState {
     }
 
     pub fn confirm_quit(&mut self) {
+        if self.quit_check_pending {
+            self.status = "Checking unsaved editor buffers · waiting for workspace".into();
+            return;
+        }
         if let Err(error) = self.dismiss_native_browser_dialog_for_quit() {
             self.quit_confirmation = false;
             if let Some(dialog) = self.browser_dialog.as_mut() {
@@ -2832,6 +3113,7 @@ impl DevTuiState {
     }
 
     pub fn cancel_quit(&mut self) {
+        self.quit_check_pending = false;
         self.quit_confirmation = false;
         #[cfg(unix)]
         self.composer_draft_discard_targets.clear();
@@ -2842,6 +3124,14 @@ impl DevTuiState {
             return;
         }
         self.status = "Quit dismissed · workspace remains open".into();
+    }
+
+    pub(super) fn poll_pending_quit(&mut self) -> bool {
+        if !self.quit_check_pending || self.workspace.try_lock().is_err() {
+            return false;
+        }
+        self.request_quit();
+        true
     }
 
     pub fn quit_menu_index(&self) -> usize {
@@ -2864,6 +3154,14 @@ impl DevTuiState {
             || (!self.snapshot_ready).then_some("workspace snapshot is still loading");
         let browser = self.browser_workspace.state();
         match action.command {
+            "code-debug continue"
+            | "code-debug over"
+            | "code-debug in"
+            | "code-debug out"
+            | "code-debug inspect" => self
+                .code_debug_stop()
+                .is_none()
+                .then_some("no selected debug profile is stopped"),
             "Enter" | "i" if self.surface == DevSurface::Code => {
                 if self.files.is_empty() && self.focused_editor_path.is_empty() {
                     Some("no project file is selected")
@@ -3845,6 +4143,10 @@ impl DevTuiState {
                     });
                     if let Some(selected) = selected {
                         viewer.selected_child = selected;
+                        let child = &mut viewer.children[selected];
+                        if child["handoff"].is_null() && target.handoff.lines().next().is_some() {
+                            child["handoff"] = serde_json::json!(target.handoff);
+                        }
                         open_selected_child = true;
                     } else {
                         viewer.error =
@@ -4428,13 +4730,68 @@ impl DevTuiState {
         self.command_input.clear();
         self.command_cursor = 0;
         self.command_history_index = None;
-        self.palette_error = None;
         self.palette_scroll = 0;
         self.palette_selection = 0;
         self.status = format!(
             "Command search · {} actions · ↑↓ select · Enter run · Ctrl-P files",
             self.surface.label()
         );
+    }
+
+    pub fn open_theme_preview(&mut self, selection: usize) {
+        let selection = selection.min(glass_tui::theme::workspace::NAMES.len() - 1);
+        self.theme_preview = Some(ThemePreview {
+            original: glass_tui::theme::workspace::current(),
+            selection,
+        });
+        let _ = glass_tui::theme::workspace::select(glass_tui::theme::workspace::NAMES[selection]);
+        self.core_transcript.borrow_mut().invalidate_styles();
+        self.code_structure.refresh_theme();
+        self.status = format!(
+            "Previewing {} · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[selection]
+        );
+    }
+
+    pub fn move_theme_preview(&mut self, delta: isize) {
+        let Some(mut preview) = self.theme_preview else {
+            return;
+        };
+        let len = glass_tui::theme::workspace::NAMES.len() as isize;
+        preview.selection = ((preview.selection as isize + delta).rem_euclid(len)) as usize;
+        self.theme_preview = Some(preview);
+        let _ = glass_tui::theme::workspace::select(
+            glass_tui::theme::workspace::NAMES[preview.selection],
+        );
+        self.core_transcript.borrow_mut().invalidate_styles();
+        self.code_structure.refresh_theme();
+        self.status = format!(
+            "Previewing {} · Enter keep · Esc cancel",
+            glass_tui::theme::workspace::NAMES[preview.selection]
+        );
+    }
+
+    pub fn accept_theme_preview(&mut self) {
+        if let Some(preview) = self.theme_preview.take() {
+            self.status = format!(
+                "Workspace theme {} · session preference",
+                glass_tui::theme::workspace::NAMES[preview.selection]
+            );
+        }
+    }
+
+    pub fn cancel_theme_preview(&mut self) {
+        if let Some(preview) = self.theme_preview.take() {
+            let _ = glass_tui::theme::workspace::select(
+                glass_tui::theme::workspace::NAMES[preview.original],
+            );
+            self.core_transcript.borrow_mut().invalidate_styles();
+            self.code_structure.refresh_theme();
+            self.status = format!(
+                "Theme preview cancelled · restored {}",
+                glass_tui::theme::workspace::NAMES[preview.original]
+            );
+        }
     }
 
     pub fn close_palette(&mut self) {
@@ -4453,15 +4810,30 @@ impl DevTuiState {
 
     pub fn palette_action_indices(&self) -> Vec<usize> {
         let query = self.command_input.trim();
-        self.surface_actions()
+        let mut indices = self
+            .surface_actions()
             .iter()
             .enumerate()
             .filter_map(|(index, action)| {
-                let haystack =
-                    format!("{} {} {}", action.label, action.command, action.description);
+                let haystack = format!(
+                    "{} {} {} {}",
+                    action.label,
+                    action.command,
+                    action.description,
+                    command::action_aliases(action).join(" ")
+                );
                 fuzzy_contains(&haystack, query).then_some(index)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        indices.sort_by_key(|index| {
+            command::palette_rank(
+                &self.surface_actions()[*index],
+                self.surface,
+                !self.focused_editor_path.is_empty(),
+                query,
+            )
+        });
+        indices
     }
 
     pub fn selected_palette_action(&self) -> Option<command::SurfaceAction> {
@@ -4577,6 +4949,129 @@ impl DevTuiState {
         self.palette_error = None;
         self.menu_open = false;
         match action.command {
+            "source-search" => {
+                self.close_palette();
+                self.code_search.open = true;
+                self.status = "Find source · type a query · Enter search".into();
+                None
+            }
+            input if input.starts_with("code-structure ") => {
+                self.close_palette();
+                self.structure_action(input.trim_start_matches("code-structure "));
+                None
+            }
+            "debug-workflow attach" => {
+                self.close_palette();
+                self.open_debug_workflow("attach");
+                None
+            }
+            "debug-workflow restart" => {
+                self.close_palette();
+                self.open_debug_workflow("restart");
+                None
+            }
+            "debug-workflow cursor" => {
+                self.close_palette();
+                self.open_debug_workflow("cursor");
+                None
+            }
+            "debug-console" => {
+                self.close_palette();
+                self.open_debug_console();
+                None
+            }
+            "git-signing settings" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Settings);
+                None
+            }
+            "git-signing tag" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Tag);
+                None
+            }
+            "git-signing verify" => {
+                self.close_palette();
+                self.open_git_signing(super::git_signing::Mode::Verify);
+                None
+            }
+            "git-selective-stash" => {
+                self.close_palette();
+                self.open_selective_stash();
+                None
+            }
+            "git-whole-conflict" => {
+                self.close_palette();
+                self.open_git_resolve();
+                None
+            }
+            "test-coverage" => {
+                self.close_palette();
+                self.open_coverage();
+                None
+            }
+            "test-explorer" => {
+                self.close_palette();
+                self.open_test_explorer();
+                None
+            }
+            "repository-assets" => {
+                self.close_palette();
+                self.open_repository_assets();
+                None
+            }
+            "advanced-breakpoints" => {
+                self.close_palette();
+                self.open_debug_advanced();
+                None
+            }
+            input if input.starts_with("code-hierarchy ") => {
+                self.close_palette();
+                use super::code_hierarchy::Family;
+                self.open_code_hierarchy(match input.trim_start_matches("code-hierarchy ") {
+                    "calls" => Some(Family::Calls),
+                    "types" => Some(Family::Types),
+                    _ => None,
+                });
+                None
+            }
+            "git-tools pull-requests" => {
+                self.close_palette();
+                self.open_pr_review();
+                None
+            }
+            "git-tools admin" => {
+                self.close_palette();
+                self.open_repository_manager();
+                None
+            }
+            "git-tools reflog" => {
+                self.close_palette();
+                self.open_git_tools();
+                None
+            }
+            input if input.starts_with("code-assist ") => {
+                self.close_palette();
+                use super::code_assist::Kind;
+                match input.trim_start_matches("code-assist ") {
+                    "results" => self.restore_code_locations(),
+                    action => self.open_code_assist(match action {
+                        "snippets" => Kind::Snippets,
+                        "signature" => Kind::Signature,
+                        "references" => Kind::References,
+                        "implementations" => Kind::Implementations,
+                        "definition" => Kind::Definition,
+                        "hover" => Kind::Hover,
+                        _ => Kind::Complete,
+                    }),
+                }
+                None
+            }
+            input if input.starts_with("code-debug ") => {
+                self.close_palette();
+                self.code_debug_action(input.trim_start_matches("code-debug "));
+                None
+            }
             "i" => {
                 self.command_mode = false;
                 if self.surface == DevSurface::Agent {
@@ -4845,7 +5340,8 @@ impl DevTuiState {
     }
 
     pub fn background_action_running(&self) -> bool {
-        self.pending_confirmation.is_some()
+        self.deferred_native_tool.is_some()
+            || self.pending_confirmation.is_some()
             || self.running_tool_job.is_some()
             || self.queued_tool_request.is_some()
             || self.agent_send_job.is_some()
@@ -4895,8 +5391,7 @@ impl DevTuiState {
                     return false;
                 }
                 let current_path = selected.map(|entry| entry.path.clone());
-                let current_staged = selected
-                    .is_some_and(|entry| entry.index_status != ' ' && entry.worktree_status == ' ');
+                let current_staged = self.git_diff_is_staged();
                 &current_path == path && current_staged == *staged
             }
             SelectionPreviewTarget::ProcessLogs { name } => {
@@ -5183,6 +5678,40 @@ impl DevTuiState {
         conversation
     }
 
+    pub(super) fn sync_core_transcript(
+        &self,
+        entries: &[super::projection::ConversationEntry],
+    ) -> std::cell::RefMut<'_, super::core_conversation::InlineTranscript> {
+        let mut transcript = self.core_transcript.borrow_mut();
+        transcript.set_entries_if_changed(
+            entries,
+            super::core_conversation::InlineTranscriptKey {
+                event_cursor: self.conversation_cursor,
+                selected_agent: self
+                    .selected_agent
+                    .as_ref()
+                    .map(|agent_id| agent_id.as_str().to_owned()),
+                entry_count: entries.len(),
+                pending_signature: self
+                    .pending_chat_messages
+                    .iter()
+                    .filter(|message| message.agent_id == self.selected_agent)
+                    .map(|message| {
+                        (
+                            message.message_id.clone(),
+                            message.state,
+                            message.error.clone(),
+                        )
+                    })
+                    .collect(),
+                expanded_tools: self.transcript_expanded,
+                expanded_tool_call_id: self.expanded_tool_call_id.clone(),
+            },
+            self.transcript_expanded,
+        );
+        transcript
+    }
+
     pub fn conversation_entries_cow(&self) -> Cow<'_, [super::projection::ConversationEntry]> {
         let has_selected_pending = self
             .pending_chat_messages
@@ -5198,6 +5727,14 @@ impl DevTuiState {
                 .map(|conversation| conversation.items.as_slice())
                 .filter(|entries| !entries.is_empty())
         };
+        let cached = cached.or_else(|| {
+            let owner = self.project_search.preview_owner.as_ref()?;
+            if self.selected_agent.as_ref() == Some(owner) {
+                self.project_search.archives.get(owner).map(Vec::as_slice)
+            } else {
+                None
+            }
+        });
         if !has_selected_pending {
             if let Some(entries) = cached {
                 return Cow::Borrowed(entries);
@@ -5469,107 +6006,58 @@ impl DevTuiState {
     }
 
     fn preview_lsp_workspace_edit(&mut self, value: &serde_json::Value) -> Result<bool, String> {
-        let entries = lsp_workspace_edit_entries(value)?;
-        if entries.is_empty() {
-            self.status = "LSP workspace edit made no changes".into();
-            return Ok(true);
-        }
-
-        let plans = {
+        let preview = {
             let workspace = self.ws()?;
-            let root = workspace.project().root().to_path_buf();
-            let mut plans = Vec::with_capacity(entries.len());
-            let mut seen_paths = std::collections::BTreeSet::new();
-            for (uri, edits) in entries {
-                let parsed = url::Url::parse(&uri).map_err(|_| {
-                    "LSP workspace edit contains an invalid document URI".to_string()
-                })?;
-                if parsed.scheme() != "file" {
-                    return Err("LSP workspace edit may only target local file URIs".into());
-                }
-                let absolute_path = parsed
-                    .to_file_path()
-                    .map_err(|()| "LSP workspace edit contains an invalid file URI".to_string())?;
-                let root = std::fs::canonicalize(&root)
-                    .map_err(|_| "LSP workspace root is unavailable".to_string())?;
-                let absolute_path = std::fs::canonicalize(&absolute_path)
-                    .map_err(|_| "LSP workspace edit targets an unavailable file".to_string())?;
-                let relative_path =
-                    relative_workspace_path(&root, &absolute_path).ok_or_else(|| {
-                        "LSP workspace edit targets a file outside this project".to_string()
-                    })?;
-                let relative_path = relative_path
-                    .to_str()
-                    .ok_or_else(|| "LSP workspace edit path is not valid UTF-8".to_string())?
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                let path = workspace
+            if let Some(revision) = value["reviewRevision"].as_u64()
+                && revision != workspace.project().revision()
+            {
+                return Err(
+                    "Source changed after the rename request. Request a new preview.".into(),
+                );
+            }
+            for file in value["reviewFiles"].as_array().into_iter().flatten() {
+                let path = file["path"]
+                    .as_str()
+                    .ok_or("Rename snapshot omitted its path")?;
+                let content = workspace
                     .project()
-                    .normalize_existing_file_path(&relative_path)
+                    .buffer_or_file_content(path)
                     .map_err(|error| error.to_string())?;
-                if !seen_paths.insert(path.clone()) {
+                let disk = workspace
+                    .project()
+                    .read_file_snapshot(path)
+                    .map_err(|error| error.to_string())?;
+                if Some(crate::git::diff_fingerprint(&content).as_str())
+                    != file["contentHash"].as_str()
+                    || Some(crate::git::diff_fingerprint(&disk).as_str())
+                        != file["diskHash"].as_str()
+                {
                     return Err(format!(
-                        "LSP workspace edit addresses {path} more than once"
+                        "{path} changed after the rename request. Request a new preview."
                     ));
                 }
-                let original = workspace
-                    .project()
-                    .buffer_or_file_content(&path)
-                    .map_err(|error| error.to_string())?;
-                let proposed = apply_lsp_text_edits(&original, &edits)?;
-                if proposed != original {
-                    plans.push((path, original, proposed));
-                }
             }
-            plans
+            super::code_search::preview_workspace_edit(workspace.project(), value)?
         };
-        if plans.is_empty() {
-            self.status = "LSP workspace edit made no changes".into();
+        if preview.files.is_empty() {
+            self.status = "LSP rename made no changes".into();
             return Ok(true);
         }
-
-        let first_path = plans[0].0.clone();
-        let mut workspace = self.ws_mut()?;
-        let mut proposals = Vec::with_capacity(plans.len());
-        for (path, original, proposed) in plans {
-            let proposal = workspace
-                .project_mut()
-                .propose_editor_change(
-                    &path,
-                    original,
-                    proposed,
-                    "LSP workspace edit preview".into(),
-                    crate::development::Actor::local(),
-                )
-                .map_err(|error| error.to_string())?;
-            proposals.push(proposal);
-        }
-        drop(workspace);
-
-        self.selected_editor_proposal_id = proposals.first().map(|proposal| proposal.id.clone());
-        for proposal in &proposals {
-            if !self.files.iter().any(|path| path == &proposal.path) {
-                self.files.push(proposal.path.clone());
-            }
-        }
-        if let Some(index) = self.files.iter().position(|path| path == &first_path) {
-            self.selected_file = index;
-        }
-        if let Some(index) = self.ws().ok().and_then(|workspace| {
-            workspace
-                .project()
-                .buffers()
-                .position(|buffer| buffer.path == first_path)
-        }) {
-            self.editor_buffer_index = index;
-        }
+        let count = preview.files.len();
+        let search = &mut self.code_search;
+        search.open = true;
+        search.pending = None;
+        search.preview_pending = None;
+        search.preview = Some(std::sync::Arc::new(preview));
+        search.rename_preview = true;
+        search.quick_fix_title = None;
+        search.replacement_file = 0;
+        search.replacement_scroll = 0;
+        search.replacement_column = 0;
+        search.error = None;
         self.surface = DevSurface::Code;
-        self.code_edit_mode = true;
-        self.refresh_editor_projection();
-        self.refresh_editor_hunks();
-        self.status = format!(
-            "LSP workspace edit preview · {} files · review each diff, then accept or reject its proposal",
-            proposals.len()
-        );
+        self.status =
+            format!("LSP rename preview · {count} files · a applies all reviewed edits to buffers");
         Ok(true)
     }
 
@@ -5669,6 +6157,1076 @@ impl DevTuiState {
             parts.push(format!("queued {queued}"));
         }
         parts.join(" · ")
+    }
+
+    pub(super) fn open_transcript_search(&mut self) {
+        self.transcript_search.open = true;
+        self.refresh_transcript_search();
+    }
+
+    pub(super) fn edit_transcript_query(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.transcript_search.query);
+        self.transcript_search.hits.clear();
+        self.transcript_search.selection = 0;
+        self.refresh_transcript_search();
+    }
+
+    fn refresh_transcript_search(&mut self) {
+        let search = &self.transcript_search;
+        if !search.open {
+            return;
+        }
+        let hits = super::core_conversation::transcript_hits(
+            &self.conversation_entries_cow(),
+            &search.query,
+        );
+        let selected = search.hits.get(search.selection);
+        let selection = match selected {
+            Some(previous) => hits
+                .iter()
+                .position(|hit| previous.same_entry(hit))
+                .unwrap_or(NO_CONVERSATION_SELECTION),
+            None if search.selection == NO_CONVERSATION_SELECTION => NO_CONVERSATION_SELECTION,
+            None => 0,
+        };
+        self.transcript_search.hits = hits;
+        self.transcript_search.selection = selection;
+    }
+
+    pub(super) fn move_transcript_search(&mut self, delta: isize) {
+        let search = &mut self.transcript_search;
+        search.selection = if search.selection == NO_CONVERSATION_SELECTION {
+            0
+        } else {
+            search
+                .selection
+                .saturating_add_signed(delta)
+                .min(search.hits.len().saturating_sub(1))
+        };
+    }
+
+    pub(super) fn jump_to_transcript_result(&mut self) {
+        self.refresh_transcript_search();
+        let search = &self.transcript_search;
+        let Some(hit) = search.hits.get(search.selection) else {
+            return;
+        };
+        let entry = hit.entry;
+        self.transcript_search.open = false;
+        self.focus_search_entry(entry);
+        self.status = format!("Transcript entry {} · Ctrl-Shift-F results", entry + 1);
+    }
+
+    fn focus_search_entry(&mut self, entry: usize) {
+        self.transcript_selection = entry;
+        self.transcript_navigation_focus = true;
+        self.reasoning_view_open = false;
+        let (width, height) = super::render::agent_conversation_viewport_size(self);
+        let entries = self.conversation_entries_cow();
+        let mut transcript = self.sync_core_transcript(&entries);
+        transcript.set_width(width);
+        transcript.focus_entry(self.transcript_selection, height);
+        drop(transcript);
+        drop(entries);
+    }
+
+    pub(super) fn open_problem_source(&mut self) {
+        let Some((path, line)) = self
+            .problems
+            .rows
+            .get(self.problems.selection)
+            .and_then(|problem| problem.location.clone())
+        else {
+            return;
+        };
+        self.try_open_problem_source(path, line);
+    }
+
+    fn try_open_problem_source(&mut self, path: String, line: u32) -> bool {
+        match self.focus_source_location(&path, line) {
+            Ok(()) => {
+                self.problems.close();
+                self.status = format!("Problem · {path}:{line}");
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.problems.source_requested = Some((path, line));
+                self.problems.fix_notice =
+                    Some("Waiting for the workspace to open this source…".into());
+                false
+            }
+            Err(error) => {
+                self.problems.source_requested = None;
+                self.status = format!("Could not open problem source: {error}");
+                true
+            }
+        }
+    }
+
+    pub(super) fn request_problem_quick_fixes(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let view = &mut self.problems;
+        view.clear_fixes();
+        let Some(diagnostic) = view
+            .rows
+            .get(view.selection)
+            .and_then(|row| row.diagnostic.clone())
+        else {
+            view.fix_notice = Some("Quick fixes require a language-server diagnostic".into());
+            return;
+        };
+        match worker.problem_quick_fixes(diagnostic) {
+            Ok(pending) => view.fix_pending = Some(pending),
+            Err(error) => view.fix_notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_problem_quick_fixes(&mut self) -> bool {
+        if let Some((path, line)) = self.problems.source_requested.take() {
+            return self.try_open_problem_source(path, line);
+        }
+        use std::sync::mpsc::TryRecvError;
+        if self.problems.preview_requested {
+            self.preview_problem_quick_fix();
+            return !self.problems.preview_requested;
+        }
+        let view = &mut self.problems;
+        let Some(request) = &view.fix_pending else {
+            return false;
+        };
+        let result = match request.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Quick-fix worker stopped".into()),
+        };
+        view.fix_pending = None;
+        match result {
+            Ok(fixes) if fixes.rows.is_empty() => {
+                view.fix_notice = Some(
+                    if view.refactors {
+                        "No supported text refactors for this selection"
+                    } else {
+                        "No supported text quick fixes for this diagnostic"
+                    }
+                    .into(),
+                )
+            }
+            Ok(fixes) => view.fixes = Some(fixes),
+            Err(error) => view.fix_notice = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn preview_problem_quick_fix(&mut self) {
+        use super::problems::QuickFixEdit;
+        if !self.pending_editor_input.is_empty() {
+            self.problems.preview_requested = true;
+            self.problems.fix_notice =
+                Some("Applying editor input before previewing this fix…".into());
+            return;
+        }
+        self.problems.preview_requested = false;
+        let Some(fixes) = &self.problems.fixes else {
+            return;
+        };
+        let Some(fix) = fixes.rows.get(self.problems.fix_selection) else {
+            return;
+        };
+        let title = fix.title.clone();
+        let workspace_preview = match &fix.edit {
+            QuickFixEdit::Workspace(preview) => Some(preview.clone()),
+            QuickFixEdit::File(_) => None,
+        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            use crate::development::{Actor, DevelopmentError};
+            let actor = Actor::local();
+            let project = workspace.project_mut();
+            if fixes.diagnostic.as_ref().is_some_and(|diagnostic| {
+                !project
+                    .diagnostics()
+                    .get(&fixes.path)
+                    .is_some_and(|rows| rows.contains(diagnostic))
+            }) {
+                return Err(DevelopmentError::Conflict(
+                    "The diagnostic changed. Return to Problems and choose it again.".into(),
+                ));
+            }
+            if project.read_file_snapshot(&fixes.path)? != fixes.disk
+                || project.buffer_or_file_content(&fixes.path)? != fixes.original
+            {
+                return Err(DevelopmentError::Conflict(
+                    "Source changed. Refresh diagnostics and request a new quick fix.".into(),
+                ));
+            }
+            if let Some(preview) = &workspace_preview {
+                super::code_search::validate_preview(project, preview)
+                    .map_err(DevelopmentError::Conflict)?;
+            }
+            project.open_buffer(&fixes.path, actor.clone())?;
+            let proposal = match &fix.edit {
+                QuickFixEdit::File(proposed) => Some(project.propose_editor_change(
+                    &fixes.path,
+                    fixes.original.clone(),
+                    proposed.clone(),
+                    title.clone(),
+                    actor,
+                )?),
+                QuickFixEdit::Workspace(_) => None,
+            };
+            let index = project
+                .buffers()
+                .position(|buffer| buffer.path == fixes.path)
+                .unwrap_or_default();
+            Ok((proposal, index))
+        });
+        match result {
+            Ok((proposal, index)) => {
+                if workspace_preview.is_some() {
+                    self.problems.open = false;
+                } else {
+                    self.problems.close();
+                }
+                self.selected_editor_proposal_id =
+                    proposal.as_ref().map(|proposal| proposal.id.clone());
+                self.editor_buffer_index = index;
+                self.refresh_editor_projection();
+                self.enter_code_edit_normal();
+                if let Some(proposal) = proposal {
+                    self.editor_engine.begin_pair_apply(
+                        proposal.id,
+                        proposal.actor.name,
+                        proposal.path,
+                        proposal.original,
+                        proposal.proposed,
+                    );
+                    self.status = format!("Quick fix · {title} · Enter accept · n reject");
+                } else if let Some(preview) = workspace_preview {
+                    let search = &mut self.code_search;
+                    search.open = true;
+                    search.preview = Some(preview);
+                    search.quick_fix_title = Some(title);
+                    search.rename_preview = false;
+                    search.pending = None;
+                    search.preview_pending = None;
+                    search.replacement_file = 0;
+                    search.replacement_scroll = 0;
+                    search.replacement_column = 0;
+                    search.error = None;
+                    let action = if search
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.resource.is_some())
+                    {
+                        "a writes reviewed files to disk"
+                    } else {
+                        "a applies to buffers"
+                    };
+                    let kind = if self.problems.refactors {
+                        "Refactor"
+                    } else {
+                        "Quick fix"
+                    };
+                    self.status =
+                        format!("{kind} · review every file · {action} · Esc returns to actions");
+                }
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.problems.preview_requested = true;
+                self.problems.fix_notice =
+                    Some("Waiting for the workspace to preview this fix…".into());
+            }
+            Err(error) => self.problems.fix_notice = Some(error.to_string()),
+        }
+    }
+
+    fn focus_source_location(
+        &mut self,
+        path: &str,
+        line: u32,
+    ) -> crate::development::DevelopmentResult<()> {
+        let (index, buffer) = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let buffer = project.open_buffer(path, crate::development::Actor::local())?;
+            let last_line = buffer.content.lines().count().max(1) as u32;
+            project.set_buffer_cursor(&buffer.path, line.min(last_line), 1)?;
+            project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
+            let index = project
+                .buffers()
+                .position(|entry| entry.path == buffer.path)
+                .unwrap_or_default();
+            let buffer = project.buffer(&buffer.path).cloned().ok_or_else(|| {
+                crate::development::DevelopmentError::NotFound("opened editor buffer".into())
+            })?;
+            Ok((index, buffer))
+        })?;
+        self.pending_open_file_edit = false;
+        self.publish_opened_editor_buffer(index, buffer);
+        self.enter_code_edit_normal();
+        Ok(())
+    }
+
+    fn follow_debug_profile_frame(&mut self, snapshot: &super::snapshot::DisplaySnapshot) {
+        if !matches!(self.surface, DevSurface::Code | DevSurface::Debug)
+            || self.focused_editor_dirty
+            || !matches!(
+                super::overlay::active_overlay(self),
+                None | Some(super::overlay::ActiveOverlay::FullscreenEditor)
+            )
+        {
+            return;
+        }
+        let Some(session) = self
+            .selected_debug_session()
+            .filter(|session| session.state == crate::debugger::DebugSessionState::Stopped)
+        else {
+            return;
+        };
+        let Some((_, frame)) = snapshot
+            .debug_profile_frames
+            .iter()
+            .find(|(name, _)| *name == session.name)
+        else {
+            return;
+        };
+        let event = (session.pid, frame.sequence);
+        if self.followed_debug_frame == Some(event) {
+            return;
+        }
+        let Ok(path) = self.debug_frame_source_path(&frame.path) else {
+            self.followed_debug_frame = Some(event);
+            return;
+        };
+        match self.focus_source_location(&path, frame.line) {
+            Ok(()) => {
+                self.followed_debug_frame = Some(event);
+                self.status = format!("Debug · {path}:{}", frame.line);
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {}
+            Err(_) => self.followed_debug_frame = Some(event),
+        }
+    }
+
+    pub(super) fn code_debug_stop(&self) -> Option<&super::code_debug::Stop> {
+        let session = self.selected_debug_session()?;
+        self.code_debug
+            .stops
+            .iter()
+            .find(|stop| stop.session == session.name && stop.pid == session.pid)
+    }
+
+    pub(super) fn active_debug_adapter(&self) -> Option<(String, u32)> {
+        self.selected_debug_session()
+            .filter(|session| {
+                matches!(
+                    session.state,
+                    crate::debugger::DebugSessionState::Running
+                        | crate::debugger::DebugSessionState::Stopped
+                )
+            })
+            .map(|session| (session.name.clone(), session.pid))
+    }
+
+    pub(super) fn code_debug_action(&mut self, action: &str) {
+        use super::code_debug::Panel;
+        self.close_code_debug_panel();
+        match action {
+            "actions" => self.code_debug.panel = Some(Panel::Actions),
+            "condition" => {
+                if self.focused_editor_path.is_empty() || self.focused_editor_dirty {
+                    self.status =
+                        "Open a saved Code buffer to configure breakpoint conditions".into();
+                    return;
+                }
+                let debug = &mut self.code_debug;
+                debug.panel = Some(Panel::Breakpoint);
+                debug.condition_path = self.focused_editor_path.clone();
+                debug.condition_line = self.focused_editor_line;
+                debug.condition.clear();
+                debug.condition_cursor = 0;
+                debug.hit_condition.clear();
+                debug.hit_cursor = 0;
+                debug.hit_field = false;
+                debug.condition_loading = true;
+                debug.settings_load = true;
+                debug.notice = None;
+            }
+            "watches" => {
+                let debug = &mut self.code_debug;
+                debug.panel = Some(Panel::Watches);
+                debug.settings_load = true;
+                debug.inspected = None;
+                debug.frame_changed = false;
+                debug.frames.clear();
+                debug.reset_variables();
+                debug.watch_values.clear();
+                debug.selection = 0;
+                debug.watch_input = None;
+            }
+            "breakpoint" => self.toggle_editor_breakpoint(),
+            "run" => self.open_run_menu(),
+            "inspect" if self.code_debug_stop().is_some() => {
+                self.code_debug.panel = Some(Panel::Inspect);
+                self.code_debug.settings_load = true;
+                self.code_debug.inspected = None;
+                self.code_debug.frame_changed = false;
+                self.code_debug.frames.clear();
+                self.code_debug.reset_variables();
+                self.code_debug.selection = 0;
+                self.code_debug.notice = Some("Loading call stack and locals…".into());
+            }
+            "inspect" => self.status = "Inspect requires a stopped debug profile".into(),
+            "continue" | "over" | "in" | "out" => self.control_code_debug(action),
+            _ => {}
+        }
+    }
+
+    pub(super) fn close_code_debug_panel(&mut self) {
+        self.code_debug.panel = None;
+        self.code_debug.request = None;
+    }
+
+    fn control_code_debug(&mut self, action: &str) {
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            self.status = "Execution controls require a stopped debug profile".into();
+            return;
+        };
+        let mut args =
+            serde_json::json!({"session": stop.session, "threadId": stop.event.thread_id});
+        let (tool, summary) = if action == "continue" {
+            ("glass.debug.continue", "Continue stopped thread".into())
+        } else {
+            args["kind"] = serde_json::json!(action);
+            ("glass.debug.step", format!("Step {action}"))
+        };
+        match self.tool_request(tool, args, true) {
+            Ok((call, context)) => {
+                self.code_debug.pending_confirmation = Some(stop);
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn select_code_debug_frame(&mut self, delta: isize) {
+        let debug = &mut self.code_debug;
+        let next = debug
+            .selection
+            .saturating_add_signed(delta)
+            .min(debug.frames.len().saturating_sub(1));
+        if next != debug.selection {
+            debug.selection = next;
+            debug.reset_variables();
+            debug.notice = Some("Loading locals…".into());
+            debug.frame_changed = true;
+            debug.watch_values.clear();
+        }
+    }
+
+    pub(super) fn open_code_debug_variable(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            return;
+        };
+        let debug = &mut self.code_debug;
+        if debug.inspected.as_ref() != Some(&stop) || debug.request.is_some() || debug.frame_changed
+        {
+            return;
+        }
+        let Some(variable) = debug.locals.get(debug.locals_offset) else {
+            return;
+        };
+        let Some(reference) = variable.reference else {
+            debug.notice = Some("Selected value has no children".into());
+            return;
+        };
+        if debug.variable_levels.len() >= 16 {
+            debug.notice = Some("Reached the variable nesting limit".into());
+            return;
+        }
+        match worker.inspect_code_debug(stop, super::code_debug::Query::Children(reference)) {
+            Ok(request) => {
+                debug.request = Some(request);
+                debug.opening_variable = Some(variable.name.clone());
+                debug.notice = Some("Loading children…".into());
+            }
+            Err(error) => debug.notice = Some(error),
+        }
+    }
+
+    pub(super) fn leave_code_debug_variable(&mut self) {
+        let debug = &mut self.code_debug;
+        if debug.request.is_none()
+            && let Some(level) = debug.variable_levels.pop()
+        {
+            debug.locals = level.parent;
+            debug.locals_offset = level.selection;
+            debug.notice = None;
+        }
+    }
+
+    pub(super) fn jump_code_debug_frame(&mut self) {
+        if self.code_debug.inspected.as_ref() != self.code_debug_stop() {
+            return;
+        }
+        let Some(frame) = self.code_debug.frames.get(self.code_debug.selection) else {
+            return;
+        };
+        let Some(source) = frame.path.as_deref() else {
+            self.code_debug.notice = Some("Selected frame has no source".into());
+            return;
+        };
+        let line = frame
+            .line
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(1)
+            .max(1);
+        let result = self.debug_frame_source_path(source).and_then(|path| {
+            self.focus_source_location(&path, line)
+                .map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(()) => {
+                self.close_code_debug_panel();
+                if let Some(stop) = self.code_debug_stop() {
+                    self.followed_debug_frame = Some((stop.pid, stop.event.sequence));
+                }
+            }
+            Err(error) => self.code_debug.notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_code_debug(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::code_debug::Panel;
+        use std::sync::mpsc::TryRecvError;
+        if !matches!(self.code_debug.panel, Some(Panel::Inspect | Panel::Watches))
+            || self.code_debug.settings_load
+            || self.code_debug.settings_pending.is_some()
+        {
+            return false;
+        }
+        let Some(stop) = self.code_debug_stop().cloned() else {
+            if self.code_debug.panel == Some(Panel::Watches) {
+                let debug = &mut self.code_debug;
+                let changed = !debug.watch_values.is_empty()
+                    || !debug.frames.is_empty()
+                    || debug.inspected.is_some();
+                debug.watch_values.clear();
+                debug.frames.clear();
+                debug.inspected = None;
+                debug.request = None;
+                return changed;
+            }
+            self.close_code_debug_panel();
+            self.status = "Debugger resumed".into();
+            return true;
+        };
+        let debug = &mut self.code_debug;
+        let stop_changed = debug.inspected.as_ref() != Some(&stop);
+        if stop_changed || debug.frame_changed {
+            if let Some(request) = &debug.request {
+                match request.try_recv() {
+                    Err(TryRecvError::Empty) => return false,
+                    // A response for the prior stop/frame is stale. Discard it and
+                    // issue a fresh inspection for the current frame below.
+                    Ok(_) | Err(TryRecvError::Disconnected) => debug.request = None,
+                }
+            }
+            if stop_changed {
+                debug.frames.clear();
+                debug.reset_variables();
+                debug.watch_values.clear();
+                debug.selection = 0;
+                debug.notice = Some("Loading call stack and locals…".into());
+            }
+            let frame = debug.frames.get(debug.selection).map(|frame| frame.id);
+            let request = worker.inspect_code_debug(
+                stop.clone(),
+                super::code_debug::Query::Stack(frame, debug.options.watches.clone()),
+            );
+            debug.inspected = Some(stop);
+            debug.frame_changed = false;
+            debug.request = match request {
+                Ok(request) => Some(request),
+                Err(error) => {
+                    debug.notice = Some(error);
+                    None
+                }
+            };
+            return true;
+        }
+        let Some(request) = &debug.request else {
+            return false;
+        };
+        let result = match request.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Workspace worker stopped".into()),
+        };
+        debug.request = None;
+        let opening_variable = debug.opening_variable.take();
+        match result {
+            Ok(result) => {
+                if let Some(watches) = result.watches {
+                    debug.watch_values = watches;
+                }
+                if let Some(stack) = result.stack {
+                    debug.frames = parse_debug_frames(&stack);
+                    debug.frames.truncate(32);
+                    debug.selection = debug.selection.min(debug.frames.len().saturating_sub(1));
+                }
+                match result.locals {
+                    Ok(locals) => {
+                        if let Some(name) = opening_variable {
+                            debug
+                                .variable_levels
+                                .push(super::code_debug::VariableLevel {
+                                    name,
+                                    parent: std::mem::take(&mut debug.locals),
+                                    selection: debug.locals_offset,
+                                });
+                            debug.locals_offset = 0;
+                        }
+                        debug.locals = parse_debug_variables(&locals);
+                        debug.notice = None;
+                    }
+                    Err(error) => debug.notice = Some(error),
+                }
+            }
+            Err(error) => debug.notice = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn open_run_menu(&mut self) {
+        use super::run_menu::RunTarget;
+        let mut rows = self.run_targets.clone();
+        if !self.focused_editor_dirty {
+            let position = crate::development::TextPosition {
+                line: self.focused_editor_line,
+                column: self.focused_editor_column,
+            };
+            for row in &self.run_targets {
+                let RunTarget::Tests {
+                    suite,
+                    supports_filter: Some(framework),
+                    ..
+                } = row
+                else {
+                    continue;
+                };
+                let path = &self.focused_editor_path;
+                let test = match framework {
+                    crate::testing::TestFramework::Cargo => {
+                        self.syntax
+                            .rust_test_at(path, &self.focused_editor_content, position)
+                    }
+                    crate::testing::TestFramework::Pytest if path.ends_with(".py") => {
+                        super::run_menu::script_test_at(
+                            path,
+                            &self.focused_editor_content,
+                            position,
+                        )
+                    }
+                    crate::testing::TestFramework::Npm
+                    | crate::testing::TestFramework::Pnpm
+                    | crate::testing::TestFramework::Yarn
+                        if !path.ends_with(".py") =>
+                    {
+                        super::run_menu::script_test_at(
+                            path,
+                            &self.focused_editor_content,
+                            position,
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(test) = test {
+                    rows.insert(
+                        0,
+                        RunTarget::Tests {
+                            suite: suite.clone(),
+                            filter: Some(test),
+                            rerun: false,
+                            supports_filter: None,
+                        },
+                    );
+                    break;
+                }
+            }
+        }
+        self.run_menu.rows = rows;
+        self.run_menu.selection = 0;
+        self.run_menu.open = true;
+    }
+
+    pub(super) fn activate_run_target(&mut self) {
+        use super::run_menu::RunTarget;
+        let Some(target) = self.run_menu.rows.get(self.run_menu.selection).cloned() else {
+            return;
+        };
+        let summary = target.label();
+        let (tool, args) = match target {
+            RunTarget::Command(name) => (format!("glass.command.{name}"), serde_json::json!({})),
+            RunTarget::Debug(session) => (
+                "glass.debug.launch".into(),
+                serde_json::json!({"session":session}),
+            ),
+            RunTarget::Tests { suite, filter, .. } => {
+                ("glass.test.run".into(), Self::test_run_args(&suite, filter))
+            }
+        };
+        match self.tool_request(&tool, args, true) {
+            Ok((call, context)) => {
+                self.run_menu.open = false;
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn test_run_args(suite: &str, filter: Option<String>) -> serde_json::Value {
+        let mut args = serde_json::json!({
+            "suiteId": suite,
+            "runId": format!("editor-tests-{}-{}", std::process::id(), NEXT_BROWSER_TOOL.fetch_add(1, Ordering::Relaxed))
+        });
+        if let Some(filter) = filter {
+            args["testFilter"] = serde_json::Value::String(filter);
+        }
+        args
+    }
+
+    pub(super) fn rerun_problem_suite(&mut self) {
+        let Some(problem) = self.problems.rows.get(self.problems.selection) else {
+            return;
+        };
+        let Some(suite) = &problem.suite else {
+            return;
+        };
+        let args = Self::test_run_args(suite, problem.test_filter.clone());
+        let summary = match &problem.test_filter {
+            Some(filter) => format!("Rerun {suite} tests matching {filter}"),
+            None => format!("Rerun test suite {suite}"),
+        };
+        match self.tool_request("glass.test.run", args, true) {
+            Ok((call, context)) => {
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn submit_code_search(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        if search.pending.is_some() || search.query.is_empty() {
+            return;
+        }
+        search.invalidate();
+        match worker.submit_code_search(search.query.clone(), search.scope.clone(), search.regex) {
+            Ok(pending) => search.pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
+    pub(super) fn preview_code_replacement(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        if search.query.is_empty() {
+            search.error = Some("Enter a search pattern before previewing replacements".into());
+            return;
+        }
+        search.error = None;
+        match worker.preview_code_replacement(
+            search.query.clone(),
+            search.scope.clone(),
+            search.regex,
+            search.replacement.clone(),
+        ) {
+            Ok(pending) => search.preview_pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
+    pub(super) fn apply_code_replacement(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let search = &mut self.code_search;
+        let Some(preview) = search
+            .preview
+            .as_ref()
+            .filter(|preview| !preview.files.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        search.error = None;
+        match worker.apply_code_replacement(preview) {
+            Ok(pending) => search.apply_pending = Some(pending),
+            Err(error) => search.error = Some(error),
+        }
+    }
+
+    pub(super) fn poll_code_search(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let search = &mut self.code_search;
+        if let Some(pending) = &search.apply_pending {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Source replacement worker stopped".into()),
+            };
+            search.apply_pending = None;
+            match result {
+                Ok(count) => {
+                    let resource = search
+                        .preview
+                        .as_ref()
+                        .and_then(|preview| preview.resource.as_ref());
+                    let receipt = resource.map(|plan| plan.receipt.clone());
+                    let focus = resource
+                        .and_then(|plan| {
+                            plan.nodes
+                                .iter()
+                                .find(|node| {
+                                    node.content.is_some()
+                                        && node.origin.as_deref() == Some(&self.focused_editor_path)
+                                })
+                                .map(|node| node.path.clone())
+                        })
+                        .unwrap_or_else(|| self.focused_editor_path.clone());
+                    search.preview = None;
+                    let rename = std::mem::take(&mut search.rename_preview);
+                    let quick_fix = search.quick_fix_title.take().is_some();
+                    let refactor = quick_fix && self.problems.refactors;
+                    search.invalidate();
+                    search.open = false;
+                    if quick_fix {
+                        self.problems.clear_fixes();
+                    }
+                    let focused = self.workspace.lock().ok().and_then(|workspace| {
+                        workspace
+                            .project()
+                            .buffers()
+                            .position(|buffer| buffer.path == focus)
+                    });
+                    if let Some(index) = focused {
+                        self.editor_buffer_index = index;
+                    }
+                    self.refresh_editor_projection();
+                    self.status = if let Some(receipt) = receipt {
+                        format!(
+                            "Applied file refactor across {count} paths · recovery receipt {receipt}"
+                        )
+                    } else if rename {
+                        format!("Applied rename in {count} editor buffers · save to write changes")
+                    } else if refactor {
+                        format!(
+                            "Applied refactor in {count} editor buffers · save to write changes"
+                        )
+                    } else if quick_fix {
+                        format!(
+                            "Applied quick fix in {count} editor buffers · save to write changes"
+                        )
+                    } else {
+                        format!("Replaced in {count} editor buffers · save to write changes")
+                    };
+                }
+                Err(error) => search.error = Some(error),
+            }
+            return true;
+        }
+        if let Some(pending) = &search.preview_pending {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Source replacement worker stopped".into()),
+            };
+            search.preview_pending = None;
+            match result {
+                Ok(preview) => {
+                    search.preview = Some(std::sync::Arc::new(preview));
+                    search.replacement_file = 0;
+                    search.replacement_scroll = 0;
+                    search.replacement_column = 0;
+                }
+                Err(error) => search.error = Some(error),
+            }
+            return true;
+        }
+        let Some(pending) = &search.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Source search worker stopped".into()),
+        };
+        search.pending = None;
+        match result {
+            Ok(results) => search.results = Some(results),
+            Err(error) => search.error = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn jump_to_code_match(&mut self) {
+        let Some(hit) = self
+            .code_search
+            .results
+            .as_ref()
+            .and_then(|results| results.matches.get(self.code_search.selection))
+            .cloned()
+        else {
+            return;
+        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let buffer = project.open_buffer(&hit.path, crate::development::Actor::local())?;
+            let matching_line = buffer
+                .content
+                .lines()
+                .nth(hit.line.saturating_sub(1) as usize)
+                .is_some_and(|line| {
+                    crate::development::agent::source_line_fingerprint(line) == hit.line_fingerprint
+                });
+            if !matching_line {
+                return Err(crate::development::DevelopmentError::Conflict(
+                    "The matching line changed · press F5 to search again".into(),
+                ));
+            }
+            project.set_buffer_cursor(&buffer.path, hit.line, hit.column)?;
+            project.set_buffer_selection(&buffer.path, None, crate::development::Actor::local())?;
+            Ok(project
+                .buffers()
+                .position(|entry| entry.path == buffer.path)
+                .unwrap_or_default())
+        });
+        match result {
+            Ok(index) => {
+                self.editor_buffer_index = index;
+                self.code_search.open = false;
+                self.code_search.error = None;
+                self.refresh_editor_projection();
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+                self.status = format!(
+                    "{}:{}:{} · Ctrl-Shift-F results",
+                    hit.path, hit.line, hit.column
+                );
+            }
+            Err(error) => self.code_search.error = Some(error.to_string()),
+        }
+    }
+
+    pub(super) fn open_project_search(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        self.transcript_search.open = false;
+        self.project_search.open = true;
+        if self.project_search.pending.is_none() {
+            match worker.project_search_archives() {
+                Ok(pending) => {
+                    self.project_search.pending = Some(pending);
+                    self.project_search.error = None;
+                }
+                Err(error) => self.project_search.error = Some(error),
+            }
+        }
+        self.refresh_project_search();
+    }
+
+    pub(super) fn poll_project_search(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.project_search.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Saved conversation reader stopped".into()),
+        };
+        self.project_search.pending = None;
+        match result {
+            Ok(archives) => self.project_search.archives = archives,
+            Err(error) => self.project_search.error = Some(error),
+        }
+        self.refresh_project_search();
+        true
+    }
+
+    pub(super) fn edit_project_search(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.project_search.query);
+        self.project_search.hits.clear();
+        self.project_search.selection = 0;
+        self.refresh_project_search();
+    }
+
+    fn refresh_project_search(&mut self) {
+        use super::project_search::{MAX_RESULTS, ProjectHit, message_hits};
+        let search = &self.project_search;
+        if !search.open {
+            return;
+        }
+        let selected = search.hits.get(search.selection);
+        let mut hits = Vec::new();
+        if !search.query.trim().is_empty() {
+            for thread in &self.thread_picker_items {
+                let live = self
+                    .agent_conversations
+                    .get(&thread.agent_id)
+                    .map(|conversation| conversation.items.as_slice())
+                    .filter(|items| !items.is_empty());
+                let entries = live
+                    .or_else(|| search.archives.get(&thread.agent_id).map(Vec::as_slice))
+                    .unwrap_or_default();
+                hits.extend(
+                    message_hits(entries, &search.query)
+                        .take(MAX_RESULTS - hits.len())
+                        .map(|hit| ProjectHit {
+                            agent_id: thread.agent_id.clone(),
+                            title: thread.title.clone(),
+                            hit,
+                        }),
+                );
+                if hits.len() == MAX_RESULTS {
+                    break;
+                }
+            }
+        }
+        let selection = match selected {
+            Some(previous) => hits
+                .iter()
+                .position(|row| {
+                    row.agent_id == previous.agent_id && row.hit.same_entry(&previous.hit)
+                })
+                .unwrap_or(NO_CONVERSATION_SELECTION),
+            None if search.selection == NO_CONVERSATION_SELECTION => NO_CONVERSATION_SELECTION,
+            None => search.selection.min(hits.len().saturating_sub(1)),
+        };
+        self.project_search.hits = hits;
+        self.project_search.selection = selection;
+    }
+
+    pub(super) fn move_project_search(&mut self, delta: isize) {
+        let search = &mut self.project_search;
+        search.selection = if search.selection == NO_CONVERSATION_SELECTION {
+            0
+        } else {
+            search
+                .selection
+                .saturating_add_signed(delta)
+                .min(search.hits.len().saturating_sub(1))
+        };
+    }
+
+    pub(super) fn jump_to_project_result(&mut self) {
+        self.refresh_project_search();
+        let search = &self.project_search;
+        let Some(row) = search.hits.get(search.selection) else {
+            return;
+        };
+        let owner = row.agent_id.clone();
+        let entry = row.hit.entry;
+        if !self.select_agent(Some(owner.clone())) {
+            return;
+        }
+        self.project_search.preview_owner = Some(owner);
+        self.project_search.open = false;
+        self.surface = DevSurface::Agent;
+        self.focus_search_entry(entry);
+        self.status = "Project match · Ctrl-Alt-F returns to results".into();
     }
 
     pub fn move_transcript_selection(&mut self, delta: i32) {
@@ -5776,8 +7334,10 @@ impl DevTuiState {
         if let Some(call_id) = call_id {
             self.tool_output_inspector_call_id = Some(call_id);
             self.tool_output_scroll = 0;
+            self.tool_output_query.clear();
+            self.tool_output_find_input = false;
             *self.tool_output_card_cache.borrow_mut() = None;
-            self.status = "Tool output · ↑/↓ or PgUp/PgDn to scroll · Esc close".into();
+            self.status = "Tool output · / find · y copy original · Esc close".into();
         } else {
             self.status = "Select a tool call · Ctrl-Shift-O opens full output".into();
         }
@@ -5786,9 +7346,89 @@ impl DevTuiState {
     pub fn close_tool_output_inspector(&mut self) {
         self.tool_output_inspector_call_id = None;
         self.tool_output_scroll = 0;
+        self.tool_output_query.clear();
+        self.tool_output_find_input = false;
         *self.tool_output_card_cache.borrow_mut() = None;
         *self.tool_output_layout.borrow_mut() = glass_tui::layout::Layout::default();
         self.status = "Returned to conversation".into();
+    }
+
+    pub fn tool_output_original(&self) -> Option<String> {
+        let call_id = self.tool_output_inspector_call_id.as_deref()?;
+        self.conversation_entries_view()
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .tool_card
+                    .as_ref()
+                    .is_some_and(|card| card.call_id == call_id)
+            })
+            .and_then(|entry| {
+                entry.tool_card.and_then(|card| {
+                    if card.output.trim().is_empty() {
+                        (!entry.text.trim().is_empty()).then_some(entry.text)
+                    } else {
+                        Some(card.output)
+                    }
+                })
+            })
+    }
+
+    pub fn tool_output_find(&mut self, next: bool) {
+        let Some(text) = self.tool_output_original() else {
+            self.status = "Tool output unavailable".into();
+            return;
+        };
+        let matches = tool_output_match_lines(&text, &self.tool_output_query);
+        if matches.is_empty() {
+            self.status = if self.tool_output_query.trim().is_empty() {
+                "Enter a find query".into()
+            } else {
+                format!("No tool output matches for '{}'", self.tool_output_query)
+            };
+            return;
+        }
+        let current = self.tool_output_scroll;
+        let position = if next {
+            matches.iter().position(|line| *line > current).unwrap_or(0)
+        } else {
+            matches
+                .iter()
+                .rposition(|line| *line < current)
+                .unwrap_or(matches.len() - 1)
+        };
+        let line = matches[position];
+        self.tool_output_scroll = line.saturating_sub(2);
+        self.status = format!(
+            "Match {}/{} · line {} · original output retained",
+            position + 1,
+            matches.len(),
+            line + 1
+        );
+    }
+
+    pub fn copy_tool_output_original(&mut self) {
+        let Some(text) = self.tool_output_original() else {
+            self.status = "Tool output unavailable".into();
+            return;
+        };
+        if text.len() > 512 * 1024 {
+            self.status = "Tool output exceeds the clipboard safety limit".into();
+            return;
+        }
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let mut stdout = std::io::stdout().lock();
+        let result =
+            std::io::Write::write_all(&mut stdout, format!("\x1b]52;c;{encoded}\x07").as_bytes())
+                .and_then(|_| std::io::Write::flush(&mut stdout));
+        self.status = match result {
+            Ok(()) => format!(
+                "Original tool output copy sequence sent · {} bytes · no transcript decoration",
+                text.len()
+            ),
+            Err(error) => format!("Could not copy original tool output: {error}"),
+        };
     }
 
     pub fn toggle_reasoning_view(&mut self) {
@@ -5871,12 +7511,13 @@ impl DevTuiState {
     pub fn open_session_picker(&mut self, value: &serde_json::Value) {
         self.session_picker_items = parse_session_picker_items(value);
         self.session_picker_selection = 0;
+        self.session_picker_query = None;
         self.session_picker_open = !self.session_picker_items.is_empty();
         let collection = "conversation(s)";
         let none = "No persisted conversations";
         self.status = if self.session_picker_open {
             format!(
-                "{} {collection} · Enter switch · Esc close",
+                "{} {collection} · / filter · Enter switch",
                 self.session_picker_items.len(),
             )
         } else {
@@ -5887,24 +7528,26 @@ impl DevTuiState {
     pub fn close_session_picker(&mut self) {
         if self.running_tool_job.is_some() {
             self.session_switch_cancelled = true;
+            self.status = "Conversation picker closed".into();
         }
         self.session_picker_open = false;
+        self.session_picker_query = None;
     }
 
     pub fn move_session_picker_selection(&mut self, delta: i32) {
-        if self.session_picker_items.is_empty() {
-            return;
-        }
-        let next = self.session_picker_selection as i32 + delta;
-        self.session_picker_selection =
-            next.clamp(0, self.session_picker_items.len() as i32 - 1) as usize;
+        self.move_conversation_picker_selection(ConversationPicker::SavedSessions, delta);
     }
 
     pub fn submit_session_picker(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
         if self.running_tool_job.is_some() {
             return;
         }
-        let Some(item) = self.session_picker_items.get(self.session_picker_selection) else {
+        let picker = ConversationPicker::SavedSessions;
+        let Some(item) = self
+            .conversation_picker_matches(picker)
+            .contains(&self.session_picker_selection)
+            .then(|| &self.session_picker_items[self.session_picker_selection])
+        else {
             self.status = "No session selected".into();
             return;
         };
@@ -5919,7 +7562,8 @@ impl DevTuiState {
         self.session_switch_cancelled = false;
         match self.tool_request("glass.agent.switch-session", arguments, true) {
             Ok((call, context)) => match worker.submit_tool(call, context) {
-                Ok(_) => {
+                Ok(id) => {
+                    self.running_tool_job = Some(id);
                     self.status = format!("Opening {} · {}", item.label, item.origin);
                     worker.request_conversation();
                 }
@@ -5996,6 +7640,7 @@ impl DevTuiState {
 
     pub fn open_thread_picker(&mut self) {
         self.thread_picker_previous_status = Some(self.status.clone());
+        self.thread_picker_query = None;
         self.thread_picker_selection = self
             .thread_picker_items
             .iter()
@@ -6009,28 +7654,29 @@ impl DevTuiState {
                 "Loading project conversations".into()
             }
         } else {
-            "Project conversations · Enter opens · Esc returns".into()
+            "Project conversations · / filter · Enter opens".into()
         };
     }
 
     pub fn close_thread_picker(&mut self) {
         self.thread_picker_open = false;
+        self.thread_picker_query = None;
         if let Some(status) = self.thread_picker_previous_status.take() {
             self.status = status;
         }
     }
 
     pub fn move_thread_picker_selection(&mut self, delta: i32) {
-        if self.thread_picker_items.is_empty() {
-            return;
-        }
-        let next = self.thread_picker_selection as i32 + delta;
-        self.thread_picker_selection =
-            next.clamp(0, self.thread_picker_items.len() as i32 - 1) as usize;
+        self.move_conversation_picker_selection(ConversationPicker::ProjectThreads, delta);
     }
 
     pub fn activate_thread_picker_selection(&mut self) {
-        let Some(item) = self.thread_picker_items.get(self.thread_picker_selection) else {
+        let picker = ConversationPicker::ProjectThreads;
+        let Some(item) = self
+            .conversation_picker_matches(picker)
+            .contains(&self.thread_picker_selection)
+            .then(|| &self.thread_picker_items[self.thread_picker_selection])
+        else {
             self.status = "No project conversation selected".into();
             return;
         };
@@ -6040,8 +7686,121 @@ impl DevTuiState {
         }
         self.surface = DevSurface::Agent;
         self.thread_picker_open = false;
+        self.thread_picker_query = None;
         self.thread_picker_previous_status = None;
         self.status = format!("{} · {}", item.title, item.status);
+    }
+
+    pub(super) fn conversation_picker_query(&self, picker: ConversationPicker) -> Option<&str> {
+        match picker {
+            ConversationPicker::ProjectThreads => self.thread_picker_query.as_deref(),
+            ConversationPicker::SavedSessions => self.session_picker_query.as_deref(),
+        }
+    }
+
+    pub(super) fn conversation_picker_matches(&self, picker: ConversationPicker) -> Vec<usize> {
+        let query = self
+            .conversation_picker_query(picker)
+            .unwrap_or_default()
+            .to_lowercase();
+        let tokens: Vec<_> = query.split_whitespace().collect();
+        let matches = |first: &str, second: &str| {
+            tokens.is_empty() || {
+                let first = first.to_lowercase();
+                let second = second.to_lowercase();
+                tokens
+                    .iter()
+                    .all(|token| first.contains(token) || second.contains(token))
+            }
+        };
+        match picker {
+            ConversationPicker::ProjectThreads => self
+                .thread_picker_items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| matches(&item.title, &item.status).then_some(index))
+                .collect(),
+            ConversationPicker::SavedSessions => self
+                .session_picker_items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    matches(
+                        &item.label,
+                        &format!("{} {} {}", item.origin, item.recency, item.preview),
+                    )
+                    .then_some(index)
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn edit_conversation_picker_query(
+        &mut self,
+        picker: ConversationPicker,
+        edit: impl FnOnce(&mut Option<String>),
+    ) {
+        edit(match picker {
+            ConversationPicker::ProjectThreads => &mut self.thread_picker_query,
+            ConversationPicker::SavedSessions => &mut self.session_picker_query,
+        });
+        self.move_conversation_picker_selection(picker, 0);
+    }
+
+    pub(super) fn move_conversation_picker_selection(
+        &mut self,
+        picker: ConversationPicker,
+        delta: i32,
+    ) {
+        let matches = self.conversation_picker_matches(picker);
+        let selection = match picker {
+            ConversationPicker::ProjectThreads => &mut self.thread_picker_selection,
+            ConversationPicker::SavedSessions => &mut self.session_picker_selection,
+        };
+        let next = matches
+            .iter()
+            .position(|index| index == selection)
+            .map_or_else(
+                || if delta == i32::MAX { matches.len() } else { 0 },
+                |row| row.saturating_add_signed(delta as isize),
+            )
+            .min(matches.len().saturating_sub(1));
+        *selection = matches
+            .get(next)
+            .copied()
+            .unwrap_or(NO_CONVERSATION_SELECTION);
+    }
+
+    fn replace_thread_picker_items(&mut self, items: Vec<ThreadPickerItem>) {
+        let highlighted = self.thread_picker_items.get(self.thread_picker_selection);
+        let same_thread = highlighted.and_then(|previous| {
+            items
+                .iter()
+                .position(|item| item.agent_id == previous.agent_id)
+        });
+        // A live refresh can remove the highlighted result between navigation and Enter.
+        self.thread_picker_selection = if self.thread_picker_query.is_some() {
+            same_thread.unwrap_or(NO_CONVERSATION_SELECTION)
+        } else {
+            same_thread
+                .or_else(|| {
+                    items
+                        .iter()
+                        .position(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
+                })
+                .unwrap_or_else(|| {
+                    self.thread_picker_selection
+                        .min(items.len().saturating_sub(1))
+                })
+        };
+        self.thread_picker_items = items;
+        if self.thread_picker_query.is_some()
+            && !self
+                .conversation_picker_matches(ConversationPicker::ProjectThreads)
+                .contains(&self.thread_picker_selection)
+        {
+            self.thread_picker_selection = NO_CONVERSATION_SELECTION;
+        }
     }
 
     pub fn open_follow_up_queue(&mut self) {
@@ -6110,8 +7869,11 @@ impl DevTuiState {
     }
 
     pub fn open_attention_inbox(&mut self) {
-        self.attention_inbox_open = true;
         self.refresh_attention_items();
+        if !self.attention_items.is_empty() {
+            self.move_attention_selection(0);
+        }
+        self.attention_inbox_open = true;
         #[cfg(unix)]
         if self.attention_queue_load.is_none() {
             let writer = self
@@ -6135,9 +7897,11 @@ impl DevTuiState {
 
     pub fn close_attention_inbox(&mut self) {
         self.attention_inbox_open = false;
+        self.attention_detail_open = false;
     }
 
     pub fn request_uncertain_send_retry(&mut self) {
+        self.send_attempt_retry_pending = false;
         let Some(target) = self.send_attempt_retry_candidate.clone() else {
             self.status = "Select a failed or uncertain message from Attention Inbox first".into();
             return;
@@ -6171,13 +7935,21 @@ impl DevTuiState {
             self.refresh_attention_items();
             return;
         }
-        let Some(agent_status) = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|mut workspace| workspace.agents().snapshot(&target.agent_id).ok())
-            .map(|snapshot| snapshot.status)
-        else {
+        let agent_status = match self.workspace.try_lock() {
+            Ok(mut workspace) => workspace
+                .agents()
+                .snapshot(&target.agent_id)
+                .ok()
+                .map(|snapshot| snapshot.status),
+            // Opening a review does not dispatch anything. The last complete
+            // status can describe it while a refresh owns the workspace;
+            // confirmation still checks the live run and status below.
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.agent_status_by_id.get(&target.agent_id).copied()
+            }
+            Err(_) => None,
+        };
+        let Some(agent_status) = agent_status else {
             self.status =
                 "Could not verify the current conversation · resume it before retrying".into();
             return;
@@ -6204,9 +7976,23 @@ impl DevTuiState {
 
     pub fn cancel_uncertain_send_retry(&mut self) {
         self.send_attempt_retry_confirmation = None;
+        self.send_attempt_retry_pending = false;
+        self.status = "Retry cancelled · saved message kept for review".into();
+    }
+
+    pub(super) fn poll_confirmed_send_retry(
+        &mut self,
+        worker: &mut super::snapshot::SnapshotWorker,
+    ) -> bool {
+        if !self.send_attempt_retry_pending {
+            return false;
+        }
+        self.confirm_uncertain_send_retry(worker);
+        !self.send_attempt_retry_pending
     }
 
     pub fn confirm_uncertain_send_retry(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.send_attempt_retry_pending = false;
         let Some(target) = self.send_attempt_retry_confirmation.take() else {
             return;
         };
@@ -6215,14 +8001,25 @@ impl DevTuiState {
             return;
         }
         let current = self.workspace.try_lock().and_then(|mut workspace| {
-            workspace
+            let status = workspace.agents().snapshot(&target.agent_id)?.status;
+            let (_, thread_id, run_id) = workspace
                 .agents()
-                .follow_up_queue_target(&target.agent_id)
-                .map(|(_, thread_id, run_id)| (thread_id, run_id))
+                .follow_up_queue_target(&target.agent_id)?;
+            Ok((thread_id, run_id, status))
         });
-        let Ok((thread_id, run_id)) = current else {
-            self.status = "Could not verify the current conversation · retry was not sent".into();
-            return;
+        let (thread_id, run_id, agent_status) = match current {
+            Ok(current) => current,
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.send_attempt_retry_confirmation = Some(target);
+                self.send_attempt_retry_pending = true;
+                self.status = "Checking the current conversation before retry · Esc cancels".into();
+                return;
+            }
+            Err(_) => {
+                self.status =
+                    "Could not verify the current conversation · retry was not sent".into();
+                return;
+            }
         };
         let Some(snapshot) = self.follow_up_queue_snapshots.get_mut(&target.agent_id) else {
             self.status = "Conversation review is stale · reopen Attention before retrying".into();
@@ -6252,16 +8049,6 @@ impl DevTuiState {
             self.send_attempt_retry_candidate = None;
             self.status = "This delivery changed before retry · inbox refreshed".into();
             self.refresh_attention_items();
-            return;
-        };
-        let Some(agent_status) = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|mut workspace| workspace.agents().snapshot(&target.agent_id).ok())
-            .map(|snapshot| snapshot.status)
-        else {
-            self.status = "Could not verify the current conversation · retry was not sent".into();
             return;
         };
         if !matches!(
@@ -6326,21 +8113,92 @@ impl DevTuiState {
         }
     }
 
-    pub fn move_attention_selection(&mut self, delta: i32) {
-        if self.attention_items.is_empty() {
-            self.attention_selection = 0;
-            return;
+    pub(super) fn attention_owner<'a>(&'a self, item: &'a AttentionItem) -> &'a str {
+        if matches!(item.key, AttentionItemKey::TaskRecovery { .. }) {
+            return &item.owner;
         }
-        let next = self.attention_selection as i32 + delta;
-        self.attention_selection = next.clamp(0, self.attention_items.len() as i32 - 1) as usize;
+        item.owner_agent_id
+            .as_ref()
+            .and_then(|id| {
+                self.thread_picker_items
+                    .iter()
+                    .find(|thread| &thread.agent_id == id)
+            })
+            .map_or(item.owner.as_str(), |thread| thread.title.as_str())
+    }
+
+    pub(super) fn attention_matches(&self) -> Vec<usize> {
+        let query = self
+            .attention_query
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        self.attention_items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                if terms.is_empty() {
+                    return Some(index);
+                }
+                let text = format!(
+                    "{} {} {} {}",
+                    item.title,
+                    item.detail,
+                    self.attention_owner(item),
+                    item.reason
+                )
+                .to_lowercase();
+                terms
+                    .iter()
+                    .all(|term| text.contains(term))
+                    .then_some(index)
+            })
+            .collect()
+    }
+
+    pub(super) fn edit_attention_query(&mut self, edit: impl FnOnce(&mut Option<String>)) {
+        edit(&mut self.attention_query);
+        self.move_attention_selection(0);
+    }
+
+    pub fn move_attention_selection(&mut self, delta: i32) {
+        let matches = self.attention_matches();
+        let next = matches
+            .iter()
+            .position(|index| *index == self.attention_selection)
+            .map_or(0, |row| row.saturating_add_signed(delta as isize));
+        self.attention_selection = matches
+            .get(next.min(matches.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(usize::MAX);
+    }
+
+    pub(super) fn next_attention_item(&mut self) {
+        let matches = self.attention_matches();
+        self.attention_selection = matches
+            .iter()
+            .copied()
+            .find(|index| *index > self.attention_selection)
+            .or_else(|| matches.first().copied())
+            .unwrap_or(usize::MAX);
     }
 
     pub fn activate_attention_selection(&mut self) {
-        let Some(item) = self.attention_items.get(self.attention_selection).cloned() else {
-            self.status = "No attention items need review".into();
+        let Some(item) = self
+            .attention_matches()
+            .contains(&self.attention_selection)
+            .then(|| self.attention_items[self.attention_selection].clone())
+        else {
+            self.status = "Select an attention item before opening it".into();
             return;
         };
         match item.key {
+            AttentionItemKey::TaskRecovery { task_id } => {
+                self.close_attention_inbox();
+                self.show_surface(DevSurface::Tasks);
+                self.status = format!("{} · :task resume {}", item.title, task_id.as_str());
+            }
             AttentionItemKey::EditorProposal { proposal_id, path } => {
                 let pending = self.editor_proposals.iter().any(|proposal| {
                     proposal.id == proposal_id
@@ -6370,7 +8228,7 @@ impl DevTuiState {
                     self.attention_status_stale();
                     return;
                 }
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.selected_editor_proposal_id = Some(proposal_id.clone());
                 let selected_file = self
                     .files
@@ -6436,7 +8294,7 @@ impl DevTuiState {
                     self.attention_status_stale();
                     return;
                 };
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.follow_up_queue_open = true;
                 self.follow_up_queue_retry_confirmation = None;
                 self.follow_up_queue_selection = index;
@@ -6490,7 +8348,7 @@ impl DevTuiState {
                 self.send_attempt_retry_candidate = Some(retry_target);
                 self.send_attempt_retry_confirmation = None;
                 self.surface = DevSurface::Agent;
-                self.attention_inbox_open = false;
+                self.close_attention_inbox();
                 self.status = format!(
                     "{} · inspect it, then use Ctrl-K and choose Retry send · {detail}",
                     send_attempt_attention_label(attempt_status)
@@ -6510,6 +8368,12 @@ impl DevTuiState {
             .get(self.attention_selection)
             .map(|item| item.key.clone());
         let mut items = std::collections::BTreeMap::<AttentionItemKey, AttentionItem>::new();
+        items.extend(
+            self.task_attention_items
+                .iter()
+                .cloned()
+                .map(|item| (item.key.clone(), item)),
+        );
         for proposal in &self.editor_proposals {
             if proposal.state != crate::development::EditorProposalState::Pending {
                 continue;
@@ -6522,6 +8386,9 @@ impl DevTuiState {
                 key,
                 title: format!("Review · {}", proposal.summary),
                 detail: format!("{} · {}", proposal.actor.name, proposal.path),
+                owner: proposal.actor.name.clone(),
+                reason: format!("{} has an open proposal", proposal.path),
+                action: "Inspect the patch and accept or reject it".into(),
                 owner_agent_id: None,
             });
         }
@@ -6543,6 +8410,13 @@ impl DevTuiState {
                         agent_id.as_str(),
                         preview.chars().take(72).collect::<String>()
                     ),
+                    owner: snapshot.thread_id.clone(),
+                    reason: if entry.target_run_id == snapshot.current_run_id {
+                        "Runtime acceptance of this follow-up is unknown."
+                    } else {
+                        "This follow-up targets an earlier run. Check its destination before retrying."
+                    }.into(),
+                    action: "Open its thread queue and review before retrying".into(),
                     owner_agent_id: Some(agent_id.clone()),
                 });
             }
@@ -6563,17 +8437,40 @@ impl DevTuiState {
                         agent_id.as_str(),
                         preview.chars().take(72).collect::<String>()
                     ),
+                    owner: snapshot.thread_id.clone(),
+                    reason: match attempt.status {
+                        crate::thread_store::SendAttemptStatus::Uncertain =>
+                            "Glass has no confirmed delivery outcome. Inspect the thread before retrying.",
+                        _ => "Core reported a failed turn for this request. Inspect the thread before retrying.",
+                    }.into(),
+                    action: "Inspect thread · Ctrl-K → Retry send".into(),
                     owner_agent_id: Some(agent_id.clone()),
                 });
             }
         }
         self.attention_items = items.into_values().collect();
-        self.attention_selection = selected_key
-            .and_then(|key| self.attention_items.iter().position(|item| item.key == key))
-            .unwrap_or_else(|| {
-                self.attention_selection
-                    .min(self.attention_items.len().saturating_sub(1))
-            });
+        let previous_selection = self.attention_selection;
+        self.attention_selection = match selected_key {
+            Some(key) => self
+                .attention_items
+                .iter()
+                .position(|item| item.key == key)
+                .unwrap_or_else(|| {
+                    if self.attention_inbox_open {
+                        usize::MAX
+                    } else {
+                        previous_selection.min(self.attention_items.len().saturating_sub(1))
+                    }
+                }),
+            None if self.attention_inbox_open && previous_selection == usize::MAX => usize::MAX,
+            None => self.attention_matches().first().copied().unwrap_or(0),
+        };
+        if self.attention_query.is_some()
+            && !self.attention_matches().contains(&self.attention_selection)
+            && !self.attention_items.is_empty()
+        {
+            self.attention_selection = usize::MAX;
+        }
     }
 
     pub(crate) fn follow_up_queue_view(
@@ -7360,6 +9257,8 @@ impl DevTuiState {
             },
         );
         self.selected_agent = selected.clone();
+        self.transcript_search = super::core_conversation::TranscriptSearch::default();
+        self.transcript_navigation_focus = false;
         self.reasoning_view_open = false;
         if let Some(conversation) = selected
             .as_ref()
@@ -7909,6 +9808,7 @@ impl DevTuiState {
         self.git_diff = text;
         self.git_diff_path = Some("REVIEW".into());
         self.git_diff_open = true;
+        self.git_diff_expanded = true;
         self.status = "REVIEW · :review accept applies the pack · ship TITLE · ask".into();
     }
 
@@ -8276,7 +10176,7 @@ impl DevTuiState {
                 .filter(|action| seen.insert(action.command))
                 .collect()
         });
-        all_actions
+        let mut actions = all_actions
             .iter()
             .copied()
             .filter(|action| {
@@ -8303,7 +10203,18 @@ impl DevTuiState {
                         .all(|term| searchable.contains(term))
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            actions.sort_by_key(|action| {
+                command::palette_rank(
+                    action,
+                    self.surface,
+                    !self.focused_editor_path.is_empty(),
+                    query,
+                )
+            });
+        }
+        actions
     }
 
     /// Keep the empty-query palette focused on common controls. Typing a query
@@ -8777,11 +10688,13 @@ impl DevTuiState {
     }
 
     pub fn open_file_picker(&mut self) {
+        self.file_picker_buffers = false;
         self.command_mode = false;
         self.file_picker_open = true;
         self.file_picker_query.clear();
         self.file_picker_cursor = 0;
         self.file_picker_selection = 0;
+        self.file_picker_details = false;
         self.status = if self.files.is_empty() {
             "Open file · no files yet · wait for refresh or Esc close".into()
         } else {
@@ -8800,17 +10713,63 @@ impl DevTuiState {
         self.file_picker_query.clear();
         self.file_picker_cursor = 0;
         self.file_picker_selection = 0;
+        self.file_picker_details = false;
         self.status = "File picker closed · Ctrl-P to reopen".into();
     }
 
+    pub fn selected_file_picker_path(&self) -> Option<&str> {
+        self.file_picker_matches()
+            .get(self.file_picker_selection)
+            .and_then(|index| self.files.get(*index))
+            .map(String::as_str)
+    }
+
+    pub fn toggle_file_picker_details(&mut self) {
+        let Some(path) = self.selected_file_picker_path().map(str::to_owned) else {
+            self.status = "No selected file path to inspect".into();
+            return;
+        };
+        self.file_picker_details = !self.file_picker_details;
+        self.status = if self.file_picker_details {
+            format!("Full path · {path} · Ctrl-Y compact")
+        } else {
+            "Compact path · Ctrl-Y full path".into()
+        };
+    }
+
     pub fn file_picker_matches(&self) -> Vec<usize> {
-        self.files
+        let query = self.file_picker_query.trim();
+        let mut matches = self
+            .files
             .iter()
             .enumerate()
             .filter_map(|(index, path)| {
-                fuzzy_contains(path, self.file_picker_query.trim()).then_some(index)
+                (fuzzy_contains(path, query)
+                    && (!self.file_picker_buffers
+                        || self.editor_layout.documents.iter().any(|d| d.path == *path)))
+                .then_some(index)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if !query.is_empty() {
+            let query = query.to_lowercase();
+            matches.sort_by_key(|index| {
+                let name = self.files[*index]
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if name == query {
+                    0
+                } else if name.contains(&query) {
+                    1
+                } else if fuzzy_contains(&name, &query) {
+                    2
+                } else {
+                    3
+                }
+            });
+        }
+        matches
     }
 
     pub fn insert_file_picker_char(&mut self, character: char) {
@@ -8854,6 +10813,23 @@ impl DevTuiState {
             self.status = "No matching file".into();
             return;
         };
+        if self.file_picker_buffers {
+            let document = self
+                .editor_layout
+                .documents
+                .iter()
+                .position(|d| d.path == self.files[index]);
+            if let Some(document) = document {
+                match self.switch_editor_document(document) {
+                    Ok(message) => {
+                        self.close_file_picker();
+                        self.status = message;
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            return;
+        }
         self.selected_file = index;
         self.close_file_picker();
         self.open_selected_file_for_edit();
@@ -8863,16 +10839,60 @@ impl DevTuiState {
         if path.trim().is_empty() {
             return Err("open requires PATH".into());
         }
-        if let Some(index) = self.files.iter().position(|item| {
+        let previous_selection = self.selected_file;
+        let existing_index = self.files.iter().position(|item| {
             item == path || item.ends_with(path) || item.rsplit('/').next() == Some(path)
-        }) {
+        });
+        let inserted = existing_index.is_none();
+        if let Some(index) = existing_index {
             self.selected_file = index;
         } else {
             self.files.insert(0, path.to_string());
             self.selected_file = 0;
         }
-        self.open_selected_file_for_edit();
-        Ok(format!("Opened {path}"))
+
+        match self.open_selected_file_outcome() {
+            OpenFileOutcome::Opened { path: opened, .. } => {
+                if inserted && let Some(first) = self.files.first_mut() {
+                    *first = opened.clone();
+                }
+                self.pending_open_file_edit = false;
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+                let message = format!("Opened {} · {}", open_file_label(&opened), opened);
+                self.status = message.clone();
+                Ok(message)
+            }
+            OpenFileOutcome::Pending { path: pending } => {
+                self.pending_open_file_edit = true;
+                let message = format!(
+                    "Opening {} in background · workspace busy · will open when the workspace is free",
+                    open_file_label(&pending)
+                );
+                self.status = message.clone();
+                Ok(message)
+            }
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => {
+                if inserted && !self.files.is_empty() {
+                    self.files.remove(0);
+                }
+                self.selected_file = if self.files.is_empty() {
+                    0
+                } else {
+                    previous_selection.min(self.files.len() - 1)
+                };
+                let message = open_failure_message(&requested_path, &error);
+                self.status = message.clone();
+                Err(message)
+            }
+            OpenFileOutcome::NoSelection => {
+                self.selected_file = previous_selection;
+                Err("Open failed · no project file selected".into())
+            }
+        }
     }
 
     pub fn insert_composer_text(&mut self, text: &str) {
@@ -9300,7 +11320,14 @@ impl DevTuiState {
         let Some(pending) = self.pending_confirmation.take() else {
             return;
         };
-        match worker.submit_tool(pending.call, pending.context) {
+        let stop = self.code_debug.pending_confirmation.take();
+        if let Some(stop) = &stop
+            && self.code_debug_stop() != Some(stop)
+        {
+            self.status = "Stopped thread changed · choose the action again".into();
+            return;
+        }
+        match worker.submit_tool_at_debug_stop(pending.call, pending.context, stop) {
             Ok(id) => {
                 self.running_tool_job = Some(id);
                 self.status = format!(
@@ -9414,6 +11441,7 @@ impl DevTuiState {
             call,
             context,
             summary,
+            scroll: 0,
         });
         Ok(false)
     }
@@ -9460,20 +11488,25 @@ impl DevTuiState {
 
     pub fn apply_tool_job_result(&mut self, result: super::snapshot::ToolJobResult) {
         if result.tool == "glass.agent.switch-session" {
+            if self.running_tool_job != Some(result.id) {
+                return;
+            }
             self.running_tool_job = None;
-            let cancelled = std::mem::take(&mut self.session_switch_cancelled);
+            if std::mem::take(&mut self.session_switch_cancelled) {
+                return;
+            }
             match result.result {
                 Ok(value) => {
                     if let Some(id) = value
                         .get("agentId")
                         .and_then(serde_json::Value::as_str)
                         .and_then(|v| crate::AgentId::parse(v).ok())
-                        && !cancelled
                     {
                         if !self.select_agent(Some(id)) {
                             return;
                         }
                         self.session_picker_open = false;
+                        self.session_picker_query = None;
                         self.status = "Conversation opened".into();
                     }
                 }
@@ -9749,8 +11782,29 @@ impl DevTuiState {
             }
             self.running_tool_job = None;
         }
+        if result.tool == "glass.lsp.diagnostics"
+            && let Err(error) = &result.result
+        {
+            self.problems.fix_notice = Some(format!("Diagnostics failed: {error}"));
+        }
         match result.result {
             Ok(value) => {
+                if result.tool == "glass.debug.launch"
+                    && let Some(session) = value["launchedProfile"].as_str()
+                {
+                    self.followed_debug_frame = None;
+                    self.selected_debug_identity = Some(session.to_owned());
+                    self.code_edit_mode = false;
+                    self.show_surface(DevSurface::Debug);
+                    self.debug_pane = DebugPane::Sessions;
+                }
+                let applied_hunk = value.get("hunk").is_some();
+                if result.tool == "glass.git.recover" {
+                    self.git_recovery.refresh = true;
+                }
+                if result.tool == "glass.editor.save" && self.git_recovery.open {
+                    self.git_recovery.refresh = true;
+                }
                 if result.tool == "glass.agent.sessions" {
                     self.open_session_picker(&value);
                     return;
@@ -9962,6 +12016,10 @@ impl DevTuiState {
                     if result.tool == "glass.lsp.diagnostics" {
                         self.editor_diagnostics =
                             parse_editor_diagnostics(value.get("result").unwrap_or(&value));
+                        self.problems.fix_notice = Some(format!(
+                            "Diagnostics refreshed · {} reported",
+                            self.editor_diagnostics.len()
+                        ));
                     }
                     self.editor = if result.tool == "glass.lsp.diagnostics" {
                         super::projection::lsp(Some(&value))
@@ -9974,6 +12032,17 @@ impl DevTuiState {
                     ) {
                         self.handle_lsp_preview_result(&result.tool, &value);
                     }
+                }
+                if matches!(
+                    result.tool.as_str(),
+                    "glass.git.stage" | "glass.git.unstage"
+                ) && applied_hunk
+                    && self.surface == DevSurface::Git
+                    && self.git_diff_open
+                {
+                    self.git_hunk = None;
+                    self.git_lines = None;
+                    self.git_diff_requested = true;
                 }
                 if !matches!(
                     result.tool.as_str(),
@@ -10043,6 +12112,17 @@ impl DevTuiState {
                 if result.tool == "glass.browser.observe" {
                     recovery_offered = true;
                 }
+                if result.tool == "glass.git.recover" {
+                    let detail = error
+                        .strip_prefix("development process error: ")
+                        .unwrap_or(&error);
+                    self.git_recovery.error = Some(
+                        detail
+                            .strip_prefix("invalid Git input: ")
+                            .unwrap_or(detail)
+                            .to_owned(),
+                    );
+                }
                 if result.tool == "glass.git.diff" {
                     self.git_diff = format!("Git diff unavailable: {error}");
                     self.git_diff_open = true;
@@ -10055,6 +12135,7 @@ impl DevTuiState {
     }
 
     pub fn deny_confirmation(&mut self) {
+        self.code_debug.pending_confirmation = None;
         self.pending_browser_navigation = None;
         self.pending_page_entity = None;
         if let Some(pending) = self.pending_confirmation.take() {
@@ -10203,7 +12284,21 @@ impl DevTuiState {
             self.pending_open_file = None;
         }
         if surface == DevSurface::Code && !self.code_edit_mode {
-            self.queue_selected_file_preview();
+            if let Some(index) = self
+                .files
+                .iter()
+                .position(|path| path == &self.focused_editor_path)
+            {
+                self.selected_file = index;
+            }
+            if !(self.focused_editor_dirty
+                && !self
+                    .files
+                    .iter()
+                    .any(|path| path == &self.focused_editor_path))
+            {
+                self.queue_selected_file_preview();
+            }
         }
         if surface == DevSurface::Git {
             self.request_selected_git_diff();
@@ -10211,8 +12306,9 @@ impl DevTuiState {
     }
 
     fn queue_selected_file_preview(&mut self) {
+        self.pending_open_file_edit = false;
         if self.files.is_empty() {
-            self.pending_open_file = Some(String::new());
+            self.pending_open_file = Some(self.focused_editor_path.clone());
             return;
         }
         self.open_selected_file();
@@ -10222,19 +12318,47 @@ impl DevTuiState {
         if self.pending_open_file.is_none() {
             return;
         }
-        if self.code_edit_mode {
+        if self.code_edit_mode && !self.pending_open_file_edit {
             return;
         }
         if self.files.is_empty() {
             return;
         }
+        let previous_selection = self.selected_file;
         let queued = self.pending_open_file.take().unwrap_or_default();
         if !queued.is_empty()
             && let Some(index) = self.files.iter().position(|path| path == &queued)
         {
             self.selected_file = index;
         }
-        self.open_selected_file();
+        let outcome = self.open_selected_file();
+        match outcome {
+            OpenFileOutcome::Opened { .. } if self.pending_open_file_edit => {
+                self.pending_open_file_edit = false;
+                self.surface = DevSurface::Code;
+                self.enter_code_edit_normal();
+            }
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => {
+                if open_failure_reason(&error) == "file does not exist"
+                    && let Some(index) = self.files.iter().position(|path| path == &requested_path)
+                {
+                    self.files.remove(index);
+                    self.selected_file = if self.files.is_empty() {
+                        0
+                    } else {
+                        previous_selection.min(self.files.len() - 1)
+                    };
+                }
+                self.pending_open_file_edit = false;
+            }
+            OpenFileOutcome::NoSelection => {
+                self.pending_open_file_edit = false;
+            }
+            _ => {}
+        }
     }
 
     fn request_selected_git_diff(&mut self) {
@@ -10243,6 +12367,11 @@ impl DevTuiState {
         }
         self.git_diff_requested = true;
         if let Some(path) = self.selected_git_entry().map(|entry| entry.path.clone()) {
+            if self.git_diff_path.as_ref() != Some(&path) {
+                self.git_diff_side = None;
+                self.git_hunk = None;
+                self.git_lines = None;
+            }
             self.git_diff_path = Some(path);
         }
         if !self.git_diff_open {
@@ -10273,6 +12402,15 @@ impl DevTuiState {
     }
 
     pub fn scroll_surface(&mut self, delta: i32) {
+        if self.surface == DevSurface::Terminal {
+            let scroll = self.surface_scroll.entry(self.surface).or_default();
+            if delta < 0 {
+                *scroll = scroll.saturating_add((-delta) as usize);
+            } else {
+                *scroll = scroll.saturating_sub(delta as usize);
+            }
+            return;
+        }
         if self.surface == DevSurface::Agent {
             let (_, height) = super::render::agent_conversation_viewport_size(self);
             self.core_transcript
@@ -10289,6 +12427,13 @@ impl DevTuiState {
             self.core_transcript.borrow_mut().top();
             return;
         }
+        if self.surface == DevSurface::Terminal {
+            self.surface_scroll.insert(
+                self.surface,
+                self.surface_content_height().saturating_sub(1),
+            );
+            return;
+        }
         self.surface_scroll.insert(self.surface, 0);
     }
 
@@ -10297,6 +12442,8 @@ impl DevTuiState {
             let _ = super::render::agent_conversation_scroll_end(self);
             let (_, height) = super::render::agent_conversation_viewport_size(self);
             self.core_transcript.borrow_mut().follow_tail(height);
+        } else if self.surface == DevSurface::Terminal {
+            self.surface_scroll.insert(self.surface, 0);
         } else {
             self.surface_scroll.insert(
                 self.surface,
@@ -10313,7 +12460,7 @@ impl DevTuiState {
         let content = match self.surface {
             DevSurface::Code => &self.editor,
             DevSurface::App => &self.browser,
-            DevSurface::Terminal => &self.processes,
+            DevSurface::Terminal => &self.process_logs,
             DevSurface::Tasks => &self.tasks,
             DevSurface::Git => &self.git,
             DevSurface::Debug => &self.debugger,
@@ -10343,9 +12490,33 @@ impl DevTuiState {
             self.selected_file = 0;
             return;
         }
-        self.selected_file = (self.selected_file as i32 + delta)
-            .clamp(0, self.files.len().saturating_sub(1) as i32)
-            as usize;
+        let visible = super::file_browser::visible_file_indices(
+            &self.files,
+            &self.file_browser.collapsed_dirs,
+            self.selected_file,
+        );
+        if visible.is_empty() {
+            return;
+        }
+        let current = self.selected_file;
+        self.selected_file = if let Some(position) =
+            visible.iter().position(|index| *index == current)
+        {
+            let next = (position as i32 + delta).clamp(0, visible.len().saturating_sub(1) as i32);
+            visible[next as usize]
+        } else if delta < 0 {
+            visible
+                .iter()
+                .copied()
+                .rfind(|index| *index < current)
+                .unwrap_or(visible[0])
+        } else {
+            visible
+                .iter()
+                .copied()
+                .find(|index| *index > current)
+                .unwrap_or_else(|| visible[visible.len() - 1])
+        };
         if !self.code_edit_mode {
             self.open_selected_file();
         }
@@ -10378,6 +12549,7 @@ impl DevTuiState {
             return;
         };
         match self.open_path(&path) {
+            Ok(message) if self.pending_open_file_edit => self.status = message,
             Ok(_) => self.status = format!("Opened {path} in Code"),
             Err(error) => self.status = format!("Could not open {path}: {error}"),
         }
@@ -10433,9 +12605,13 @@ impl DevTuiState {
             self.status = "No managed process selected".into();
             return;
         }
-        self.selected_process = (self.selected_process as i32 + delta)
+        let next = (self.selected_process as i32 + delta)
             .clamp(0, self.process_entries.len().saturating_sub(1) as i32)
             as usize;
+        if next != self.selected_process {
+            self.surface_scroll.insert(DevSurface::Terminal, 0);
+        }
+        self.selected_process = next;
         if let Some(entry) = self.selected_process_entry() {
             self.status = format!(
                 "{} · {} · Enter logs · Space restart · u Browser · x stop",
@@ -10918,7 +13094,11 @@ impl DevTuiState {
             }
         };
         match self.open_path(&source_path) {
-            Ok(_) => {
+            Ok(message) => {
+                if self.pending_open_file_edit {
+                    self.status = message;
+                    return;
+                }
                 if let Some(line) = frame.line {
                     let _ = self.set_editor_cursor(
                         &self.focused_editor_path.clone(),
@@ -10959,6 +13139,27 @@ impl DevTuiState {
         Ok(relative
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/"))
+    }
+
+    pub fn move_core_task_selection(&mut self, delta: isize) {
+        let len = self
+            .selected_agent
+            .as_ref()
+            .and_then(|agent| self.agent_conversations.get(agent))
+            .and_then(|conversation| conversation.core_task_graph.as_ref())
+            .map_or(0, |graph| graph.tasks.len());
+        if len == 0 {
+            self.core_task_selection = 0;
+            self.status = "No Core durable tasks loaded".into();
+            return;
+        }
+        self.core_task_selection =
+            ((self.core_task_selection as isize + delta).rem_euclid(len as isize)) as usize;
+        self.status = format!(
+            "Core task {}/{} selected · exact dependencies in detail",
+            self.core_task_selection + 1,
+            len
+        );
     }
 
     pub fn move_todo_selection(&mut self, delta: i32) {
@@ -11108,77 +13309,1080 @@ impl DevTuiState {
         Ok(count)
     }
 
-    pub fn open_selected_file(&mut self) {
+    fn open_selected_file_outcome(&mut self) -> OpenFileOutcome {
+        self.remember_editor_document();
         let Some(requested_path) = self.files.get(self.selected_file).cloned() else {
-            self.status = "No project file selected".into();
-            return;
+            return OpenFileOutcome::NoSelection;
         };
-        let path = self
-            .workspace
-            .try_lock()
-            .ok()
-            .and_then(|workspace| {
-                workspace
-                    .project()
-                    .normalize_existing_file_path(&requested_path)
-                    .ok()
-            })
-            .unwrap_or(requested_path);
-        let already_open = self
-            .workspace
-            .try_lock()
-            .map(|workspace| workspace.project().buffer(&path).is_some())
-            .unwrap_or(false);
-        let result = if already_open {
-            Ok(())
-        } else {
-            self.workspace.try_lock().and_then(|mut workspace| {
-                workspace
-                    .project_mut()
-                    .open_buffer(&path, crate::development::Actor::local())
-                    .map(|_| ())
-            })
-        };
+        let result = self.workspace.try_lock().and_then(|mut workspace| {
+            let project = workspace.project_mut();
+            let path = if project.buffer(&requested_path).is_some() {
+                requested_path.clone()
+            } else {
+                project.normalize_existing_file_path(&requested_path)?
+            };
+            let already_open = project.buffer(&path).is_some();
+            if !already_open {
+                project.open_buffer(&path, crate::development::Actor::local())?;
+            }
+            let index = project
+                .buffers()
+                .position(|buffer| buffer.path == path)
+                .unwrap_or_default();
+            let buffer = project.buffer(&path).cloned().ok_or_else(|| {
+                crate::development::DevelopmentError::NotFound("opened editor buffer".into())
+            })?;
+            Ok((path, index, already_open, buffer))
+        });
         match result {
-            Ok(()) => {
-                self.pending_open_file = None;
-                self.editor_buffer_index = self
-                    .workspace
-                    .try_lock()
-                    .ok()
-                    .and_then(|workspace| {
-                        workspace
-                            .project()
-                            .buffers()
-                            .position(|buffer| buffer.path == path)
-                    })
-                    .unwrap_or(0);
-                self.refresh_editor_projection();
-                self.status = if already_open {
-                    format!("Selected {path} · Enter opens the full-screen editor")
-                } else {
-                    format!("Opened {path} · Enter opens the full-screen editor")
-                };
+            Ok((path, index, already_open, buffer)) => {
+                self.publish_opened_editor_buffer(index, buffer);
+                OpenFileOutcome::Opened { path, already_open }
             }
             Err(error) if Self::is_workspace_busy(&error) => {
-                self.pending_open_file = Some(path.clone());
-                self.status = format!("Opening {path} when the workspace is free");
+                self.pending_open_file = Some(requested_path.clone());
+                OpenFileOutcome::Pending {
+                    path: requested_path,
+                }
             }
-            Err(error) => self.status = format!("Open failed: {error}"),
+            Err(error) => OpenFileOutcome::Failed {
+                requested_path,
+                error: error.to_string(),
+            },
         }
     }
 
+    fn open_file_outcome_status(outcome: &OpenFileOutcome) -> String {
+        match outcome {
+            OpenFileOutcome::Opened { path, already_open } => {
+                if *already_open {
+                    format!("Selected {path} · Enter opens the full-screen editor")
+                } else {
+                    format!("Opened {path} · Enter opens the full-screen editor")
+                }
+            }
+            OpenFileOutcome::Pending { path } => format!(
+                "Opening {} in background · workspace busy · will open when the workspace is free",
+                open_file_label(path)
+            ),
+            OpenFileOutcome::Failed {
+                requested_path,
+                error,
+            } => open_failure_message(requested_path, error),
+            OpenFileOutcome::NoSelection => "No project file selected".into(),
+        }
+    }
+
+    pub(crate) fn open_selected_file(&mut self) -> OpenFileOutcome {
+        let outcome = self.open_selected_file_outcome();
+        self.status = Self::open_file_outcome_status(&outcome);
+        outcome
+    }
+
     pub fn open_selected_file_for_edit(&mut self) {
-        let selected_path = self.files.get(self.selected_file).cloned();
-        self.open_selected_file();
-        if selected_path.as_deref() == Some(self.focused_editor_path.as_str()) {
+        let outcome = self.open_selected_file_outcome();
+        self.pending_open_file_edit = matches!(outcome, OpenFileOutcome::Pending { .. });
+        let opened_path = match &outcome {
+            OpenFileOutcome::Opened { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        self.status = Self::open_file_outcome_status(&outcome);
+        if opened_path.as_deref() == Some(self.focused_editor_path.as_str()) {
             self.surface = DevSurface::Code;
             self.enter_code_edit_normal();
         }
     }
 
+    pub(super) fn request_git_recovery(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        path: Option<String>,
+    ) {
+        let recovery = &mut self.git_recovery;
+        if recovery.pending.is_some() {
+            return;
+        }
+        recovery.open = true;
+        if recovery.data.as_ref().and_then(|data| data.path.as_ref()) != path.as_ref() {
+            recovery.region = 0;
+        }
+        recovery.error = None;
+        recovery.scroll = 0;
+        match worker.submit_git_recovery(path) {
+            Ok(pending) => recovery.pending = Some(pending),
+            Err(error) => recovery.error = Some(error),
+        }
+    }
+
+    pub(super) fn choose_git_conflict_region(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        choice: char,
+    ) {
+        use super::git_recovery::ConflictEdit;
+        let view = &mut self.git_recovery;
+        if view.pending.is_some() {
+            return;
+        }
+        let Some(data) = &view.data else { return };
+        let Some((path, original, index, disk)) = data
+            .path
+            .as_ref()
+            .zip(data.result.as_ref())
+            .zip(data.index_fingerprint.as_ref())
+            .zip(data.disk_fingerprint.as_ref())
+            .map(|(((path, result), index), disk)| (path, result, index, disk))
+        else {
+            view.error = Some(
+                "This conflict requires editing or resolving its file outside the text resolver"
+                    .into(),
+            );
+            return;
+        };
+        match crate::git::conflict::choose_region(original, view.region, choice) {
+            Ok(proposed) => {
+                let edit = ConflictEdit {
+                    path: path.clone(),
+                    index: index.clone(),
+                    disk: disk.clone(),
+                    original: original.clone(),
+                    proposed,
+                };
+                view.error = None;
+                view.stage = 3;
+                view.scroll = 0;
+                match worker.edit_git_conflict(edit) {
+                    Ok(pending) => view.pending = Some(pending),
+                    Err(error) => view.error = Some(error),
+                }
+            }
+            Err(error) => view.error = Some(error),
+        }
+    }
+
+    pub(super) fn move_git_conflict_region(&mut self, delta: isize) {
+        let view = &mut self.git_recovery;
+        if view.pending.is_some() {
+            return;
+        }
+        let regions = view
+            .data
+            .as_ref()
+            .and_then(|data| data.result.as_deref())
+            .and_then(|text| crate::git::conflict::conflict_regions(text).ok())
+            .unwrap_or_default();
+        view.region = view
+            .region
+            .saturating_add_signed(delta)
+            .min(regions.len().saturating_sub(1));
+        view.stage = 3;
+        view.scroll = regions.get(view.region).map_or(0, |region| {
+            region.line.saturating_sub(1).min(u16::MAX as usize) as u16
+        });
+    }
+
+    pub(super) fn open_git_conflict_editor(&mut self) -> bool {
+        self.git_recovery.open_editor = false;
+        if self.git_recovery.pending.is_some() {
+            return false;
+        }
+        let Some(data) = &self.git_recovery.data else {
+            return false;
+        };
+        let Some(path) = data.path.clone() else {
+            return false;
+        };
+        if !data.editable || data.result.is_none() {
+            self.git_recovery.error = Some("This file is unavailable in the text resolver".into());
+            return true;
+        }
+        let line = data
+            .result
+            .as_deref()
+            .and_then(|text| crate::git::conflict::conflict_regions(text).ok())
+            .and_then(|regions| {
+                regions
+                    .get(self.git_recovery.region)
+                    .map(|region| region.line)
+            })
+            .unwrap_or(1)
+            .min(u32::MAX as usize) as u32;
+        match self.focus_source_location(&path, line) {
+            Ok(()) => {
+                self.git_recovery.open = false;
+                self.git_recovery.editing_path = Some(path);
+                self.status =
+                    "Merged result · Ctrl-S saves · Esc returns to conflict review".into();
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                self.git_recovery.open_editor = true;
+                false
+            }
+            Err(error) => {
+                self.git_recovery.error = Some(error.to_string());
+                true
+            }
+        }
+    }
+
+    pub(super) fn move_git_conflict(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        delta: isize,
+    ) {
+        let Some(data) = &self.git_recovery.data else {
+            return;
+        };
+        let Some(index) = data
+            .conflicts
+            .iter()
+            .position(|path| Some(path) == data.path.as_ref())
+        else {
+            return;
+        };
+        let next = index
+            .saturating_add_signed(delta)
+            .min(data.conflicts.len() - 1);
+        if next != index {
+            self.request_git_recovery(worker, Some(data.conflicts[next].clone()));
+        }
+    }
+
+    pub(super) fn confirm_git_recovery_action(&mut self, key: char) {
+        if self.git_recovery.pending.is_some() {
+            return;
+        }
+        let Some(data) = &self.git_recovery.data else {
+            return;
+        };
+        let revision = data.project_revision;
+        if key == 'w' {
+            let Some(path) = &data.path else { return };
+            if !data.result_dirty {
+                self.git_recovery.error = Some("The merged result has no unsaved changes".into());
+                return;
+            }
+            match self.tool_request("glass.editor.save", serde_json::json!({"path": path}), true) {
+                Ok((call, mut context)) => {
+                    context.expected_project_revision = revision;
+                    let _ = self.queue_or_confirm(
+                        call,
+                        context,
+                        format!("Save merged result for {path}"),
+                    );
+                }
+                Err(error) => self.git_recovery.error = Some(error),
+            }
+            return;
+        }
+        let (args, summary) = if key == 's' {
+            let Some(path) = &data.path else {
+                return;
+            };
+            (
+                serde_json::json!({"path":path}),
+                format!("Stage the saved resolution for {path}"),
+            )
+        } else {
+            let Some(operation) = data.operation else {
+                return;
+            };
+            let abort = key == 'a';
+            if !abort && !data.conflicts.is_empty() {
+                self.git_recovery.error = Some("Stage all resolutions before continuing".into());
+                return;
+            }
+            let summary = if abort {
+                format!(
+                    "Abort {} and abandon its in-progress resolutions",
+                    operation.command()
+                )
+            } else {
+                format!("Continue {}", operation.command())
+            };
+            (
+                serde_json::json!({"operation":operation,"abort":abort}),
+                summary,
+            )
+        };
+        match self.tool_request("glass.git.recover", args, true) {
+            Ok((call, mut context)) => {
+                context.expected_project_revision = revision;
+                let _ = self.queue_or_confirm(call, context, summary);
+            }
+            Err(error) => self.git_recovery.error = Some(error),
+        }
+    }
+
+    pub(super) fn open_git_history(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        file: bool,
+    ) {
+        let path = if file {
+            let candidate = if self.surface == DevSurface::Code {
+                (!self.focused_editor_path.is_empty()).then_some(self.focused_editor_path.as_str())
+            } else {
+                self.selected_git_entry().map(|entry| entry.path.as_str())
+            };
+            let Some(candidate) = candidate else {
+                self.status = "Select a file to view its Git history".into();
+                return;
+            };
+            Some(candidate.to_owned())
+        } else {
+            None
+        };
+        let history = &mut self.git_history;
+        history.path = path;
+        history.origin = Some(self.surface);
+        history.open = true;
+        history.notice = None;
+        self.refresh_git_history(worker);
+    }
+
+    pub(super) fn open_git_blame(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        from_history: bool,
+    ) {
+        let (path, line) = if from_history {
+            (self.git_history.path.clone(), 1)
+        } else if self.surface == DevSurface::Code {
+            (
+                Some(self.focused_editor_path.clone()).filter(|path| !path.is_empty()),
+                self.focused_editor_line.max(1) as usize,
+            )
+        } else {
+            (self.selected_git_entry().map(|entry| entry.path.clone()), 1)
+        };
+        let Some(path) = path else {
+            self.status = "Select a file to inspect its line history".into();
+            return;
+        };
+        if !from_history {
+            self.git_history.origin = Some(self.surface);
+        }
+        self.git_history.open = true;
+        self.git_history.blame = Some(super::git_blame::BlameView {
+            path,
+            line,
+            selection: 0,
+            from_history,
+            pending: None,
+            data: None,
+            error: None,
+            open_source: false,
+            read_requested: false,
+        });
+        self.refresh_git_blame(worker, None);
+    }
+
+    pub(super) fn refresh_git_blame(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        page: Option<isize>,
+    ) {
+        use crate::git::blame::PAGE_LINES;
+        if !self.pending_editor_input.is_empty() {
+            if let Some(view) = &mut self.git_history.blame {
+                view.read_requested = true;
+            }
+            return;
+        }
+        let Some(view) = &mut self.git_history.blame else {
+            return;
+        };
+        if view.pending.is_some() {
+            return;
+        }
+        let start = if let Some(delta) = page {
+            let Some(data) = &view.data else { return };
+            let start = data
+                .start
+                .saturating_add_signed(delta * PAGE_LINES as isize)
+                .max(1);
+            if start > data.total {
+                return;
+            }
+            view.line = start;
+            start
+        } else {
+            ((view.line.saturating_sub(1) / PAGE_LINES) * PAGE_LINES) + 1
+        };
+        view.error = None;
+        view.open_source = false;
+        view.read_requested = false;
+        match worker.submit_git_blame(view.path.clone(), start) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.error = Some(error),
+        }
+    }
+
+    pub(super) fn review_git_blame_commit(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(view) = &mut self.git_history.blame else {
+            return;
+        };
+        if view.pending.is_some() {
+            return;
+        }
+        let Some(row) = view
+            .data
+            .as_ref()
+            .and_then(|data| data.lines.get(view.selection))
+        else {
+            return;
+        };
+        if let Some(commit) = &row.commit {
+            let commit = commit.clone();
+            self.open_git_commit_review(worker, commit, None);
+        } else {
+            view.error =
+                Some("Uncommitted line · save and commit it before opening a commit diff".into());
+        }
+    }
+
+    pub(super) fn open_git_blame_source(&mut self) -> bool {
+        let Some(view) = &self.git_history.blame else {
+            return false;
+        };
+        if view.pending.is_some() {
+            return false;
+        }
+        let Some(data) = &view.data else { return false };
+        let Some(row) = data.lines.get(view.selection) else {
+            return false;
+        };
+        let path = data.path.clone();
+        let line = row.line.min(u32::MAX as usize) as u32;
+        let fingerprint = data.fingerprint.clone();
+        let result = (|| {
+            let workspace = self.ws()?;
+            let content = workspace
+                .project()
+                .buffer_or_file_content(&path)
+                .map_err(|error| error.to_string())?;
+            if crate::git::diff_fingerprint(&content) != fingerprint {
+                return Err("Source changed. Refresh blame before opening this line.".into());
+            }
+            drop(workspace);
+            self.focus_source_location(&path, line)
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(()) => {
+                self.close_git_history();
+                self.surface = DevSurface::Code;
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                if let Some(view) = &mut self.git_history.blame {
+                    view.open_source = true;
+                }
+                false
+            }
+            Err(error) => {
+                if let Some(view) = &mut self.git_history.blame {
+                    view.error = Some(error);
+                    view.open_source = false;
+                }
+                true
+            }
+        }
+    }
+
+    pub(super) fn close_git_history(&mut self) {
+        let history = &mut self.git_history;
+        history.open = false;
+        history.pending = None;
+        history.comparison = None;
+        history.stashes = None;
+        history.worktrees = None;
+        history.blame = None;
+        history.actions = None;
+        history.sync = None;
+        if let Some(origin) = history.origin.take() {
+            self.surface = origin;
+        }
+    }
+
+    pub(super) fn request_git_stash(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        request: super::git_history::StashRequest,
+    ) {
+        let view = self
+            .git_history
+            .stashes
+            .get_or_insert_with(Default::default);
+        if view.pending.is_some() {
+            return;
+        }
+        match worker.submit_git_stash(request) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.notice = Some(error),
+        }
+    }
+
+    pub(super) fn request_git_worktree(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        request: super::git_worktrees::Request,
+    ) {
+        let view = self
+            .git_history
+            .worktrees
+            .get_or_insert_with(Default::default);
+        if view.pending.is_some() {
+            return;
+        }
+        match worker.submit_git_worktree(request) {
+            Ok(pending) => view.pending = Some(pending),
+            Err(error) => view.notice = Some(error),
+        }
+    }
+
+    pub(super) fn poll_git_worktrees(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::git_worktrees::{Request, Response};
+        use std::sync::mpsc::TryRecvError;
+        let Some(view) = &mut self.git_history.worktrees else {
+            return false;
+        };
+        let Some(pending) = &view.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Worktree worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(Response::Listed(data)) => {
+                view.selection = view
+                    .data
+                    .as_ref()
+                    .and_then(|old| old.rows.get(view.selection))
+                    .and_then(|selected| {
+                        data.rows
+                            .iter()
+                            .position(|row| row.tree.path == selected.tree.path)
+                    })
+                    .unwrap_or_else(|| view.selection.min(data.rows.len().saturating_sub(1)));
+                view.data = Some(data);
+            }
+            Ok(Response::Open(path)) => view.launch = Some(path),
+            Ok(Response::Changed(message)) => {
+                view.notice = Some(message);
+                view.form = None;
+                self.request_git_worktree(worker, Request::List);
+                worker.request_refresh();
+            }
+            Err(error) => view.notice = Some(error),
+        }
+        true
+    }
+
+    pub(super) fn poll_git_stashes(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use super::git_history::{StashRequest, StashResult};
+        use std::sync::mpsc::TryRecvError;
+        let Some(view) = &mut self.git_history.stashes else {
+            return false;
+        };
+        let Some(pending) = &view.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git stash worker stopped".into()),
+        };
+        view.pending = None;
+        match result {
+            Ok(StashResult::List(entries)) => view.replace_entries(entries),
+            Ok(StashResult::Diff(diff)) => {
+                view.diff = Some(diff);
+                view.scroll = 0;
+            }
+            Ok(StashResult::Changed(message)) => {
+                view.notice = Some(message.into());
+                view.diff = None;
+                worker.request_refresh();
+                self.request_git_stash(worker, StashRequest::List);
+            }
+            Err(error) => {
+                view.notice = Some(error);
+                worker.request_refresh();
+            }
+        }
+        true
+    }
+
+    pub(super) fn refresh_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        history.error = None;
+        history.selection = 0;
+        match worker.submit_git_history(history.tip.clone(), history.path.clone()) {
+            Ok(pending) => history.pending = Some(pending),
+            Err(error) => history.error = Some(error),
+        }
+    }
+
+    pub(super) fn poll_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        if self
+            .git_history
+            .blame
+            .as_ref()
+            .is_some_and(|view| view.read_requested)
+        {
+            if self.pending_editor_input.is_empty() {
+                self.refresh_git_blame(worker, None);
+                return true;
+            }
+            return false;
+        }
+        if self
+            .git_history
+            .blame
+            .as_ref()
+            .is_some_and(|view| view.open_source)
+        {
+            return self.open_git_blame_source();
+        }
+        if let Some(view) = &mut self.git_history.blame {
+            return view.poll();
+        }
+        if let Some(path) = self
+            .git_history
+            .comparison
+            .as_mut()
+            .and_then(|review| review.open_checkout.take())
+        {
+            return self.try_open_git_comparison_checkout(path);
+        }
+        let history = &mut self.git_history;
+        if let Some(source) = history
+            .comparison
+            .as_mut()
+            .and_then(|review| review.source.as_mut())
+            && let Some(pending) = &source.pending
+        {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Git source worker stopped".into()),
+            };
+            source.pending = None;
+            source.result = Some(result);
+            return true;
+        }
+        if let Some(review) = &mut history.comparison
+            && let Some(pending) = &review.pending
+        {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Git history worker stopped".into()),
+            };
+            review.pending = None;
+            review.result = Some(result);
+            return true;
+        }
+        let Some(pending) = &history.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git history worker stopped".into()),
+        };
+        history.pending = None;
+        match result {
+            Ok(data) => {
+                history.branch = history
+                    .branch
+                    .checked_sub(1)
+                    .and_then(|index| history.data.as_ref()?.branches.get(index))
+                    .and_then(|previous| {
+                        data.branches
+                            .iter()
+                            .position(|branch| branch.name == previous.name)
+                    })
+                    .map_or(0, |index| index + 1);
+                if history.tip.is_some() && data.branch.is_none() {
+                    self.status = "Branch no longer exists · showing HEAD history".into();
+                }
+                history.tip.clone_from(&data.branch);
+                history.data = Some(data);
+            }
+            Err(error) => {
+                history.data = None;
+                history.error = Some(error);
+            }
+        }
+        true
+    }
+
+    pub(super) fn select_git_history(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else {
+            return;
+        };
+        if history.branch_pane {
+            history.tip = history
+                .branch
+                .checked_sub(1)
+                .and_then(|index| data.branches.get(index))
+                .map(|branch| branch.name.clone());
+            history.branch_pane = false;
+            self.refresh_git_history(worker);
+        } else if let Some(index) = history.commit_indices().get(history.selection) {
+            let head = data.commits[*index].id.clone();
+            self.open_git_commit_review(worker, head, None);
+        }
+    }
+
+    pub(super) fn compare_git_history_branch(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let history = &self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else {
+            return;
+        };
+        let pair = data.head.clone().zip(
+            history
+                .branch
+                .checked_sub(1)
+                .and_then(|index| data.branches.get(index))
+                .map(|branch| branch.commit.clone()),
+        );
+        if let Some((base, head)) = pair {
+            self.open_git_commit_review(worker, head, Some(base));
+        }
+    }
+
+    pub(super) fn start_git_branch_comparison(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        use super::git_history::BranchReview;
+        let history = &mut self.git_history;
+        if history.pending.is_some() {
+            return;
+        }
+        let Some(data) = &history.data else { return };
+        let base = match history.comparison_base.as_deref() {
+            Some(name) => data
+                .branches
+                .iter()
+                .find(|branch| branch.name == name)
+                .map(|branch| (branch.name.clone(), branch.commit.clone())),
+            None => data.head.as_ref().map(|head| ("HEAD".into(), head.clone())),
+        };
+        let Some((base_label, base)) = base else {
+            history.error = Some("Choose a comparison base from the current branches".into());
+            return;
+        };
+        let target = history
+            .selected_branch()
+            .map(|branch| (branch.name.clone(), branch.commit.clone()))
+            .or_else(|| data.head.as_ref().map(|head| ("HEAD".into(), head.clone())));
+        let Some((target_label, target)) = target else {
+            history.error = Some("Choose a comparison target".into());
+            return;
+        };
+        let (pending, result) = match worker.submit_branch_comparison(base, target.clone()) {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        history.comparison = Some(BranchReview {
+            base_label,
+            target_label,
+            target,
+            pane: Default::default(),
+            selection: 0,
+            pending,
+            result,
+            source: None,
+            open_checkout: None,
+        });
+    }
+
+    pub(super) fn select_git_branch_comparison(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+    ) {
+        use super::git_history::ComparisonPane;
+        let Some(review) = &self.git_history.comparison else {
+            return;
+        };
+        let Some(Ok(result)) = &review.result else {
+            return;
+        };
+        match review.pane {
+            ComparisonPane::Files => {
+                let paths = review
+                    .selection
+                    .checked_sub(1)
+                    .and_then(|index| result.files.get(index))
+                    .map_or_else(Vec::new, |file| {
+                        file.old_path
+                            .iter()
+                            .cloned()
+                            .chain([file.path.clone()])
+                            .collect()
+                    });
+                self.open_git_review(
+                    worker,
+                    review.target.clone(),
+                    Some(result.merge_base.clone()),
+                    paths,
+                );
+            }
+            pane => {
+                let commits = if pane == ComparisonPane::Target {
+                    &result.target_commits
+                } else {
+                    &result.base_commits
+                };
+                if let Some(commit) = commits.get(review.selection) {
+                    self.open_git_commit_review(worker, commit.id.clone(), None);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_git_branch_comparison_file(&mut self) {
+        use super::git_history::ComparisonPane;
+        let Some(review) = &self.git_history.comparison else {
+            return;
+        };
+        if review.pane != ComparisonPane::Files {
+            return;
+        }
+        let Some(file) = review
+            .selection
+            .checked_sub(1)
+            .and_then(|index| review.result.as_ref()?.as_ref().ok()?.files.get(index))
+        else {
+            self.git_history.error = Some("Select a file to open its checked-out source".into());
+            return;
+        };
+        let path = file.path.clone();
+        self.git_history.error = None;
+        self.try_open_git_comparison_checkout(path);
+    }
+
+    fn try_open_git_comparison_checkout(&mut self, path: String) -> bool {
+        match self.focus_source_location(&path, 1) {
+            Ok(()) => {
+                self.close_git_history();
+                self.surface = DevSurface::Code;
+                true
+            }
+            Err(error) if Self::is_workspace_busy(&error) => {
+                if let Some(review) = &mut self.git_history.comparison {
+                    review.open_checkout = Some(path);
+                }
+                false
+            }
+            Err(error) => {
+                self.git_history.error =
+                    Some(format!("Could not open {path} in the checkout: {error}"));
+                true
+            }
+        }
+    }
+
+    pub(super) fn view_git_branch_comparison_source(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+    ) {
+        use super::git_history::{CommittedSource, ComparisonPane};
+        let Some(review) = &mut self.git_history.comparison else {
+            return;
+        };
+        if review.pane != ComparisonPane::Files {
+            return;
+        }
+        let Some(Ok(result)) = &review.result else {
+            return;
+        };
+        let Some(file) = review
+            .selection
+            .checked_sub(1)
+            .and_then(|index| result.files.get(index))
+        else {
+            self.git_history.error = Some("Select a file to inspect its committed source".into());
+            return;
+        };
+        let commit = if file.status.starts_with('D') {
+            &result.merge_base
+        } else {
+            &review.target
+        }
+        .clone();
+        let path = file.path.clone();
+        let (pending, result) = match worker.submit_comparison_source(commit.clone(), path.clone())
+        {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        review.source = Some(CommittedSource {
+            path,
+            commit,
+            scroll: 0,
+            pending,
+            result,
+        });
+    }
+
     /// Load the current Git diff without blocking key handling.
+    pub(super) fn open_thread_git_review(&mut self, worker: &super::snapshot::SnapshotWorker) {
+        let Some(head) = self
+            .thread_picker_items
+            .iter()
+            .find(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
+            .and_then(|item| item.last_git_commit.clone())
+        else {
+            self.status = "This thread has no recorded Git commit".into();
+            return;
+        };
+        self.open_git_commit_review(worker, head, None);
+    }
+
+    fn open_git_commit_review(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        head: String,
+        base: Option<String>,
+    ) {
+        self.open_git_review(worker, head, base, Vec::new());
+    }
+
+    fn open_git_review(
+        &mut self,
+        worker: &super::snapshot::SnapshotWorker,
+        head: String,
+        base: Option<String>,
+        paths: Vec<String>,
+    ) {
+        let comparison = base.is_some();
+        let (pending, result) = match worker.submit_commit_review(head.clone(), base, paths) {
+            Ok(pending) => (Some(pending), None),
+            Err(error) => (None, Some(Err(error))),
+        };
+        self.thread_git_review = Some(ThreadGitReview {
+            head,
+            comparison,
+            scroll: 0,
+            pending,
+            result,
+        });
+        self.surface = DevSurface::Git;
+    }
+
+    pub(super) fn poll_thread_git_review(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(review) = &mut self.thread_git_review else {
+            return false;
+        };
+        let Some(pending) = &review.pending else {
+            return false;
+        };
+        let result = match pending.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("Git review worker stopped".into()),
+        };
+        review.pending = None;
+        review.result = Some(result);
+        true
+    }
+
+    pub(super) fn close_thread_git_review(&mut self) {
+        self.thread_git_review = None;
+        if !self.git_history.open {
+            self.surface = DevSurface::Agent;
+        }
+    }
+
+    pub(super) fn git_diff_is_staged(&self) -> bool {
+        self.git_diff_side.unwrap_or_else(|| {
+            self.selected_git_entry()
+                .is_some_and(|entry| entry.index_status != ' ' && entry.worktree_status == ' ')
+        })
+    }
+
+    pub(super) fn toggle_git_diff_side(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.git_diff_side = Some(!self.git_diff_is_staged());
+        self.git_diff_path = self.selected_git_entry().map(|entry| entry.path.clone());
+        self.queue_git_diff(worker);
+    }
+
+    pub(super) fn move_git_hunk(&mut self, delta: isize) {
+        self.git_lines = None;
+        let hunks = crate::git::git_hunks(&self.git_diff);
+        if hunks.is_empty() || self.git_diff_path.is_none() {
+            self.status = "No tracked text hunks in this diff".into();
+            return;
+        }
+        let selected = self
+            .git_hunk
+            .map_or(0, |index| index.saturating_add_signed(delta))
+            .min(hunks.len() - 1);
+        self.git_hunk = Some(selected);
+        self.surface_scroll.insert(DevSurface::Git, 0);
+    }
+
+    pub(super) fn apply_selected_git_hunk(&mut self) {
+        let Some(index) = self.git_hunk else {
+            self.status = "Use [ or ] to select a hunk".into();
+            return;
+        };
+        let Some(path) = self.git_diff_path.clone().filter(|path| {
+            self.selected_git_entry()
+                .is_some_and(|entry| &entry.path == path)
+        }) else {
+            return;
+        };
+        let staged = self.git_diff_is_staged();
+        let tool = if staged {
+            "glass.git.unstage"
+        } else {
+            "glass.git.stage"
+        };
+        let args = serde_json::json!({
+            "paths": [path],
+            "hunk": {"index": index, "diff": crate::git::diff_fingerprint(&self.git_diff)}
+        });
+        match self.tool_request(tool, args, true) {
+            Ok((call, context)) => {
+                let action = if staged { "Unstage" } else { "Stage" };
+                let _ = self.queue_or_confirm(
+                    call,
+                    context,
+                    format!("{action} hunk {} in {path}", index + 1),
+                );
+            }
+            Err(error) => self.status = format!("Git hunk unavailable: {error}"),
+        }
+    }
+
     pub fn queue_git_diff(&mut self, worker: &mut super::snapshot::SnapshotWorker) {
+        self.git_hunk = None;
+        self.git_lines = None;
+        if self.git_diff_path.as_deref()
+            != self.selected_git_entry().map(|entry| entry.path.as_str())
+        {
+            self.git_diff_side = None;
+        }
         let selected = self.selected_git_entry().map(|entry| {
             (
                 entry.path.clone(),
@@ -11201,9 +14405,7 @@ impl DevTuiState {
             self.status = format!("{path} is untracked · no Git diff to show");
             return;
         }
-        let staged = selected
-            .as_ref()
-            .is_some_and(|(_, _, index, worktree)| *index != ' ' && *worktree == ' ');
+        let staged = self.git_diff_is_staged();
         let mut arguments = serde_json::json!({"staged": staged});
         if let Some((path, _, _, _)) = selected.as_ref() {
             arguments["path"] = serde_json::Value::String(path.clone());
@@ -11242,6 +14444,7 @@ impl DevTuiState {
 
     /// Synchronous helper retained for callers outside the terminal event loop.
     pub fn open_git_diff(&mut self) {
+        self.git_diff_expanded = true;
         let diff = self.workspace.try_lock().and_then(|workspace| {
             workspace
                 .git()
@@ -11270,6 +14473,10 @@ impl DevTuiState {
     }
 
     pub fn close_git_diff(&mut self) {
+        self.git_diff_expanded = false;
+        self.git_diff_side = None;
+        self.git_hunk = None;
+        self.git_lines = None;
         self.git_diff_open = false;
         self.git_diff_requested = false;
         self.git_diff_path = None;
@@ -11308,6 +14515,15 @@ impl DevTuiState {
         if changed {
             self.refresh_editor_projection();
         }
+        let notice = self
+            .workspace
+            .try_lock()
+            .ok()
+            .and_then(|ws| ws.project().editor_recovery_notice());
+        if let Some(notice) = notice {
+            self.status = format!("Unsaved recovery: {notice}");
+            return true;
+        }
         changed
     }
 
@@ -11334,6 +14550,7 @@ impl DevTuiState {
                     self.git_diff = diff.clone();
                     self.git_diff_open = true;
                     self.git_diff_path = Some(format!("{path} · local vs disk"));
+                    self.git_diff_expanded = true;
                     self.surface_scroll.insert(DevSurface::Git, 0);
                     self.surface = DevSurface::Git;
                     self.status =
@@ -11366,10 +14583,36 @@ impl DevTuiState {
         Ok(message)
     }
 
+    fn cache_focused_editor_buffer(&mut self, buffer: crate::development::EditorBuffer) {
+        if self.focused_editor_path != buffer.path {
+            self.editor_diagnostics.clear();
+            self.editor_inlays.clear();
+        }
+        self.focused_editor_path.clone_from(&buffer.path);
+        self.focused_editor_content.clone_from(&buffer.content);
+        self.focused_editor_dirty = buffer.dirty;
+        self.focused_editor_line = buffer.cursor_line;
+        self.focused_editor_column = buffer.cursor_column;
+        self.focused_editor_selection.clone_from(&buffer.selection);
+        self.syntax.sync(&buffer.path, &buffer.content);
+        self.focused_editor_buffer = Some(buffer);
+    }
+
+    fn publish_opened_editor_buffer(
+        &mut self,
+        index: usize,
+        buffer: crate::development::EditorBuffer,
+    ) {
+        self.pending_open_file = None;
+        self.editor_buffer_index = index;
+        self.cache_focused_editor_buffer(buffer);
+        self.refresh_editor_projection();
+    }
+
     pub fn refresh_editor_projection(&mut self) {
-        let (buffers, comments, proposals, checkpoints, diagnostics) = self
+        let projection = self
             .workspace
-            .lock()
+            .try_lock()
             .map(|workspace| {
                 (
                     workspace.project().buffers().cloned().collect::<Vec<_>>(),
@@ -11379,7 +14622,14 @@ impl DevTuiState {
                     workspace.project().diagnostics().clone(),
                 )
             })
-            .unwrap_or_default();
+            .ok();
+        let Some((buffers, comments, proposals, checkpoints, diagnostics)) = projection else {
+            // Keep the last complete projection while a background operation
+            // owns the workspace. Input retries must never block rendering.
+            self.editor_projection_pending = true;
+            return;
+        };
+        self.editor_projection_pending = false;
         for attachment in &mut self.code_context_attachments {
             if let Some(buffer) = buffers.iter().find(|buffer| buffer.path == attachment.path) {
                 attachment.content.clone_from(&buffer.content);
@@ -11391,18 +14641,10 @@ impl DevTuiState {
         self.reconcile_selected_editor_proposal();
         self.editor_checkpoints = checkpoints;
         if let Some(buffer) = buffers.get(self.editor_buffer_index) {
-            self.focused_editor_buffer = Some(buffer.clone());
-            self.focused_editor_path = buffer.path.clone();
-            self.focused_editor_content = buffer.content.clone();
-            self.focused_editor_dirty = buffer.dirty;
-            self.focused_editor_line = buffer.cursor_line;
-            self.focused_editor_column = buffer.cursor_column;
-            self.focused_editor_selection = buffer.selection.clone();
+            self.cache_focused_editor_buffer(buffer.clone());
             self.editor_diagnostics = diagnostics.get(&buffer.path).cloned().unwrap_or_default();
             self.ensure_editor_cursor_visible();
             let path = self.focused_editor_path.clone();
-            let content = self.focused_editor_content.clone();
-            self.syntax.sync(&path, &content);
             if let Some(proposal) = self.selected_editor_proposal(&path) {
                 let line = native::line_hunks(&proposal.original, &proposal.proposed)
                     .first()
@@ -11430,6 +14672,7 @@ impl DevTuiState {
             self.editor_inlays.clear();
             self.editor_diagnostics.clear();
         }
+        self.editor_layout.refresh(&buffers);
         self.editor = format_editor_buffers(&buffers);
     }
 
@@ -11440,7 +14683,7 @@ impl DevTuiState {
             return;
         }
         let response = self.workspace.try_lock().ok().and_then(|mut workspace| {
-            let name = workspace.language().names().next()?.to_string();
+            let name = crate::language_routes::select(&mut workspace, &path).ok()?;
             workspace.language().inlay_hints(&name, "local", &path).ok()
         });
         self.editor_inlays = response
@@ -11499,7 +14742,7 @@ impl DevTuiState {
         self.enter_code_edit_with_mode(EditorMode::Insert);
     }
 
-    fn enter_code_edit_normal(&mut self) {
+    pub(super) fn enter_code_edit_normal(&mut self) {
         self.enter_code_edit_with_mode(EditorMode::Normal);
     }
 
@@ -11531,6 +14774,14 @@ impl DevTuiState {
     }
 
     pub fn handle_editor_escape(&mut self) {
+        if !self.pending_editor_input.is_empty() || self.workspace_is_temporarily_busy() {
+            self.queue_editor_input(PendingEditorInput::Key(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::empty(),
+            ));
+            return;
+        }
+        self.refresh_editor_projection();
         if self.editor_engine.overlay.take().is_some()
             || !self.editor_engine.symbols.is_empty()
             || self.editor_engine.ghost.take().is_some()
@@ -11582,6 +14833,14 @@ impl DevTuiState {
         self.editor_exit_prompt = None;
         self.surface = DevSurface::Code;
         self.status = "Code navigation · select a file and press Enter to edit".into();
+        if self.git_recovery.editing_path.take().as_deref()
+            == Some(self.focused_editor_path.as_str())
+        {
+            self.surface = DevSurface::Git;
+            self.git_recovery.open = true;
+            self.git_recovery.stage = 3;
+            self.git_recovery.refresh = true;
+        }
     }
 
     pub fn request_editor_exit(&mut self) {
@@ -11612,6 +14871,12 @@ impl DevTuiState {
         let Some(prompt) = self.editor_exit_prompt else {
             return;
         };
+        if prompt == EditorExitPrompt::Unsaved
+            && matches!(code, crossterm::event::KeyCode::Char('s' | 'S'))
+            && self.request_save_actions(true)
+        {
+            return;
+        }
         match prompt {
             EditorExitPrompt::Clean => match code {
                 crossterm::event::KeyCode::Enter
@@ -11687,7 +14952,7 @@ impl DevTuiState {
         }
         let area = ratatui::layout::Rect::new(0, 0, self.terminal_width, self.terminal_height);
         let rows = super::render::fullscreen_editor_rows(self, area);
-        let viewport_height = usize::from(rows[1].height.saturating_sub(2).max(1));
+        let viewport_height = usize::from(super::render::panel_content_area(rows[1]).height.max(1));
         let viewport_width = usize::from(rows[1].width.saturating_sub(2).max(1));
         if self.editor_soft_wrap {
             let marks = super::file_view::coalesce_editor_marks(self.editor_gutter_marks());
@@ -11695,9 +14960,10 @@ impl DevTuiState {
             let decorations = super::file_view::EditorDecorations {
                 marks: &marks,
                 inlays: &notes,
+                semantic: &[],
                 extra_selections: &self.editor_engine.extra_selections,
             };
-            let wrapped = super::file_view::render_editable_source_wrapped(
+            let mut wrapped = super::file_view::render_editable_source_wrapped(
                 &self.focused_editor_path,
                 &self.focused_editor_content,
                 self.focused_editor_line,
@@ -11706,6 +14972,7 @@ impl DevTuiState {
                 rows[1].width.saturating_sub(2).max(1),
                 &decorations,
             );
+            super::code_structure::fold_wrapped(&mut wrapped, &self.collapsed_folds());
             let Some(cursor) = wrapped.cursor else {
                 return;
             };
@@ -11719,17 +14986,27 @@ impl DevTuiState {
         }
         let lines = self.focused_editor_content.split('\n').collect::<Vec<_>>();
         let cursor_line = self.focused_editor_line.saturating_sub(1) as usize;
-        if cursor_line < self.editor_scroll_line {
-            self.editor_scroll_line = cursor_line;
-        } else if cursor_line >= self.editor_scroll_line + viewport_height {
-            self.editor_scroll_line = cursor_line + 1 - viewport_height;
+        let visual_line = super::code_structure::visual_line(cursor_line, &self.collapsed_folds());
+        if visual_line < self.editor_scroll_line {
+            self.editor_scroll_line = visual_line;
+        } else if visual_line >= self.editor_scroll_line + viewport_height {
+            self.editor_scroll_line = visual_line + 1 - viewport_height;
         }
         let marks = super::file_view::coalesce_editor_marks(self.editor_gutter_marks());
         let gutter_width = super::file_view::editor_gutter_prefix_width(lines.len(), &marks);
         let cursor_index = self.focused_editor_column.saturating_sub(1) as usize;
         let source_line = lines.get(cursor_line).copied().unwrap_or_default();
         let prefix = source_line.chars().take(cursor_index).collect::<String>();
-        let cursor_column = gutter_width + ratatui::text::Span::raw(prefix).width();
+        let cursor_column = gutter_width
+            + glass_tui::text::graphemes(&prefix)
+                .map(|cluster| {
+                    if cluster == "\t" {
+                        4
+                    } else {
+                        glass_tui::text::grapheme_width(cluster)
+                    }
+                })
+                .sum::<usize>();
         if cursor_column < self.editor_scroll_column {
             self.editor_scroll_column = cursor_column;
         } else if cursor_column >= self.editor_scroll_column + viewport_width {
@@ -11800,6 +15077,9 @@ impl DevTuiState {
     }
 
     fn workspace_is_temporarily_busy(&self) -> bool {
+        if self.save_actions.inflight() {
+            return true;
+        }
         self.workspace
             .try_lock()
             .err()
@@ -11809,27 +15089,48 @@ impl DevTuiState {
     /// Retry queued editor input after a background operation releases the
     /// workspace. Events stay in order, including save and exit keys.
     pub fn flush_pending_editor_input(&mut self) -> bool {
+        let projection_processed = if self.editor_projection_pending {
+            self.refresh_editor_projection();
+            !self.editor_projection_pending
+        } else {
+            false
+        };
         let preview_processed = self.flush_pending_lsp_preview_result();
         let acceptance_processed = self.flush_pending_editor_acceptance();
-        if self.pending_editor_input.is_empty() {
-            return preview_processed || acceptance_processed;
+        if self.pending_editor_input.is_empty() || self.save_actions.inflight() {
+            return projection_processed || preview_processed || acceptance_processed;
         }
         if self.workspace.try_lock().is_err() {
-            return preview_processed || acceptance_processed;
+            return projection_processed || preview_processed || acceptance_processed;
         }
-        let mut processed = preview_processed || acceptance_processed;
-        while let Some(input) = self.pending_editor_input.pop_front() {
-            let remaining_before = self.pending_editor_input.len();
-            match input {
-                PendingEditorInput::Key(code, modifiers) => self.apply_editor_key(code, modifiers),
-                PendingEditorInput::Paste(text) => self.apply_editor_paste(&text),
-            }
+        let mut processed = projection_processed || preview_processed || acceptance_processed;
+        while !self.pending_editor_input.is_empty() && !self.save_actions.inflight() {
             processed = true;
-            if self.pending_editor_input.len() > remaining_before {
+            if !self.apply_next_queued_editor_input() {
                 break;
             }
         }
         processed
+    }
+
+    /// Keep a retry ahead of every later event if the workspace becomes busy
+    /// again after the initial flush check.
+    fn apply_next_queued_editor_input(&mut self) -> bool {
+        let mut remaining = std::mem::take(&mut self.pending_editor_input);
+        let Some(input) = remaining.pop_front() else {
+            return false;
+        };
+        match input {
+            PendingEditorInput::Key(code, modifiers) => self.apply_editor_key(code, modifiers),
+            PendingEditorInput::Paste(text) => self.apply_editor_paste(&text),
+        }
+        let applied = self.pending_editor_input.is_empty();
+        self.pending_editor_input.append(&mut remaining);
+        applied
+    }
+
+    pub(super) fn editor_input_pending(&self) -> bool {
+        !self.pending_editor_input.is_empty()
     }
 
     fn apply_editor_paste(&mut self, text: &str) {
@@ -11851,6 +15152,24 @@ impl DevTuiState {
         code: crossterm::event::KeyCode,
         modifiers: crossterm::event::KeyModifiers,
     ) {
+        if code == crossterm::event::KeyCode::Esc {
+            self.handle_editor_escape();
+            return;
+        }
+        if code == crossterm::event::KeyCode::Char('s')
+            && modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+            && self.request_save_actions(false)
+        {
+            return;
+        }
+        if matches!(
+            code,
+            crossterm::event::KeyCode::Tab | crossterm::event::KeyCode::BackTab
+        ) && self.advance_snippet(code == crossterm::event::KeyCode::BackTab)
+        {
+            return;
+        }
+
         if code == crossterm::event::KeyCode::Char('w')
             && modifiers.contains(crossterm::event::KeyModifiers::ALT)
         {
@@ -11955,7 +15274,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().save_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -11965,7 +15284,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().undo_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -11975,7 +15294,7 @@ impl DevTuiState {
                 self.locked(|workspace| workspace.project_mut().redo_buffer(&path).map(|_| ()))
                     .unwrap_or_else(|| {
                         Err(crate::development::DevelopmentError::Conflict(
-                            "workspace lock failed".into(),
+                            "workspace busy with a background operation".into(),
                         ))
                     })
             }
@@ -12655,9 +15974,79 @@ impl DevTuiState {
         true
     }
 
+    pub(super) fn toggle_editor_breakpoint(&mut self) {
+        let path = self.focused_editor_path.clone();
+        if path.is_empty() {
+            self.status = "Open a saved source file to toggle a breakpoint".into();
+            return;
+        }
+        self.pending_editor_breakpoint = None;
+        if !self.try_toggle_editor_breakpoint(&path, None) {
+            self.pending_editor_breakpoint = Some((path, self.focused_editor_line));
+            self.status = "Breakpoint waiting for the workspace".into();
+        }
+    }
+
+    pub(super) fn flush_pending_editor_breakpoint(&mut self) -> bool {
+        let Some((path, line)) = self.pending_editor_breakpoint.take() else {
+            return false;
+        };
+        if self.surface != DevSurface::Code || self.focused_editor_path != path {
+            self.status = "Breakpoint canceled · source focus changed".into();
+            return true;
+        }
+        if self.try_toggle_editor_breakpoint(&path, Some(line)) {
+            return true;
+        }
+        self.pending_editor_breakpoint = Some((path, line));
+        false
+    }
+
+    fn try_toggle_editor_breakpoint(&mut self, path: &str, expected_line: Option<u32>) -> bool {
+        let result = match self.workspace.try_lock() {
+            Ok(workspace) => workspace
+                .project()
+                .toggle_saved_breakpoint(path, expected_line),
+            Err(error) if Self::is_workspace_busy(&error) => return false,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok((saved, added, line)) => {
+                self.saved_breakpoints = saved;
+                self.breakpoints_changed_at = Some(std::time::Instant::now());
+                let action = if added { "saved" } else { "removed" };
+                self.status =
+                    format!("Breakpoint {action} · {path}:{line} · applies on next launch");
+            }
+            Err(error) => self.status = format!("Could not toggle breakpoint: {error}"),
+        }
+        true
+    }
+
     pub fn editor_gutter_marks(&self) -> Vec<(u32, native::GutterMark)> {
         let mut marks = Vec::new();
         let path = &self.focused_editor_path;
+        if let Some(lines) = self.saved_breakpoints.get(path) {
+            let verified = self
+                .selected_debug_session()
+                .filter(|session| {
+                    matches!(
+                        session.state,
+                        crate::debugger::DebugSessionState::Running
+                            | crate::debugger::DebugSessionState::Stopped
+                    )
+                })
+                .and_then(|session| self.verified_breakpoints.get(&session.name))
+                .and_then(|files| files.get(&Path::new(&self.snapshot_root).join(path)));
+            marks.extend(lines.iter().map(|line| {
+                let mark = if verified.is_some_and(|lines| lines.contains(line)) {
+                    native::GutterMark::VerifiedBreakpoint
+                } else {
+                    native::GutterMark::Breakpoint
+                };
+                (*line, mark)
+            }));
+        }
         for diagnostic in &self.editor_diagnostics {
             if diagnostic_matches_path(diagnostic, path) {
                 marks.push((
@@ -12701,34 +16090,39 @@ impl DevTuiState {
         marks
     }
 
-    pub fn editor_source_notes(&self) -> Vec<(u32, String)> {
-        let mut by_line = std::collections::BTreeMap::<u32, Vec<String>>::new();
-        for (line, hint) in &self.editor_inlays {
-            by_line.entry(*line).or_default().push(hint.clone());
+    pub fn editor_source_notes(&self) -> Vec<super::editor::EditorInlay> {
+        let mut notes = Vec::new();
+        for (line, note) in self.coverage_notes() {
+            notes.push(super::editor::EditorInlay {
+                line,
+                column: None,
+                label: note,
+            });
         }
+        notes.extend(self.editor_inlays.iter().cloned());
         let path = &self.focused_editor_path;
         for diagnostic in &self.editor_diagnostics {
             if diagnostic_matches_path(diagnostic, path) {
-                by_line
-                    .entry(diagnostic.start.line.saturating_add(1))
-                    .or_default()
-                    .push(format!("! {}", truncate_note(&diagnostic.message)));
+                notes.push(super::editor::EditorInlay {
+                    line: diagnostic.start.line.saturating_add(1),
+                    column: None,
+                    label: format!("! {}", truncate_note(&diagnostic.message)),
+                });
             }
         }
         for comment in &self.editor_comments {
             if comment.state == crate::development::EditorCommentState::Open
                 && (path.is_empty() || comment.path == *path)
             {
-                by_line
-                    .entry(comment.start_line)
-                    .or_default()
-                    .push(format!("# {}", truncate_note(&comment.text)));
+                notes.push(super::editor::EditorInlay {
+                    line: comment.start_line,
+                    column: None,
+                    label: format!("# {}", truncate_note(&comment.text)),
+                });
             }
         }
-        by_line
-            .into_iter()
-            .map(|(line, parts)| (line, parts.join("  ")))
-            .collect()
+        notes.sort_by_key(|note| (note.line, note.column.unwrap_or(u32::MAX)));
+        notes
     }
 
     fn page_source_lines(&self, path: &str) -> Vec<u32> {
@@ -12828,107 +16222,22 @@ impl DevTuiState {
     }
 
     fn editor_hover(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .hover(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(response.result.to_string());
-                self.status = "Hover · Esc closes".into();
-            }
-            Some(Err(error)) => self.status = format!("Hover unavailable: {error}"),
-            None => self.status = "Hover unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::Hover);
     }
 
     fn editor_references(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .references(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(format_lsp_locations(&response.result));
-                self.status = "References · Esc closes".into();
-            }
-            Some(Err(error)) => self.status = format!("References unavailable: {error}"),
-            None => self.status = "References unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::References);
     }
 
     fn editor_go_to_definition(&mut self) {
-        let path = self.focused_editor_path.clone();
-        let line = self.focused_editor_line.saturating_sub(1);
-        let character = self.focused_editor_column.saturating_sub(1);
-        self.editor_engine
-            .record_jump(&path, self.focused_editor_line, self.focused_editor_column);
-        match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
-            workspace
-                .language()
-                .definition(&server, "local", &path, line, character)
-        }) {
-            Some(Ok(response)) => {
-                self.editor_engine.overlay = Some(format!("definition {}", response.result));
-                if let Some(target) = parse_lsp_location(&response.result) {
-                    let _ = self.open_path(&target.path);
-                    let _ = self.set_editor_cursor(
-                        &self.focused_editor_path.clone(),
-                        crate::development::TextPosition {
-                            line: target.line.max(1),
-                            column: target.column.max(1),
-                        },
-                        false,
-                    );
-                }
-                self.status = "Definition · Ctrl-O symbols · Enter jump".into();
-            }
-            Some(Err(error)) => self.status = format!("Definition unavailable: {error}"),
-            None => self.status = "Definition unavailable · workspace busy".into(),
-        }
+        self.open_code_assist(super::code_assist::Kind::Definition);
     }
 
     fn open_symbol_picker(&mut self) {
         let path = self.focused_editor_path.clone();
         match self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
+            let server = crate::language_routes::select(workspace, &path)
+                .map_err(crate::development::DevelopmentError::InvalidInput)?;
             workspace
                 .language()
                 .document_symbols(&server, "local", &path)
@@ -13145,7 +16454,11 @@ impl DevTuiState {
 
     fn open_source_at(&mut self, path: &str, line: u32) {
         match self.open_path(path) {
-            Ok(_) => {
+            Ok(message) => {
+                if self.pending_open_file_edit {
+                    self.status = message;
+                    return;
+                }
                 let focused = self.focused_editor_path.clone();
                 let _ = self.set_editor_cursor(
                     &focused,
@@ -13548,14 +16861,8 @@ impl DevTuiState {
 
     fn lsp_ghost_insert(&mut self, path: &str, line: u32, character: u32) -> Option<String> {
         let response = self.locked(|workspace| {
-            let server = workspace
-                .language()
-                .names()
-                .next()
-                .ok_or_else(|| {
-                    crate::development::DevelopmentError::NotFound("language server".into())
-                })?
-                .to_string();
+            let server = crate::language_routes::select(workspace, path)
+                .map_err(crate::development::DevelopmentError::InvalidInput)?;
             workspace
                 .language()
                 .completion(&server, "local", path, line, character)
@@ -13902,27 +17209,7 @@ impl DevTuiState {
                 .selected_todo
                 .min(self.session_todos.items.len().saturating_sub(1));
         }
-        let highlighted_thread = self
-            .thread_picker_items
-            .get(self.thread_picker_selection)
-            .map(|item| item.agent_id.clone());
-        self.thread_picker_items = snapshot.thread_picker_items.clone();
-        self.thread_picker_selection = highlighted_thread
-            .as_ref()
-            .and_then(|id| {
-                self.thread_picker_items
-                    .iter()
-                    .position(|item| &item.agent_id == id)
-            })
-            .or_else(|| {
-                self.thread_picker_items
-                    .iter()
-                    .position(|item| Some(&item.agent_id) == self.selected_agent.as_ref())
-            })
-            .unwrap_or_else(|| {
-                self.thread_picker_selection
-                    .min(self.thread_picker_items.len().saturating_sub(1))
-            });
+        self.replace_thread_picker_items(snapshot.thread_picker_items.clone());
         self.agents = snapshot.agents.clone();
         self.editor_proposals = snapshot.editor_proposals.clone();
         self.reconcile_selected_editor_proposal();
@@ -14076,7 +17363,10 @@ impl DevTuiState {
             self.selected_git_file = self
                 .selected_git_file
                 .min(self.git_entries.len().saturating_sub(1));
-            if self.surface == DevSurface::Git && !self.git_diff_requested {
+            if self.surface == DevSurface::Git
+                && self.thread_git_review.is_none()
+                && !self.git_diff_requested
+            {
                 let selected_path = self.selected_git_entry().map(|entry| entry.path.as_str());
                 if !self.git_diff_open || selected_path != self.git_diff_path.as_deref() {
                     self.request_selected_git_diff();
@@ -14084,6 +17374,20 @@ impl DevTuiState {
             }
         }
         self.tests = snapshot.tests.clone();
+        self.problems.update(&snapshot.problems);
+        self.run_targets.clone_from(&snapshot.run_targets);
+        if self.breakpoints_changed_at.is_none_or(|changed| {
+            snapshot
+                .breakpoints_read_at
+                .is_some_and(|read| read >= changed)
+        }) {
+            self.saved_breakpoints
+                .clone_from(&snapshot.saved_breakpoints);
+            self.breakpoints_changed_at = None;
+        }
+        self.verified_breakpoints
+            .clone_from(&snapshot.verified_breakpoints);
+        self.code_debug.stops.clone_from(&snapshot.debug_stops);
         self.kernels = snapshot.kernels.clone();
         self.debugger = snapshot.debugger.clone();
         let previous_debug = self
@@ -14146,7 +17450,9 @@ impl DevTuiState {
         self.snapshot_skills_count = snapshot.skills_count;
         self.snapshot_tools_count = snapshot.tools_count;
         self.experiments = snapshot.experiments.clone();
-        if !snapshot.files.is_empty() {
+        if let Some(ignored) = &snapshot.ignored_files {
+            self.replace_browser_files(snapshot.files.clone(), ignored.clone());
+        } else if !snapshot.files.is_empty() {
             self.files = snapshot.files.clone();
             if !self.files.is_empty() {
                 self.selected_file = self.selected_file.min(self.files.len() - 1);
@@ -14189,7 +17495,12 @@ impl DevTuiState {
         if let Some(status) = browser_recovery_status {
             self.status = status;
         }
+        self.task_attention_items
+            .clone_from(&snapshot.task_attention_items);
         self.refresh_attention_items();
+        self.follow_debug_profile_frame(snapshot);
+        self.refresh_project_search();
+        self.refresh_transcript_search();
     }
 
     fn remember_row_selection_identity(&mut self) {
@@ -14213,22 +17524,13 @@ impl DevTuiState {
     pub fn refresh(&mut self) {
         self.remember_row_selection_identity();
         self.harnesses = crate::harness::summary();
-        let Ok(mut workspace) = self.workspace.try_lock() else {
+        let workspace = self.workspace.clone();
+        let Ok(mut workspace) = workspace.try_lock() else {
             self.status = "Workspace lock failed".into();
             return;
         };
-        self.files = workspace
-            .project()
-            .list_files()
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .filter(|entry| matches!(entry.kind, crate::development::FileKind::File))
-                    .map(|entry| entry.path)
-                    .take(512)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (files, ignored) = super::file_browser::read(&workspace);
+        self.replace_browser_files(files, ignored);
         if let Some(wake) = workspace.latest_crew_wake() {
             self.last_crew_wake = Some(wake.render());
         }
@@ -14236,6 +17538,7 @@ impl DevTuiState {
             self.selected_file = self.selected_file.min(self.files.len() - 1);
         }
         let task_snapshots = workspace.tasks().unwrap_or_default();
+        self.task_attention_items = project_task_attention(&task_snapshots);
         let agent_snapshots = workspace.agents().list();
         if let Ok(agents) = &agent_snapshots {
             self.agent_status_by_id = agents
@@ -14244,7 +17547,7 @@ impl DevTuiState {
                 .collect();
         }
         if let Ok(agents) = &agent_snapshots {
-            self.thread_picker_items = project_thread_picker_items(agents, &task_snapshots);
+            self.replace_thread_picker_items(project_thread_picker_items(agents, &task_snapshots));
         }
         self.agents = match agent_snapshots {
             Ok(agents) if agents.is_empty() => "No Glass workspace agents. Core conversations appear in the Agent workspace.".into(),
@@ -16340,6 +19643,9 @@ fn parse_debug_variables(value: &serde_json::Value) -> Vec<DebugVariableRow> {
         .flatten()
         .filter_map(|variable| {
             Some(DebugVariableRow {
+                reference: variable["variablesReference"]
+                    .as_i64()
+                    .filter(|reference| *reference > 0),
                 name: variable
                     .get("name")
                     .and_then(serde_json::Value::as_str)?
@@ -16381,6 +19687,89 @@ fn parse_debug_frames(value: &serde_json::Value) -> Vec<DebugFrameRow> {
         .collect()
 }
 
+fn session_text(item: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| {
+            let value = item.get(key)?;
+            value.as_str().map(str::to_owned).or_else(|| {
+                value
+                    .get("text")
+                    .or_else(|| value.get("content"))
+                    .or_else(|| value.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+        })
+        .map(|text| {
+            text.chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect::<String>()
+        })
+        .filter(|text| !text.trim().is_empty())
+}
+fn session_recency(item: &serde_json::Value, path: &str) -> String {
+    if let Some(ms) = ["updatedAtMs", "lastActiveAtMs", "modifiedAtMs"]
+        .iter()
+        .find_map(|key| item.get(key).and_then(serde_json::Value::as_u64))
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis() as u64);
+        let elapsed = now.saturating_sub(ms) / 1000;
+        return if elapsed < 90 {
+            format!("{elapsed}s ago")
+        } else if elapsed < 90 * 60 {
+            format!("{}m ago", elapsed / 60)
+        } else if elapsed < 36 * 3600 {
+            format!("{}h ago", elapsed / 3600)
+        } else {
+            format!("{}d ago", elapsed / 86400)
+        };
+    }
+    if let Some(text) = session_text(item, &["updatedAt", "lastActiveAt", "modifiedAt"]) {
+        return text.chars().take(24).collect();
+    }
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .map_or("time unknown".into(), |elapsed| {
+            let seconds = elapsed.as_secs();
+            if seconds < 90 {
+                format!("{seconds}s ago")
+            } else if seconds < 90 * 60 {
+                format!("{}m ago", seconds / 60)
+            } else if seconds < 36 * 3600 {
+                format!("{}h ago", seconds / 3600)
+            } else {
+                format!("{}d ago", seconds / 86400)
+            }
+        })
+}
+fn session_preview(item: &serde_json::Value) -> String {
+    session_text(
+        item,
+        &[
+            "lastMessagePreview",
+            "lastMessage",
+            "preview",
+            "summary",
+            "lastEntry",
+        ],
+    )
+    .unwrap_or_else(|| "no message preview".into())
+}
+fn tool_output_match_lines(text: &str, query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter_map(|(line, text)| text.to_lowercase().contains(&query).then_some(line))
+        .collect()
+}
 fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerItem> {
     let items = value
         .as_array()
@@ -16404,6 +19793,8 @@ fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerIte
                     path: path.to_string(),
                     origin: "Unknown origin".into(),
                     session_id: None,
+                    recency: session_recency(&serde_json::Value::Null, path),
+                    preview: "no message preview".into(),
                 });
             }
             let path = item
@@ -16448,6 +19839,8 @@ fn parse_session_picker_items(value: &serde_json::Value) -> Vec<SessionPickerIte
                             })
                     })
                     .unwrap_or_else(|| "Unknown origin".into()),
+                recency: session_recency(&item, path),
+                preview: session_preview(&item),
             })
         })
         .collect()
@@ -16567,18 +19960,17 @@ fn action_command_prefix(command: &str) -> String {
         .join(" ")
 }
 
+fn lowercase_characters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
+}
+
 fn fuzzy_contains(candidate: &str, query: &str) -> bool {
-    if query.is_empty() {
+    let mut query = lowercase_characters(query);
+    let mut expected = query.next();
+    if expected.is_none() {
         return true;
     }
-    let mut query = query
-        .chars()
-        .map(|character| character.to_ascii_lowercase());
-    let mut expected = query.next();
-    for character in candidate
-        .chars()
-        .map(|character| character.to_ascii_lowercase())
-    {
+    for character in lowercase_characters(candidate) {
         if Some(character) == expected {
             expected = query.next();
             if expected.is_none() {
@@ -16612,12 +20004,6 @@ fn free_local_port() -> Option<u16> {
         .map(|address| address.port())
 }
 
-struct LspLocation {
-    path: String,
-    line: u32,
-    column: u32,
-}
-
 fn parse_completion_insert(value: &serde_json::Value) -> Option<String> {
     let items = value
         .get("items")
@@ -16631,65 +20017,6 @@ fn parse_completion_insert(value: &serde_json::Value) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .filter(|text| !text.is_empty())
-}
-
-fn format_lsp_locations(value: &serde_json::Value) -> String {
-    let items = value
-        .as_array()
-        .map(|items| items.as_slice())
-        .unwrap_or_else(|| std::slice::from_ref(value));
-    let mut lines = vec!["REFERENCES".to_string()];
-    for item in items.iter().take(32) {
-        if let Some(location) = parse_lsp_location(item) {
-            lines.push(format!(
-                "  {}:{}:{}",
-                location.path, location.line, location.column
-            ));
-        }
-    }
-    if lines.len() == 1 {
-        lines.push("  none".into());
-    }
-    lines.join("\n")
-}
-
-fn parse_lsp_location(value: &serde_json::Value) -> Option<LspLocation> {
-    let target = value
-        .as_array()
-        .and_then(|items| items.first())
-        .unwrap_or(value);
-    let uri = target
-        .get("uri")
-        .or_else(|| target.get("targetUri"))
-        .and_then(serde_json::Value::as_str)?;
-    let range = target
-        .get("range")
-        .or_else(|| target.get("targetRange"))
-        .or_else(|| target.get("targetSelectionRange"))?;
-    let line = range
-        .pointer("/start/line")
-        .and_then(serde_json::Value::as_u64)? as u32
-        + 1;
-    let column = range
-        .pointer("/start/character")
-        .and_then(serde_json::Value::as_u64)? as u32
-        + 1;
-    let path = uri
-        .rsplit("://")
-        .next()
-        .unwrap_or(uri)
-        .rsplit('/')
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join("/");
-    Some(LspLocation {
-        path: path.trim_start_matches('/').to_string(),
-        line,
-        column,
-    })
 }
 
 fn parse_lsp_symbols(value: &serde_json::Value) -> Vec<(String, u32)> {
@@ -16776,12 +20103,13 @@ fn editor_offset(content: &str, line: u32, column: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::file_browser;
 
     #[test]
     fn session_picker_keeps_distinct_sources_and_origin_without_showing_paths() {
         let rows = parse_session_picker_items(&serde_json::json!({"sessions": [
-            {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"Parser", "origin":"gc", "originLabel":"Created in GC"},
-            {"sessionId":"same", "sourceRef":"/glass/one.jsonl", "name":"Parser", "origin":"glass", "originLabel":"Created in Glass"},
+            {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"Parser", "origin":"gc", "originLabel":"Created in GC", "updatedAt":"2026-12-04T18:00Z", "lastMessagePreview":"GC parser failure"},
+            {"sessionId":"same", "sourceRef":"/glass/one.jsonl", "name":"Parser", "origin":"glass", "originLabel":"Created in Glass", "updatedAt":"2026-12-05T01:00Z", "lastMessagePreview":"Glass parser fixed"},
             {"sessionId":"same", "sourceRef":"/gc/one.jsonl", "name":"duplicate"}
         ]}));
         assert_eq!(rows.len(), 2);
@@ -16789,6 +20117,9 @@ mod tests {
         assert_eq!(rows[0].origin, "Created in GC");
         assert_eq!(rows[1].origin, "Created in Glass");
         assert_eq!(rows[0].path, "/gc/one.jsonl");
+        assert_eq!(rows[0].recency, "2026-12-04T18:00Z");
+        assert_eq!(rows[0].preview, "GC parser failure");
+        assert_eq!(rows[1].preview, "Glass parser fixed");
     }
 
     #[test]
@@ -16957,7 +20288,7 @@ mod tests {
     }
 
     #[test]
-    fn lsp_workspace_rename_previews_each_file_before_explicit_acceptance() {
+    fn lsp_workspace_rename_reviews_and_applies_all_files_together() {
         let root =
             std::env::temp_dir().join(format!("glass-lsp-workspace-edit-{}", std::process::id()));
         std::fs::create_dir_all(root.join("src")).expect("create source fixture");
@@ -17009,75 +20340,51 @@ mod tests {
         drop(workspace_guard);
         assert!(state.flush_pending_editor_input());
         assert!(state.status.contains("2 files"));
-        assert_eq!(state.editor_engine.hunks.len(), 1);
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/first.rs")
-                .unwrap()
-                .content,
-            "fn old_name() {}\n",
-            "workspace edit preview must leave the first buffer unchanged"
-        );
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/second.rs")
-                .unwrap()
-                .content,
-            "old_name();\n",
-            "workspace edit preview must leave the second buffer unchanged"
-        );
-        let proposal_ids = state
-            .editor_proposals
-            .iter()
-            .filter(|proposal| proposal.state == crate::development::EditorProposalState::Pending)
-            .map(|proposal| proposal.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(proposal_ids.len(), 2);
-        for (index, id) in proposal_ids.iter().enumerate() {
-            if index == 0 {
-                let shared_workspace = state.workspace.clone();
-                let workspace_guard = shared_workspace
-                    .try_lock()
-                    .expect("hold workspace while accepting fixture proposal");
-                let queued = state
-                    .accept_review_proposal(Some(id))
-                    .expect("busy acceptance is retained for retry");
-                assert!(queued.contains("Queued acceptance"));
-                assert!(!state.flush_pending_editor_input());
-                assert_eq!(state.pending_editor_acceptances.len(), 1);
-                drop(workspace_guard);
-                assert!(state.flush_pending_editor_input());
-            } else {
-                state
-                    .accept_review_proposal(Some(id))
-                    .expect("accept each reviewed file proposal explicitly");
-            }
+        assert!(state.code_search.rename_preview);
+        let preview = state.code_search.preview.as_ref().unwrap().clone();
+        {
+            let mut workspace = state.ws_mut().unwrap();
+            workspace
+                .project_mut()
+                .edit_buffer(
+                    "src/second.rs",
+                    "changed();\n".into(),
+                    crate::development::Actor::local(),
+                )
+                .unwrap();
+            assert!(
+                super::super::code_search::apply_replacement(workspace.project_mut(), &preview)
+                    .is_err()
+            );
+            assert_eq!(
+                workspace.project().buffer("src/first.rs").unwrap().content,
+                "fn old_name() {}\n"
+            );
+            workspace
+                .project_mut()
+                .edit_buffer(
+                    "src/second.rs",
+                    "old_name();\n".into(),
+                    crate::development::Actor::local(),
+                )
+                .unwrap();
+            assert_eq!(
+                super::super::code_search::apply_replacement(workspace.project_mut(), &preview)
+                    .unwrap(),
+                2
+            );
+            assert_eq!(
+                workspace.project().buffer("src/first.rs").unwrap().content,
+                "fn new_name() {}\n"
+            );
+            assert_eq!(
+                workspace.project().buffer("src/second.rs").unwrap().content,
+                "new_name();\n"
+            );
         }
         assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/first.rs")
-                .unwrap()
-                .content,
-            "fn new_name() {}\n"
-        );
-        assert_eq!(
-            state
-                .ws()
-                .unwrap()
-                .project()
-                .buffer("src/second.rs")
-                .unwrap()
-                .content,
-            "new_name();\n"
+            std::fs::read_to_string(root.join("src/first.rs")).unwrap(),
+            "fn old_name() {}\n"
         );
         drop(state);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
@@ -17215,18 +20522,22 @@ mod tests {
             "// unsaved first\nfn old_name() {}\n",
             "receiving a workspace edit must not mutate the unsaved source"
         );
-        let pending = state
-            .editor_proposals
-            .iter()
-            .filter(|proposal| proposal.state == crate::development::EditorProposalState::Pending)
-            .map(|proposal| proposal.id.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(pending.len(), 2);
-        for proposal in pending {
-            state
-                .accept_review_proposal(Some(&proposal))
-                .expect("accept the reviewed file proposal");
-        }
+        assert!(
+            state.editor_proposals.is_empty(),
+            "workspace edits share one batch preview"
+        );
+        assert!(state.code_search.rename_preview);
+        let preview = state.code_search.preview.as_ref().unwrap().clone();
+        assert_eq!(preview.files.len(), 2);
+        assert!(preview.resource.is_none());
+        assert_eq!(
+            super::super::code_search::apply_replacement(
+                state.ws_mut().unwrap().project_mut(),
+                &preview
+            )
+            .expect("apply the reviewed batch"),
+            2
+        );
         for path in ["src/first.rs", "src/second.rs"] {
             assert!(
                 state
@@ -17238,6 +20549,14 @@ mod tests {
                     .contains("new_name")
             );
         }
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/first.rs")).unwrap(),
+            "fn old_name() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/second.rs")).unwrap(),
+            "old_name();\n"
+        );
         state.ws_mut().unwrap().language().stop("fixture").unwrap();
         drop(state);
         std::fs::remove_dir_all(root).expect("remove LSP workspace fixture");
@@ -17281,6 +20600,132 @@ mod tests {
             },
         );
         snapshot
+    }
+
+    #[test]
+    fn editor_file_open_retries_without_leaving_the_active_editor() {
+        let (mut state, root) = routed_state("editor-open-busy");
+        std::fs::write(root.join("a.rs"), "first").unwrap();
+        std::fs::write(root.join("b.rs"), "second").unwrap();
+        state.open_path("a.rs").unwrap();
+        assert!(state.code_edit_mode);
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_path("b.rs").unwrap();
+        assert_eq!(state.pending_open_file.as_deref(), Some("b.rs"));
+        drop(guard);
+        state.flush_pending_open_file();
+        assert!(state.pending_open_file.is_none());
+        assert!(state.code_edit_mode);
+        assert_eq!(state.focused_editor_path, "b.rs");
+        assert_eq!(state.focused_editor_content, "second");
+
+        let missing = "missing-after-queue.rs";
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_path(missing).unwrap();
+        assert_eq!(state.pending_open_file.as_deref(), Some(missing));
+        drop(guard);
+        state.flush_pending_open_file();
+        assert!(state.pending_open_file.is_none());
+        assert!(!state.pending_open_file_edit);
+        assert!(state.status.starts_with("Open failed · "));
+        assert!(!state.files.iter().any(|path| path == missing));
+        assert_eq!(state.focused_editor_path, "b.rs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_filter_folds_unicode_case_without_changing_navigation_paths() {
+        assert!(fuzzy_contains("src/État.py", "état"));
+        assert!(fuzzy_contains("src/état.py", "ÉTAT"));
+        assert!(fuzzy_contains("東京/課金.py", "課金"));
+        assert!(!fuzzy_contains("src/service.py", "état"));
+
+        let (mut state, root) = routed_state("unicode-file-filter");
+        std::fs::write(root.join("État.py"), "print('ok')\n").unwrap();
+        state.files = vec!["État.py".into(), "service.py".into()];
+        state.open_file_picker();
+        for character in "état".chars() {
+            state.insert_file_picker_char(character);
+        }
+        assert_eq!(state.file_picker_matches(), vec![0]);
+        state.submit_file_picker();
+        assert_eq!(state.focused_editor_path, "État.py");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_file_open_reports_failure_and_preserves_active_document() {
+        let (mut state, root) = routed_state("open-missing-file");
+        std::fs::write(root.join("a.rs"), "clean\n").unwrap();
+        std::fs::write(root.join("b.rs"), "second\n").unwrap();
+        state.open_path("a.rs").unwrap();
+        state
+            .ws_mut()
+            .expect("workspace")
+            .project_mut()
+            .edit_buffer(
+                "a.rs",
+                "dirty active document\n".into(),
+                crate::development::Actor::local(),
+            )
+            .expect("dirty active document");
+        state.refresh_editor_projection();
+        let previous_selection = state.selected_file;
+        let missing = "src/billing/nonexistent_customer_invoice_service.py";
+
+        let error = state
+            .open_path(missing)
+            .expect_err("missing file must not succeed");
+        assert!(error.starts_with("Open failed · "), "{error}");
+        assert!(error.contains("nonexistent"), "{error}");
+        assert!(error.contains("file does not exist"), "{error}");
+        assert!(
+            error.contains(missing),
+            "full path remains inspectable: {error}"
+        );
+        assert_eq!(state.focused_editor_path, "a.rs");
+        assert_eq!(state.focused_editor_content, "dirty active document\n");
+        assert_eq!(state.selected_file, previous_selection);
+        assert!(!state.files.iter().any(|path| path == missing));
+
+        let opened = state.open_path("b.rs").expect("real file opens");
+        assert!(opened.starts_with("Opened · ") || opened.starts_with("Opened b.rs"));
+        assert_eq!(state.focused_editor_path, "b.rs");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn palette_error_details_survive_reopening_until_the_query_changes() {
+        let (mut state, root) = routed_state("palette-error-details");
+        state.palette_error = Some("Open failed · full detail".into());
+        state.open_palette();
+        assert_eq!(
+            state.palette_error.as_deref(),
+            Some("Open failed · full detail")
+        );
+        state.insert_palette_char('x');
+        assert!(state.palette_error.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_snapshots_preserve_recent_breakpoint_changes() {
+        let (mut state, root) = routed_state("breakpoint-snapshot");
+        let before = std::time::Instant::now();
+        state.saved_breakpoints.insert("a.rs".into(), [1].into());
+        state.breakpoints_changed_at = Some(std::time::Instant::now());
+        let mut snapshot = super::super::snapshot::DisplaySnapshot {
+            breakpoints_read_at: Some(before),
+            ..Default::default()
+        };
+        state.apply_snapshot(&snapshot);
+        assert_eq!(state.saved_breakpoints["a.rs"], [1].into());
+        snapshot.breakpoints_read_at = Some(std::time::Instant::now());
+        state.apply_snapshot(&snapshot);
+        assert!(state.saved_breakpoints.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -17461,6 +20906,107 @@ mod tests {
     }
 
     #[test]
+    fn palette_search_queries_prefer_the_source_search_action() {
+        let (mut state, root) = routed_state("palette-search-ranking");
+        state.surface = DevSurface::Code;
+        state.focused_editor_path = "src/service.py".into();
+
+        for query in ["search", "find"] {
+            state.command_input = query.into();
+            let first = state
+                .palette_action_indices()
+                .first()
+                .map(|index| state.surface_actions()[*index])
+                .expect("search action match");
+            assert_eq!(first.label, "Search source", "query {query}");
+            assert_eq!(first.command, "source-search");
+        }
+
+        state.command_input = "Replace selection".into();
+        let first = state
+            .palette_action_indices()
+            .first()
+            .map(|index| state.surface_actions()[*index])
+            .expect("exact action match");
+        assert_eq!(first.label, "Replace selection");
+
+        state.command_input = "search".into();
+        let selected = state.selected_palette_action();
+        assert!(matches!(
+            command::resolve_palette_submission("search", selected),
+            command::PaletteResolution::SelectedAction(action)
+                if action.command == "source-search"
+        ));
+        let typed = command::resolve_palette_submission("search invoice_total", selected);
+        assert_eq!(
+            typed,
+            command::PaletteResolution::TypedCommand("search invoice_total".into())
+        );
+
+        let action = state
+            .surface_actions()
+            .iter()
+            .copied()
+            .find(|action| action.command == "source-search")
+            .expect("source search action");
+        assert!(state.resolve_surface_action(action).is_none());
+        assert!(state.code_search.open);
+        std::fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
+    fn file_tree_collapse_keeps_other_directories_expanded_and_selection_identity() {
+        let (mut state, root) = routed_state("file-tree-collapse");
+        state.files = vec![
+            "billing/invoice.py".into(),
+            "billing/refund.py".into(),
+            "reporting/daily.py".into(),
+            "reporting/monthly.py".into(),
+            "src/main.rs".into(),
+        ];
+        state.selected_file = 2;
+        let selected = state.files[state.selected_file].clone();
+        assert!(
+            state
+                .collapse_selected_file_directory()
+                .contains("Collapsed reporting")
+        );
+        let rows = file_browser::file_tree_rows(
+            &state.files,
+            &state.file_browser.collapsed_dirs,
+            state.selected_file,
+        );
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::Directory { path, file_count: 2, expanded: false, contains_selection: true, .. }
+                if path == "reporting"
+        )));
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::File { path, .. } if path == "billing/invoice.py"
+        )));
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            file_browser::FileTreeRow::File { path, .. } if path.starts_with("reporting/")
+        )));
+
+        state.replace_browser_files(state.files.clone(), Vec::new());
+        assert_eq!(state.files[state.selected_file], selected);
+        state.set_terminal_size(42, 12);
+        assert_eq!(state.files[state.selected_file], selected);
+        assert!(state.expand_file_directory().contains("Expanded reporting"));
+        assert!(
+            file_browser::visible_file_indices(
+                &state.files,
+                &state.file_browser.collapsed_dirs,
+                state.selected_file,
+            )
+            .contains(&state.selected_file)
+        );
+        std::fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
     fn slash_palette_starts_focused_and_searches_the_full_core_catalogue() {
         let (mut state, root) = routed_state("slash-focused-core");
         state.gc_command_items = vec![
@@ -17481,6 +21027,28 @@ mod tests {
         assert_eq!(searched.len(), 1);
         assert_eq!(searched[0]["name"], "reconcile");
         std::fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
+    fn slash_palette_prefers_exact_glass_action_names() {
+        let (mut state, root) = routed_state("slash-action-rank");
+        for (query, command) in [
+            ("glass create task", "task create TITLE PROMPT"),
+            (
+                "glass create isolated task",
+                "task create-isolated TITLE PROMPT",
+            ),
+            ("glass Start Core conversation", "agent spawn ROLE TASK"),
+        ] {
+            state.gc_command_query = query.into();
+            let actions = state.gc_command_glass_actions();
+            assert_eq!(
+                actions.first().map(|action| action.command),
+                Some(command),
+                "{query}: {actions:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -17627,6 +21195,53 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn attention_inbox_explains_task_recovery_and_keeps_resume_explicit() {
+        let (mut state, root) = routed_state("attention-task-recovery");
+        let mut task: crate::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "id":"task-0001", "title":"Restore the parser", "goal":"parser", "prompt":"restore",
+            "role":"developer", "dependencies":[], "worktree":root,
+            "budget":crate::tasks::TaskBudget::default(), "verification":{"kind":"settled"},
+            "retry":crate::tasks::RetryPolicy::default(), "state":"paused", "attempt":1,
+            "observedTokens":0, "createdAtMs":1, "updatedAtMs":2, "blockedOverride":false,
+            "lastError":"Prior worker outcome is uncertain", "evidence":[]
+        }))
+        .unwrap();
+        assert!(project_task_attention(&[task.clone()]).is_empty());
+        task.managed_worktree = Some(
+            serde_json::from_value(serde_json::json!({
+                "key":"worktree-00000000000000000000000000000001",
+                "baseCommit":"a".repeat(40),
+                "state":"pending",
+                "inferVerification":false
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            project_task_attention(&[task.clone()])[0].title,
+            "Worktree setup interrupted"
+        );
+        task.managed_worktree = None;
+        task.recovery_pending = true;
+        let snapshot = super::super::snapshot::DisplaySnapshot {
+            task_attention_items: project_task_attention(&[task]),
+            ..Default::default()
+        };
+        state.apply_snapshot(&snapshot);
+        assert_eq!(state.attention_items.len(), 1);
+        let item = &state.attention_items[0];
+        assert_eq!(item.owner, "task-0001 · Restore the parser");
+        assert_eq!(item.reason, "Prior worker outcome is uncertain");
+        assert!(item.action.contains(":task resume task-0001"));
+        state.attention_inbox_open = true;
+        state.activate_attention_selection();
+        assert_eq!(state.surface, DevSurface::Tasks);
+        assert!(!state.attention_inbox_open);
+        assert!(!state.background_action_running());
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn attention_inbox_is_stable_deduplicated_and_selection_preserving() {
         let (mut state, root) = routed_state("attention-order");
         let agent_id = crate::AgentId::parse("agent-0001").unwrap();
@@ -17724,6 +21339,16 @@ mod tests {
             state.attention_items[state.attention_selection].key,
             selected
         );
+        state.edit_attention_query(|query| *query = Some("DELIVERY uncertain".into()));
+        assert_eq!(state.attention_matches(), vec![3]);
+        state.next_attention_item();
+        assert_eq!(state.attention_selection, 3);
+        state.edit_attention_query(|query| *query = Some("continue review".into()));
+        assert!(matches!(
+            state.attention_items[state.attention_selection].key,
+            AttentionItemKey::FollowUp { .. }
+        ));
+        state.attention_inbox_open = true;
         state.selected_editor_proposal_id = Some("proposal-2".into());
         assert_eq!(
             state.selected_editor_proposal("README.md").unwrap().id,
@@ -17737,6 +21362,10 @@ mod tests {
             .state = crate::thread_store::FollowUpQueueState::Accepted;
         state.refresh_attention_items();
         assert_eq!(state.attention_items.len(), 4);
+        assert_eq!(state.attention_selection, usize::MAX);
+        state.activate_attention_selection();
+        assert!(state.attention_inbox_open);
+        state.edit_attention_query(|query| *query = None);
         assert!(
             !state
                 .attention_items
@@ -18063,6 +21692,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn problem_source_jump_retries_the_captured_location_after_workspace_contention() {
+        let (mut state, root) = routed_state("problem-source-wait");
+        std::fs::write(root.join("source.txt"), "one\ntwo\nthree\n").unwrap();
+        state.problems.open = true;
+        state.problems.rows.push(super::super::problems::Problem {
+            label: "Error",
+            message: "target".into(),
+            location: Some(("source.txt".into(), 3)),
+            suite: None,
+            test_filter: None,
+            diagnostic: None,
+        });
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.open_problem_source();
+        assert_eq!(
+            state.problems.source_requested,
+            Some(("source.txt".into(), 3))
+        );
+        assert!(!state.code_edit_mode);
+        assert!(!state.poll_problem_quick_fixes());
+        drop(guard);
+        assert!(state.poll_problem_quick_fixes());
+        assert!(!state.problems.open);
+        assert_eq!(state.focused_editor_path, "source.txt");
+        assert_eq!(state.focused_editor_line, 3);
+        assert!(state.code_edit_mode);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn routed_state(label: &str) -> (DevTuiState, std::path::PathBuf) {
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -18099,6 +21760,8 @@ mod tests {
             origin: crate::thread_store::CreationOrigin::Glass,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -18195,6 +21858,8 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18275,6 +21940,8 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18376,6 +22043,8 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -18532,6 +22201,8 @@ mod tests {
             }],
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -18611,7 +22282,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_session_cancel_and_failure_preserve_current_view_and_draft() {
+    fn shared_session_picker_cancel_and_failure_preserve_current_view_and_draft() {
         let root = std::env::temp_dir().join(format!(
             "glass-shared-picker-{}-{}",
             std::process::id(),
@@ -18624,7 +22295,14 @@ mod tests {
         let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
         state.composer_input = "keep this draft".into();
         state.agent_conversation = "keep this transcript".into();
-        state.session_picker_open = true;
+        state.open_session_picker(&serde_json::json!({"sessions": [
+            {"sourceRef": "/gc/parser.jsonl", "name": "Parser", "origin": "gc"},
+            {"sourceRef": "/glass/parser.jsonl", "name": "Parser", "origin": "glass"}
+        ]}));
+        let picker = ConversationPicker::SavedSessions;
+        state.edit_conversation_picker_query(picker, |query| *query = Some("PARSER glass".into()));
+        assert_eq!(state.conversation_picker_matches(picker), vec![1]);
+        assert_eq!(state.session_picker_selection, 1);
         state.running_tool_job = Some(7);
         state.close_session_picker();
         state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
@@ -18635,8 +22313,15 @@ mod tests {
         assert!(state.selected_agent.is_none());
         assert_eq!(state.composer_input, "keep this draft");
         assert_eq!(state.agent_conversation, "keep this transcript");
+        assert!(state.conversation_picker_query(picker).is_none());
         state.session_picker_open = true;
         state.running_tool_job = Some(8);
+        state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
+            id: 7,
+            tool: "glass.agent.switch-session".into(),
+            result: Ok(serde_json::json!({"agentId":"agent-0001","opened":true})),
+        });
+        assert_eq!(state.running_tool_job, Some(8));
         state.apply_tool_job_result(super::super::snapshot::ToolJobResult {
             id: 8,
             tool: "glass.agent.switch-session".into(),
@@ -18682,6 +22367,8 @@ mod tests {
                     }],
                     composer_draft: None,
                     follow_up_queue: None,
+                    last_git_commit: None,
+                    managed_worktree: None,
                     send_attempts: Vec::new(),
                     #[cfg(windows)]
                     send_attempts_opaque: None,
@@ -18752,6 +22439,22 @@ mod tests {
         );
         state.open_thread_picker();
         state.move_thread_picker_selection(1);
+        let picker = ConversationPicker::ProjectThreads;
+        state.edit_conversation_picker_query(picker, |query| *query = Some("THREAD".into()));
+        let mut reordered = state.thread_picker_items.clone();
+        reordered.reverse();
+        state.replace_thread_picker_items(reordered.clone());
+        assert_eq!(
+            state.thread_picker_items[state.thread_picker_selection].agent_id,
+            third
+        );
+        reordered.retain(|item| item.agent_id != third);
+        state.replace_thread_picker_items(reordered);
+        state.activate_thread_picker_selection();
+        assert!(state.thread_picker_open);
+        assert_eq!(state.selected_agent, Some(second.clone()));
+        state.refresh();
+        state.edit_conversation_picker_query(picker, |query| *query = Some("third".into()));
         state.activate_thread_picker_selection();
         assert_eq!(state.selected_agent, Some(third.clone()));
         assert_eq!(state.composer_input, "draft on third");
@@ -18816,6 +22519,8 @@ mod tests {
             created_at_ms: 1,
             composer_draft: None,
             follow_up_queue: None,
+            last_git_commit: None,
+            managed_worktree: None,
             send_attempts: Vec::new(),
             #[cfg(windows)]
             send_attempts_opaque: None,
@@ -19034,6 +22739,8 @@ mod tests {
                 }],
                 composer_draft: None,
                 follow_up_queue: None,
+                last_git_commit: None,
+                managed_worktree: None,
                 send_attempts: Vec::new(),
                 #[cfg(windows)]
                 send_attempts_opaque: None,
@@ -19174,6 +22881,70 @@ mod tests {
             "variables": [{"name": "x", "value": "1"}]
         }));
         assert_eq!(variables[0].name, "x");
+    }
+
+    #[test]
+    fn pending_quit_rechecks_buffers_and_can_be_cancelled_during_contention() {
+        let root =
+            std::env::temp_dir().join(format!("glass-tui-pending-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("draft.txt"), "original\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        let handle = state.workspace.clone();
+
+        let mut guard = handle.try_lock().unwrap();
+        state.request_quit();
+        assert!(state.quit_check_pending);
+        assert!(state.quit_confirmation);
+        state.confirm_quit();
+        assert!(!state.quit, "Enter cannot bypass the pending buffer check");
+        state.cancel_quit();
+        drop(guard);
+        assert!(!state.poll_pending_quit());
+        assert!(!state.quit_confirmation);
+
+        guard = handle.try_lock().unwrap();
+        state.request_quit();
+        drop(guard);
+        assert!(state.poll_pending_quit());
+        assert!(state.quit_confirmation);
+        assert!(!state.quit_check_pending);
+        assert!(
+            !state.quit,
+            "The completed check still requires confirmation"
+        );
+        state.cancel_quit();
+
+        guard = handle.try_lock().unwrap();
+        state.request_quit();
+        guard
+            .project_mut()
+            .open_buffer("draft.txt", crate::development::Actor::local())
+            .unwrap();
+        guard
+            .project_mut()
+            .edit_buffer(
+                "draft.txt",
+                "unsaved\n".into(),
+                crate::development::Actor::local(),
+            )
+            .unwrap();
+        assert!(
+            !state.focused_editor_dirty,
+            "The cached view is intentionally stale"
+        );
+        drop(guard);
+        assert!(state.poll_pending_quit());
+        assert!(!state.quit_confirmation);
+        assert!(!state.quit_check_pending);
+        assert_eq!(state.editor_exit_prompt, Some(EditorExitPrompt::Unsaved));
+        assert!(!state.quit);
+        assert_eq!(
+            std::fs::read_to_string(root.join("draft.txt")).unwrap(),
+            "original\n"
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -20213,6 +23984,20 @@ mod tests {
         assert!(!state.file_picker_open);
         assert_eq!(state.focused_editor_path, "src/main.rs");
         assert!(state.code_edit_mode);
+        state.files = vec![
+            "src/service_handlers/invoice.py".into(),
+            "src/billing/invoice_service.py".into(),
+            "src/payments/service.py".into(),
+            "src/refunds/service.py".into(),
+        ];
+        state.open_file_picker();
+        state.file_picker_query = "service.py".into();
+        let matches = state.file_picker_matches();
+        assert_eq!(
+            matches,
+            vec![2, 3, 1, 0],
+            "exact basenames must precede fuzzy path matches"
+        );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 
@@ -20355,7 +24140,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|(line, note)| *line == 4 && note.contains("simplify this"))
+                .any(|note| note.line == 4 && note.label.contains("simplify this"))
         );
         state.focused_editor_line = 4;
         state.show_comment_thread();
@@ -20426,7 +24211,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|(line, note)| *line == 1 && note.contains("unused variable"))
+                .any(|note| note.line == 1 && note.label.contains("unused variable"))
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
@@ -21205,7 +24990,7 @@ mod tests {
             .ws_mut()
             .expect("workspace lock")
             .project_mut()
-            .set_buffer_cursor("src/main.rs", 1, 180)
+            .set_buffer_cursor("src/main.rs", 1, 360)
             .expect("set editor cursor");
         state.refresh_editor_projection();
         state.set_terminal_size(32, 16);
@@ -21251,16 +25036,22 @@ mod tests {
             .ws_mut()
             .expect("workspace lock")
             .project_mut()
-            .set_buffer_cursor("src/main.rs", 23, 1)
+            .set_buffer_cursor("src/main.rs", 30, 1)
             .expect("set editor cursor");
         state.refresh_editor_projection();
         state.editor_scroll_line = 0;
         state.set_terminal_size(100, 30);
 
-        assert_eq!(state.focused_editor_line, 23);
+        let rows = super::super::render::fullscreen_editor_rows(
+            &state,
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+        );
+        let source_height = usize::from(super::super::render::panel_content_area(rows[1]).height);
+        assert_eq!(state.focused_editor_line, 30);
         assert_eq!(
-            state.editor_scroll_line, 1,
-            "line 23 must scroll into the 22-row source viewport"
+            state.editor_scroll_line,
+            30 - source_height,
+            "the cursor must occupy the final visible source row"
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
@@ -21305,6 +25096,67 @@ mod tests {
     }
 
     #[test]
+    fn opened_buffer_identity_survives_deferred_projection() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-opened-buffer-projection-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("preview.txt"), "previous preview\n").unwrap();
+        std::fs::write(root.join("target.txt"), "target\nline two\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        state.files = vec!["preview.txt".into(), "target.txt".into()];
+        state.selected_file = 0;
+        state.pending_open_file = Some("preview.txt".into());
+        state.surface = DevSurface::Git;
+        let handle = state.workspace.clone();
+        let mut guard = handle.try_lock().unwrap();
+        guard
+            .project_mut()
+            .open_buffer("target.txt", crate::development::Actor::local())
+            .unwrap();
+        guard
+            .project_mut()
+            .set_buffer_cursor("target.txt", 2, 4)
+            .unwrap();
+        let index = guard
+            .project()
+            .buffers()
+            .position(|buffer| buffer.path == "target.txt")
+            .unwrap();
+        let buffer = guard.project().buffer("target.txt").unwrap().clone();
+
+        // The open succeeded, but another workspace operation wins the lock
+        // before the larger projection can be refreshed.
+        state.publish_opened_editor_buffer(index, buffer);
+        assert!(state.editor_projection_pending);
+        state.enter_code_edit_normal();
+        assert_eq!(state.surface, DevSurface::Code);
+        assert!(state.code_edit_mode);
+        assert_eq!(state.focused_editor_path, "target.txt");
+        assert_eq!(state.focused_editor_content, "target\nline two\n");
+        assert_eq!(
+            (state.focused_editor_line, state.focused_editor_column),
+            (2, 4)
+        );
+        assert!(state.pending_open_file.is_none());
+        drop(guard);
+        assert!(state.flush_pending_editor_input());
+        state.flush_pending_open_file();
+        assert_eq!(state.focused_editor_path, "target.txt");
+        assert!(
+            state
+                .ws()
+                .unwrap()
+                .project()
+                .buffer("preview.txt")
+                .is_none()
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn focused_editor_projection_survives_temporary_workspace_lock_contention() {
         let root = std::env::temp_dir().join(format!(
             "glass-editor-busy-projection-{}",
@@ -21322,13 +25174,28 @@ mod tests {
             .expect("open editor buffer");
         state.refresh_editor_projection();
 
-        let workspace = state.ws().expect("hold workspace lock");
+        let workspace_handle = state.workspace.clone();
+        let mut workspace = workspace_handle.try_lock().expect("hold workspace lock");
         let buffer = state
             .focused_buffer()
             .expect("cached editor projection while workspace is busy");
         assert_eq!(buffer.path, "src/main.rs");
         assert_eq!(buffer.content, "fn main() {}\n");
+        workspace
+            .project_mut()
+            .edit_buffer(
+                "src/main.rs",
+                "fn updated() {}\n".into(),
+                crate::development::Actor::local(),
+            )
+            .unwrap();
+        state.refresh_editor_projection();
+        assert!(state.editor_projection_pending);
+        assert_eq!(state.focused_editor_content, "fn main() {}\n");
         drop(workspace);
+        assert!(state.flush_pending_editor_input());
+        assert_eq!(state.focused_editor_content, "fn updated() {}\n");
+        assert!(!state.editor_projection_pending);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
     }
 
@@ -21363,6 +25230,18 @@ mod tests {
         assert_eq!(state.focused_editor_content, "main\n");
         assert!(state.status.contains("3 events waiting"));
 
+        // The background worker can reacquire the workspace between the
+        // flush's readiness check and applying the first event. Its retry
+        // must remain ahead of y and the pasted text.
+        assert!(!state.apply_next_queued_editor_input());
+        assert_eq!(state.pending_editor_input.len(), 3);
+        state.handle_editor_escape();
+        state.edit_code_key(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::CONTROL,
+        );
+        state.handle_editor_escape();
+        assert_eq!(state.pending_editor_input.len(), 6);
         drop(workspace_guard);
         assert!(state.flush_pending_editor_input());
         assert_eq!(state.focused_editor_content, "xyz\nmain\n");
@@ -21371,7 +25250,62 @@ mod tests {
             state.focused_buffer().expect("updated buffer").content,
             "xyz\nmain\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "xyz\nmain\n"
+        );
+        assert!(
+            !state.code_edit_mode,
+            "exit follows typing and the completed save"
+        );
+        assert!(state.editor_exit_prompt.is_none());
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn editor_save_undo_and_redo_retry_a_lock_taken_after_the_readiness_check() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let root = std::env::temp_dir().join(format!(
+            "glass-editor-queued-history-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "main\n").unwrap();
+        let mut state = DevTuiState::open_for_tui(&root, TuiLayout::Desktop).unwrap();
+        state
+            .ws_mut()
+            .unwrap()
+            .project_mut()
+            .open_buffer("src/main.rs", crate::development::Actor::local())
+            .unwrap();
+        state.refresh_editor_projection();
+        state.enter_code_edit();
+        state.paste_editor_text("prefix ");
+
+        for (key, expected) in [
+            ('s', "prefix main\n"),
+            ('z', "main\n"),
+            ('y', "prefix main\n"),
+        ] {
+            let handle = state.workspace.clone();
+            let guard = handle.try_lock().unwrap();
+            // Enter below the initial readiness probe to reproduce the
+            // background worker acquiring the lock just before the action.
+            state.edit_insert_or_chords(KeyCode::Char(key), KeyModifiers::CONTROL);
+            assert_eq!(state.pending_editor_input.len(), 1);
+            assert!(!state.status.contains("action failed"), "{}", state.status);
+            drop(guard);
+            assert!(state.flush_pending_editor_input());
+            assert!(state.pending_editor_input.is_empty());
+            assert_eq!(state.focused_editor_content, expected);
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "prefix main\n"
+        );
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -21992,6 +25926,74 @@ mod tests {
     }
 
     #[test]
+    fn retry_review_remains_available_while_confirmation_requires_the_live_workspace() {
+        let (mut state, root) = routed_state("retry-review-refresh");
+        let agent = crate::AgentId::parse("agent-0001").unwrap();
+        let attempt = crate::thread_store::SendAttemptRecord {
+            attempt_id: "attempt-1".into(),
+            client_message_id: "message-1".into(),
+            target_run_id: "run-1".into(),
+            mode: crate::thread_store::SendAttemptMode::Prompt,
+            text: "Review the failed response".into(),
+            status: crate::thread_store::SendAttemptStatus::Failed,
+            engine_request_id: Some("request-1".into()),
+            created_at_ms: 1,
+        };
+        state.selected_agent = Some(agent.clone());
+        state
+            .agent_status_by_id
+            .insert(agent.clone(), crate::AgentStatus::Idle);
+        state.follow_up_queue_snapshots.insert(
+            agent.clone(),
+            FollowUpQueueSnapshot {
+                thread_id: "thread-1".into(),
+                current_run_id: "run-1".into(),
+                send_attempts: vec![attempt.clone()],
+                ..Default::default()
+            },
+        );
+        state.send_attempt_retry_candidate = Some(SendAttemptRetryTarget {
+            agent_id: agent,
+            thread_id: "thread-1".into(),
+            attempt_id: attempt.attempt_id,
+            status: attempt.status,
+            client_message_id: attempt.client_message_id,
+            mode: attempt.mode,
+            text: attempt.text.clone(),
+            preview: attempt.text,
+        });
+        let mut worker = super::super::snapshot::SnapshotWorker::spawn(&state);
+        let workspace = state.workspace.clone();
+        let guard = workspace.lock().unwrap();
+        state.request_uncertain_send_retry();
+        assert!(state.send_attempt_retry_confirmation.is_some());
+        assert!(state.pending_chat_messages.is_empty());
+        state.confirm_uncertain_send_retry(&mut worker);
+        assert!(state.send_attempt_retry_pending);
+        assert!(state.send_attempt_retry_confirmation.is_some());
+        assert!(state.pending_chat_messages.is_empty());
+        assert!(state.agent_send_job.is_none());
+        state.cancel_uncertain_send_retry();
+        assert!(!state.poll_confirmed_send_retry(&mut worker));
+        state.request_uncertain_send_retry();
+        state.confirm_uncertain_send_retry(&mut worker);
+        assert!(state.send_attempt_retry_pending);
+        drop(guard);
+        assert!(state.poll_confirmed_send_retry(&mut worker));
+        assert!(!state.send_attempt_retry_pending);
+        assert!(state.send_attempt_retry_confirmation.is_none());
+        assert!(state.status.contains("retry was not sent"));
+        assert!(state.pending_chat_messages.is_empty());
+        assert!(state.agent_send_job.is_none());
+        // A cached idle status must not conceal an authoritative missing agent.
+        state.request_uncertain_send_retry();
+        assert!(state.send_attempt_retry_confirmation.is_none());
+        drop(worker);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn unresolved_queue_row_requires_duplicate_risk_confirmation_before_dispatch() {
         let (mut state, root) = routed_state("queue-needs-review-confirmation");
         let agent_id = crate::AgentId::parse("agent-0001").unwrap();
@@ -22117,6 +26119,49 @@ mod tests {
                 .any(|descriptor| descriptor.name == "glass.file.write" && descriptor.available)
         );
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+
+    #[test]
+    fn transcript_search_keeps_result_identity_and_preserves_the_draft() {
+        let (mut state, root) = routed_state("transcript-search");
+        let entry = |id: &str, text: &str| super::super::projection::ConversationEntry {
+            kind: super::super::projection::ConversationKind::Assistant,
+            text: text.into(),
+            streaming: false,
+            entry_id: Some(id.into()),
+            client_message_id: None,
+            tool_name: None,
+            tool_card: None,
+            core_ui: None,
+            subagent_activity: None,
+        };
+        state.conversation_items = vec![
+            entry("first", "Jökull one"),
+            entry("second", "Unrelated line\nJökull two"),
+        ];
+        state.composer_input = "keep this draft".into();
+        state.composer_cursor = 4;
+        state.open_transcript_search();
+        state.edit_transcript_query(|query| *query = "JÖKULL".into());
+        assert_eq!(state.transcript_search.hits.len(), 2);
+        state.move_transcript_search(1);
+        state.conversation_items.reverse();
+        state.conversation_cursor += 1;
+        state.jump_to_transcript_result();
+        assert_eq!(state.transcript_selection, 0);
+        assert!(state.transcript_navigation_focus);
+        assert!(!state.transcript_search.open);
+        assert_eq!(state.composer_input, "keep this draft");
+        assert_eq!(state.composer_cursor, 4);
+        state.open_transcript_search();
+        assert_eq!(state.transcript_search.query, "JÖKULL");
+        assert_eq!(state.transcript_search.hits[0].preview, "Jökull two");
+        state.conversation_items.remove(0);
+        state.jump_to_transcript_result();
+        assert!(state.transcript_search.open);
+        assert_eq!(state.transcript_search.selection, NO_CONVERSATION_SELECTION);
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -22879,6 +26924,43 @@ mod tests {
     }
 
     #[test]
+    fn saved_debug_profile_follows_stopped_source_without_interrupting_dirty_buffers() {
+        let (mut state, root) = routed_state("profile-source-follow");
+        std::fs::write(root.join("follow.rs"), "// first\nfn second() {}\n").unwrap();
+        state.surface = DevSurface::Debug;
+        state.composer_mode = false;
+        state.debug_sessions = vec![DebugSessionRow {
+            name: "profile".into(),
+            state: crate::debugger::DebugSessionState::Stopped,
+            pid: 49,
+            breakpoints: 0,
+            watches: 0,
+        }];
+        let snapshot = super::super::snapshot::DisplaySnapshot {
+            debug_profile_frames: vec![(
+                "profile".into(),
+                crate::debugger::ProfileFrame {
+                    sequence: 1,
+                    path: "follow.rs".into(),
+                    line: 2,
+                },
+            )],
+            ..Default::default()
+        };
+        state.focused_editor_dirty = true;
+        state.follow_debug_profile_frame(&snapshot);
+        assert_eq!(state.surface, DevSurface::Debug);
+        state.focused_editor_dirty = false;
+        state.follow_debug_profile_frame(&snapshot);
+        assert_eq!(state.surface, DevSurface::Code);
+        assert_eq!(state.focused_editor_path, "follow.rs");
+        assert_eq!(state.focused_editor_line, 2);
+        assert_eq!(state.followed_debug_frame, Some((49, 1)));
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn debug_jump_rejects_absolute_source_outside_workspace() {
         let (mut state, root) = routed_state("selection-preview-debug-outside-source");
         let outside_path = root.with_file_name(format!(
@@ -22985,20 +27067,34 @@ mod tests {
         assert_eq!(viewer.children.len(), 1);
         assert_eq!(viewer.live_events.len(), 1);
 
+        let mut completed_tool = event.clone();
+        completed_tool["data"]["kind"] = serde_json::json!("tool_end");
+        completed_tool["data"]["seq"] = serde_json::json!(2);
+        completed_tool["data"]["summary"] = serde_json::json!("Unit checks passed");
+        assert!(update_subagent_live_event(&mut viewer, &completed_tool));
+
         let finished = serde_json::json!({
             "parentSessionId":"parent-session",
+            "parentTurnId":"turn-1",
             "data":{
                 "kind":"finished",
                 "taskId":"task-1",
                 "parentCallId":"call-1",
                 "childSessionId":"child-1",
-                "seq":2,
-                "state":"completed"
+                "seq":3,
+                "state":"failed",
+                "result":"Prepared the fixture",
+                "error":"The integration service is unavailable"
             }
         });
         assert!(update_subagent_live_event(&mut viewer, &finished));
-        assert_eq!(viewer.children[0]["state"], "completed");
-        assert_eq!(viewer.live_events.len(), 2);
+        assert!(!update_subagent_live_event(&mut viewer, &completed_tool));
+        assert_eq!(viewer.children[0]["state"], "failed");
+        let handoff = super::super::projection::ChildHandoff::from_row(&viewer.children[0]);
+        assert_eq!(handoff.result, "Prepared the fixture");
+        assert_eq!(handoff.evidence, "Unit checks passed");
+        assert_eq!(handoff.blocker, "The integration service is unavailable");
+        assert_eq!(viewer.live_events.len(), 3);
     }
 
     #[test]
@@ -23062,5 +27158,21 @@ mod tests {
         drop(guard);
         drop(state);
         std::fs::remove_dir_all(root).expect("remove temporary workspace");
+    }
+}
+
+#[cfg(test)]
+mod tool_output_find_tests {
+    use super::tool_output_match_lines;
+
+    #[test]
+    fn tool_output_search_finds_exact_lines_near_the_end() {
+        let mut text = (1..=200)
+            .map(|line| format!("build line {line}"))
+            .collect::<Vec<_>>();
+        text[197].push_str(" ERROR missing invoice tax");
+        let text = text.join("\n");
+        assert_eq!(tool_output_match_lines(&text, "missing invoice"), vec![197]);
+        assert!(text.lines().nth(197).unwrap().contains("ERROR"));
     }
 }

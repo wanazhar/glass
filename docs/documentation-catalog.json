@@ -3504,6 +3504,7 @@
       "dependencies": [
         "docs/architecture/mobile-cockpit.md",
         "docs/architecture/tui.md",
+        "docs/debugger.md",
         "docs/glass-core-harness.md",
         "docs/plan/tasks/issue63-durable-followup-queue-001.md",
         "docs/plan/tasks/issue64-send-attempt-recovery-001.md",
@@ -4946,7 +4947,8 @@
       "recommendationReason": "Current source, contributor, or product documentation has a canonical repository route; consolidate claims at the owning guide.",
       "canonicalSuccessor": null,
       "consumers": [
-        "docs/INDEX.md"
+        "docs/INDEX.md",
+        "docs/architecture/development-tui.md"
       ],
       "dependencies": [],
       "topicRoute": "docs/INDEX.md#glass-documentation",

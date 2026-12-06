@@ -1644,8 +1644,8 @@ enum MarbleAgentTools {
     static func migrateLegacyAccess(
         _ native: [String], into allowed: [String], allNative: Bool = false
     ) -> (tools: [String], didMigrate: Bool) {
-        let legacyComputer = allNative || native.contains("desktop") || native.contains { $0.hasPrefix("desktop_") }
-        let legacyBrowser = allNative || native.contains("browser")
+        let legacyComputer = native.contains("desktop") || native.contains { $0.hasPrefix("desktop_") }
+        let legacyBrowser = native.contains("browser")
         var result = allowed
         for group in accessGroups where
             (group.id == "computer" && legacyComputer) || (group.id == "browse" && legacyBrowser) {

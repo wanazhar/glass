@@ -185,8 +185,8 @@ final class MarbleDesktopTests: XCTestCase {
         let allLegacyTools = try JSONDecoder().decode(
             MarbleAgentCard.Tools.self, from: Data(#"{"native":true}"#.utf8)
         )
-        XCTAssertTrue(Set(computer.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
-        XCTAssertTrue(Set(browse.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
+        XCTAssertFalse(Set(computer.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
+        XCTAssertFalse(Set(browse.toolIDs).isSubset(of: Set(allLegacyTools.allowed)))
     }
 
     func testNeedsYouActionsAndDestructiveRolesByCategory() {

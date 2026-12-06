@@ -362,6 +362,7 @@ pub struct PendingApproval {
 pub enum ApprovalSignIn {
     Browser {
         origin: String,
+        mode: crate::control::BrowserSignInMode,
         fields: Vec<ApprovalSignInField>,
     },
     Desktop,

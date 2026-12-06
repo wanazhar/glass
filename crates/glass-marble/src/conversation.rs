@@ -570,6 +570,13 @@ impl ApprovalInbox {
         if !pending.is_some_and(|pending| {
             pending.category.as_deref() == Some("sign_in")
                 && pending.tool.starts_with("glass.browser.")
+                && matches!(
+                    pending.sign_in,
+                    Some(ApprovalSignIn::Browser {
+                        mode: crate::control::BrowserSignInMode::Credentials,
+                        ..
+                    })
+                )
         }) || credentials.is_empty()
         {
             return false;
@@ -3159,6 +3166,7 @@ impl Conversation {
                 detail:
                     "The browser page could not be inspected; approval is required before acting."
                         .into(),
+                sign_in_mode: None,
             })
         } else {
             risk
@@ -3224,8 +3232,14 @@ impl Conversation {
                     let sign_in = risk
                         .as_ref()
                         .filter(|risk| risk.category == "sign_in")
-                        .and_then(|_| {
-                            approval_sign_in_details(&call.name, &path, snapshot.as_deref())
+                        .and_then(|risk| {
+                            approval_sign_in_details(
+                                &call.name,
+                                &path,
+                                snapshot.as_deref(),
+                                risk.sign_in_mode
+                                    .unwrap_or(crate::control::BrowserSignInMode::Approve),
+                            )
                         });
                     let rememberable = approval_rememberable(
                         &call.name,
@@ -3594,6 +3608,7 @@ fn approval_sign_in_details(
     tool: &str,
     origin: &str,
     snapshot: Option<&str>,
+    mode: crate::control::BrowserSignInMode,
 ) -> Option<ApprovalSignIn> {
     if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
         return Some(ApprovalSignIn::Desktop);
@@ -3610,8 +3625,9 @@ fn approval_sign_in_details(
             })
         })
         .collect();
-    (!fields.is_empty()).then(|| ApprovalSignIn::Browser {
+    Some(ApprovalSignIn::Browser {
         origin: origin.to_owned(),
+        mode,
         fields,
     })
 }
@@ -3620,14 +3636,13 @@ fn approval_rememberable(
     tool: &str,
     browser_snapshot_failed: bool,
     risk: Option<&crate::control::BrowserActionRisk>,
-    sign_in: Option<&ApprovalSignIn>,
+    _sign_in: Option<&ApprovalSignIn>,
     desktop_app: Option<&str>,
 ) -> bool {
-    let missing_browser_sign_in_fields = tool.starts_with("glass.browser.")
-        && risk.is_some_and(|risk| risk.category == "sign_in")
-        && sign_in.is_none();
+    let mandatory_browser_risk = tool.starts_with("glass.browser.")
+        && risk.is_some_and(|risk| matches!(risk.category.as_str(), "sign_in" | "payment"));
     !browser_snapshot_failed
-        && !missing_browser_sign_in_fields
+        && !mandatory_browser_risk
         && (!matches!(
             tool,
             crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
@@ -3724,6 +3739,7 @@ mod tests {
         let risk = crate::control::BrowserActionRisk {
             category: "payment".into(),
             detail: "Ask before paying.".into(),
+            sign_in_mode: None,
         };
         assert!(!super::safe_browser_default_allowed(
             "glass.browser.click",
@@ -4292,21 +4308,26 @@ mod tests {
     #[test]
     fn sign_in_approval_shapes_and_credentials_stay_separate() {
         let snapshot = r#"{"accessibility":{"interactive":[
-            {"role":"textbox","reference":"email","name":"Email","input_type":"text"},
-            {"role":"textbox","reference":"password","name":"Password","input_type":"password"},
+            {"role":"textbox","reference":"email","name":"Email","input_type":"text","value":"private-user-value","empty":false},
+            {"role":"textbox","reference":"password","name":"Password","input_type":"password","value":"private-password-value","empty":false},
             {"role":"button","reference":"submit","name":"Sign in","input_type":null}
         ]}}"#;
         let browser = approval_sign_in_details(
             "glass.browser.click",
             "https://login.example",
             Some(snapshot),
+            crate::control::BrowserSignInMode::Credentials,
         )
         .unwrap();
+        let browser_value = serde_json::to_value(&browser).unwrap();
+        assert!(!browser_value.to_string().contains("private-user-value"));
+        assert!(!browser_value.to_string().contains("private-password-value"));
         assert_eq!(
-            serde_json::to_value(&browser).unwrap(),
+            browser_value,
             value!({
                 "kind":"browser",
                 "origin":"https://login.example",
+                "mode":"credentials",
                 "fields":[
                     {"id":"email","label":"Email","secret":false},
                     {"id":"password","label":"Password","secret":true}
@@ -4315,22 +4336,39 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(
-                approval_sign_in_details(crate::desktop::DESKTOP_ACT, "", None).unwrap()
+                approval_sign_in_details(
+                    crate::desktop::DESKTOP_ACT,
+                    "",
+                    None,
+                    crate::control::BrowserSignInMode::Approve,
+                )
+                .unwrap()
             )
             .unwrap(),
             value!({"kind":"desktop"})
         );
-        assert!(
-            approval_sign_in_details(
-                "glass.browser.click",
-                "https://login.example",
-                Some(r#"{"role":"button","name":"Sign in"}"#),
+        assert_eq!(
+            serde_json::to_value(
+                approval_sign_in_details(
+                    "glass.browser.logins",
+                    "https://login.example",
+                    None,
+                    crate::control::BrowserSignInMode::Approve,
+                )
+                .unwrap()
             )
-            .is_none()
+            .unwrap(),
+            value!({
+                "kind":"browser",
+                "origin":"https://login.example",
+                "mode":"approve",
+                "fields":[]
+            })
         );
         let sign_in_risk = crate::control::BrowserActionRisk {
             category: "sign_in".into(),
             detail: "Sign in to the site.".into(),
+            sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
         };
         assert!(!approval_rememberable(
             "glass.browser.click",
@@ -4339,7 +4377,7 @@ mod tests {
             None,
             None,
         ));
-        assert!(approval_rememberable(
+        assert!(!approval_rememberable(
             "glass.browser.click",
             false,
             Some(&sign_in_risk),
@@ -4358,8 +4396,9 @@ mod tests {
                 risk: Some(crate::control::BrowserActionRisk {
                     category: "sign_in".into(),
                     detail: "Sign in to the site.".into(),
+                    sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
-                rememberable: true,
+                rememberable: false,
                 sign_in: Some(browser),
                 scope_kind: crate::control::GrantScopeKind::Origin,
                 scope_value: "https://login.example".into(),
@@ -4374,6 +4413,35 @@ mod tests {
             inbox.take_credentials("host:sign-in").unwrap()["password"],
             "PRIVATE-CREDENTIAL-VALUE"
         );
+
+        let approve_metadata = ApprovalSignIn::Browser {
+            origin: "https://login.example".into(),
+            mode: crate::control::BrowserSignInMode::Approve,
+            fields: Vec::new(),
+        };
+        let receiver = inbox.register(
+            "host:saved-login",
+            "call-saved-login",
+            "glass.browser.logins",
+            Value::Null,
+            None,
+            ApprovalContext {
+                risk: Some(crate::control::BrowserActionRisk {
+                    category: "sign_in".into(),
+                    detail: "Restore the saved login.".into(),
+                    sign_in_mode: Some(crate::control::BrowserSignInMode::Approve),
+                }),
+                rememberable: false,
+                sign_in: Some(approve_metadata),
+                scope_kind: crate::control::GrantScopeKind::Origin,
+                scope_value: "https://login.example".into(),
+            },
+        );
+        drop(receiver);
+        assert!(!inbox.provide_credentials(
+            "host:saved-login",
+            BTreeMap::from([("password".into(), "ignored".into())]),
+        ));
     }
 
     #[test]
@@ -4512,8 +4580,8 @@ for line in sys.stdin:
         if name == "browser_snapshot":
             if sign_in_page:
                 page = {{"url":"https://account.example/login","accessibility":{{"interactive":[
-                    {{"role":"textbox","reference":"email","name":"Email","input_type":"email"}},
-                    {{"role":"textbox","reference":"password","name":"Password","input_type":"password"}},
+                    {{"role":"textbox","reference":"email","name":"Email","input_type":"email","empty":True}},
+                    {{"role":"textbox","reference":"password","name":"Password","input_type":"password","empty":True}},
                     {{"role":"button","reference":"submit","name":"Sign in"}}
                 ]}}}}
             else:
@@ -4578,10 +4646,14 @@ for line in sys.stdin:
                 let pending = resolver_approvals.pending();
                 if !pending.is_empty() {
                     assert_eq!(pending[0].category.as_deref(), Some("sign_in"));
-                    assert!(pending[0].rememberable);
+                    assert!(!pending[0].rememberable);
                     assert!(matches!(
                         pending[0].sign_in.as_ref(),
-                        Some(ApprovalSignIn::Browser { fields, .. })
+                        Some(ApprovalSignIn::Browser {
+                            fields,
+                            mode: crate::control::BrowserSignInMode::Credentials,
+                            ..
+                        })
                             if fields.iter().any(|field| field.id == "email")
                                 && fields.iter().any(|field| field.id == "password" && field.secret)
                     ));
@@ -4615,7 +4687,7 @@ for line in sys.stdin:
             approval.data["signIn"]["fields"].as_array().unwrap().len(),
             2
         );
-        assert_eq!(approval.data["rememberable"], true);
+        assert_eq!(approval.data["rememberable"], false);
         assert_eq!(
             std::fs::read_to_string(&calls)
                 .unwrap()
@@ -4782,7 +4854,7 @@ for line in sys.stdin:
             .expect("payment click should request approval");
         assert_eq!(event.data["category"], "payment");
         assert!(event.data["detail"].as_str().unwrap().contains("payment"));
-        assert_eq!(event.data["rememberable"], true);
+        assert_eq!(event.data["rememberable"], false);
         assert!(
             browser
                 .last_snapshot(&workspace)

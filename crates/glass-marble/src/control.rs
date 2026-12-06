@@ -372,6 +372,14 @@ impl AutonomySettings {
 pub struct BrowserActionRisk {
     pub category: String,
     pub detail: String,
+    pub sign_in_mode: Option<BrowserSignInMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserSignInMode {
+    Credentials,
+    Approve,
 }
 
 pub fn classify_browser_action(
@@ -379,37 +387,72 @@ pub fn classify_browser_action(
     arguments: &Value,
     last_snapshot: Option<&str>,
 ) -> Option<BrowserActionRisk> {
+    let login_restore = tool == "glass.browser.logins"
+        && matches!(
+            arguments["action"].as_str(),
+            Some("load" | "fill" | "restore")
+        );
     if !crate::browser::is_act_tool(tool) {
         return None;
     }
     let details = serde_json::to_string(arguments).unwrap_or_default();
-    let snapshot = browser_action_metadata(last_snapshot.unwrap_or_default());
-    let evidence = format!("{tool} {details} {snapshot}").to_ascii_lowercase();
-    let sign_in = last_snapshot.is_some_and(|snapshot| {
-        browser_has_credential_field(snapshot)
-            && (browser_secret_entry(tool, arguments, Some(snapshot))
-                || (tool == "glass.browser.logins"
-                    && matches!(arguments["action"].as_str(), Some("fill" | "load")))
-                || (matches!(tool, "glass.browser.click" | "glass.browser.click_at")
-                    && arguments["target"].as_str().is_some_and(|target| {
-                        crate::browser::browser_sign_in_submit_target_matches(snapshot, target)
-                    })))
-    });
-    let category = if sign_in {
-        "sign_in"
-    } else if [
+    let snapshot_metadata = browser_action_metadata(last_snapshot.unwrap_or_default());
+    let evidence = format!("{tool} {details} {snapshot_metadata}").to_ascii_lowercase();
+    let argument_evidence = format!("{tool} {details}").to_ascii_lowercase();
+    let payment_evidence = [
         "payment",
+        "payment method",
+        "payment details",
         "credit card",
         "checkout",
+        "billing",
         "purchase",
         "pay now",
         "place order",
     ]
     .iter()
-    .any(|word| evidence.contains(word))
-    {
+    .any(|word| argument_evidence.contains(word));
+    let page_payment_evidence = last_snapshot.is_some_and(browser_payment_evidence);
+    let target_payment_evidence = last_snapshot
+        .is_some_and(|snapshot| browser_target_has_payment_evidence(tool, arguments, snapshot));
+    let sign_in_fields = last_snapshot
+        .map(browser_credential_fields)
+        .unwrap_or_default();
+    let payment_fields = last_snapshot
+        .map(browser_payment_fields)
+        .unwrap_or_default();
+    let submit_like = browser_submit_like_action(tool, arguments, last_snapshot);
+    let payment_entry = browser_target_fields(tool, arguments, &payment_fields);
+    let payment = !login_restore
+        && (payment_evidence
+            || target_payment_evidence
+            || (page_payment_evidence && (payment_entry || submit_like)));
+    let sensitive_entry =
+        last_snapshot.is_some_and(|snapshot| browser_secret_entry(tool, arguments, Some(snapshot)));
+    let login_submit = last_snapshot.is_some()
+        && !sign_in_fields.is_empty()
+        && matches!(
+            tool,
+            "glass.browser.press_key" | "glass.browser.click_at" | "glass.browser.click"
+        )
+        && submit_like;
+    let sign_in = login_restore || sensitive_entry || login_submit;
+    let sign_in_mode = if sign_in && !payment {
+        Some(if login_restore {
+            BrowserSignInMode::Approve
+        } else if sensitive_entry || sign_in_fields.iter().any(|field| field.empty) {
+            BrowserSignInMode::Credentials
+        } else {
+            BrowserSignInMode::Approve
+        })
+    } else {
+        None
+    };
+    let category = if payment {
         "payment"
-    } else if ["send", "post", "publish", "message", "email", "recipient"]
+    } else if sign_in {
+        "sign_in"
+    } else if ["send", "post", "publish", "message", "recipient"]
         .iter()
         .any(|word| evidence.contains(word))
     {
@@ -436,13 +479,344 @@ pub fn classify_browser_action(
     Some(BrowserActionRisk {
         category: category.into(),
         detail: browser_action_detail(category, arguments),
+        sign_in_mode,
     })
 }
 
-fn browser_has_credential_field(snapshot: &str) -> bool {
-    browser_form_fields(snapshot).iter().any(credential_field)
+fn browser_target_has_payment_evidence(tool: &str, arguments: &Value, snapshot: &str) -> bool {
+    if tool != "glass.browser.click" {
+        return false;
+    }
+    let Some(target) = arguments["target"].as_str() else {
+        return false;
+    };
+    fn collect(value: &Value, target: &str, found: &mut bool) {
+        match value {
+            Value::Object(object) => {
+                if object.get("role").is_some_and(Value::is_string)
+                    && form_target_matches(value, target)
+                {
+                    let label = ["name", "label", "title", "ariaLabel", "aria_label"]
+                        .iter()
+                        .filter_map(|key| value.get(*key).and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase();
+                    *found |= [
+                        "payment",
+                        "payment method",
+                        "payment details",
+                        "credit card",
+                        "checkout",
+                        "billing",
+                        "purchase",
+                        "pay now",
+                        "place order",
+                    ]
+                    .iter()
+                    .any(|word| label.contains(word));
+                }
+                for child in object.values() {
+                    collect(child, target, found);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, target, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(snapshot) else {
+        return false;
+    };
+    let mut found = false;
+    collect(&value, target, &mut found);
+    found
 }
 
+fn browser_submit_like_action(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
+    match tool {
+        "glass.browser.press_key" => arguments["key"].as_str().is_some_and(|key| {
+            key.split('+').any(|part| {
+                matches!(
+                    part.trim().to_ascii_lowercase().as_str(),
+                    "enter" | "return"
+                )
+            })
+        }),
+        "glass.browser.click_at" => true,
+        "glass.browser.click" => {
+            let Some(snapshot) = snapshot else {
+                return true;
+            };
+            !browser_target_is_unique_non_submit_link(
+                snapshot,
+                arguments["target"].as_str().unwrap_or_default(),
+            )
+        }
+        _ => false,
+    }
+}
+
+fn browser_target_is_unique_non_submit_link(snapshot: &str, target: &str) -> bool {
+    fn collect(value: &Value, matches: &mut Vec<(String, bool)>, target: &str) {
+        match value {
+            Value::Object(object) => {
+                let role = object
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !role.is_empty() && form_target_matches(value, target) {
+                    let submit = ["type", "inputType", "input_type"]
+                        .iter()
+                        .filter_map(|key| value.get(*key).and_then(Value::as_str))
+                        .any(|value| value.eq_ignore_ascii_case("submit"));
+                    matches.push((role.to_ascii_lowercase(), submit));
+                }
+                for child in object.values() {
+                    collect(child, matches, target);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, matches, target);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(snapshot) else {
+        return false;
+    };
+    let mut matches = Vec::new();
+    collect(&value, &mut matches, target);
+    matches.len() == 1 && matches[0].0 == "link" && !matches[0].1
+}
+
+fn browser_target_fields(tool: &str, arguments: &Value, fields: &[Value]) -> bool {
+    let targets = if tool.ends_with(".fill_form") {
+        arguments["fields"]
+            .as_array()
+            .map(|fields| fields.iter().map(form_target).collect::<Vec<_>>())
+            .unwrap_or_default()
+    } else {
+        vec![form_target(arguments)]
+    };
+    targets.into_iter().any(|target| match target {
+        Some(target) => fields
+            .iter()
+            .any(|field| form_target_matches(field, &target)),
+        None => !fields.is_empty(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BrowserCredentialField {
+    pub id: String,
+    pub label: String,
+    pub secret: bool,
+    pub empty: bool,
+}
+
+pub(crate) fn browser_credential_fields(snapshot: &str) -> Vec<BrowserCredentialField> {
+    let payment_page = browser_payment_evidence(snapshot);
+    let fields = browser_form_fields(snapshot);
+    let fields = fields
+        .into_iter()
+        .filter(|field| !(payment_page && is_payment_field(field)))
+        .collect::<Vec<_>>();
+    let has_password = fields.iter().any(is_password_field);
+    fields
+        .into_iter()
+        .filter_map(|field| {
+            let password = is_password_field(&field);
+            let otp = is_otp_field(&field);
+            let username = has_password && is_username_field(&field);
+            if !password && !otp && !username {
+                return None;
+            }
+            let label = field_label(&field).unwrap_or_else(|| {
+                if password {
+                    "Password".into()
+                } else if otp {
+                    "Verification code".into()
+                } else {
+                    "Email or username".into()
+                }
+            });
+            let id = ["reference", "ref", "id", "selector"]
+                .iter()
+                .find_map(|key| field.get(*key).and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned();
+            let empty = field
+                .get("empty")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    ["value", "currentValue", "current_value", "inputValue"]
+                        .iter()
+                        .find_map(|key| field.get(*key).and_then(Value::as_str))
+                        .is_some_and(str::is_empty)
+                });
+            Some(BrowserCredentialField {
+                id,
+                label,
+                secret: password || otp,
+                empty,
+            })
+        })
+        .collect()
+}
+
+fn browser_payment_fields(snapshot: &str) -> Vec<Value> {
+    if !browser_payment_evidence(snapshot) {
+        return Vec::new();
+    }
+    browser_form_fields(snapshot)
+        .into_iter()
+        .filter(is_payment_field)
+        .collect()
+}
+
+fn browser_payment_evidence(snapshot: &str) -> bool {
+    let metadata = browser_action_metadata(snapshot).to_ascii_lowercase();
+    [
+        "payment",
+        "payment method",
+        "payment details",
+        "credit card",
+        "checkout",
+        "billing",
+        "purchase",
+        "pay now",
+        "place order",
+    ]
+    .iter()
+    .any(|word| metadata.contains(word))
+        || browser_form_fields(snapshot).iter().any(|field| {
+            let autocomplete = field
+                .get("autocomplete")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let text = field_text(field);
+            autocomplete
+                .split_whitespace()
+                .any(|token| token.starts_with("cc-"))
+                || ["card number", "cvv", "cvc", "expiry", "expiration"]
+                    .iter()
+                    .any(|marker| text.contains(marker))
+        })
+}
+
+fn field_label(field: &Value) -> Option<String> {
+    [
+        "name",
+        "label",
+        "placeholder",
+        "ariaLabel",
+        "aria_label",
+        "title",
+    ]
+    .iter()
+    .find_map(|key| {
+        field
+            .get(*key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    })
+    .map(str::to_owned)
+}
+
+fn field_text(field: &Value) -> String {
+    [
+        "name",
+        "label",
+        "placeholder",
+        "ariaLabel",
+        "aria_label",
+        "title",
+        "autocomplete",
+        "inputType",
+        "input_type",
+        "type",
+    ]
+    .iter()
+    .filter_map(|key| field.get(*key).and_then(Value::as_str))
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase()
+}
+
+fn is_payment_field(field: &Value) -> bool {
+    let text = field_text(field);
+    field
+        .get("autocomplete")
+        .and_then(Value::as_str)
+        .is_some_and(|autocomplete| {
+            autocomplete
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .any(|token| token.starts_with("cc-"))
+        })
+        || [
+            "card number",
+            "cvv",
+            "cvc",
+            "security code",
+            "expiry",
+            "expiration",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn is_password_field(field: &Value) -> bool {
+    let text = field_text(field);
+    text.contains("input type password")
+        || field.get("inputType").and_then(Value::as_str) == Some("password")
+        || field.get("input_type").and_then(Value::as_str) == Some("password")
+        || field
+            .get("autocomplete")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                value
+                    .split_whitespace()
+                    .any(|token| matches!(token, "current-password" | "new-password"))
+            })
+        || text.contains("password")
+        || text.contains("passwd")
+}
+
+fn is_otp_field(field: &Value) -> bool {
+    let text = field_text(field);
+    [
+        "one-time-code",
+        "one-time code",
+        "verification code",
+        "passcode",
+        "auth code",
+        "otp",
+        "security code",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+fn is_username_field(field: &Value) -> bool {
+    let text = field_text(field);
+    field.get("inputType").and_then(Value::as_str) == Some("email")
+        || field.get("input_type").and_then(Value::as_str) == Some("email")
+        || field
+            .get("autocomplete")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.split_whitespace().any(|token| token == "username"))
+        || ["username", "user name", "email", "login"]
+            .iter()
+            .any(|marker| text.contains(marker))
+}
 pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
     if !matches!(
         tool.strip_prefix("glass.browser."),
@@ -453,8 +827,8 @@ pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str
     let Some(snapshot) = snapshot else {
         return true;
     };
-    let fields = browser_form_fields(snapshot);
-    let page_has_credential_field = fields.iter().any(credential_field);
+    let fields = browser_credential_fields(snapshot);
+    let all_fields = browser_form_fields(snapshot);
     let targets = if tool.ends_with(".fill_form") {
         arguments["fields"]
             .as_array()
@@ -464,14 +838,26 @@ pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str
         vec![form_target(arguments)]
     };
     targets.into_iter().any(|target| match target {
-        Some(target) => match fields
-            .iter()
-            .find(|field| form_target_matches(field, &target))
-        {
-            Some(field) => credential_field(field),
-            None => page_has_credential_field,
-        },
-        None => page_has_credential_field,
+        Some(target) => {
+            let credential_target = fields.iter().any(|field| {
+                form_target_matches(
+                    &json!({
+                        "reference":field.id,
+                        "ref":field.id,
+                        "id":field.id,
+                        "name":field.label,
+                        "label":field.label
+                    }),
+                    &target,
+                )
+            });
+            credential_target
+                || (!all_fields
+                    .iter()
+                    .any(|field| form_target_matches(field, &target))
+                    && !fields.is_empty())
+        }
+        None => !fields.is_empty(),
     })
 }
 
@@ -601,39 +987,6 @@ fn form_target_matches(field: &Value, target: &str) -> bool {
         })
 }
 
-fn credential_field(field: &Value) -> bool {
-    let value = |keys: &[&str]| {
-        keys.iter()
-            .filter_map(|key| field.get(*key).and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-    };
-    let input_type = value(&["inputType", "input_type", "type"]);
-    let autocomplete = value(&["autocomplete"]);
-    let label = value(&[
-        "name",
-        "label",
-        "placeholder",
-        "ariaLabel",
-        "aria_label",
-        "title",
-    ]);
-    input_type == "password"
-        || autocomplete
-            .split_whitespace()
-            .any(|token| matches!(token, "current-password" | "new-password" | "one-time-code"))
-        || [
-            "password",
-            "passcode",
-            "one-time code",
-            "verification code",
-            "security code",
-        ]
-        .iter()
-        .any(|word| label.contains(word))
-}
-
 fn browser_action_metadata(snapshot: &str) -> String {
     fn collect(value: &Value, output: &mut Vec<String>) {
         match value {
@@ -644,6 +997,11 @@ fn browser_action_metadata(snapshot: &str) -> String {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_ascii_lowercase();
+                for key in ["title", "pageTitle", "page_title", "heading"] {
+                    if let Some(value) = object.get(key).and_then(Value::as_str) {
+                        output.push(value.to_owned());
+                    }
+                }
                 let interactive = [
                     "button", "link", "textbox", "checkbox", "radio", "combobox", "listbox",
                     "option", "menuitem", "switch", "tab", "slider", "input", "textarea", "select",
@@ -1357,7 +1715,7 @@ mod tests {
                 {"role":"textbox","reference":"email","name":"Email","input_type":"email"},
                 {"role":"textbox","reference":"password","name":"Password","input_type":"password"},
                 {"role":"button","reference":"submit","name":"Sign in"},
-                {"role":"button","reference":"help","name":"Need help"}
+                {"role":"link","reference":"help","name":"Need help"}
             ]}
         })
         .to_string();
@@ -1389,16 +1747,14 @@ mod tests {
             "sign_in"
         );
         for action in ["fill", "load"] {
-            assert_eq!(
-                classify_browser_action(
-                    "glass.browser.logins",
-                    &serde_json::json!({"action":action}),
-                    Some(&login),
-                )
-                .unwrap()
-                .category,
-                "sign_in"
-            );
+            let risk = classify_browser_action(
+                "glass.browser.logins",
+                &serde_json::json!({"action":action}),
+                Some(&login),
+            )
+            .unwrap();
+            assert_eq!(risk.category, "sign_in");
+            assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
         }
         assert_ne!(
             classify_browser_action(
@@ -1410,6 +1766,155 @@ mod tests {
             .map(|risk| risk.category.as_str()),
             Some("sign_in")
         );
+    }
+
+    #[test]
+    fn credential_page_enter_coordinate_and_ambiguous_clicks_need_sign_in_approval() {
+        let login = serde_json::json!({
+            "title":"Sign in",
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email","value":"person@example.test","empty":false},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","value":"","empty":true},
+                {"role":"button","reference":"sign-in-one","name":"Sign in"},
+                {"role":"button","reference":"sign-in-two","name":"Sign in"},
+                {"role":"link","reference":"forgot","name":"Forgot password"}
+            ]
+        })
+        .to_string();
+        let enter = classify_browser_action(
+            "glass.browser.press_key",
+            &serde_json::json!({"key":"Enter"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(enter.category, "sign_in");
+        assert_eq!(enter.sign_in_mode, Some(BrowserSignInMode::Credentials));
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.click_at",
+                &serde_json::json!({"x":20,"y":30}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"name=Sign in"}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=forgot"}),
+                Some(&login),
+            )
+            .is_none()
+        );
+        let filled = serde_json::json!({
+            "elements":[
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","value":"already-entered","empty":false},
+                {"role":"button","reference":"submit","name":"Sign in"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=submit"}),
+            Some(&filled),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
+    }
+
+    #[test]
+    fn saved_login_restore_is_approved_even_without_page_fields() {
+        let risk = classify_browser_action(
+            "glass.browser.logins",
+            &serde_json::json!({"action":"load"}),
+            Some(r#"{"title":"Blank page","elements":[]}"#),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
+    }
+
+    #[test]
+    fn checkout_card_code_is_payment_not_a_browser_credential() {
+        let checkout = serde_json::json!({
+            "title":"Checkout",
+            "elements":[
+                {"role":"textbox","reference":"security-code","name":"Security code","autocomplete":"cc-csc","value":"","empty":true},
+                {"role":"button","reference":"order","name":"Place order"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=security-code","text":"123"}),
+            Some(&checkout),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "payment");
+        assert_eq!(risk.sign_in_mode, None);
+        assert!(crate::browser::browser_sign_in_fields(&checkout).is_empty());
+        let mixed = serde_json::json!({
+            "title":"Checkout",
+            "elements":[
+                {"role":"textbox","reference":"card","autocomplete":"cc-number","name":"Card number"},
+                {"role":"textbox","reference":"password","inputType":"password","name":"Password","empty":true},
+                {"role":"button","reference":"order","name":"Place order"}
+            ]
+        })
+        .to_string();
+        let submit = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=order"}),
+            Some(&mixed),
+        )
+        .unwrap();
+        assert_eq!(submit.category, "payment");
+        assert_eq!(submit.sign_in_mode, None);
+    }
+
+    #[test]
+    fn unlabeled_password_and_username_fields_get_safe_fallback_labels() {
+        let login = serde_json::json!({
+            "title":"Sign in",
+            "elements":[
+                {"role":"textbox","reference":"email-ref","autocomplete":"username","value":"","empty":true},
+                {"role":"textbox","reference":"password-ref","inputType":"password","value":"","empty":true}
+            ]
+        })
+        .to_string();
+        let fields = crate::browser::browser_sign_in_fields(&login);
+        assert_eq!(fields[0]["label"], "Email or username");
+        assert_eq!(fields[1]["label"], "Password");
+        let otp = serde_json::json!({
+            "elements":[
+                {"role":"textbox","reference":"otp-ref","autocomplete":"one-time-code"}
+            ]
+        })
+        .to_string();
+        assert_eq!(
+            crate::browser::browser_sign_in_fields(&otp)[0]["label"],
+            "Verification code"
+        );
+        let risk = classify_browser_action(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=password-ref","text":"not-logged"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Credentials));
     }
 
     #[test]

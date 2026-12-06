@@ -640,37 +640,6 @@ fn browser_sign_in_submit_target(snapshot: &str) -> Option<String> {
     (targets.len() == 1).then(|| format!("ref={}", targets.remove(0).0))
 }
 
-pub(crate) fn browser_sign_in_submit_target_matches(snapshot: &str, target: &str) -> bool {
-    let mut controls = browser_sign_in_submit_controls(snapshot);
-    if controls.len() != 1 {
-        return false;
-    }
-    let (reference, name) = controls.remove(0);
-    let reference = reference.to_ascii_lowercase();
-    let selectors = target
-        .to_ascii_lowercase()
-        .split([';', ','])
-        .map(str::trim)
-        .filter(|selector| !selector.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    !selectors.is_empty()
-        && selectors.iter().all(|selector| {
-            let (key, value) = selector
-                .split_once('=')
-                .map_or(("", selector.as_str()), |(key, value)| {
-                    (key.trim(), value.trim())
-                });
-            match key {
-                "role" => value == "button",
-                "ref" | "reference" | "id" | "selector" => value == reference,
-                "name" | "label" | "text" => value == name,
-                "" => value == reference || value == name,
-                _ => false,
-            }
-        })
-}
-
 #[test]
 fn browser_sign_in_submit_target_matches_only_one_supported_button() {
     let single = json!({"accessibility":{"interactive":[
@@ -699,93 +668,16 @@ fn sign_in_field_ids(snapshot: &str) -> std::collections::HashSet<String> {
 }
 
 pub(crate) fn browser_sign_in_fields(snapshot: &str) -> Vec<Value> {
-    fn collect(value: &Value, fields: &mut Vec<Value>) {
-        match value {
-            Value::Object(object) => {
-                let role = object
-                    .get("role")
-                    .or_else(|| object.get("type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let input_type = ["inputType", "input_type", "type"]
-                    .iter()
-                    .filter_map(|key| value.get(*key).and_then(Value::as_str))
-                    .find(|value| !value.is_empty())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let autocomplete = object
-                    .get("autocomplete")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let is_form_input_type = matches!(
-                    input_type.as_str(),
-                    "text"
-                        | "password"
-                        | "email"
-                        | "tel"
-                        | "search"
-                        | "url"
-                        | "number"
-                        | "date"
-                        | "time"
-                        | "month"
-                        | "week"
-                        | "datetime-local"
-                        | "checkbox"
-                        | "radio"
-                        | "file"
-                );
-                let is_field = [
-                    "textbox",
-                    "input",
-                    "password",
-                    "searchbox",
-                    "combobox",
-                    "checkbox",
-                    "radio",
-                    "spinbutton",
-                ]
-                .iter()
-                .any(|kind| role.contains(kind))
-                    || is_form_input_type
-                    || !autocomplete.is_empty();
-                if is_field
-                    && let Some(id) = ["reference", "ref", "id", "selector"]
-                        .iter()
-                        .find_map(|key| value.get(*key).and_then(Value::as_str))
-                    && let Some(label) = ["name", "label", "placeholder", "ariaLabel", "aria_label"]
-                        .iter()
-                        .find_map(|key| value.get(*key).and_then(Value::as_str))
-                    && !id.is_empty()
-                    && !label.is_empty()
-                {
-                    let secret = ["password", "one-time-code", "passcode", "security-code"]
-                        .iter()
-                        .any(|kind| input_type.contains(kind) || autocomplete.contains(kind))
-                        || ["password", "passcode", "verification code", "security code"]
-                            .iter()
-                            .any(|kind| label.to_ascii_lowercase().contains(kind));
-                    fields.push(json!({"id":id,"label":label,"secret":secret}));
-                }
-                for child in object.values() {
-                    collect(child, fields);
-                }
-            }
-            Value::Array(values) => {
-                for child in values {
-                    collect(child, fields);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut fields = Vec::new();
-    if let Ok(value) = serde_json::from_str::<Value>(snapshot) {
-        collect(&value, &mut fields);
-    }
-    fields
+    crate::control::browser_credential_fields(snapshot)
+        .into_iter()
+        .map(|field| {
+            json!({
+                "id": field.id,
+                "label": field.label,
+                "secret": field.secret,
+            })
+        })
+        .collect()
 }
 
 fn page_url_from_result(result: &Value) -> Option<String> {
@@ -931,6 +823,7 @@ fn workflow_risk_from_steps(
     let fail_closed = || crate::control::BrowserActionRisk {
         category: "irreversible".into(),
         detail: "Saved workflow could not be inspected; approve before replay.".into(),
+        sign_in_mode: None,
     };
     let Ok(workflow) = steps else {
         return Some(fail_closed());
@@ -957,12 +850,20 @@ fn workflow_risk_from_steps(
             &tool,
             &Value::Object(arguments.clone()),
             snapshot,
-        ) && highest_priority_risk.as_ref().is_none_or(
-            |current: &crate::control::BrowserActionRisk| {
-                browser_risk_priority(&risk.category) < browser_risk_priority(&current.category)
-            },
         ) {
-            highest_priority_risk = Some(risk);
+            let replace = highest_priority_risk.as_ref().is_none_or(
+                |current: &crate::control::BrowserActionRisk| {
+                    browser_risk_priority(&risk.category) < browser_risk_priority(&current.category)
+                        || (risk.category == current.category
+                            && risk.sign_in_mode
+                                == Some(crate::control::BrowserSignInMode::Credentials)
+                            && current.sign_in_mode
+                                != Some(crate::control::BrowserSignInMode::Credentials))
+                },
+            );
+            if replace {
+                highest_priority_risk = Some(risk);
+            }
         }
     }
     highest_priority_risk
@@ -970,8 +871,8 @@ fn workflow_risk_from_steps(
 
 fn browser_risk_priority(category: &str) -> u8 {
     match category {
-        "sign_in" => 0,
-        "payment" => 1,
+        "payment" => 0,
+        "sign_in" => 1,
         "send_as_user" => 2,
         "delete" => 3,
         _ => 4,
@@ -1468,14 +1369,20 @@ for line in sys.stdin:
 
     #[test]
     fn workflow_review_classifies_every_step_and_fails_closed_when_unreadable() {
-        let tools = ["browser_navigate", "browser_snapshot", "browser_click"]
-            .into_iter()
-            .map(|name| BrowserTool {
-                name: name.into(),
-                description: String::new(),
-                input_schema: json!({}),
-            })
-            .collect::<Vec<_>>();
+        let tools = [
+            "browser_navigate",
+            "browser_snapshot",
+            "browser_click",
+            "browser_press_key",
+            "browser_logins",
+        ]
+        .into_iter()
+        .map(|name| BrowserTool {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({}),
+        })
+        .collect::<Vec<_>>();
         let safe = json!({"steps":[
             {"tool":"browser_navigate","arguments":{"url":"https://example.com"}},
             {"tool":"browser_snapshot","arguments":{}}
@@ -1503,6 +1410,48 @@ for line in sys.stdin:
             .map(|risk| risk.category),
             Some("irreversible".into())
         );
+    }
+
+    #[test]
+    fn workflow_preflight_preserves_sign_in_mode_and_payment_priority() {
+        let tools = ["browser_press_key", "browser_click"]
+            .into_iter()
+            .map(|name| BrowserTool {
+                name: name.into(),
+                description: String::new(),
+                input_schema: json!({}),
+            })
+            .collect::<Vec<_>>();
+        let snapshot = json!({
+            "elements":[
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","value":"","empty":true},
+                {"role":"button","reference":"signin","name":"Sign in"}
+            ]
+        })
+        .to_string();
+        let sign_in = workflow_risk_from_steps(
+            Ok(json!({"steps":[
+                {"tool":"browser_press_key","arguments":{"key":"Enter"}}
+            ]})),
+            &tools,
+            Some(&snapshot),
+        )
+        .unwrap();
+        assert_eq!(sign_in.category, "sign_in");
+        assert_eq!(
+            sign_in.sign_in_mode,
+            Some(crate::control::BrowserSignInMode::Credentials)
+        );
+        let payment = workflow_risk_from_steps(
+            Ok(json!({"steps":[
+                {"tool":"browser_press_key","arguments":{"key":"Enter"}},
+                {"tool":"browser_click","arguments":{"target":"Pay now"}}
+            ]})),
+            &tools,
+            Some(&snapshot),
+        )
+        .unwrap();
+        assert_eq!(payment.category, "payment");
     }
 
     #[test]
@@ -1713,6 +1662,7 @@ for line in sys.stdin:
         if name == "browser_snapshot":
             page = {"page": {"url": "https://login.example"}, "accessibility": {"interactive": [
                 {"role": "textbox", "reference": "email-field", "name": "Email", "input_type": "text"},
+                {"role": "textbox", "reference": "password-field", "name": "Password", "input_type": "password"},
                 {"role": "button", "reference": "submit", "name": "Sign in", "input_type": None}
             ]}}
             result = {"content": [{"type": "text", "text": json.dumps(page)}]}

@@ -7355,6 +7355,7 @@ mod tests {
         let server = test_server(None);
         let sign_in = crate::state::ApprovalSignIn::Browser {
             origin: "https://login.example".into(),
+            mode: crate::control::BrowserSignInMode::Credentials,
             fields: vec![
                 crate::state::ApprovalSignInField {
                     id: "email".into(),
@@ -7378,8 +7379,9 @@ mod tests {
                 risk: Some(crate::control::BrowserActionRisk {
                     category: "sign_in".into(),
                     detail: "Sign in to the site.".into(),
+                    sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
-                rememberable: true,
+                rememberable: false,
                 sign_in: Some(sign_in.clone()),
                 scope_kind: crate::control::GrantScopeKind::Origin,
                 scope_value: "https://login.example".into(),
@@ -7391,7 +7393,7 @@ mod tests {
             "approval_pending",
             json!({
                 "signIn": sign_in,
-                "rememberable": true,
+                "rememberable": false,
             }),
         );
 

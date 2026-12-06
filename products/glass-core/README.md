@@ -110,8 +110,8 @@ needed. See [Remote workspace](docs/connect.md) for setup and access controls.
 
 ## Extend the workflow
 
-The core exposes `read`, `edit`, `write`, `view_image`, `bash`, `state`,
-`web_search`, and `web_fetch`.
+The core exposes `read`, `edit`, `write`, `display_image`, `view_image`, `bash`,
+`state`, `web_search`, and `web_fetch`.
 Interactive models also receive `ask_user_question`, with choices, multiple
 selections, and a custom answer field. Text-only models omit `view_image`.
 Agents can inspect screenshots and project images without reading binary files as text.

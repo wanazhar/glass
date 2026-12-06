@@ -5,7 +5,7 @@ scope: confirmed defects from recent shipping commit review
 ---
 # Oct8 regressions
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 ## Confirmed LSP defects
 

@@ -6,7 +6,7 @@ scope: integrate reader and ship-next-20 items 10-14
 ---
 # Delivery: terminal
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 ## Objective
 

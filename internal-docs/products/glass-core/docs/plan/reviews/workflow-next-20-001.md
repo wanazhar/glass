@@ -1,10 +1,10 @@
 # Workflow delivery verification — 2026-10-10
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 ## Scope
 
-All twenty features in [the delivery matrix](../workflow-next-20.md) have functional v1 implementations. [The user guide](../../workflows.md) documents commands, optional dependencies and limits.
+All twenty features in [the delivery matrix](../workflow-next-20.md) have functional v1 implementations. [The user guide](../../../../../../products/glass-core/docs/workflows.md) documents commands, optional dependencies and limits.
 
 Root implemented the changes; a GPT-6-Luna medium reviewer reviewed runtime, validation, accounting and integration behavior. Review fixes include canonical ownership paths, strict state validation, bounded LSP frames, private browser artifacts, reviewer output limits, missing-usage reservation release and actual model identity in request metadata.
 

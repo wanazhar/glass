@@ -10,7 +10,7 @@ when a bounded, actionable event needs a decision. Every execution must have a
 visible stopping boundary. New user requests add work without deleting prior
 requirements.
 
-Reuse the existing [task DAG](../../task-dag.md), its verification, dependency,
+Reuse the existing [task DAG](../../../../docs/task-dag.md), its verification, dependency,
 retry, recovery and per-task budget machinery. Core `todo.rs` owns a session
 checklist; its numeric `workspace_task` field is not a link to Glass's
 `TaskId`. Core `budget.rs` meters provider usage, but the current runtime loads
@@ -38,7 +38,7 @@ evidence-producing policy; the coordinator must reject `Settled` for those
 tasks or explicitly require separate root acceptance evidence before waking.
 
 Core also has an optional durable task journal (`crates/glass-core/src/durable.rs`,
-`durable_runtime.rs`; [durable runtime reference](../../../products/glass-core/docs/reference/durable.md)).
+`durable_runtime.rs`; [durable runtime reference](../../../../products/glass-core/docs/reference/durable.md)).
 Its journal can atomically commit Core task/session/document records and expose
 a change cursor. Built-in `durable/run` executes `gc.generation`; custom task
 definitions are process-local and must be registered again, while

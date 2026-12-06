@@ -1,6 +1,6 @@
 # Six-codebase feature wave — delivery plan
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Source: [six-codebases-2026-10-10.md](../../research/six-codebases-2026-10-10.md).
 The user authorized shipping all candidates. This plan orders them into five

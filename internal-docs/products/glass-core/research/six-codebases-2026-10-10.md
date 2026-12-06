@@ -1,6 +1,6 @@
 # Codebase deep-read — six harnesses, feature candidates
 
-Research snapshot. External project details describe the cited collection period; use the [current guides](../docs/INDEX.md) for glass-core behavior.
+Research snapshot. External project details describe the cited collection period; use the [current guides](../../../../products/glass-core/docs/INDEX.md) for glass-core behavior.
 
 Date: 2026-10-10. Method: shallow clones inspected locally at HEAD
 (`openai/codex` main, `earendil-works/pi` main, `can1357/oh-my-pi` main,

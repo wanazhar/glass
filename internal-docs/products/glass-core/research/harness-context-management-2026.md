@@ -1,6 +1,6 @@
 # Context management survey, October 2026
 
-Research snapshot. External project details describe the cited collection period; use the [current guides](../docs/INDEX.md) for glass-core behavior.
+Research snapshot. External project details describe the cited collection period; use the [current guides](../../../../products/glass-core/docs/INDEX.md) for glass-core behavior.
 
 This survey records observations from vendor documentation, source code, and issue
 reports collected in October 2026. Sources accompany the observations; statements

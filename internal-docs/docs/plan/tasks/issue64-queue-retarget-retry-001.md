@@ -17,8 +17,8 @@ matching send attempt.
 
 ## Context
 
-- [Glass documentation index](../../INDEX.md)
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Glass documentation index](../../../../docs/INDEX.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Durable per-thread follow-up queue](issue63-durable-followup-queue-001.md)
 - [Durable send attempt recovery](issue64-send-attempt-recovery-001.md)
 - [Live-run queue targeting](issue64-live-run-queue-targeting-001.md)

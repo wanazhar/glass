@@ -7,7 +7,7 @@ depends-on: []
 
 # Extension cancellation, shutdown and call lineage
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Roadmap item 32. Closes the verified cancellation and lineage gaps. The
 shutdown hook already exists and must keep working; this task adds the missing

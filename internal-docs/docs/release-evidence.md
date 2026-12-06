@@ -473,7 +473,7 @@ generated notes. The project does not publish native GitHub release binaries,
 installers, or updater infrastructure.
 
 The 0.3.0 release retains bounded MCP response-cost measurements in
-[`benchmarks/response-cost-v1.json`](../benchmarks/response-cost-v1.json).
+[`benchmarks/response-cost-v1.json`](../../benchmarks/response-cost-v1.json).
 
 ## Evidence layers
 

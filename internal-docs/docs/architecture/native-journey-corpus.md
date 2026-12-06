@@ -1,7 +1,7 @@
 # Native browser journey corpus
 
 The versioned corpus at
-[`crates/glass-browser/tests/fixtures/native-journeys-v1.json`](../../crates/glass-browser/tests/fixtures/native-journeys-v1.json)
+[`crates/glass-browser/tests/fixtures/native-journeys-v1.json`](../../../crates/glass-browser/tests/fixtures/native-journeys-v1.json)
 defines repeatable native-browser journeys. It separates deterministic local
 fixtures from optional public, read-only observations. Public journeys must
 use bounded timeouts, avoid accounts and state-changing submissions, and

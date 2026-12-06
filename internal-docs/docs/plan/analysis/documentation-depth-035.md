@@ -95,7 +95,7 @@ audit contract.
 
 ## Addendum: Glass Core monorepo migration
 
-The 2026-10-22 migration added the current [standalone Glass Core guide](../../glass-core-product.md)
+The 2026-10-22 migration added the current [standalone Glass Core guide](../../../../docs/glass-core-product.md)
 and the [migration evidence record](../../migration/glass-core-monorepo.md).
 The product guide owns nested workspace build/install guidance. The migration
 record owns source-ref, history, security, license, and verification evidence.

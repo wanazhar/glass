@@ -6,7 +6,7 @@ depends-on: []
 ---
 # Durability
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 ## Objective
 
@@ -81,4 +81,4 @@ durable submission table and is future work.
 
 The later [durable execution contract](../durable-and-output.md) supersedes the
 submission-table and task-graph omissions in this historical task. Current host
-APIs and limits are documented in [native durable runtime](../../reference/durable.md).
+APIs and limits are documented in [native durable runtime](../../../../../../products/glass-core/docs/reference/durable.md).

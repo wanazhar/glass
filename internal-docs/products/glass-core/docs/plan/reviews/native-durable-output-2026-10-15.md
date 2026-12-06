@@ -8,7 +8,7 @@ The new optional host API supplies atomic entry/document/task commits, version
 migrations, checkpoint recovery, idempotent input admission, submission ordering,
 provider identity, owned cancellation and waits, forks, resets, and committed
 observation. It reuses GC's agent engine and provider/tool protocol. See
-[native durable runtime](../../reference/durable.md) for supported methods,
+[native durable runtime](../../../../../../products/glass-core/docs/reference/durable.md) for supported methods,
 storage bounds, scheduling boundaries, and differences from Pi's package APIs.
 
 Terminal changes add native language highlighting and a bounded LaTeX-to-Unicode

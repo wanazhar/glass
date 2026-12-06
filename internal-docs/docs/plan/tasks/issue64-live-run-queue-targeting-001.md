@@ -18,7 +18,7 @@ responses.
 
 - [Durable per-thread follow-up queue](issue63-durable-followup-queue-001.md)
 - [Durable send attempt recovery](issue64-send-attempt-recovery-001.md)
-- [Development Runtime](../../development-runtime.md)
+- [Development Runtime](../../../../docs/development-runtime.md)
 
 ## Paths
 

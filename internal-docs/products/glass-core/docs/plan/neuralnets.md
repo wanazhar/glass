@@ -1,6 +1,6 @@
 # Neuralnets and model guidance protocol
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 Local, project-scoped learning with explicit provenance. Model proposals are pending;
 only a human review promotes them into retrieved reference facts. Memory never grants
@@ -28,7 +28,7 @@ release PTY verification and final independent review.
 - The original checkpoint kept native `gc memory` facts separate. The later
   consolidation migrates them into the shared native store on explicit mutation,
   preserving a legacy backup. Optional extension files remain separate. See
-  [current knowledge behavior](../knowledge.md).
+  [current knowledge behavior](../../../../../products/glass-core/docs/knowledge.md).
 - Confirmed reference injection is capped at 8 entries / 2 KiB, refreshed once per
   user turn and reused across tool rounds. Proposals leave the prefix unchanged.
   Explicit review or forgetting changes the next turn's reference snapshot, including

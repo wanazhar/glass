@@ -18,7 +18,7 @@ dismissal must return to the original surface.
 
 - [Issue #60](https://github.com/wanazhar/glass/issues/60), finding F19
 - [Source report #45](https://github.com/wanazhar/glass/issues/45), section 19
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 - [Issue #60 delivery analysis](../analysis/issue-60.md)
 - [Overlay-priority task](issue60-p1-tui-overlay-priority-001.md)
 

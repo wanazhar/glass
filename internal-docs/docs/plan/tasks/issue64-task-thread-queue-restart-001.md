@@ -18,11 +18,11 @@ retargets it.
 
 ## Context
 
-- [Task DAG and scheduler recovery](../../task-dag.md)
+- [Task DAG and scheduler recovery](../../../../docs/task-dag.md)
 - [Durable scheduler checkpoint slice](issue64-task-scheduler-recovery-001.md)
 - [Task-thread journey](issue64-task-thread-journey-001.md)
 - [Queue retarget and retry journey](issue64-queue-retarget-retry-001.md)
-- [Development TUI](../../architecture/development-tui.md)
+- [Development TUI](../../../../docs/architecture/development-tui.md)
 
 This journey uses the deterministic fake Core runtime and does not establish
 live provider behavior or recovery of an interrupted Core engine session.

@@ -1,6 +1,6 @@
 # Round 3 port candidates — October 2026
 
-Research snapshot. External project details describe the cited collection period; use the [current guides](../docs/INDEX.md) for glass-core behavior.
+Research snapshot. External project details describe the cited collection period; use the [current guides](../../../../products/glass-core/docs/INDEX.md) for glass-core behavior.
 
 Round 3 of the harness study. Round 1 produced
 [harness-delta-2026-10.md](./harness-delta-2026-10.md); round 2 shipped the pi

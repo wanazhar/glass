@@ -18,7 +18,7 @@ state.
 - [Glass delivery plan](../README.md)
 - [Thread isolation](issue63-thread-isolation-001.md)
 - [Durable project threads](issue63-durable-threads-001.md)
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 
 ## Paths
 

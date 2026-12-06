@@ -7,7 +7,7 @@ source: research/six-codebases-2026-10-10.md candidates #4, #25, #8, #16(parity 
 
 # Wave E: extensibility + review
 
-Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../INDEX.md) for supported user behavior.
+Implementation record. Scope and verification statements describe the recorded checkpoint. See the [current guides](../../../../../../products/glass-core/docs/INDEX.md) for supported user behavior.
 
 ## Objective
 

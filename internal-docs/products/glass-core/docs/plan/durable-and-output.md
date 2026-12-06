@@ -3,7 +3,7 @@
 Status: native contract implemented and verified. This supersedes the deliberate
 durability omissions in the historical Pi survey; existing CLI behavior remains
 compatible. See [verification](reviews/native-durable-output-2026-10-15.md) and
-[current API boundaries](../reference/durable.md).
+[current API boundaries](../../../../../products/glass-core/docs/reference/durable.md).
 
 ## Delivery contract
 

@@ -79,7 +79,7 @@ that blob sweeping retains nested worker output and refuses unsafe reference
 scans before deleting anything. One GPT-6 Luna reviewer at medium reasoning
 reviewed the changes and follow-up fixes; no blockers remained.
 
-See [Runtime storage](../../reference/storage.md) for current retention limits
+See [Runtime storage](../../../../../../products/glass-core/docs/reference/storage.md) for current retention limits
 and reproduction commands. Conversation history is not automatically expired,
 and the application has no global storage quota. Existing user data was not
 deleted by this change.

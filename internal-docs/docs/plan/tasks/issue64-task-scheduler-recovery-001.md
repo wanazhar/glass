@@ -73,7 +73,7 @@ assigned prompt when its prior engine outcome is unknown.
       restart ignores events for recovery-pending assignments.
 - [x] A near-cap agent failure with a 64 KiB error persists as `failed` with
       bounded readable error detail and survives reconstruction.
-- [x] The current [Task DAG guide](../../task-dag.md) and delivery plan describe
+- [x] The current [Task DAG guide](../../../../docs/task-dag.md) and delivery plan describe
       checkpoint bounds, permissions, and recovery limits.
 
 ## Verification

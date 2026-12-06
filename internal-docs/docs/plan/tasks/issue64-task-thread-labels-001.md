@@ -16,7 +16,7 @@ for manually spawned agents and safely handling missing or unassigned tasks.
 ## Context
 
 - [Project-local thread picker](issue64-project-thread-picker-001.md)
-- [Development TUI architecture](../../architecture/development-tui.md)
+- [Development TUI architecture](../../../../docs/architecture/development-tui.md)
 
 ## Paths
 

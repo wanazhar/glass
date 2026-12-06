@@ -34,15 +34,15 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/architecture/browser-workspace.md` | 162 | pending | — |
 | `docs/architecture/browser.md` | 243 | pending | — |
 | `docs/architecture/connection-presentation.md` | 184 | pending | — |
-| `docs/architecture/core-action-presentation.md` | 63 | pending | — |
+| `docs/architecture/core-action-presentation.md` | 63 | verified-accurate | Read all 63 lines. Verified commandPresentationVersion 1 and presentationKind emission in the Core runtime, additive typed presentation/fallback behavior, command-class dispositions against runtime tests, catalogue completeness, Glass-owned SurfaceAction routing, unsupported-command/no-second-TUI behavior, owner-scoped errors/late responses, and stated test coverage. No inaccurate factual claim found.|
 | `docs/architecture/development-tui.md` | 1393 | pending | — |
 | `docs/architecture/experience.md` | 67 | pending | — |
 | `docs/architecture/mobile-cockpit.md` | 258 | pending | — |
 | `docs/architecture/native-engine.md` | 5005 | pending | — |
 | `docs/architecture/native-journey-corpus.md` | 156 | pending | — |
 | `docs/architecture/product-workspace.md` | 208 | pending | — |
-| `docs/architecture/semantic-core-hardening.md` | 65 | pending | — |
-| `docs/architecture/semantic-resource-budgets.md` | 57 | pending | — |
+| `docs/architecture/semantic-core-hardening.md` | 65 | verified-accurate | Read all 65 lines. Verified live-extraction corpus requirement, relationship-scoped selection, ephemeral revision-bound bindings, conservative sensitive-state handling, capability preflight/entityState verification, graph-scoped continuity, bounded/redacted gateway behavior, compact receipt data flow, exclusions from stable Web IR, and live/adversarial/compiler/runtime/gateway verification contract. No inaccurate factual claim found.|
+| `docs/architecture/semantic-resource-budgets.md` | 57 | verified-accurate | Read all 57 lines. Verified released-in-0.3.2 scope, compilation/binding/gateway/file-read invariants, 256 KiB argument and 64 KiB result budget language, 512 KiB/1 MiB source limits, evidence and revision-preservation requirements, deterministic benchmark/test expectations, semantic_resource_benchmark example existence, and the explicitly workload-scoped ARM64 measurement caveat. No inaccurate factual claim found.|
 | `docs/architecture/tui.md` | 183 | pending | — |
 | `docs/bot-protection.md` | 76 | pending | — |
 | `docs/browser-host-rfc.md` | 596 | pending | — |
@@ -54,7 +54,7 @@ Statuses: pending, verified-accurate, updated, rewritten. Each completed entry m
 | `docs/customization-governance.md` | 73 | pending | — |
 | `docs/daemon.md` | 225 | pending | — |
 | `docs/debugger.md` | 136 | pending | — |
-| `docs/demo.md` | 49 | pending | — |
+| `docs/demo.md` | 49 | verified-accurate | Read all 49 lines. Verified the TUI one-session storyboard, --incognito/--headed flags, navigate/observe/click --expected-revision forms, illustrative revision/reference caveat, typed stale_revision recovery advice, need to preserve one shared browser session, TypeScript/Python repository-client links, and privacy framing. No inaccurate factual claim found.|
 | `docs/detection-surface.md` | 196 | pending | — |
 | `docs/development-graph.md` | 74 | pending | — |
 | `docs/development-runtime.md` | 332 | pending | — |

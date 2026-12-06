@@ -35,7 +35,11 @@ def markdown_files() -> list[pathlib.Path]:
         cwd=ROOT,
         text=True,
     )
-    return sorted(ROOT / line for line in output.splitlines() if line)
+    return sorted(
+        ROOT / line
+        for line in output.splitlines()
+        if line and not line.startswith("internal-docs/")
+    )
 
 
 def link_target(raw: str) -> str:

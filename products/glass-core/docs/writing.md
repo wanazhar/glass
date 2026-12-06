@@ -10,8 +10,8 @@ troubleshooting, and implementation details in the relevant guide or reference.
 
 `docs/INDEX.md` routes readers to current guides. `docs/reference/` holds detailed
 workflow contracts. Agent working material such as plans, reviews, handoffs, and
-dated investigation records belongs only in the gitignored `internal-docs/`
-folder at the repository root, never in tracked product documentation.
+dated investigation records belongs only in `internal-docs/` at the repository
+root. Commit internal documents only there, never in public product documentation.
 
 ## Language
 

@@ -118,6 +118,17 @@ class DocumentationWikiTests(unittest.TestCase):
             finally:
                 wiki.ROOT = original_root
 
+
+    def test_internal_docs_are_excluded_from_public_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            (root / "guide.md").write_text("# Guide\n")
+            (root / "internal-docs").mkdir()
+            (root / "internal-docs" / "note.md").write_text("# Internal note\n")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            self.assertEqual(wiki.markdown_paths(root), ["guide.md"])
+
     def test_historical_classification_is_path_based(self) -> None:
         self.assertEqual(wiki.classify("docs/plan/tasks/old-slice.md"), "historical")
 

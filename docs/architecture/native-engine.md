@@ -102,7 +102,7 @@ not send full cookie profiles or change batches. The child receives the
 non-cookie storage-profile path and can update Web Storage, IndexedDB,
 CacheStorage, and Service Worker state there. Direct HTTP(S) attempts outside
 the parent broker fail closed. The complete acceptance boundary is versioned in
-the [Glass Core Web Profile](../plan/native-engine-browser-profile.md#parent-owned-cookie-authority).
+the [Glass Core Web Profile](../plan/native-engine-browser-profile.md#parent-owned-network-cookie-and-storage-authority).
 
 ## HTML parser ownership
 

@@ -383,10 +383,10 @@ Data breakpoints remain session-local and are not replayed on relaunch.
 Adapter verification results and update errors remain visible.
 
 **Call hierarchy** and **Type hierarchy** in the Code palette prepare the
-symbol under the cursor using the language server. j/k select, Right/Space
-loads or expands children, Left collapses or selects the parent, Enter opens
-the selected source location, and Tab switches incoming/outgoing calls or
-supertypes/subtypes. **Restore code hierarchy** returns to the existing tree
+symbol under the cursor using the language server. Use j/k to select.
+Right/Space loads or expands children, Left collapses or selects the parent,
+and Enter opens the selected source location. Tab switches incoming/outgoing
+calls or supertypes/subtypes. **Restore code hierarchy** returns to the existing tree
 after a source jump. Requests require the server's advertised capability,
 synchronize unsaved buffers, and reject changed source snapshots. File results
 stay inside the project. Trees load lazily with at most 512 nodes and depth
@@ -553,9 +553,9 @@ untracked files or Glass state. The original HEAD is retained at the shown
 In Git History, **Ctrl-U** opens the remote workbench. It lists remote tracking
 branches, the current upstream, and incoming/outgoing commit counts. **Enter**
 reviews the selected fetched tip against the current branch using the existing
-file and commit comparison panes. **f** fetches the selected remote, **l** pulls
-the exact fetched tip with a fast-forward-only merge, **p** pushes the current
-branch to the selected destination, and **u** publishes the matching branch and
+file and commit comparison panes. **f** fetches the selected remote. **l** pulls
+the exact fetched tip with a fast-forward-only merge. **p** pushes the current
+branch to the selected destination. **u** publishes the matching branch and
 sets its upstream after a successful push. Each operation requires **y** to
 confirm. **r** refreshes local tracking data. Pull requires saved Code buffers
 and a clean tracked checkout. Diverged branches must be reviewed and reconciled

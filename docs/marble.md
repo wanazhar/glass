@@ -955,14 +955,13 @@ cargo fmt -p glass-marble
 The adapter tests use `crates/glass-dev/tests/fixtures/fake_glass_core_runtime.py`, so they need
 `python3` and no provider account. They cover mixed-session negotiation, tool
 execution and denial, per-message durable task identity, live approvals, control
-classification and ledger recording, paused admission and in-order dispatch,
-typed-message priority over routine firings and the presence block that explains
-the wait,
-grant lifecycle, token authentication, cross-origin rejection, body limits, event
-replay, the HTTP turn route end to end, presence, explicit memory commands,
-suggestion decisions, routines and their timezone offset, notification and voice
-settings, the local webhook delivery path, lean state, cursor-paged and searched
-history, conversation rename/delete, model selection, export, backup recovery,
+classification, and ledger recording. Queue tests cover paused admission,
+in-order dispatch, typed-message priority, and the presence block that explains
+the wait. HTTP and state tests cover grants, token authentication,
+cross-origin rejection, body limits, event replay, the turn route, presence,
+memory commands, suggestion decisions, routines, notification and voice
+settings, local webhook delivery, lean state, paged and searched history,
+conversation rename/delete, model selection, export, backup recovery,
 and restore from a backup or an export file.
 
 `.github/workflows/glass-marble.yml` runs the same checks on Linux and adds the

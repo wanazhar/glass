@@ -47,11 +47,11 @@ not accepted by the replay contract.
 
 | Contract | CLI | MCP | Browser-free Rust path |
 |---|---|---|---|
-| Workspace | `glass workspace list|inspect|suspend|resume|delete` | `workspaceStatus`, `workspaceInspect` | `WorkspaceStore`, `WorkspaceSession` |
-| Memory | `glass memory status|inspect|explain|forget|export|prune|reindex` | `memoryStatus`, `memoryInspect`, `memoryExplain`, `memoryForget`, `memoryExport`, `memoryPrune`, `memoryReindex` | `KnowledgeStore` |
-| Surfaces | `glass surfaces inspect|coverage` | `surfaceInspect` | `SurfaceSet::from_json` |
-| Backend | `glass backend status|capabilities|test` | `backendStatus`, `backendTest` | `BackendProfile`, `BrowserBackendDispatcher` |
-| Replay | `glass replay inspect|diff|attach` | `replayInspect` | `ReliabilityReplayBundle` |
+| Workspace | `glass workspace list\|inspect\|suspend\|resume\|delete` | `workspaceStatus`, `workspaceInspect` | `WorkspaceStore`, `WorkspaceSession` |
+| Memory | `glass memory status\|inspect\|explain\|forget\|export\|prune\|reindex` | `memoryStatus`, `memoryInspect`, `memoryExplain`, `memoryForget`, `memoryExport`, `memoryPrune`, `memoryReindex` | `KnowledgeStore` |
+| Surfaces | `glass surfaces inspect\|coverage` | `surfaceInspect` | `SurfaceSet::from_json` |
+| Backend | `glass backend status\|capabilities\|test` | `backendStatus`, `backendTest` | `BackendProfile`, `BrowserBackendDispatcher` |
+| Replay | `glass replay inspect\|diff\|attach` | `replayInspect` | `ReliabilityReplayBundle` |
 
 The `glass://contract/experience` MCP resource is the discoverability and
 safety summary. `doctor --json` remains the environment diagnostic; it does

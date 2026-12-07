@@ -1,0 +1,100 @@
+[
+ {
+  "arguments": {
+   "query": "Fjord"
+  },
+  "callId": "call_5e992fba19694a3f9249c55c",
+  "conversationId": "chat-18eee5b8bb8348c8-26",
+  "rememberable": true,
+  "requestId": "host:durable-0752c13002922daeab4642a8602a3d21:37:call_5e992fba19694a3f9249c55c",
+  "scopeKind": "path",
+  "scopeValue": "",
+  "tool": "glass.workspace.search"
+ },
+ {
+  "arguments": {
+   "target": "r10:cb5e38f45-ec3e-4488-ac89-698911649fb7:b7",
+   "text": "tomsmith"
+  },
+  "callId": "call_aa41745726f44037b39a8311",
+  "category": "sign_in",
+  "conversationId": "chat-18eee4972b9062e0-b0",
+  "detail": "Sign in to the-internet.herokuapp.com",
+  "rememberable": false,
+  "requestId": "host:durable-5508c4822867faed5b03aad7cc78cb91:83:call_aa41745726f44037b39a8311",
+  "scopeKind": "origin",
+  "scopeValue": "https://the-internet.herokuapp.com",
+  "signIn": {
+   "fields": [
+    {
+     "id": "r10:cb5e38f45-ec3e-4488-ac89-698911649fb7:b7",
+     "label": "Username",
+     "secret": false
+    },
+    {
+     "id": "r10:cb5e38f45-ec3e-4488-ac89-698911649fb7:b8",
+     "label": "Password",
+     "secret": true
+    }
+   ],
+   "kind": "browser",
+   "mode": "credentials",
+   "origin": "https://the-internet.herokuapp.com"
+  },
+  "tool": "glass.browser.type"
+ },
+ {
+  "arguments": {
+   "fields": [
+    {
+     "target": "r10:c3751be04-565f-439f-bff0-c96c2faf9418:b7",
+     "value": "tomsmith"
+    },
+    {
+     "target": "r10:c3751be04-565f-439f-bff0-c96c2faf9418:b8",
+     "value": "SuperSecretPassword!"
+    }
+   ]
+  },
+  "callId": "call_0efa9aaf51504a9bade5de39",
+  "category": "sign_in",
+  "conversationId": "chat-18eee48189b898a8-92",
+  "detail": "Sign in to the-internet.herokuapp.com",
+  "rememberable": false,
+  "requestId": "host:durable-ceaa9ca1aff0f0ee8e72501d0b0354c1:164:call_0efa9aaf51504a9bade5de39",
+  "scopeKind": "origin",
+  "scopeValue": "https://the-internet.herokuapp.com",
+  "signIn": {
+   "fields": [
+    {
+     "id": "r10:c3751be04-565f-439f-bff0-c96c2faf9418:b7",
+     "label": "Username",
+     "secret": false
+    },
+    {
+     "id": "r10:c3751be04-565f-439f-bff0-c96c2faf9418:b8",
+     "label": "Password",
+     "secret": true
+    }
+   ],
+   "kind": "browser",
+   "mode": "credentials",
+   "origin": "https://the-internet.herokuapp.com"
+  },
+  "tool": "glass.browser.fill_form"
+ },
+ {
+  "arguments": {
+   "target": "text=Place Order"
+  },
+  "callId": "call_13316ab098b54a5c85bb8744",
+  "category": "payment",
+  "conversationId": "chat-18eee49fdb13c308-ca",
+  "detail": "confirm payment for text=Place Order",
+  "rememberable": false,
+  "requestId": "host:durable-cedd2913f1a44b7a2f11ff813eecf0e4:1495:call_13316ab098b54a5c85bb8744",
+  "scopeKind": "origin",
+  "scopeValue": "https://www.demoblaze.com",
+  "tool": "glass.browser.click"
+ }
+]

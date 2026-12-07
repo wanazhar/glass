@@ -1,0 +1,18 @@
+[
+  {
+    "tools": false,
+    "rendered": true,
+    "clean": true,
+    "pass": false,
+    "toolsRun": [
+      "glass.marble.delegate"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "ing here rests on them, and I didn't read Nasdaq's trader corporate-actions alerts directly \u2014 the Nasdaq names are sourced to the companies' own SEC filings. An aggregator ([signal8.ai](https://signal8.ai/reverse-splits)) claims 24 US reverse splits between 7 Dec and 5 Jan; that count is unverified.\n\nResearcher did the sourcing and verification; I set the scope and the caveats. **Decision: treat the table as the working list and CETX as unconfirmed** \u2014 if you want, I'll have Researcher pull the Nasdaq and NYSE American corporate-actions notices to firm up CETX, MYND and the mid-December names.",
+    "role": "lead",
+    "case": "reverse-split",
+    "conversationId": "chat-18eec121cb3befd8-11d",
+    "seconds": 329
+  }
+]

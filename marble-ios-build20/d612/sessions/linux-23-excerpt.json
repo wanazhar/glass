@@ -1,0 +1,1998 @@
+{
+ "launch_entries": [],
+ "control": {
+  "autonomy": {
+   "askBeforeEverything": false,
+   "delete": true,
+   "irreversible": true,
+   "payment": true,
+   "sendAsUser": true,
+   "signIn": true
+  },
+  "browserRestricted": false,
+  "deniedPaths": [
+   ".git",
+   ".ssh",
+   ".env",
+   "node_modules"
+  ],
+  "grants": [
+   {
+    "createdAt": 1796578220979,
+    "id": "grant-1a24c681bb3-0",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.desktop.status",
+    "uses": 29
+   },
+   {
+    "createdAt": 1796578263697,
+    "id": "grant-1a24c68c291-1",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "xfce4-terminal-emulator.desktop",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796578294111,
+    "id": "grant-1a24c69395f-2",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.desktop.observe",
+    "uses": 16
+   },
+   {
+    "createdAt": 1796578300599,
+    "id": "grant-1a24c6952b7-3",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.desktop.windows",
+    "uses": 40
+   },
+   {
+    "createdAt": 1796578407962,
+    "id": "grant-1a24c6af61a-5",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "xfce4-file-manager.desktop",
+    "tool": "glass.desktop.launch_app",
+    "uses": 2
+   },
+   {
+    "createdAt": 1796606056409,
+    "id": "grant-1a24e10d7d9-0",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "xfce4-terminal.desktop",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796617310939,
+    "id": "grant-1a24ebc92db-0",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.desktop.screenshot",
+    "uses": 53
+   },
+   {
+    "createdAt": 1796617323003,
+    "id": "grant-1a24ebcc1fb-1",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "xfce4-terminal",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796617339071,
+    "id": "grant-1a24ebd00bf-2",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "xterm",
+    "tool": "glass.desktop.launch_app",
+    "uses": 0
+   },
+   {
+    "createdAt": 1796617367249,
+    "id": "grant-1a24ebd6ed1-3",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.desktop.wait",
+    "uses": 19
+   },
+   {
+    "createdAt": 1796618860880,
+    "id": "grant-1a24ed43950-4",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "org.kde.konsole",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796619275836,
+    "id": "grant-1a24eda8e3c-5",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.workspace.read",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796619344388,
+    "id": "grant-1a24edb9a04-6",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.workspace.list",
+    "uses": 3
+   },
+   {
+    "createdAt": 1796620067330,
+    "id": "grant-1a24ee6a202-7",
+    "pathPrefix": "",
+    "scopeKind": "path",
+    "scopeValue": "",
+    "tool": "glass.workspace.search",
+    "uses": 0
+   },
+   {
+    "createdAt": 1796621793055,
+    "id": "grant-1a24f00f71f-0",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "google-chrome",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796621797227,
+    "id": "grant-1a24f01076b-1",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "chromium_chromium",
+    "tool": "glass.desktop.launch_app",
+    "uses": 4
+   },
+   {
+    "createdAt": 1796621817847,
+    "id": "grant-1a24f0157f7-2",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "ghostty_ghostty",
+    "tool": "glass.desktop.launch_app",
+    "uses": 1
+   },
+   {
+    "createdAt": 1796622543661,
+    "id": "grant-1a24f0c6b2d-3",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "chrome",
+    "tool": "glass.desktop.launch_app",
+    "uses": 0
+   },
+   {
+    "createdAt": 1796632139875,
+    "id": "grant-1a24f9ed863-0",
+    "pathPrefix": "",
+    "scopeKind": "app",
+    "scopeValue": "chromium",
+    "tool": "glass.desktop.launch_app",
+    "uses": 0
+   }
+  ],
+  "ledger": [
+   {
+    "at": 1796619542263,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796619550349,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796619558397,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796619573002,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796619627067,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796619632603,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796619651293,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.act"
+   },
+   {
+    "at": 1796619669817,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796619725952,
+    "conversationId": "chat-18eedf6d7843e430-6d",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-c9c11ca13652b49807317ea75c718a77",
+    "tool": "glass.marble.delegate"
+   },
+   {
+    "at": 1796619732917,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.tools.list"
+   },
+   {
+    "at": 1796619750424,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.browser.tabs"
+   },
+   {
+    "at": 1796619757428,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.browser.navigate"
+   },
+   {
+    "at": 1796619867823,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796619874677,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796619885573,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796619889811,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796619912018,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796619924087,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796619937935,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796619967298,
+    "conversationId": "chat-18eee03f7d2a9b74-82",
+    "decision": "allowed",
+    "path": ".gc-artifacts/desktop/desktop-18eee0509c378ab0-87.jpg",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-b9091c1124e7e6f750862110e3e0a65f",
+    "tool": "glass.reply.attach"
+   },
+   {
+    "at": 1796620026310,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796620043773,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.browser.screenshot"
+   },
+   {
+    "at": 1796620067340,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.workspace.search"
+   },
+   {
+    "at": 1796620076656,
+    "conversationId": "chat-18eee01f327707a2-7e",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-309de0dd1206e7b2df7dd5068a28b871",
+    "tool": "glass.marble.list"
+   },
+   {
+    "at": 1796620416422,
+    "conversationId": "chat-18eee0be87a10978-2",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-4e13b55da3e7d90b8e20141acc94d751",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620421264,
+    "conversationId": "chat-18eee0be87a10978-2",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-4e13b55da3e7d90b8e20141acc94d751",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796620437364,
+    "conversationId": "chat-18eee0c2232182b0-9",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-dcfba04e87341c988b2de8b405119c2d",
+    "tool": "glass.marble.list"
+   },
+   {
+    "at": 1796620447933,
+    "conversationId": "chat-18eee0c2232182b0-9",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-dcfba04e87341c988b2de8b405119c2d",
+    "tool": "glass.marble.handoff"
+   },
+   {
+    "at": 1796620461904,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-9d7bafca1212e9f9d85babed912818f0",
+    "tool": "glass.browser.navigate"
+   },
+   {
+    "at": 1796620466472,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-9d7bafca1212e9f9d85babed912818f0",
+    "tool": "glass.browser.dismiss_consent"
+   },
+   {
+    "at": 1796620469624,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-9d7bafca1212e9f9d85babed912818f0",
+    "tool": "glass.browser.snapshot"
+   },
+   {
+    "at": 1796620475141,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-9d7bafca1212e9f9d85babed912818f0",
+    "tool": "glass.browser.verify"
+   },
+   {
+    "at": 1796620482806,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-9d7bafca1212e9f9d85babed912818f0",
+    "tool": "glass.browser.screenshot"
+   },
+   {
+    "at": 1796620501083,
+    "conversationId": "chat-18eee0d1ad536aa3-17",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-cb4f8377a3534972e975e69412f75628",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620507030,
+    "conversationId": "chat-18eee0d1ad536aa3-17",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-cb4f8377a3534972e975e69412f75628",
+    "tool": "glass.tools.list"
+   },
+   {
+    "at": 1796620513904,
+    "conversationId": "chat-18eee0d1ad536aa3-17",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-cb4f8377a3534972e975e69412f75628",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796620531113,
+    "conversationId": "chat-18eee0d1ad536aa3-17",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-cb4f8377a3534972e975e69412f75628",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620688510,
+    "conversationId": "chat-18eee0f90f992405-1d",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-0143d11a656f29e2273a877c26126c5f",
+    "tool": "glass.marble.ask"
+   },
+   {
+    "at": 1796620694162,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://example.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-2b054fa638cd64b13cf467ce51efa461",
+    "tool": "glass.browser.navigate"
+   },
+   {
+    "at": 1796620698984,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://example.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-2b054fa638cd64b13cf467ce51efa461",
+    "tool": "glass.browser.verify"
+   },
+   {
+    "at": 1796620755031,
+    "conversationId": "chat-18eee10c355de75f-32",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-687b46e679da39d89b28d2394d9ccb37",
+    "tool": "glass.marble.delegate"
+   },
+   {
+    "at": 1796620758741,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.navigate"
+   },
+   {
+    "at": 1796620765700,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.snapshot"
+   },
+   {
+    "at": 1796620777371,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.screenshot"
+   },
+   {
+    "at": 1796620783147,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.screenshot"
+   },
+   {
+    "at": 1796620791906,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.extract"
+   },
+   {
+    "at": 1796620804715,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.find"
+   },
+   {
+    "at": 1796620815537,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.snapshot"
+   },
+   {
+    "at": 1796620828979,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": ".gc-artifacts/browser/browser-1796620783314445455.png",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.reply.attach"
+   },
+   {
+    "at": 1796620840719,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.demoblaze.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-b5a96466b537917e6cb36d4c8ec39591",
+    "tool": "glass.browser.snapshot"
+   },
+   {
+    "at": 1796620853914,
+    "conversationId": "chat-18eee10c355de75f-32",
+    "decision": "allowed",
+    "path": ".gc-artifacts/browser/browser-1796620783314445455.png",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-e196e7b72a1966f7334889cd0e276d08",
+    "tool": "glass.reply.attach"
+   },
+   {
+    "at": 1796620858405,
+    "conversationId": "chat-18eee10c355de75f-32",
+    "decision": "allowed",
+    "path": ".gc-artifacts",
+    "reason": "grant grant-1a24edb9a04-6 already allows glass.workspace.list in whole workspace",
+    "taskId": "generation-e196e7b72a1966f7334889cd0e276d08",
+    "tool": "glass.workspace.list"
+   },
+   {
+    "at": 1796620864008,
+    "conversationId": "chat-18eee10c355de75f-32",
+    "decision": "allowed",
+    "path": ".",
+    "reason": "grant grant-1a24edb9a04-6 already allows glass.workspace.list in whole workspace",
+    "taskId": "generation-e196e7b72a1966f7334889cd0e276d08",
+    "tool": "glass.workspace.list"
+   },
+   {
+    "at": 1796620869972,
+    "conversationId": "chat-18eee10c355de75f-32",
+    "decision": "allowed",
+    "path": ".glass",
+    "reason": "grant grant-1a24edb9a04-6 already allows glass.workspace.list in whole workspace",
+    "taskId": "generation-e196e7b72a1966f7334889cd0e276d08",
+    "tool": "glass.workspace.list"
+   },
+   {
+    "at": 1796620887094,
+    "conversationId": "chat-18eee12c73fb408d-43",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-93cb513b553208a1b3279f5693f090e0",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620887278,
+    "conversationId": "chat-18eee12c73fb408d-43",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-93cb513b553208a1b3279f5693f090e0",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796620900681,
+    "conversationId": "chat-18eee1300e8feeb5-4a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-dbcdff9041b06e145df43e39c092e93e",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620917574,
+    "conversationId": "chat-18eee133adb2ccec-4f",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-da82361c686969a5b7979af50612676f",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620939001,
+    "conversationId": "chat-18eee13748991a1b-54",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-dca4436aef460dad1be932204dd19b6a",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796620966701,
+    "conversationId": "chat-18eee13d4575e93d-59",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-e303cc84e0c4ee6fca10a689f116a553",
+    "tool": "glass.marble.list"
+   },
+   {
+    "at": 1796620970964,
+    "conversationId": "chat-18eee13d4575e93d-59",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-e303cc84e0c4ee6fca10a689f116a553",
+    "tool": "glass.marble.handoff"
+   },
+   {
+    "at": 1796620976159,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-82f896f65420d5eab6fb5579f6d0aa5a",
+    "tool": "glass.browser.navigate"
+   },
+   {
+    "at": 1796620981682,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-82f896f65420d5eab6fb5579f6d0aa5a",
+    "tool": "glass.browser.dismiss_consent"
+   },
+   {
+    "at": 1796620984829,
+    "conversationId": "chat-18eee0c74ff6bdb3-10",
+    "decision": "allowed",
+    "path": "https://www.google.com",
+    "reason": "no-risk browser actions in the Workspace profile do not need approval",
+    "taskId": "generation-82f896f65420d5eab6fb5579f6d0aa5a",
+    "tool": "glass.browser.screenshot"
+   },
+   {
+    "at": 1796620994366,
+    "conversationId": "chat-18eee145a4732c15-65",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-6b78ff68a8e0e0c4e2e4328170dc96e8",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796621009918,
+    "conversationId": "chat-18eee1493d99f75b-6a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-95c5055b02d8dc75d3ea4b84a81d4b2b",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796621313582,
+    "conversationId": "chat-18eee18eb9b9be7d-0",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-92c67880198751b7a43ee16c95038690",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796621330575,
+    "conversationId": "chat-18eee193890c7882-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-e3584d665e9404630693a8d953368e46",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796621349799,
+    "conversationId": "chat-18eee1985451a0ca-c",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-8197fc8789f75a6f8a6702457b435e1a",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796621755431,
+    "conversationId": "chat-18eee1f68708c5fd-0",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-dfff4fc36d3f42893a03f9d6440855e5",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796621772696,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796621776265,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796621776573,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796621793125,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "google-chrome",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796621797297,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "chromium_chromium",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796621817917,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "ghostty_ghostty",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796621838421,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621844180,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796621854832,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621861358,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796621874568,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796621874842,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796621900142,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621912465,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621920687,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621929442,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796621957630,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621970011,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796621977973,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622002974,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622011194,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622022461,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796622032535,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622060827,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "google-chrome",
+    "reason": "grant grant-1a24f00f71f-0 already allows glass.desktop.launch_app in google-chrome",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796622072310,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "chromium_chromium",
+    "reason": "grant grant-1a24f01076b-1 already allows glass.desktop.launch_app in chromium_chromium",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796622090838,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796622098371,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622114036,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622126378,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622134610,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622141467,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622167490,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622175719,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622184752,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796622195706,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622208435,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796622218081,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622229368,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622237599,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622245826,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622257113,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796622270836,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796622276443,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622276750,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622303673,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622311971,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622320251,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622329277,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622340881,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622353306,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622362276,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622378075,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622386339,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622394449,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622406980,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622419369,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622427165,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622448277,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622456543,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622463737,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622494083,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622506462,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622514607,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622535443,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622543748,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "chrome",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796622550759,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "chromium_chromium",
+    "reason": "grant grant-1a24f01076b-1 already allows glass.desktop.launch_app in chromium_chromium",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796622580983,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622593387,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622601749,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622609863,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622638929,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622647236,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622654946,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622667953,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622676292,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796622683037,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796622693225,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796622719209,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796622736924,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796622737246,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796622749684,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796622758107,
+    "conversationId": "chat-18eee1fa2123a8ea-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-00e8210b9f24127b82c45c1481d0c103",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796623066537,
+    "conversationId": "chat-18eee32629a5cd88-0",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-52f9b39b35a833944b356c9b54408565",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796623084001,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796623084213,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796623095976,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c69395f-2 already allows glass.desktop.observe in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.observe"
+   },
+   {
+    "at": 1796623108047,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623122990,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623129705,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623139490,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623143936,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796623156630,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623163315,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796623180841,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623188880,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623211571,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796623234570,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623241796,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623259392,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623265162,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623288356,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623300839,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623327449,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796623360671,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623375551,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623383821,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623392226,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796623416595,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796623421611,
+    "conversationId": "chat-18eee32afe5fb7f6-7",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-3700cd2657efc37eea480a5db4621dc2",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623437782,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796623441357,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796623441751,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623462697,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623470987,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623483452,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "approved",
+    "path": "",
+    "reason": "approved on this surface",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.input"
+   },
+   {
+    "at": 1796623492367,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebd6ed1-3 already allows glass.desktop.wait in whole workspace",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.wait"
+   },
+   {
+    "at": 1796623504217,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796623516395,
+    "conversationId": "chat-18eee37daee12487-14",
+    "decision": "allowed",
+    "path": ".gc-artifacts/desktop/desktop-18eee38ef2ce0d2a-18.jpg",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-6312c7601152a9381ee2f4f31707e3c0",
+    "tool": "glass.reply.attach"
+   },
+   {
+    "at": 1796630259911,
+    "conversationId": "chat-18eee9b2f14b700b-1e",
+    "decision": "allowed",
+    "path": "",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-b6bfa201cb63d919a848085af2bd9a73",
+    "tool": "glass.screen.capture"
+   },
+   {
+    "at": 1796630606850,
+    "conversationId": "chat-18eeea0301b89a06-23",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-e4d3301f17b6c32129374ff17337e938",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796630613891,
+    "conversationId": "chat-18eeea0301b89a06-23",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24ebc92db-0 already allows glass.desktop.screenshot in whole workspace",
+    "taskId": "generation-e4d3301f17b6c32129374ff17337e938",
+    "tool": "glass.desktop.screenshot"
+   },
+   {
+    "at": 1796630625454,
+    "conversationId": "chat-18eeea0301b89a06-23",
+    "decision": "allowed",
+    "path": ".gc-artifacts/desktop/desktop-18eeea064ab3d807-26.jpg",
+    "reason": "Marble answers its own tools without an approval card",
+    "taskId": "generation-e4d3301f17b6c32129374ff17337e938",
+    "tool": "glass.reply.attach"
+   },
+   {
+    "at": 1796632117175,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c681bb3-0 already allows glass.desktop.status in whole workspace",
+    "taskId": "generation-21dcb54aa1e55550a26a07317c9ece54",
+    "tool": "glass.desktop.status"
+   },
+   {
+    "at": 1796632139985,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "approved",
+    "path": "chromium",
+    "reason": "approved on this surface",
+    "taskId": "generation-21dcb54aa1e55550a26a07317c9ece54",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796632143774,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "chromium_chromium",
+    "reason": "grant grant-1a24f01076b-1 already allows glass.desktop.launch_app in chromium_chromium",
+    "taskId": "generation-21dcb54aa1e55550a26a07317c9ece54",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796632148317,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-21dcb54aa1e55550a26a07317c9ece54",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796632290351,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "chromium_chromium",
+    "reason": "grant grant-1a24f01076b-1 already allows glass.desktop.launch_app in chromium_chromium",
+    "taskId": "generation-e5acbdb313469d3e1e2bb939e318d23d",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796632294963,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-e5acbdb313469d3e1e2bb939e318d23d",
+    "tool": "glass.desktop.windows"
+   },
+   {
+    "at": 1796632382730,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "ghostty_ghostty",
+    "reason": "grant grant-1a24f0157f7-2 already allows glass.desktop.launch_app in ghostty_ghostty",
+    "taskId": "generation-3af6209ac8c7609640b6657a3cdfae02",
+    "tool": "glass.desktop.launch_app"
+   },
+   {
+    "at": 1796632387482,
+    "conversationId": "chat-18eeeb5f4cc1650b-2a",
+    "decision": "allowed",
+    "path": "",
+    "reason": "grant grant-1a24c6952b7-3 already allows glass.desktop.windows in whole workspace",
+    "taskId": "generation-3af6209ac8c7609640b6657a3cdfae02",
+    "tool": "glass.desktop.windows"
+   }
+  ],
+  "paused": false,
+  "profile": "workspace",
+  "queue": []
+ }
+}

@@ -1,0 +1,130 @@
+{
+  "scope": "Line 8; filtered Core projection and visible user/assistant messages only; no request traces or config",
+  "chats": [
+    {
+      "id": "chat-18eebc1c2500df98-6a",
+      "messages": [
+        {
+          "at": 1796580141183,
+          "kind": "user",
+          "text": "For this chat only, the code word is AMBER. Reply only ACK."
+        },
+        {
+          "at": 1796580146172,
+          "kind": "assistant",
+          "text": "ACK"
+        },
+        {
+          "at": 1796580151316,
+          "kind": "user",
+          "text": "Change the code word to FROST. Reply only ACK."
+        },
+        {
+          "at": 1796580159593,
+          "kind": "assistant",
+          "text": "ACK"
+        },
+        {
+          "at": 1796580207619,
+          "kind": "user",
+          "text": "/compact"
+        },
+        {
+          "at": 1796580231198,
+          "kind": "assistant",
+          "text": "Compacted. Codeword AMBER is noted for this chat only, and there's nothing else in progress \u2014 ready when you are."
+        }
+      ],
+      "coreProjections": [
+        {
+          "projection": "durable-4fbfc166a81a431dc61c2ec40f74f8d6.jsonl",
+          "recordKinds": {
+            "user": 2,
+            "reasoning": 3,
+            "custom": 4,
+            "assistant": 2
+          },
+          "stateTodoNotesCompaction": []
+        },
+        {
+          "projection": "durable-58ce2bbd2c1130541638fbfe9a602631.jsonl",
+          "recordKinds": {
+            "user": 2,
+            "reasoning": 84,
+            "custom": 6,
+            "assistant": 2,
+            "call": 1,
+            "state": 1,
+            "tool": 1
+          },
+          "stateTodoNotesCompaction": [
+            {
+              "items": [
+                "Chat codeword for this session: AMBER (user said: this chat only, do not carry beyond this chat).",
+                "No other tasks pending in this chat."
+              ],
+              "k": "state"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chat-18eebc315de1b4f8-88",
+      "messages": [
+        {
+          "at": 1796580141183,
+          "kind": "user",
+          "text": "For this chat only, the code word is AMBER. Reply only ACK."
+        },
+        {
+          "at": 1796580146172,
+          "kind": "assistant",
+          "text": "ACK"
+        },
+        {
+          "at": 1796580242495,
+          "kind": "user",
+          "text": "What is the code word? Reply with the word only."
+        },
+        {
+          "at": 1796580251506,
+          "kind": "assistant",
+          "text": "AMBER"
+        }
+      ],
+      "coreProjections": [
+        {
+          "projection": "durable-4fbfc166a81a431dc61c2ec40f74f8d6.jsonl",
+          "recordKinds": {
+            "user": 2,
+            "reasoning": 3,
+            "custom": 4,
+            "assistant": 2
+          },
+          "stateTodoNotesCompaction": []
+        },
+        {
+          "projection": "durable-58ce2bbd2c1130541638fbfe9a602631.jsonl",
+          "recordKinds": {
+            "user": 2,
+            "reasoning": 84,
+            "custom": 2,
+            "assistant": 1
+          },
+          "stateTodoNotesCompaction": []
+        },
+        {
+          "projection": "durable-88909dfdb8b1b8350400293f1d5b89b1.jsonl",
+          "recordKinds": {
+            "user": 1,
+            "reasoning": 54,
+            "custom": 2,
+            "assistant": 1
+          },
+          "stateTodoNotesCompaction": []
+        }
+      ]
+    }
+  ]
+}

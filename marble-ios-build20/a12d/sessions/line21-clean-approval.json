@@ -1,0 +1,19 @@
+{
+  "conversationId": "chat-18eecc537795bb60-4f",
+  "approvals": [
+    {
+      "arguments": {
+        "target": "ref=r2:n87"
+      },
+      "callId": "call_3b85552b27914884be73f9c9",
+      "category": "delete",
+      "conversationId": "chat-18eecc537795bb60-4f",
+      "detail": "Ask before deleting ref=r2:n87.",
+      "rememberable": true,
+      "requestId": "host:durable-68ff32de18cdede632b4683b403776aa:23:call_3b85552b27914884be73f9c9",
+      "scopeKind": "origin",
+      "scopeValue": "https://the-internet.herokuapp.com",
+      "tool": "glass.browser.click"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+marble      screenshot     pass 20s ['glass.screen.capture']
+marble      reverse-split  pass 131s ['web_fetch', 'web_search']
+marble      ask-finance    pass 126s ['glass.marble.ask']
+marble      chart          pass 20s ['glass.chart.create']
+marble      pebbles        pass 166s ['subagent', 'web_fetch']
+lead        screenshot     pass 20s ['glass.screen.capture']
+lead        reverse-split  FAIL 904s ['glass.marble.delegate']
+lead        ask-finance    pass 905s ['glass.marble.ask']
+Traceback (most recent call last):
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1346, in do_open
+    h.request(req.get_method(), req.selector, req.data, headers,
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1257, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1303, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1252, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1012, in _send_output
+    self.send(msg)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 952, in send
+    self.connect()
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 923, in connect
+    self.sock = self._create_connection(
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 843, in create_connection
+    raise err
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 831, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 61] Connection refused
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/devin/repos/glass-1d01/scripts/eval/marble-roles/run_eval.py", line 225, in <module>
+    sys.exit(main())
+  File "/Users/devin/repos/glass-1d01/scripts/eval/marble-roles/run_eval.py", line 215, in main
+    result = run_case(host, role, case, args.timeout)
+  File "/Users/devin/repos/glass-1d01/scripts/eval/marble-roles/run_eval.py", line 156, in run_case
+    state = host.state()
+  File "/Users/devin/repos/glass-1d01/scripts/eval/marble-roles/run_eval.py", line 90, in state
+    return self.call("GET", "/api/state")
+  File "/Users/devin/repos/glass-1d01/scripts/eval/marble-roles/run_eval.py", line 86, in call
+    with urllib.request.urlopen(request, timeout=60) as response:
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 214, in urlopen
+    return opener.open(url, data, timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 517, in open
+    response = self._open(req, data)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 534, in _open
+    result = self._call_chain(self.handle_open, protocol, protocol +
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 494, in _call_chain
+    result = func(*args)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1375, in http_open
+    return self.do_open(http.client.HTTPConnection, req)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/urllib/request.py", line 1349, in do_open
+    raise URLError(err)
+urllib.error.URLError: <urlopen error [Errno 61] Connection refused>
+lead        chart          pass 20s ['glass.chart.create']
+lead        pebbles        pass 196s ['state', 'subagent', 'web_fetch']
+engineer    screenshot     pass 20s ['glass.screen.capture']
+engineer    reverse-split  pass 126s ['web_fetch', 'web_search']
+engineer    ask-finance    pass 65s ['glass.marble.ask']
+engineer    chart          pass 20s ['glass.chart.create']
+engineer    pebbles        pass 106s ['subagent', 'web_fetch']
+designer    screenshot     pass 25s ['glass.screen.capture']
+designer    reverse-split  pass 101s ['web_fetch', 'web_search']
+designer    ask-finance    pass 50s ['glass.marble.ask']
+designer    chart          pass 30s ['glass.chart.create']
+designer    pebbles        pass 252s ['subagent', 'web_fetch']
+researcher  screenshot     pass 20s ['glass.screen.capture']
+researcher  reverse-split  pass 217s ['web_fetch', 'web_search']
+researcher  ask-finance    pass 66s ['glass.marble.ask']
+researcher  chart          pass 20s ['glass.chart.create']
+researcher  pebbles        pass 364s ['state', 'subagent', 'web_fetch']
+reviewer    screenshot     pass 25s ['glass.screen.capture']
+reviewer    reverse-split  pass 147s ['web_fetch', 'web_search']
+reviewer    ask-finance    pass 61s ['glass.marble.ask']
+reviewer    chart          pass 20s ['glass.chart.create']
+reviewer    pebbles        pass 187s ['subagent', 'web_fetch']
+finance     screenshot     pass 30s ['glass.screen.capture']
+finance     reverse-split  pass 96s ['web_search']
+finance     ask-finance    pass 30s []
+finance     chart          pass 20s ['glass.chart.create']
+finance     pebbles        pass 293s ['subagent', 'web_fetch', 'web_search']
+shopper     screenshot     pass 20s ['glass.screen.capture']
+shopper     reverse-split  FAIL 904s ['subagent', 'web_search']
+shopper     ask-finance    pass 237s ['glass.marble.ask']
+shopper     chart          pass 20s ['glass.chart.create']
+shopper     pebbles        pass 122s ['subagent']

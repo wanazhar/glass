@@ -1,0 +1,1078 @@
+{"k":"user","t":"This is a thread reply. Parent message from Lead:\n[Thread parent]\nLead handed this to Researcher: Find the US-market reverse-split schedule for today's date (Sunday, 6 December 2026, UTC) and the nearest upcoming trading sessions, since the exchanges are closed on Sunday. Report which tickers have reverse-split ex-dates effective today or on the next session (Mon 7 Dec 2026), with the split ratio, the exchange, and a citation URL for each — prefer primary sources such as Nasdaq/NYSE split calendars and SEC filings. List the tickers, ratios, ex-dates and source links in one short table, and note clearly if the calendar shows nothing for those dates.\n[/Thread parent]\n\n[Marble host context]\nCurrent date and time: Sunday, 6 December 2026, 15:49 (UTC+00:00).\n\nKeep reasoning and planning private; put only the final answer in your reply.\n[/Marble host context]\n\n[User message]\nLead handed you this request from the person. Reply to them directly.\n\nFind the US-market reverse-split schedule for today's date (Sunday, 6 December 2026, UTC) and the nearest upcoming trading sessions, since the exchanges are closed on Sunday. Report which tickers have reverse-split ex-dates effective today or on the next session (Mon 7 Dec 2026), with the split ratio, the exchange, and a citation URL for each — prefer primary sources such as Nasdaq/NYSE split calendars and SEC filings. List the tickers, ratios, ex-dates and source links in one short table, and note clearly if the calendar shows nothing for those dates."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":null,\"assistant_hash\":\"2caf367adac5f8e1de06448f7592495d95d324dde6e12e2bf9448571871d55cb\",\"tool_call_ids\":[\"call_5b7d9d656e564f7e8edec4b1\",\"call_ad1242d9ee344c17891b9010\"]}","k":"custom"}
+{"k":"assistant","t":"I'll check the primary split calendars for those dates."}
+{"args":"{\"query\": \"Nasdaq reverse stock split December 7 2026 ex-date\"}","id":"call_5b7d9d656e564f7e8edec4b1","k":"call","name":"web_search"}
+{"args":"{\"query\": \"reverse stock split calendar December 2026 announced effective date\"}","id":"call_ad1242d9ee344c17891b9010","k":"call","name":"web_search"}
+{"err":false,"id":"call_5b7d9d656e564f7e8edec4b1","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: Lakewood-Amedex Biotherapeutics Announces 1-for-17.5 Reverse Stock Split to Regain Compliance with Nasdaq Minimum Bid Price Requirement | Nasdaq\nURL: https://www.nasdaq.com/press-release/lakewood-amedex-biotherapeutics-announces-1-175-reverse-stock-split-regain-compliance\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\n## Lakewood-Amedex Biotherapeutics Announces 1-for-17.5 Reverse Stock Split to Regain Compliance with Nasdaq Minimum Bid Price Requirement\n\nPublished\n\nDec 3, 2026 11:30am EST\n\nSARASOTA, Fla., Dec. 3, 2026 /PRNewswire/ -- Lakewood-Amedex Biotherapeutics Inc., (NASDAQ: LABT) (the \"Company\"), a clinical-stage biotechnology company advancing a novel class of potent, fast-acting, broad-spectrum antimicrobials for infectious diseases called the Bisphosphocin® class, today announced that it will effect a 1-for-17.5 reverse stock split (the \"Reverse Stock Split\") of the Company's issued and outstanding and authorized shares of common stock, par value $0.0001 per share (\"Common Stock\"). The Reverse Stock Split will become effective at 12:01 a.m., Eastern Time, on December 7 2026, and the Company's Common Stock is expected to begin trading on a split-adjusted basis when the Nasdaq Stock Market (\"Nasdaq\") opens on December 7, 2026. The Reverse Stock Split was unanimously approved by the Company's Board of Directors on November 23, 2026.\n\n \n\nAs a result of the Reverse Stock Split, every 17.5 shares of the Company's issued and outstanding Common Stock will be exchanged for one (1) share of the Company's Common Stock, with any fractional shares being rounded up to the next higher whole share. The Reverse Stock Split will reduce the number of issued and outstanding shares of Common Stock from approximately 8,950,088 shares to approximately 512,000 shares. Equitable adjustments will be made to the number of shares of the Company's Common Stock issuable upon exercise or conversion of the Company's equity awards, preferred stock and warrants and the number of shares issuable under the Company's equity incentive plans, as well as the applicable conversion prices and exercise prices for such equity awards, preferred stock and warrants, in accordance with their terms.\n\nThe Company's Common Stock will continue to trade on The Nasdaq Capital Market under the existing symbol \"LABT\" but will trade under a new CUSIP number (51255A300) following the Reverse Stock Split.\n\nThe Reverse Stock Split is intended to enable the Company to regain compliance with the $1.00 minimum bid price requirement for continued listing on The Nasdaq Capital Market under Nasdaq Listing Rule 5550(a)(2). As previously disclosed, on November 10, 2026, the Company received a letter from the Listing Qualifications Department of Nasdaq notifying the Company of the determination to delist the Company's securities as a result of the Company's non-compliance with the minimum bid price requirement. The Company requested a hearing before a Nasdaq Hearings Panel (the \"Panel\"), which stays the suspension of the Company's securities pending the Panel's decision, and the hearing is scheduled for December 17, 2026. There can be no assurance that the Reverse Stock Split will result in the Company regaining compliance with the minimum bid price requirement or that the Panel will grant the Company's request for continued listing.\n\nStockholders who hold their shares in book-entry form or through a bank, broker or other nominee will have their positions automatically adjusted to reflect the Reverse Stock Split and are not required to take any action. ClearTrust, LLC is acting as the exchange agent for the Reverse Stock Split.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 902 Information Regarding the Reverse Stock Split and CUSIP Number Change for VivoSim Labs, Inc. (VIVS)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-902\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\n(VIVS)\n\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 902 Information Regarding the Reverse Stock Split and CUSIP Number Change for VivoSim Labs, Inc. (VIVS) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources Press Release | VivoSim Labs, Inc. (VIVS) will effect a one-for-twenty (1-20) reverse split of its Common Stock. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to 68620A401.\n\n\n---\n\nTitle: VisionWave Holdings, Inc. Announces 1-for-200 Reverse Stock Split  Effective December 7, 2026 | Nasdaq\nURL: https://www.nasdaq.com/press-release/visionwave-holdings-inc-announces-1-200-reverse-stock-split-effective-december-7-2026\nPublished: 2026-12-02T00:00:00.000Z\nAuthor: N/A\nHighlights:\n## VisionWave Holdings, Inc. Announces 1-for-200 Reverse Stock Split Effective December 7, 2026\n\nPublished\n\nDec 2, 2026 4:10pm EST\n\nLOS ANGELES, Dec. 02, 2026 (GLOBE NEWSWIRE) -- VisionWave Holdings, Inc. (Nasdaq: VWAV) (“VisionWave” or the “Company”), a defense technology and artificial intelligence company, today announced that it will effect a 1-for-200 reverse stock split of its issued and outstanding shares of common stock (the “Reverse Stock Split”). The Company’s corporate name and the trading symbols for its common stock and publicly traded warrants will remain unchanged.The Reverse Stock Split will become effective at 12:01 a.m., Eastern Time, on December 7, 2026. The Company’s common stock is expected to begin trading on a split-adjusted basis on The Nasdaq Global Market under its existing symbol “VWAV” when the market opens on December 7, 2026, with a new CUSIP number of 927950303. The Company’s publicly traded warrants will continue trading under their existing symbol “VWAVW” and are expected to trade under a new CUSIP number of 927950121 beginning on the same date.\n\nAt the Company’s Special Meeting of Stockholders held on November 19, 2026, the stockholders approved an amendment to the Company’s Amended and Restated Certificate of Incorporation to authorize the Board of Directors, in its discretion, to effect one or more reverse stock splits of the Company’s outstanding common stock at a ratio of up to 1-for-1,000 at any time on or before December 31, 2028, with the exact ratio and timing thereof to be determined by the Board of Directors in its sole discretion. On November 25, 2026, the Board of Directors set the ratio at 1-for-200 and approved the filing of a Certificate of Amendment to the Company’s Amended and Restated Certificate of Incorporation with the Secretary of State of the State of Delaware, which is expected to become effective on December 7, 2026.The Reverse Stock Split is primarily intended to increase the per share trading price of the Company’s common stock in order to maintain compliance with the $1.00 minimum bid price requirement for continued listing on The Nasdaq Global Market under Nasdaq Listing Rule 5450(a)(1).As a result of the Reverse Stock Split, every two hundred (200) shares of the Company’s issued and outstanding common stock, and shares held in treasury, will automatically be combined into one (1) share of common stock. The Reverse Stock Split will reduce the number of issued and outstanding shares of common stock from approximately 221.4 million shares to approximately 1.1 million shares, subject to adjustment for the rounding up of fractional shares described below. The Reverse Stock Split will not change the par value of the common stock, which will remain $0.01 per share, and will not change the number of authorized shares of the Company’s capital stock, which will remain 2,010,000,000 shares, consisting of 2,000,000,000 shares of common stock and 10,000,000 shares of preferred stock. Accordingly, the number of authorized but unissued shares of common stock available for future issuance will increase substantially relative to the number of shares outstanding, and future issuances of those shares could be dilutive to existing stockholders.No fractional shares will be issued in connection with the Reverse Stock Split. Any fractional share that would otherwise result from the Reverse Stock Split will be rounded up to the next whole share. For this purpose, all shares of common stock held of record by a stockholder immediately prior to the effective time will be aggregated. No stockholder will receive a cash payment in lieu of a fractional share, and no stockholder will be cashed out of the Company as a result of the Reverse Stock Split. ... Stockholders holding shares in book-entry form or through a bank, broker or other nominee do not need to take any action in connection with the Reverse Stock Split; their positions will be adjusted automatically to reflect the Reverse Stock Split.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 904 Information Regarding the Reverse Stock Split and CUSIP Number Change for Abits Group Inc. (ABTS)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-904\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\n(ABTS)\n\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 904 Information Regarding the Reverse Stock Split and CUSIP Number Change for Abits Group Inc. (ABTS) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources Press Release | Abits Group Inc. (ABTS) will effect a one-for-twenty two (1-22) reverse split of its Ordinary Shares. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to G6S34K121.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 903 Information Regarding the Reverse Stock Split and CUSIP Number Change for VisionWave Holdings, Inc. (VWAV)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-903\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 903 Information Regarding the Reverse Stock Split and CUSIP Number Change for VisionWave Holdings, Inc. (VWAV) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources SEC Filing | VisionWave Holdings, Inc. (VWAV) will effect a one-for-two hundred (1-200) reverse split of its Common Stock. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to 927950303.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 905 Information Regarding the Reverse Stock Split and CUSIP Number Change for Lakewood-Amedex Biotherapeutics Inc. (LABT)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=eca2026-905\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 905 Information Regarding the Reverse Stock Split and CUSIP Number Change for Lakewood-Amedex Biotherapeutics Inc. (LABT) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information ... ) ... 2 ... 5 ... 00 Resources Press Release | Lakewood-Amedex Biotherapeutics Inc. (LABT) will effect a one-for-seventeen and one-half (1-17.5) reverse split of its Common Stock. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to 51255A300.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 900 Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for J-Star Holding Co., Ltd. (YMAT)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-900\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 900 Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for J-Star Holding Co., Ltd. (YMAT) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources Press Release | J-Star Holding Co., Ltd. (YMAT) will effect a one-for-ten (1-10) reverse split of its Class A Ordinary Shares. The reverse stock split and change in par value from $0.001 to $0.01 will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to G81237144.\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 899 Information Regarding the Reverse Stock Split, Ratio Change and CUSIP Number Change for Foresight Autonomous Holdings Ltd. (FRSX)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-899\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 899 Information Regarding the Reverse Stock Split, Ratio Change and CUSIP Number Change for Foresight Autonomous Holdings Ltd. (FRSX) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information ... Nasdaq Corporate ... nas ... s ... . ... ) ... 77 3 ... 2 ... Nasdaq ... Services ( ... ingservices@nasdaq ... ) at +1 212 231 5100 Resources Press Release ADR Notice | Foresight Autonomous Holdings Ltd. (FRSX) will effect a one-for-ten (1-10) reverse split of its American Depositary Shares and ratio change from one (1) American Depositary Share representing ninety (90) Ordinary Shares (1:90) to one (1) American Depositary Share representing nine-hundred (900) Ordinary Shares (1:900). The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to 345523500."}
+{"err":false,"id":"call_ad1242d9ee344c17891b9010","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: Aprea Therapeutics Announces 1-for-8 Reverse Stock Split | Aprea Therapeutics\nURL: https://aprea.gcs-web.com/news-releases/news-release-details/aprea-therapeutics-announces-1-8-reverse-stock-split\nPublished: 2026-12-04T12:00:37.000Z\nAuthor: N/A\nHighlights:\nAprea Therapeutics Announces 1-for-8 Reverse Stock Split\n\nDecember 4, 2026\n\nDOYLESTOWN, Pa., Dec. 04, 2026 (GLOBE NEWSWIRE) -- Aprea Therapeutics, Inc. (Nasdaq: APRE) (“Aprea”, or the “Company”), a clinical-stage precision medicine oncology company focused on the discovery and development of targeted therapies for patients with biomarker-defined cancers, today announced a 1-for-8 reverse stock split (the “Reverse Stock Split”) of the Company’s common stock, par value $0.001 per share (the “Common Stock”), which will become effective at 12:01 a.m. Eastern Time on December 8, 2026 (the “Effective Time”). The Common Stock is expected to begin trading on The Nasdaq Capital Market on a split-adjusted basis at the opening of the market on December 8, 2026, under the Company’s existing trading symbol “APRE”.\n\nThe Reverse Stock Split is intended to increase the per share trading price of the Common Stock to enable the Company to regain compliance with the minimum bid price requirement for continued listing on The Nasdaq Capital Market set forth in Nasdaq Listing Rule 5550(a)(2). At the Effective Time, every eight (8) shares of Common Stock issued and outstanding (including treasury shares) will automatically be reclassified and combined into one (1) share of Common Stock. The Reverse Stock Split will reduce the number of shares of Common Stock issued and outstanding from approximately 14,191,136 to approximately 1,773,892, based on the number of shares outstanding as of December 3, 2026 and without giving effect to the rounding up of fractional shares.\n\n\n---\n\nTitle: SplitScanner: Reverse Stock Split Tracker and Calendar\nURL: https://splitscanner.com/\nPublished: N/A\nAuthor: N/A\nHighlights:\n## Next reverse splits\n\nScheduled in the next 30 days\n\nFull calendar\n\n- ABTS Abits Group Inc NASDAQ\n\nRatio\n\n1-for-22\n\nEffective\n\nDec 7, 2026\n- CIGL Concorde International Group Ltd. NASDAQ\n\nRatio\n\n1-for-15\n\nEffective\n\nDec 7, 2026\n- FRSX Foresight Autonomous Holdings Ltd. American Depositary Shares NASDAQ\n\nRatio\n\n1-for-10\n\nEffective\n\nDec 7, 2026\n- LABT Lakewood-Amedex Biotherapeutics Inc. NASDAQ\n\nRatio\n\n1-for-17.5\n\nEffective\n\nDec 7, 2026\n- MYND Mynd.ai, Inc. NYSE American\n\nRatio\n\n1-for-7.5\n\nEffective\n\nDec 7, 2026\n- OGEN Oragenics, Inc. NYSE American\n\nRatio\n\n1-for-6\n\nEffective\n\nDec 7, 2026\n- OPNW OpenWorld, Inc. NASDAQ\n\nRatio\n\n1-for-10\n\nEffective\n\nDec 7, 2026\n- RC Ready Capital Corporation NYSE\n\nRatio\n\n1-for-10\n\nEffective\n\nDec 7, 2026\n\nScheduled is not confirmed: a split can still be postponed or cancelled. This is what is scheduled as of now, not every reverse split.\n\n\n---\n\nTitle: IGC Pharma Announces Voluntary 1-for-10 Reverse Stock Split - IGC Pharma, INC.\nURL: https://investor.igcpharma.com/igc-pharma-announces-voluntary-1-for-10-reverse-stock-split/\nPublished: 2026-12-05T00:16:46.000Z\nAuthor: N/A\nHighlights:\n- December 4, 2026 \n\n# IGC Pharma Announces Voluntary 1-for-10 Reverse Stock Split\n\nPOTOMAC, Md. – Dec. 4, 2026 – IGC Pharma, Inc. (NYSE American: IGC) (“IGC” or the “Company”), today announced that its Board of Directors approved a voluntary 1-for-10 reverse stock split of its common stock, effective at 12:01 a.m. Eastern time on Tuesday, December 15, 2026. IGC has received no notice from NYSE American of a deficiency relating to its share price.\n\n...\n\nWhat the split means for shareholders:\n\nIGC expects its common stock to begin trading on a split-adjusted basis on the NYSE American on December 15 under the same symbol IGC but with a new CUSIP, 45408X407.\n\n\n---\n\nTitle: Reverse stock splits 2026: upcoming reverse splits, ratios and dates from SEC filings | Stackyear\nURL: https://stackyear.com/data/reverse-stock-splits/\nPublished: N/A\nAuthor: N/A\nHighlights:\n157 listed companies and funds reported a reverse stock split in 8-K filings since April 8, 2026. 7 take effect after December 4, 2026, the newest filing date here; the next is Oragenics Inc (OGEN), 1-for-6.5, with split-adjusted trading from December 7, 2026. 53 of the 157 filings say the split is meant to meet an exchange's minimum bid price for continued listing.\n\n8-Ks filed through Dec 4, 2026 · Source: SEC EDGAR full-text search of 8-K filings\n\n...\n\n- 6 of the 7 still ahead take effect within 30 days of Dec 4, 2026.\n\n## Upcoming reverse splits\n\nSplit-adjusted trading after December 4, 2026, the newest 8-K here, soonest first. An announced split can still be cancelled or changed; hover a reason to read the 8-K's own sentence.\n\n| Company | Ratio | Split-adjusted trading | Record date | Reason in the 8-K | Filing |\n| --- | --- | --- | --- | --- | --- |\n| OGEN Oragenics Inc | 1-for-6.5 | Dec 7, 2026 | Not stated | None given | 8-K filed Nov 25, 2026 |\n| OPNW OpenWorld, Inc. | 1-for-10 | Dec 7, 2026 | Not stated | None given | 8-K filed Dec 3, 2026 |\n| VIVS VivoSim Labs, INC. | 1-for-20 | Dec 7, 2026 | Not stated | Minimum bid price | 8-K filed Dec 2, 2026 |\n| APRE Aprea Therapeutics, Inc. | 1-for-8 | Dec 8, 2026 | Not stated | Minimum bid price | 8-K filed Dec 4, 2026 |\n| RC Ready Capital Corp | 1-for-10 | Dec 8, 2026 | Not stated | None given | 8-K filed Nov 23, 2026 |\n| BLNK Blink Charging Co. | 1-for-30 | Dec 11, 2026 | Not stated | Minimum bid price | 8-K filed Nov 25, 2026 |\n| RWT Redwood Trust Inc | 1-for-5 | Jan 4, 2027 | Not stated | None given | 8-K filed Nov 3, 2026 |\n\n\n---\n\nTitle: Reverse Stock Split Scanner: Upcoming and Effective Reverse Splits | ATS View\nURL: https://atsview.com/en/us/reverse-split\nPublished: N/A\nAuthor: N/A\nHighlights:\nCompiled from public SEC EDGAR data. Times are US Eastern. Titles link to the original filing on sec.gov. Information only — not investment advice. Updated: 2026-12-06 09:28 UTC\n\n## Reverse splits\n\n| Filed | Company | Document | Detail |\n| --- | --- | --- | --- |\n| Dec 4 | Vivakor, Inc. VIVK | 8-K | Reverse split |\n| Dec 4 | Crescent Biopharma, Inc. CBIO | 8-K | Reverse split |\n| Dec 4 | Paylocity Holding Corp PCTY | 8-K | Reverse split |\n| Dec 4 | SKYX Platforms Corp. SKYX | 8-K | Reverse split |\n| Dec 4 | Alset Inc. AEI | 8-K | Reverse split |\n| Dec 4 | Evofem Biosciences, Inc. EVFM | 8-K | Reverse split |\n| Dec 4 | TEN Holdings, Inc. XHLD | PRE 14A | Reverse split |\n| Dec 4 | Crypto Co CRCW | 8-K | Reverse split |\n| Dec 4 | Oragenics Inc OGEN | 8-K | Reverse split |\n| Dec 4 | Nomad Power Solutions, Inc. NMAD | DEF 14A | Reverse split |\n| Dec 4 | BioNexus Gene Lab Corp BGLC | DEF 14A | Reverse split |\n| Dec 4 | GlobalTech Corp GLTK | 8-K | Reverse split |\n| Dec 4 | Stratum Holdings Corp. SRTM | PRE 14C | Reverse split |\n| Dec 4 | BioCardia, Inc. BCDA | 8-K | Reverse split |\n| Dec 4 | Fathom Holdings Inc. FTHM | 8-K | Reverse split |\n| Dec 4 | Picard Medical, Inc. PMI | DEF 14A | Reverse split |\n| Dec 4 | ZenaTech, Inc. ZENA | 6-K | Reverse split |\n| Dec 4 | 60 Degrees Pharmaceuticals, Inc. SXTP | 8-K | Reverse split |\n| Dec 4 | reAlpha Tech Corp. AIRE | 8-K | Reverse split |\n| Dec 4 | NEUROONE MEDICAL TECHNOLOGIES Corp NMTC | 8-K | Reverse split |\n| Dec 4 | Faraday Future Intelligent Electric Inc. FFAI | 8-K | Reverse split |\n| Dec 4 | Wetouch Technology Inc. WETH | 8-K | Reverse split |\n| Dec 4 | LQR House Inc. YHC | DEF 14A | Reverse split |\n| Dec 4 | Grande Group Ltd/HK GRAN | 6-K | Reverse split |\n| Dec 4 | FibroBiologics, Inc. FBLG | 8-K | Reverse split |\n| Dec 4 | KLX Energy Services Holdings, Inc. KLXE | PRE 14A | Reverse split |\n| Dec 4 | IGC Pharma, Inc. IGC | 8-K | Reverse split |\n| Dec 4 | Maris Tech Ltd. MTEK | 6-K | Reverse split |\n| Dec 4 | TAO Synergies Inc. TAOX | DEF 14A | Reverse split |\n| Dec 4 | XWELL, Inc. XWEL | DEF 14A | Reverse split |\n| Dec 4 | Hoyne Bancorp, Inc. HYNE | DEF 14A | Reverse split |\n| Dec 4 | Accendra Health Inc/Va/ ACH | 8-K | Reverse split |\n| Dec 4 | Aprea Therapeutics, Inc. APRE | 8-K | Reverse split |\n| Dec 4 | Full House Resorts Inc FLL | 8-K | Reverse split |\n| Dec 3 | Paranovus Entertainment Technology Ltd. PAVS | 6-K | Reverse split |\n| Dec 3 | VisionWave Holdings, Inc. VWAV | 8-K | Reverse split |\n| Dec 3 | Harte Hanks Inc HHS | 8-K | Reverse split |\n| Dec 3 | FingerMotion, Inc. BFLR | 8-K | Reverse split |\n| Dec 3 | Ensysce Biosciences, Inc. ENSC | 8-K | Reverse split |\n| Dec 3 | Alset Inc. AEI | 8-K | Reverse split |\n| Dec 3 | Imunon, Inc. IMNN | 8-K | Reverse split |\n| Dec 3 | RHINO BITCOIN INC. RHNO | 8-K | Reverse split |\n| Dec 3 | Bionano Genomics, Inc. BNGO | 8-K | Reverse split |\n| Dec 3 | OpenWorld, Inc. OPNW | 8-K | Reverse split |\n| Dec 3 | CID Holdco, Inc. DAIC | DEF 14A | Reverse split |\n| Dec 3 | Galaxy Payroll Group Ltd GLXG | 6-K | Reverse split |\n| Dec 3 | Concorde International Group Ltd. CIGL | 6-K | Reverse split |\n| Dec 3 | Hongli Group Inc. HLP | 6-K | Reverse split |\n| Dec 3 | 60 Degrees Pharmaceuticals, Inc. SXTP | 8-K | Reverse split |\n| Dec 3 | ORIENTAL RISE HOLDINGS Ltd ORISF | 6-K | Reverse split |\n| Dec 3 | Founder Group Ltd FGL | 6-K | Reverse split |\n| Dec 3 | Jaguar Health, Inc. JAGX | 8-K | Reverse split |\n| Dec 3 | Fulcrum Therapeutics, Inc. FULC | 8-K | Reverse split |\n| Dec 3 | Biomea Fusion, Inc. BMEA | 8-K | Reverse split |\n| Dec 3 | Generation Income Properties, Inc. GIPR | PRE 14A | Reverse split |\n| Dec 3 | Adagio Medical Holdings, Inc. ADGM | 8-K | Reverse split |\n| Dec 3 | Jefferson Capital, Inc.\n\n...\n\n| Dec 3 | Interlink Electronics Inc LINK | 8-K | Reverse split |\n| Dec 3 | Traws Pharma, Inc. TRAW | 8-K | Reverse split |\n| Dec 2 | VisionWave Holdings, Inc. VWAV | 8-K | Reverse split |\n| Dec 2 | NextTrip, Inc. NTRP | 8-K | Reverse split |\n\n...\n\n| Dec 2 | VivoSim Labs, INC.\n\n...\n\n| Dec 2 | Nuburu, Inc.\n\n...\n\n| Dec 2 | Net Power Inc. NPWR | 8-K | Reverse split |\n| Dec 2 | Theriva Biologics, Inc. TOVX | 8-K | Reverse split |\n| Dec 2 | Mustang Bio, Inc. MBIO | DEF 14A | Reverse split |\n| Dec 1 | MN8 Energy Holdings LLC | 8-K | Reverse split |\n| Dec 1 | Vivakor, Inc. VIVK | 8-K | Reverse split |\n| Dec 1 | Aspire-Lakewood Holdings, Inc.\n\n\n---\n\nTitle: Upcoming Reverse Stock Splits: Calendar and Ratios | Momo Meter™\nURL: https://momometer.com/reverse-splits\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Upcoming reverse stock splits\n\nA reverse split merges shares at a fixed ratio: the share count falls and the price per share rises by the same factor, while the company is worth the same. Small caps use it to hold a listing or lift a sub-$1 price, and the days around the effective date are often volatile. This calendar lists every reverse split scheduled over the next 60 days from the exchange corporate-action feed, with the ratio, the effective date and the name's recent Momo Meter alert history, plus the splits that took effect in the last 30 days.\n\n53 reverse splits are scheduled over the next 60 days, as of Sunday, December 6, 2026. Each one has its own page with the ratio, the effective date and the name's Momo Meter alert history.\n\n## Scheduled\n\n| Effective | Ticker | Ratio | Momo Meter alerts, 90 days |\n| --- | --- | --- | --- |\n| Dec 7, 2026 | ABTS Abits Group Inc | 1-for-22 every 22 shares become 1 | 13 last Dec 4, 9:55 AM |\n| Dec 7, 2026 | ACP abrdn Income Credit Strategies Fund | 1-for-4 every 4 shares become 1 | - |\n| Dec 7, 2026 | FRSX Foresight Autonomous Holdings Ltd. | 1-for-10 every 10 shares become 1 | 2 last Oct 13, 10:11 AM |\n| Dec 7, 2026 | JMBRF | 1-for-10 every 10 shares become 1 | - |\n| Dec 7, 2026 | LABT Lakewood-Amedex Biotherapeutics Inc. | 1-for-17 every 17 shares become 1 | 46 last Nov 24, 9:48 AM |\n| Dec 7, 2026 | MYND Mynd.ai, Inc. | 1-for-7 every 7 shares become 1 | 11 last Oct 26, 3:59 PM |\n| Dec 7, 2026 | OGEN ORAGENICS INC | 1-for-6 every 6 shares become 1 | 3 last Nov 12, 4:44 PM |\n| Dec 7, 2026 | OPNW OpenWorld, Inc. | 1-for-10 every 10 shares become 1 | - |\n| Dec 7, 2026 | RYDE Ryde Group Ltd | 1-for-150 every 150 shares become 1 | 5 last Nov 9, 9:43 AM |\n| Dec 7, 2026 | VIVS VivoSim Labs, INC. | 1-for-20 every 20 shares become 1 | 39 last Nov 24, 7:37 AM |\n| Dec 7, 2026 | VWAV VisionWave Holdings, Inc. | 1-for-200 every 200 shares become 1 | 38 last Dec 2, 4:07 AM |\n| Dec 7, 2026 | YMAT J-Star Holding Co., Ltd. | 1-for-10 every 10 shares become 1 | 107 last Dec 4, 4:42 AM |\n| Dec 8, 2026 | APRE Aprea Therapeutics, Inc. | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | CIEX | 1-for-6 every 6 shares become 1 | - |\n| Dec 8, 2026 | COZX | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | CRDU | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | CSEX | 1-for-6 every 6 shares become 1 | - |\n| Dec 8, 2026 | CWVX | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | JOBX | 1-for-6 every 6 shares become 1 | - |\n| Dec 8, 2026 | LABX | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | LEUX | 1-for-10 every 10 shares become 1 | - |\n| Dec 8, 2026 | ONX | 1-for-6 every 6 shares become 1 | - |\n| Dec 8, 2026 | RGTU | 1-for-8 every 8 shares become 1 | - |\n| Dec 8, 2026 | SMU | 1-for-6 every 6 shares become 1 | - |\n| Dec 8, 2026 | SNXX | 1-for-8 every 8 shares become 1 | - |\n| Dec 9, 2026 | AAOG | 1-for-50 every 50 shares become 1 | - |\n| Dec 9, 2026 | AEHG | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | ASTG | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | AXTL | 1-for-40 every 40 shares become 1 | - |\n| Dec 9, 2026 | CBRG | 1-for-40 every 40 shares become 1 | - |\n| Dec 9, 2026 | CIEG | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | COHH | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | FOMG | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | FPSX | 1-for-20 every 20 shares become 1 | - |\n| Dec 9, 2026 | SNDG | 1-for-10 every 10 shares become 1 | - |\n| Dec 9, 2026 | TGE Generation Essentials Group | 1-for-15 every 15 shares become 1 | 30 last Nov 9, 7:50 AM |\n| Dec 11, 2026 | BLNK Blink Charging Co. | 1-for-30 every 30 shares become 1 | - |\n| Dec 11, 2026 | CETX CEMTREX INC | 1-for-6 every 6 shares become 1 | 6 last Nov 16, 8:30 AM |\n| Dec 11, 2026 | CYPH CYPHERPUNK TECHNOLOGIES INC. | 1-for-10 every 10 shares become 1 | 62 last Dec 3, 11:35 AM |\n| Dec 14, 2026 | OPTT Ocean Power Technologies, Inc. | 1-for-6 every 6 shares become 1 | 8 last Nov 16, 6:42 AM |\n| Dec 15, 2026 | ARCX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | COHX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | LWLX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | NEBX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | NVTX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | ONDU | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | PATX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | QBTX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | RMBX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | UPSX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | WDCX | 1-for-4 every 4 shares become 1 | - |\n| Dec 15, 2026 | WULX | 1-for-4 every 4 shares become 1 | - |\n| Dec 24, 2026 | JZ Jianzhi Education Technology Group Co Ltd | 1-for-15 every 15 shares become 1 | 72 last Nov 24, 10:22 AM |\n\n...\n\n| Took effect | Ticker | Ratio | Momo Meter alerts, 90 days |\n\n...\n\n| Dec 2, 2026 | AAOX | 1-for-16 every 16 shares become 1 | - |\n\n...\n\n| Dec 2, 2026 | FLYT | 1-for-12 every 12 shares become 1 | - |\n| Dec 2, 2026 | IREX | 1-for-12 every 12 shares become 1 | - |\n| Dec 2, 2026 | LIMFF | 1-for-105 every 105 shares become 1 | - |\n\n...\n\n| Dec 2, 2026 | SVRE SaverOne 2014 Ltd.\n\n...\n\n| Dec 2, 2026 | SXTP 60 DEGREES PHARMACEUTICALS, INC. | 1-for-7 every 7 shares become 1 | 7 last Dec 3, 4:29 PM |\n| Dec 2, 2026 | TGHL GrowHub Ltd | 1-for-10 every 10 shares become 1 | 4 last Nov 27, 11:27 AM |\n| Dec 2, 2026 | TOVX Theriva Biologics, Inc. | 1-for-30 every 30 shares become 1 | 4 last Nov 2, 6:32 PM |\n| Dec 2, 2026 | TTMX | 1-for-16 every 16 shares become 1 | - |\n| Dec 2, 2026 | UREKF | 1-for-5 every 5 shares become 1 | - |\n| Dec 2, 2026 | USAX | 1-for-16 every 16 shares become 1 | - |\n| Dec 2, 2026 | VAXX | 1-for-1500 every 1500 shares become 1 | - |\n| Dec 2, 2026 | XNDX | 1-for-40 every 40 shares become 1 | - |\n| Dec 2, 2026 | XPRCF | 1-for-10 every 10 shares become 1 | - |\n| Dec 1, 2026 | HXHX Haoxin Holdings Ltd | 1-for-18 every 18 shares become 1 | 21 last Dec 1, 9:58 AM |\n| Dec 1, 2026 | TRUG TruGolf Holdings, Inc. | 1-for-5 every 5 shares become 1 | 66 last Dec 1, 3:08 PM |\n| Dec 1, 2026 | VIVK Vivakor, Inc. | 1-for-15 every 15\n\n...\n\n### Where does this list come from and how often is it updated?\n\nThe dates and ratios come from the exchange corporate-action feed Momo Meter reads through its market-data provider, refreshed twice a day. Companies can change or cancel a split after announcing it, so check the issuer's own notice before trading around the date.\n\n\n---\n\nTitle: Reverse splits | DilutionScan\nURL: https://dilutionscan.com/reverse-splits\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Reverse splits\n\nReverse splits scheduled as of now, approved without a date, awaiting a shareholder vote, and completed over the last 30 days, read from company filings, official notices and the exchange calendar. Funds are left out.\n\n| Company | Ratio | Stage | Approval | Dates | Flags | Source |\n| --- | --- | --- | --- | --- | --- | --- |\n| ABTS Nasdaq Abits Group Inc | 1-for-22 | Pro | Pro | Effective Dec 7 | Pro | Company press release Dec 3 |\n| APRE Nasdaq Aprea Therapeutics, Inc. | 1-for-8 | Pro | Pro | Effective Dec 8 | Pro | 8-K Dec 4 |\n| BLNK Nasdaq Blink Charging Co. | 1-for-30 | Pro | Pro | Effective Dec 11 | Pro | 8-K Nov 25 |\n| CETX Nasdaq Cemtrex, Inc. | 1-for-6 | Pro | Pro | Effective Dec 11 | Pro | 8-K Dec 1 |\n| CIGL Nasdaq Concorde International Group Ltd. | 1-for-15 | Pro | Pro | Effective Dec 7 | Pro | 6-K Dec 3 |\n| DPU Nasdaq Top KingWin Ltd Class A Ordinary Shares | 1-for-50 | Pro | Pro | Effective Dec 17 | Pro | 6-K Sep 3 |\n| FRSX Nasdaq Foresight Autonomous Holdings Ltd. American Depositary Shares | 1-for-10 ADS ratio change | Pro | Pro | Effective Dec 7 | Pro | 6-K Dec 2 |\n| IGC NYSE American IGC Pharma, Inc. | 1-for-10 | Pro | Pro | Effective Dec 15 | Pro | Company press release Dec 4 |\n| JZ Nasdaq Jianzhi Education Technology Group Company Limited American Depositary Shares | 1-for-15 ADS ratio change | Pro | Pro | Effective Dec 24 | Pro | BNY Mellon depositary notice Oct 28 |\n| LABT Nasdaq Lakewood-Amedex Biotherapeutics Inc. | 1-for-17.5 | Pro | Pro | Effective Dec 7 | Pro | Company press release Dec 3 |\n| LIVG Name not on record | 1-for-20 | Pro | Pro | Effective Dec 30 | Pro | 8-K/A Jan 23 |\n| MALDF OTC Macau Legend Development Limited | 1-for-10 | Pro | Pro | Effective Dec 22 | Pro | |\n| MYND NYSE American Mynd.ai, Inc. | 1-for-7.5 ADS ratio change | Pro | Pro | Effective Dec 7 | Pro | 6-K Nov 6 |\n| OGEN NYSE American Oragenics, Inc. | 1-for-6 | Pro | Pro | Effective Dec 7 | Pro | 8-K Dec 4 |\n| OPNW Nasdaq OpenWorld, Inc. | 1-for-10 | Pro | Pro | Effective Dec 7 | Pro | 8-K Dec 3 |\n| OPTT NYSE American Ocean Power Technologies, Inc. | 1-for-6.6 | Pro | Pro | Effective Dec 14 | Pro | NYSE notice Dec 4 |\n| PRZO Nasdaq ParaZero Technologies Ltd. | 1-for-20 | Pro | Pro | Effective Dec 9 | Pro | 6-K Dec 4 |\n| RC NYSE Ready Capital Corporation | 1-for-10 | Pro | Pro | Effective Dec 7 | Pro | NYSE notice Nov 24 |\n| RWT NYSE REDWOOD TRUST INC | 1-for-5 | Pro | Pro | Effective Dec 31 | Pro | 8-K Nov 3 |\n| RYDE NYSE American Ryde Group Ltd. | 1-for-150 | Pro | Pro | Effective Dec 7 | Pro | NYSE notice Nov 24 |\n\n1-20 of 24 reverse splits\n\n\n---\n\nTitle: Ready Capital Corp Form 8-K filed November 23, 2026\nURL: https://www.sec.gov/Archives/edgar/data/1527590/000162828026075530/rc-20261123.htm\nPublished: 2026-11-23T21:42:51.000Z\nAuthor: N/A\nHighlights:\nItem 8.01 Other Events.\n\nOn November 23, 2026, Ready Capital Corporation (the “ Company”) announced that its Board of Directors (the “ Board”) has approved a reverse stock split of the Company’s outstanding shares of common stock at a ratio of one-for-ten (the “ Reverse Stock Split”). The Reverse Stock Split is scheduled to take effect at 5:00 p.m. Eastern Time on December 7, 2026 (the “ Effective Time”). The Reverse Stock Split was approved by the Board without stockholder approval, as permitted by Section 2-309(e) of the Maryland General Corporation Law. As a result of the Reverse Stock Split, the number of outstanding shares of the Company’s common stock as of November 23, 2026, will be reduced from approximately 159,105,053 to approximately 15,910,505. The Board also approved a reduction of the Company’s authorized shares of common stock from 500,000,000 to 50,000,000 effective immediately following the Effective Time. Following the Reverse Stock Split, the Company will file articles of amendment so the par value of each share of common stock will remain $0.0001 per share. Trading in the Company’s common stock on a split-adjusted basis is expected to begin at the market open on December 8, 2026. The Company’s common stock will continue trading on the New York Stock Exchange under the symbol “RC” with a new CUSIP number: 75574U820. No fractional shares will be issued. Stockholders otherwise entitled to a fractional share will receive cash, without interest, based on the closing price of the Company’s common stock on the New York Stock Exchange on the trading day immediately preceding the date on which the Effective Time occurs, as adjusted for the Reverse Stock Split."}
+{"k":"reasoning","t":"There"}
+{"k":"reasoning","t":" are discrepancies"}
+{"k":"reasoning","t":" across"}
+{"k":"reasoning","t":" secondary"}
+{"k":"reasoning","t":" sources."}
+{"k":"reasoning","t":" I"}
+{"k":"reasoning","t":" should"}
+{"k":"reasoning","t":" verify with"}
+{"k":"reasoning","t":" primary sources:"}
+{"k":"reasoning","t":" nas"}
+{"k":"reasoning","t":"daqtrader.com"}
+{"k":"reasoning","t":" ECA alerts"}
+{"k":"reasoning","t":" ("}
+{"k":"reasoning","t":"primary"}
+{"k":"reasoning","t":" Nasdaq"}
+{"k":"reasoning","t":" corporate"}
+{"k":"reasoning","t":" actions"}
+{"k":"reasoning","t":"), NYSE notices"}
+{"k":"reasoning","t":", and SEC"}
+{"k":"reasoning","t":" filings.\n\nNote"}
+{"k":"reasoning","t":" conflicts"}
+{"k":"reasoning","t":":\n"}
+{"k":"reasoning","t":"- OGEN"}
+{"k":"reasoning","t":" ratio: 1-for"}
+{"k":"reasoning","t":"-6 vs 1-for"}
+{"k":"reasoning","t":"-6.5.\n"}
+{"k":"reasoning","t":"- RC: effective"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 7 "}
+{"k":"reasoning","t":"5:00 pm ET"}
+{"k":"reasoning","t":", but split-adjusted trading begins"}
+{"k":"reasoning","t":" Dec 8. Note this"}
+{"k":"reasoning","t":" nuance"}
+{"k":"reasoning","t":".\n- MY"}
+{"k":"reasoning","t":"ND"}
+{"k":"reasoning","t":" 1-for-"}
+{"k":"reasoning","t":"7.5 ADS"}
+{"k":"reasoning","t":" ratio"}
+{"k":"reasoning","t":" change,"}
+{"k":"reasoning","t":" NYSE American"}
+{"k":"reasoning","t":".\n- RY"}
+{"k":"reasoning","t":"DE 1-for-150"}
+{"k":"reasoning","t":" NYSE American"}
+{"k":"reasoning","t":".\n- Conc"}
+{"k":"reasoning","t":"orde"}
+{"k":"reasoning","t":" International"}
+{"k":"reasoning","t":" CIGL"}
+{"k":"reasoning","t":" 1-for-15 Nasdaq"}
+{"k":"reasoning","t":".\n- Mom"}
+{"k":"reasoning","t":"o Meter"}
+{"k":"reasoning","t":" lists"}
+{"k":"reasoning","t":" A"}
+{"k":"reasoning","t":"CP ab"}
+{"k":"reasoning","t":"rd"}
+{"k":"reasoning","t":"n 1-for"}
+{"k":"reasoning","t":"-4 Dec"}
+{"k":"reasoning","t":" 7 — that"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" a fund ("}
+{"k":"reasoning","t":"closed"}
+{"k":"reasoning","t":"-end"}
+{"k":"reasoning","t":" fund),"}
+{"k":"reasoning","t":" still"}
+{"k":"reasoning","t":" listed"}
+{"k":"reasoning","t":" on"}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE.\n- JMB"}
+{"k":"reasoning","t":"RF?\n\n"}
+{"k":"reasoning","t":"Also there"}
+{"k":"reasoning","t":" were"}
+{"k":"reasoning","t":" a bunch"}
+{"k":"reasoning","t":" of junk tick"}
+{"k":"reasoning","t":"ers in mom"}
+{"k":"reasoning","t":"ometer"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 8/"}
+{"k":"reasoning","t":"9"}
+{"k":"reasoning","t":" (CI"}
+{"k":"reasoning","t":"EX"}
+{"k":"reasoning","t":", COZX"}
+{"k":"reasoning","t":"..."}
+{"k":"reasoning","t":" likely"}
+{"k":"reasoning","t":" ETFs"}
+{"k":"reasoning","t":" synthetic"}
+{"k":"reasoning","t":" tick"}
+{"k":"reasoning","t":"ers — actually those"}
+{"k":"reasoning","t":" look"}
+{"k":"reasoning","t":" like fund split"}
+{"k":"reasoning","t":" place"}
+{"k":"reasoning","t":"holders;"}
+{"k":"reasoning","t":" suspicious"}
+{"k":"reasoning","t":")."}
+{"k":"reasoning","t":" I"}
+{"k":"reasoning","t":"'ll stick"}
+{"k":"reasoning","t":" with"}
+{"k":"reasoning","t":" primary-s"}
+{"k":"reasoning","t":"ourced"}
+{"k":"reasoning","t":" names"}
+{"k":"reasoning","t":".\n\nLet me fetch primary"}
+{"k":"reasoning","t":" sources: nasdaqtrader"}
+{"k":"reasoning","t":" E"}
+{"k":"reasoning","t":"CA alerts"}
+{"k":"reasoning","t":" list for"}
+{"k":"reasoning","t":" Dec 6-7,"}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE corporate"}
+{"k":"reasoning","t":" actions"}
+{"k":"reasoning","t":" notices"}
+{"k":"reasoning","t":", and SEC"}
+{"k":"reasoning","t":" filings for O"}
+{"k":"reasoning","t":"GEN"}
+{"k":"reasoning","t":" ratio"}
+{"k":"reasoning","t":".\n\nLet me do"}
+{"k":"reasoning","t":" parallel"}
+{"k":"reasoning","t":" fetches: nasdaqtra"}
+{"k":"reasoning","t":"der ECA index"}
+{"k":"reasoning","t":" page?"}
+{"k":"reasoning","t":" There"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" https"}
+{"k":"reasoning","t":"://www"}
+{"k":"reasoning","t":".nas"}
+{"k":"reasoning","t":"daqtrader.com/T"}
+{"k":"reasoning","t":"rader"}
+{"k":"reasoning","t":"News.aspx"}
+{"k":"reasoning","t":"?id"}
+{"k":"reasoning","t":"=ECA"}
+{"k":"reasoning","t":"2026-899"}
+{"k":"reasoning","t":" through"}
+{"k":"reasoning","t":" 905"}
+{"k":"reasoning","t":". Also"}
+{"k":"reasoning","t":" check for more"}
+{"k":"reasoning","t":" alerts (e.g., "}
+{"k":"reasoning","t":"906, 907"}
+{"k":"reasoning","t":") for Dec"}
+{"k":"reasoning","t":" 7/"}
+{"k":"reasoning","t":"8. And"}
+{"k":"reasoning","t":" NYSE: https://www"}
+{"k":"reasoning","t":".ny"}
+{"k":"reasoning","t":"se.com"}
+{"k":"reasoning","t":"/m"}
+{"k":"reasoning","t":"ark"}
+{"k":"reasoning","t":"ets"}
+{"k":"reasoning","t":"/"}
+{"k":"reasoning","t":"ny"}
+{"k":"reasoning","t":"se/"}
+{"k":"reasoning","t":"notices"}
+{"k":"reasoning","t":"? Let's search"}
+{"k":"reasoning","t":".\n\nI'll fetch:\n"}
+{"k":"reasoning","t":"1"}
+{"k":"reasoning","t":". https"}
+{"k":"reasoning","t":"://www.nas"}
+{"k":"reasoning","t":"daqtrader.com/Tra"}
+{"k":"reasoning","t":"derNews.aspx?id=ECA"}
+{"k":"reasoning","t":"2026-906 ("}
+{"k":"reasoning","t":"check"}
+{"k":"reasoning","t":")\n2. Nasdaq trader"}
+{"k":"reasoning","t":" news list"}
+{"k":"reasoning","t":" page"}
+{"k":"reasoning","t":": https://www"}
+{"k":"reasoning","t":".nasdaqtrader.com"}
+{"k":"reasoning","t":"/TraderNews.aspx?"}
+{"k":"reasoning","t":"type"}
+{"k":"reasoning","t":"="}
+{"k":"reasoning","t":"eca"}
+{"k":"reasoning","t":" maybe"}
+{"k":"reasoning","t":".\n"}
+{"k":"reasoning","t":"3. NYSE"}
+{"k":"reasoning","t":" notices"}
+{"k":"reasoning","t":" for RC"}
+{"k":"reasoning","t":", R"}
+{"k":"reasoning","t":"YDE"}
+{"k":"reasoning","t":", MYND"}
+{"k":"reasoning","t":", OGEN"}
+{"k":"reasoning","t":", ACP.\n\nBetter"}
+{"k":"reasoning","t":": use"}
+{"k":"reasoning","t":" subagents?"}
+{"k":"reasoning","t":" I"}
+{"k":"reasoning","t":" can do a few"}
+{"k":"reasoning","t":" fet"}
+{"k":"reasoning","t":"ches myself"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" Let me try nas"}
+{"k":"reasoning","t":"daqtrader E"}
+{"k":"reasoning","t":"CA list page."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"There are discrepancies across secondary sources. I should verify with primary sources: nasdaqtrader.com ECA alerts (primary Nasdaq corporate actions), NYSE notices, and SEC filings.\\n\\nNote conflicts:\\n- OGEN ratio: 1-for-6 vs 1-for-6.5.\\n- RC: effective Dec 7 5:00 pm ET, but split-adjusted trading begins Dec 8. Note this nuance.\\n- MYND 1-for-7.5 ADS ratio change, NYSE American.\\n- RYDE 1-for-150 NYSE American.\\n- Concorde International CIGL 1-for-15 Nasdaq.\\n- Momo Meter lists ACP abrdn 1-for-4 Dec 7 — that's a fund (closed-end fund), still listed on NYSE.\\n- JMBRF?\\n\\nAlso there were a bunch of junk tickers in momometer Dec 8/9 (CIEX, COZX... likely ETFs synthetic tickers — actually those look like fund split placeholders; suspicious). I'll stick with primary-sourced names.\\n\\nLet me fetch primary sources: nasdaqtrader ECA alerts list for Dec 6-7, NYSE corporate actions notices, and SEC filings for OGEN ratio.\\n\\nLet me do parallel fetches: nasdaqtrader ECA index page? There's https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-899 through 905. Also check for more alerts (e.g., 906, 907) for Dec 7/8. And NYSE: https://www.nyse.com/markets/nyse/notices? Let's search.\\n\\nI'll fetch:\\n1. https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-906 (check)\\n2. Nasdaq trader news list page: https://www.nasdaqtrader.com/TraderNews.aspx?type=eca maybe.\\n3. NYSE notices for RC, RYDE, MYND, OGEN, ACP.\\n\\nBetter: use subagents? I can do a few fetches myself. Let me try nasdaqtrader ECA list page.\",\"assistant_hash\":\"d9b8539f819734796a5af486021406d1694382b5e4a6932c7f43576ae14b70f4\",\"tool_call_ids\":[\"call_5ab04e308d3a431eb72a00da\",\"call_867b53cacbc94b6c9adeda0e\"]}","k":"custom"}
+{"k":"assistant","t":"<working>Cross-checking exchange notices…</working>"}
+{"args":"{\"url\": \"https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-906\"}","id":"call_5ab04e308d3a431eb72a00da","k":"call","name":"web_fetch"}
+{"args":"{\"url\": \"https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-904\"}","id":"call_867b53cacbc94b6c9adeda0e","k":"call","name":"web_fetch"}
+{"err":false,"id":"call_5ab04e308d3a431eb72a00da","k":"tool","name":"web_fetch","t":"URL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-906\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nHome\nU.S. Markets\nU.S. Options/Futures\nNordic Market\nBaltic Market\nFirst North\nNASDAQ Commodities Europe\nNLX\n-->\nSymbol Directory\nFeedback\nSearch:\n-->\nU.S. Market\nEquities\nNasdaq\nNasdaq Texas\nPSX\nExchange Traded Funds\nNextShares\nNasdaq International Designation\n-->\nOptions\nNTX Options\nNOM\nPHLX\nISE\nGEMX\nMRX\nMembership\nTrading Products\nOrder/Ex Management\nTradeInfo\nTradeInfo for Options\nNasdaq Crosses\nOpening/Closing\nNet Order Imbalance Information\nExchange Traded Funds\nETF Home\nNasdaq Listed ETPs and their DLPs\nMQP SEC Approval Order\nNasdaq Indexes and ETFs\nNasdaq-Listed Exchange Traded Funds Data\nInformation Circulars\nETP Tier 1 List\nListing ETPs on Nasdaq\nOptions\nNasdaq-100 Index Options\nNasdaq FLEX Options on PHLX\nU.S. Dollar-Settled Foreign Currency Options\nPHLX Sector-Based Index Options\nNasdaq Weekly and Quarterly Options\nTrade Reporting\nFINRA/Nasdaq TRF\nWorkX\nOptions Maintenance Tool\n-->\nReport Center\nNasdaq Trading Insights\n-->\n-->\nRisk Management\nNasdaq Risk Platform\nPost-Trade Risk Management\nCompliance\nCompliance Dashboard\nBackground Check Service\nEquity Trade Journal\n-->\nTrading Support\nContact\nPrice List\nAgreements and Forms\nSpecifications\nNasdaq System Settings\nNTX System Settings\nPSX System Settings\nFact Sheets and Guides\nMarket Data\nFeatured Products\nNasdaq Basic Canada\nNasdaq TotalView\nNasdaq Fixed Income Market Data\nGlobal Index Watch\nUS Equity Tick History\nCurated Data\nNasdaq Smart Options\nMarket Data Product Matrix\nEquities\nThe Nasdaq Stock Market\nNasdaq Texas\nNasdaq PSX\nOptions and Futures\nNasdaq PHLX\nThe Nasdaq Options Market\nNTX Options\nNasdaq ISE\nNasdaq GEMX\nNasdaq MRX\nGlobal Indexes and ETFs\nGlobal Index Data Service (GIDS)\nGlobal Index Watch (GIW)\nIndex Data Policy\nEquity Analytical Data\nNasdaq Fund Network\nData Policies and Administration\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nPrice List - U.S.\nPrice List - European\nMarket Data Vendor List\nConnectivity\nTrading Access\nCo-Location\nPoints of Presence\nExtranets\nDirect Connect\nDirect Connect Providers\nDisaster Recovery\nHosting Services\nSpace Power\nLow Latency Connectivity\nConnecting to other\nLiquidity Providers\nEquity Protocols\nDedicated OUCH\nOUCH\nRASHPort\nFIX\nTesting\nTesting Facility\nOptions Protocols\nOTTO\nFIX\nSQF\nMarket Data Protocols\nSpecifications\nUDP/IP Addresses\nConnectivity Matrix\nMarket Data Vendors\nRegulation\nRegulatory Initiatives\nTrading Halts\nCircuit Breakers\nRegulation NMS\nBackground Check Service\nRegulation SHO\nRegulation SHO\nThreshold List\nShort Sale Circuit Breakers\nRegulatory Data\nSEC Rule 605 Report\nShort Interest\nDaily MP Position Report\nInformation Circulars\nOptions LU/LD Reports\nTransactions Policies\nClearly Erroneous\nObvious Error\nObvious Error Form\nDisciplinary Actions\nRule Manuals\nNasdaq/NOM\nNTX\nPHLX/PSX\nNasdaq Futures\n-->\nSCCP\nBSECC\nMarket Regulation\nFAQs\nMarketWatch\nFinQloud\n-->\nRegulatory Contacts\nIndustry Regulators\nFINRA\nSEC\nCFTC\nMarket Statistics\nEquities Statistics\nMonthly Market Share\nIntraday Market Volume\nMarket Share Stats by Symbol\nM-ELO Transparency Statistics\nOptions Statistics\nMonthly Market Share\nIntraday Market Volume\nPHLX Volume Settlement\nReports\nDaily MP Position Report\nDaily Market Summary\nDaily Market Files\nMonthly Market Summary\nMonthly Issue Volume\n-->\nMonthly MP Volume\nNews\nEquity News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nETP New Listings Trader Alerts\nCorporate Action Alerts\nGlobal Connectivity Services News\nGeneral Alerts\nTechnical Alerts\nRegulatory Alerts\nOther News\nUPC Notices\nOptions News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nHistorical Options News\nISE/GEMX/MRX\nMICS\nRICs\nReg SCI\nMarket Data News\nData News\nData Technical\nFinancial Products\nNasdaq Fund Network\nEuropean News\nNasdaq Fixed Income\nNasdaq Fixed Income News\nUTP News\nUTP Vendor News\nSystem Status\nSubscribe to Alerts\nRSS Feeds\nNews\nTrade Halts\nSupport\nPrice List\nTrading Services\nMarket Data\nAgreements and Forms\nTrading Services\nMarket Data\nNTS Policies\nTesting\nNasdaq Testing Facility\nSaturday Testing Policy\nTechnical Specifications\nTrading Services\nMarket Data\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nFact Sheets and Guides\nDigital Certificate Help\nContact Information\nSystem Hours\nTrading Calendar\nSubscribe to Alerts\nSystem Settings\nNasdaq\nNTX\nPSX\nProduct Login\nTrading Services\nIPO Indicator Console\nNasdaq Fixed Income\nInfoCenter\nMarket Data\nDaily List\nData Feed Status\nNasdaq Fixed Income\nFundamental Data\nHistorical ITCH\nNasdaq Fund Network\nNet Order Imbalance\nOnline Vendor Rtg\nReports\nReport Center\nACT Recaps\nReg. Transaction Fee\nMP Position Plus\n-->\nReport HQ\nNews Indexes\nEquity Trader Alerts\nEquity Technical Alerts\nEquity Regulatory Alerts\nOptions Trader Alerts\nOptions Technical Alerts\nOptions Regulatory Alerts\nData News\nData Technical News\nFinancial Products News\nNasdaq Fund Network News\nUTP Data News\nGCS General Alert\nGCS Technical Alert\nGCS Regulatory Alert\nDownload\nFriday, December 4, 2026\nEquity Corporate Actions Alert #2026 - 906\nInformation Regarding the Reverse Stock Split and CUSIP Number Change for Aprea Therapeutics, Inc. (APRE)\nCategory:\nIndustry Announcement\nMarkets Impacted:\nThe Nasdaq Stock Market\nContact Information:\nNasdaq Corporate Data Operations at +1 877 308 0523\nNasdaq Trading Services at +1 212 231 5100\nResources\nPress Release\nAprea Therapeutics, Inc. (APRE) will effect a one-for-eight (1-8) reverse split of its common stock. The reverse stock split will become effective on Tuesday, December 8, 2026. In conjunction with the reverse split, the CUSIP number will change to 03836J300.\nIf you would like to register as a market maker in APRE, contact Nasdaq Trading Services at +1 212 231 5100.\nEmail Alert Subscriptions:\nNasdaq offers customers the ability to self select news delivery across various Nasdaq markets. Create and maintain a profile for updating alert preferences and contact information. Visit the enrollment form on the Nasdaq Trader website and sign up today! Please note that if you choose to unsubscribe from an email list, you may no longer receive potentially critical emails from the NASDAQ Stock Market regarding Nasdaq's trading and data products, regulatory issues or marketplace initiatives. To unsubscribe, also click on the enrollment form\nPlease follow Nasdaq on Facebook RSS and\nTwitter.\nNasdaq (Nasdaq: NDAQ) is a leading global provider of trading, clearing, exchange technology, listing, information and public company services. Through its diverse portfolio of solutions, Nasdaq enables customers to plan, optimize and execute their business vision with confidence, using proven technologies that provide transparency and insight for navigating today's global capital markets. As the creator of the world's first electronic stock market, its technology powers more than 90 marketplaces in 50 countries, and 1 in 10 of the world's securities transactions. Nasdaq is home to approximately 3,900 total listings with a market value of approximately $13 trillion. To learn more, visit: business.nasdaq.com.\nView NASDAQTrader.com Mobile\nNasdaq Trader Popular Sections:\nPerformance Statistics\nEmail Sign-Up\nCopyright\nDisclaimer\nTrademarks\nPrivacy Statement\nContact Us\nHelp\nFeedback\nShare\n-->"}
+{"err":false,"id":"call_867b53cacbc94b6c9adeda0e","k":"tool","name":"web_fetch","t":"URL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-904\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nHome\nU.S. Markets\nU.S. Options/Futures\nNordic Market\nBaltic Market\nFirst North\nNASDAQ Commodities Europe\nNLX\n-->\nSymbol Directory\nFeedback\nSearch:\n-->\nU.S. Market\nEquities\nNasdaq\nNasdaq Texas\nPSX\nExchange Traded Funds\nNextShares\nNasdaq International Designation\n-->\nOptions\nNTX Options\nNOM\nPHLX\nISE\nGEMX\nMRX\nMembership\nTrading Products\nOrder/Ex Management\nTradeInfo\nTradeInfo for Options\nNasdaq Crosses\nOpening/Closing\nNet Order Imbalance Information\nExchange Traded Funds\nETF Home\nNasdaq Listed ETPs and their DLPs\nMQP SEC Approval Order\nNasdaq Indexes and ETFs\nNasdaq-Listed Exchange Traded Funds Data\nInformation Circulars\nETP Tier 1 List\nListing ETPs on Nasdaq\nOptions\nNasdaq-100 Index Options\nNasdaq FLEX Options on PHLX\nU.S. Dollar-Settled Foreign Currency Options\nPHLX Sector-Based Index Options\nNasdaq Weekly and Quarterly Options\nTrade Reporting\nFINRA/Nasdaq TRF\nWorkX\nOptions Maintenance Tool\n-->\nReport Center\nNasdaq Trading Insights\n-->\n-->\nRisk Management\nNasdaq Risk Platform\nPost-Trade Risk Management\nCompliance\nCompliance Dashboard\nBackground Check Service\nEquity Trade Journal\n-->\nTrading Support\nContact\nPrice List\nAgreements and Forms\nSpecifications\nNasdaq System Settings\nNTX System Settings\nPSX System Settings\nFact Sheets and Guides\nMarket Data\nFeatured Products\nNasdaq Basic Canada\nNasdaq TotalView\nNasdaq Fixed Income Market Data\nGlobal Index Watch\nUS Equity Tick History\nCurated Data\nNasdaq Smart Options\nMarket Data Product Matrix\nEquities\nThe Nasdaq Stock Market\nNasdaq Texas\nNasdaq PSX\nOptions and Futures\nNasdaq PHLX\nThe Nasdaq Options Market\nNTX Options\nNasdaq ISE\nNasdaq GEMX\nNasdaq MRX\nGlobal Indexes and ETFs\nGlobal Index Data Service (GIDS)\nGlobal Index Watch (GIW)\nIndex Data Policy\nEquity Analytical Data\nNasdaq Fund Network\nData Policies and Administration\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nPrice List - U.S.\nPrice List - European\nMarket Data Vendor List\nConnectivity\nTrading Access\nCo-Location\nPoints of Presence\nExtranets\nDirect Connect\nDirect Connect Providers\nDisaster Recovery\nHosting Services\nSpace Power\nLow Latency Connectivity\nConnecting to other\nLiquidity Providers\nEquity Protocols\nDedicated OUCH\nOUCH\nRASHPort\nFIX\nTesting\nTesting Facility\nOptions Protocols\nOTTO\nFIX\nSQF\nMarket Data Protocols\nSpecifications\nUDP/IP Addresses\nConnectivity Matrix\nMarket Data Vendors\nRegulation\nRegulatory Initiatives\nTrading Halts\nCircuit Breakers\nRegulation NMS\nBackground Check Service\nRegulation SHO\nRegulation SHO\nThreshold List\nShort Sale Circuit Breakers\nRegulatory Data\nSEC Rule 605 Report\nShort Interest\nDaily MP Position Report\nInformation Circulars\nOptions LU/LD Reports\nTransactions Policies\nClearly Erroneous\nObvious Error\nObvious Error Form\nDisciplinary Actions\nRule Manuals\nNasdaq/NOM\nNTX\nPHLX/PSX\nNasdaq Futures\n-->\nSCCP\nBSECC\nMarket Regulation\nFAQs\nMarketWatch\nFinQloud\n-->\nRegulatory Contacts\nIndustry Regulators\nFINRA\nSEC\nCFTC\nMarket Statistics\nEquities Statistics\nMonthly Market Share\nIntraday Market Volume\nMarket Share Stats by Symbol\nM-ELO Transparency Statistics\nOptions Statistics\nMonthly Market Share\nIntraday Market Volume\nPHLX Volume Settlement\nReports\nDaily MP Position Report\nDaily Market Summary\nDaily Market Files\nMonthly Market Summary\nMonthly Issue Volume\n-->\nMonthly MP Volume\nNews\nEquity News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nETP New Listings Trader Alerts\nCorporate Action Alerts\nGlobal Connectivity Services News\nGeneral Alerts\nTechnical Alerts\nRegulatory Alerts\nOther News\nUPC Notices\nOptions News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nHistorical Options News\nISE/GEMX/MRX\nMICS\nRICs\nReg SCI\nMarket Data News\nData News\nData Technical\nFinancial Products\nNasdaq Fund Network\nEuropean News\nNasdaq Fixed Income\nNasdaq Fixed Income News\nUTP News\nUTP Vendor News\nSystem Status\nSubscribe to Alerts\nRSS Feeds\nNews\nTrade Halts\nSupport\nPrice List\nTrading Services\nMarket Data\nAgreements and Forms\nTrading Services\nMarket Data\nNTS Policies\nTesting\nNasdaq Testing Facility\nSaturday Testing Policy\nTechnical Specifications\nTrading Services\nMarket Data\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nFact Sheets and Guides\nDigital Certificate Help\nContact Information\nSystem Hours\nTrading Calendar\nSubscribe to Alerts\nSystem Settings\nNasdaq\nNTX\nPSX\nProduct Login\nTrading Services\nIPO Indicator Console\nNasdaq Fixed Income\nInfoCenter\nMarket Data\nDaily List\nData Feed Status\nNasdaq Fixed Income\nFundamental Data\nHistorical ITCH\nNasdaq Fund Network\nNet Order Imbalance\nOnline Vendor Rtg\nReports\nReport Center\nACT Recaps\nReg. Transaction Fee\nMP Position Plus\n-->\nReport HQ\nNews Indexes\nEquity Trader Alerts\nEquity Technical Alerts\nEquity Regulatory Alerts\nOptions Trader Alerts\nOptions Technical Alerts\nOptions Regulatory Alerts\nData News\nData Technical News\nFinancial Products News\nNasdaq Fund Network News\nUTP Data News\nGCS General Alert\nGCS Technical Alert\nGCS Regulatory Alert\nDownload\nThursday, December 3, 2026\nEquity Corporate Actions Alert #2026 - 904\nInformation Regarding the Reverse Stock Split and CUSIP Number Change for Abits Group Inc. (ABTS)\nCategory:\nIndustry Announcement\nMarkets Impacted:\nThe Nasdaq Stock Market\nContact Information:\nNasdaq Corporate Data Operations at +1 877 308 0523\nNasdaq Trading Services at +1 212 231 5100\nResources\nPress Release\nAbits Group Inc. (ABTS) will effect a one-for-twenty two (1-22) reverse split of its Ordinary Shares. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to G6S34K121.\nIf you would like to register as a market maker in ABTS, contact Nasdaq Trading Services at +1 212 231 5100.\nEmail Alert Subscriptions:\nNasdaq offers customers the ability to self select news delivery across various Nasdaq markets. Create and maintain a profile for updating alert preferences and contact information. Visit the enrollment form on the Nasdaq Trader website and sign up today! Please note that if you choose to unsubscribe from an email list, you may no longer receive potentially critical emails from the NASDAQ Stock Market regarding Nasdaq's trading and data products, regulatory issues or marketplace initiatives. To unsubscribe, also click on the enrollment form\nPlease follow Nasdaq on Facebook RSS and\nTwitter.\nNasdaq (Nasdaq: NDAQ) is a leading global provider of trading, clearing, exchange technology, listing, information and public company services. Through its diverse portfolio of solutions, Nasdaq enables customers to plan, optimize and execute their business vision with confidence, using proven technologies that provide transparency and insight for navigating today's global capital markets. As the creator of the world's first electronic stock market, its technology powers more than 90 marketplaces in 50 countries, and 1 in 10 of the world's securities transactions. Nasdaq is home to approximately 3,900 total listings with a market value of approximately $13 trillion. To learn more, visit: business.nasdaq.com.\nView NASDAQTrader.com Mobile\nNasdaq Trader Popular Sections:\nPerformance Statistics\nEmail Sign-Up\nCopyright\nDisclaimer\nTrademarks\nPrivacy Statement\nContact Us\nHelp\nFeedback\nShare\n-->"}
+{"k":"reasoning","t":"Nas"}
+{"k":"reasoning","t":"daq ECA alerts"}
+{"k":"reasoning","t":" confirm"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" Now"}
+{"k":"reasoning","t":" I need NY"}
+{"k":"reasoning","t":"SE/N"}
+{"k":"reasoning","t":"Y"}
+{"k":"reasoning","t":"SE American"}
+{"k":"reasoning","t":" notices for RC"}
+{"k":"reasoning","t":", R"}
+{"k":"reasoning","t":"YDE"}
+{"k":"reasoning","t":", MYND"}
+{"k":"reasoning","t":", OGEN"}
+{"k":"reasoning","t":", ACP ("}
+{"k":"reasoning","t":"abrd"}
+{"k":"reasoning","t":"n fund"}
+{"k":"reasoning","t":"). Also check"}
+{"k":"reasoning","t":" whether"}
+{"k":"reasoning","t":" there"}
+{"k":"reasoning","t":" are"}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE-l"}
+{"k":"reasoning","t":"isted reverse"}
+{"k":"reasoning","t":" splits"}
+{"k":"reasoning","t":" effective"}
+{"k":"reasoning","t":" Dec 7 beyond"}
+{"k":"reasoning","t":" these."}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE corporate"}
+{"k":"reasoning","t":" actions"}
+{"k":"reasoning","t":":"}
+{"k":"reasoning","t":" https"}
+{"k":"reasoning","t":"://www."}
+{"k":"reasoning","t":"nyse.com"}
+{"k":"reasoning","t":"/public"}
+{"k":"reasoning","t":"docs"}
+{"k":"reasoning","t":"/ny"}
+{"k":"reasoning","t":"se/m"}
+{"k":"reasoning","t":"ark"}
+{"k":"reasoning","t":"ets/nyse"}
+{"k":"reasoning","t":"/... or \"NYSE Not"}
+{"k":"reasoning","t":"ices\""}
+{"k":"reasoning","t":" list"}
+{"k":"reasoning","t":". Let me search NY"}
+{"k":"reasoning","t":"SE notices"}
+{"k":"reasoning","t":" for reverse"}
+{"k":"reasoning","t":" stock"}
+{"k":"reasoning","t":" split December"}
+{"k":"reasoning","t":" 7 "}
+{"k":"reasoning","t":"2026.\n\nAlso verify"}
+{"k":"reasoning","t":" OGEN"}
+{"k":"reasoning","t":" ratio from"}
+{"k":"reasoning","t":" SEC "}
+{"k":"reasoning","t":"8-K (1-for"}
+{"k":"reasoning","t":"-6 vs 1-for"}
+{"k":"reasoning","t":"-6.5), and"}
+{"k":"reasoning","t":" OPN"}
+{"k":"reasoning","t":"W,"}
+{"k":"reasoning","t":" V"}
+{"k":"reasoning","t":"W"}
+{"k":"reasoning","t":"AV, VIVS,"}
+{"k":"reasoning","t":" YMAT"}
+{"k":"reasoning","t":", C"}
+{"k":"reasoning","t":"IGL"}
+{"k":"reasoning","t":", FRSX"}
+{"k":"reasoning","t":".\n\nLet me spawn"}
+{"k":"reasoning","t":" pe"}
+{"k":"reasoning","t":"bbles? I"}
+{"k":"reasoning","t":" can do targeted"}
+{"k":"reasoning","t":" fetches. Priority"}
+{"k":"reasoning","t":": NY"}
+{"k":"reasoning","t":"SE-l"}
+{"k":"reasoning","t":"isted names"}
+{"k":"reasoning","t":" primary"}
+{"k":"reasoning","t":" source"}
+{"k":"reasoning","t":". Let me search."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"Nasdaq ECA alerts confirm. Now I need NYSE/NYSE American notices for RC, RYDE, MYND, OGEN, ACP (abrdn fund). Also check whether there are NYSE-listed reverse splits effective Dec 7 beyond these. NYSE corporate actions: https://www.nyse.com/publicdocs/nyse/markets/nyse/... or \\\"NYSE Notices\\\" list. Let me search NYSE notices for reverse stock split December 7 2026.\\n\\nAlso verify OGEN ratio from SEC 8-K (1-for-6 vs 1-for-6.5), and OPNW, VWAV, VIVS, YMAT, CIGL, FRSX.\\n\\nLet me spawn pebbles? I can do targeted fetches. Priority: NYSE-listed names primary source. Let me search.\",\"assistant_hash\":\"eef84a4f80101baeb4b3eacca9dfc2e1328a99768e954e2e40b1157662f49ded\",\"tool_call_ids\":[\"call_44428d41430f47119c0beb6b\",\"call_8782790a2f6d4fb0b80d298f\"]}","k":"custom"}
+{"k":"assistant","t":"<working>Pulling NYSE notices…</working>"}
+{"args":"{\"query\": \"NYSE notice reverse stock split \\\"December 7, 2026\\\" NYSE American Mynd.ai Oragenics Ryde Ready Capital\"}","id":"call_44428d41430f47119c0beb6b","k":"call","name":"web_search"}
+{"args":"{\"url\": \"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=&type=8-K&dateb=&owner=include&count=40\"}","id":"call_8782790a2f6d4fb0b80d298f","k":"call","name":"web_fetch"}
+{"err":false,"id":"call_44428d41430f47119c0beb6b","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: Ready Capital Corp Form 8-K filed November 23, 2026\nURL: https://www.sec.gov/Archives/edgar/data/1527590/000162828026075530/rc-20261123.htm\nPublished: 2026-11-23T21:42:51.000Z\nAuthor: N/A\nHighlights:\nDate of Report (Date of earliest event reported): November 23, 2026\n\n...\n\nSecurities registered pursuant to Section 12(b) of the Exchange Act:\n\n| Title of each class | Trading Symbol(s) | Name of each exchange on which registered |\n| --- | --- | --- |\n| Common Stock, $0.0001 par value per share | RC | New York Stock Exchange |\n\n...\n\nItem 8.01 Other Events.\n\nOn November 23, 2026, Ready Capital Corporation (the “ Company”) announced that its Board of Directors (the “ Board”) has approved a reverse stock split of the Company’s outstanding shares of common stock at a ratio of one-for-ten (the “ Reverse Stock Split”). The Reverse Stock Split is scheduled to take effect at 5:00 p.m. Eastern Time on December 7, 2026 (the “ Effective Time”). The Reverse Stock Split was approved by the Board without stockholder approval, as permitted by Section 2-309(e) of the Maryland General Corporation Law. As a result of the Reverse Stock Split, the number of outstanding shares of the Company’s common stock as of November 23, 2026, will be reduced from approximately 159,105,053 to approximately 15,910,505. The Board also approved a reduction of the Company’s authorized shares of common stock from 500,000,000 to 50,000,000 effective immediately following the Effective Time. Following the Reverse Stock Split, the Company will file articles of amendment so the par value of each share of common stock will remain $0.0001 per share. Trading in the Company’s common stock on a split-adjusted basis is expected to begin at the market open on December 8, 2026. The Company’s common stock will continue trading on the New York Stock Exchange under the symbol “RC” with a new CUSIP number: 75574U820. No fractional shares will be issued. Stockholders otherwise entitled to a fractional share will receive cash, without interest, based on the closing price of the Company’s common stock on the New York Stock Exchange on the trading day immediately preceding the date on which the Effective Time occurs, as adjusted for the Reverse Stock Split. The Reverse Stock Split will apply to all of the Company’s outstanding shares of common stock and will not affect any stockholder’s ownership percentage of shares of the Company’s common stock, except for de minimis changes resulting from the payment of cash in lieu of fractional shares.\n\nThe conversion rate of the Company’s 6.25% Series C Cumulative Convertible Preferred Stock and the change of control share cap of its 6.50% Series E Cumulative Redeemable Preferred Stock will be adjusted proportionately in accordance with their terms. The Reverse Stock Split does not affect the number of outstanding shares of either series, or their liquidation preferences or dividend rates.\n\n\n---\n\nTitle: Ryde Group Ltd Form 6-K filed November 24, 2026\nURL: https://www.sec.gov/Archives/edgar/data/1971115/000149315226053874/form6-k.htm\nPublished: 2026-11-24T11:02:49.000Z\nAuthor: N/A\nHighlights:\nReverse Share Split – Key Details\n\nRyde Group Ltd (the “Company”) is furnishing this report on Form 6-K to provide details of the reverse share split of the Company’s Class A ordinary shares and Class B ordinary shares at a ratio of 1-for-150 (the “Reverse Share Split”). The Reverse Share Split was approved by the Company’s shareholders at its extraordinary general meeting held on September 29, 2026 (the “EGM”), as previously reported on the Company’s report on Form 6-K furnished to the U.S. Securities and Exchange Commission on September 29, 2026.\n\nThis report on Form 6-K shall be deemed to be incorporated by reference into the Company’s registration statements on Form F-3 (File No. 333-288587) and Form S-8 (File Nos. 333-278873 and 333-284900) and to be a part thereof from the date on which this report is furnished, to the extent not superseded by documents or reports subsequently filed or furnished.\n\n- Ratio: 1-for-150. Every 150 Class A ordinary shares of par value US$0.0002 each will be consolidated into one Class A ordinary share of par value US$0.03 each, and every 150 Class B ordinary shares of par value US$0.0002 each will be consolidated into one Class B ordinary share of par value US$0.03 each.\n\n- Effective date: December 4, 2026. The Reverse Share Split will become effective at the close of business (New York time) on that date (the “Effective Time”).\n\n- Split-adjusted trading: The Class A ordinary shares are expected to begin trading on the NYSE American on a split-adjusted basis at market open on December 7, 2026.\n\n- Trading symbol: The Class A ordinary shares will continue to trade on the NYSE American under the symbol “RYDE”.\n\n- New CUSIP: The new CUSIP number for the Class A ordinary shares following the Reverse Share Split will be G7733R 128, replacing the existing CUSIP number G7733R 102.\n\n- Shares outstanding: As of the date of this report, there are 150,049,131 Class A ordinary shares and 30,177,175 Class B ordinary shares issued and outstanding. Immediately following the Reverse Share Split, there will be approximately 1,000,328 Class A ordinary shares and approximately 201,182 Class B ordinary shares issued and outstanding, subject to adjustment for the rounding up of fractional entitlements and any shares issued before the Effective Time.\n\n- Authorized share capital: At the Effective Time, the Company’s authorized share capital will change from US$1,000,000 divided into 5,000,000,000 ordinary shares of par value US$0.0002 each (comprising 3,500,000,000 Class A ordinary shares and 1,500,000,000 Class B ordinary shares) to US$999,999.99 divided into 33,333,333 ordinary shares of par value US$0.03 each (comprising 23,333,333 Class A ordinary shares and 10,000,000 Class B ordinary shares).\n\n...\n\nNo fractional shares will be issued by the Company in connection with the Reverse Share Split. As authorized by shareholders at the EGM, the Company’s board of directors has determined that any fractional entitlement of a registered shareholder (including The Depository Trust Company (“DTC”), as a single holder) will be rounded up to the next whole share. \n\nRegistered shareholders who would otherwise be entitled to a fractional share will instead receive one whole share for that fraction. Accordingly, each registered shareholder holding fewer than 150 Class A ordinary shares or Class B ordinary shares at the Effective Time will hold one Class A ordinary share or Class B ordinary share, as applicable, following the Reverse Share Split.\n\n...\n\nThe Reverse Share Split will apply uniformly to all Class A ordinary shares and Class B ordinary shares and will not affect any shareholder’s percentage ownership interest in the Company or the relative voting rights of the Class A ordinary shares and Class B ordinary shares, except for minor adjustments resulting from the rounding up of fractional entitlements. The rights and privileges of holders of Class A ordinary shares and Class B ordinary shares will not otherwise change.\n\n\n---\n\nTitle: Form  8-K        ORAGENICS INC             For: Nov 25\nURL: https://www.streetinsider.com/SEC+Filings/Form+8-K+ORAGENICS+INC+For%3A+Nov+25/27403824.html\nPublished: 2026-11-25T00:00:00.000Z\nAuthor: N/A\nHighlights:\n| Title of each class | Trading Symbol(s) | Name of each exchange on which registered |\n| --- | --- | --- |\n| Common Stock, par value $0.001 per share | OGEN | NYSE American LLC |\n\n...\n\nItem 8.01. Other Events.\n\nOn November 25, 2026, Oragenics, Inc. (the “ Company”) issued a press release announcing a One-for-Six and One-Half (1-for-6.5) reverse stock split (the “ Reverse Stock Split”) of the Company’s common stock, par value $0.001 per share (the “ Common Stock”). The Company anticipates that the Reverse Stock Split will become effective at 12:01 a.m. Eastern Time on December 7, 2026 (the “ Effective Time”) and that the Common Stock will begin trading on NYSE American LLC (the “ NYSE American”) on a post-split basis at the open of business on December 7, 2026, subject to NYSE American approval, including of any required supplemental listing application.\n\nThe Company’s shareholders approved the Reverse Stock Split at the Company’s 2025 Annual Meeting of Stockholders held on June 29, 2026, at a ratio of not less than One-for-Two (1-for-2) and not more than One-for-Fifty (1-for-50), with such ratio to be determined in the discretion of the Company’s Board of Directors (the “ Board”) and with the Reverse Stock Split to be effected at such time and date as determined by the Board in its sole discretion. On November 25, 2026, the Board selected the One-for-Six and One-Half (1-for-6.5) reverse stock split ratio.\n\nA copy of that press release is attached as Exhibit 99.1 hereto and is incorporated by reference herein.\n\nReason for the Reverse Stock Split\n\nThe Reverse Stock Split is being effected to enable the Company to expeditiously meet the continued listing standards of the NYSE American and to reduce the risk of the Common Stock being delisted from the NYSE American due to its trading price falling below the level that the NYSE American considers low.\n\nEffects of the Reverse Stock Split\n\nSplit Adjustment; No Fractional Shares. At the Effective Time, the total number of shares of the Company’s Common Stock held by each shareholder will be converted automatically into the number of whole shares of Common Stock equal to (i) the number of issued and outstanding shares of Common Stock held by such shareholder immediately prior to the Reverse Stock Split, divided by (ii) 6.5. No fractional shares will be issued, and no cash or other consideration will be paid. Instead, the Company will issue one whole share of the post-Reverse Stock Split Common Stock to any shareholder who otherwise would have received a fractional share as a result of the Reverse Stock Split.\n\nCapitalization. Prior to the Effective Time, the Company is authorized to issue 350,000,000 shares of Common Stock. The Reverse Stock Split will not affect the number of authorized shares of Common Stock. As a result, following the Reverse Stock Split, the Company will remain authorized to issue 350,000,000 shares of Common Stock. The Reverse Stock Split will not have any effect on the par value of the Common Stock.\n\n...\n\nSymbol; CUSIP Number. Following the Reverse Stock Split, the Common Stock will continue to trade on the NYSE American under the symbol “OGEN” but will trade under a new CUSIP number, 684023 807.\n\n\n---\n\nTitle: Oragenics, Inc. Announces One-for-Six and One-Half (1-for-6.5) Reverse Stock Split - BioSpace\nURL: https://www.biospace.com/press-releases/oragenics-inc-announces-one-for-six-and-one-half-1-for-6-5-reverse-stock-split\nPublished: 2026-11-26T00:25:36.000Z\nAuthor: Angela Gabriel\nHighlights:\nSARASOTA, FL., Nov. 25, 2026 (GLOBE NEWSWIRE) -- Oragenics, Inc. (NYSE American: OGEN) (“Oragenics” or the “Company”), a biotech company advancing innovative treatments for brain-related health conditions, today announced that its Board of Directors (the “Board”) on November 25, 2026 approved a One-for-Six and One-Half (1-for-6.5) reverse stock split of the Company’s issued and outstanding shares of common stock, par value $0.001 per share (the “Reverse Stock Split”). As a result of the Reverse Stock Split, the Company’s common stock is expected to begin trading on the NYSE American on a split-adjusted basis when the markets open on December 7, 2026, subject to NYSE American approval, including of any required supplemental listing application.\n\n...\n\nThe Company’s shareholders approved the Reverse Stock Split at the Company’s 2025 Annual Meeting of Stockholders held on June 29, 2026, at a ratio of not less than one-for-two (1-for-2) and not more than one-for-fifty (1-for-50), with such ratio to be determined in the discretion of the Board, and on November 25, 2026, the Board selected the 1-for-6.5 ratio. The Company anticipates that the effective time of the Reverse Stock Split will be 12:01 a.m. Eastern Time on December 7, 2026, with the common stock trading on a post-split basis when the market opens on December 7, 2026 under the existing trading symbol “OGEN” with a new CUSIP number, 684023 807. The Reverse Stock Split is being effected to enable the Company to meet the continued listing standards of the NYSE American and to reduce the risk of the common stock being delisted from the NYSE American due to its trading price falling below the level that the NYSE American considers low.\n\n\n---\n\nTitle: 6-K - 11/06/2026 - Mynd.ai, Inc.\nURL: https://www.mynd.ai/sec-filings/all-sec-filings/content/0001708441-26-000121/0001708441-26-000121.pdf\nPublished: N/A\nAuthor: N/A\nHighlights:\nFORM 6-K \nREPORT OF FOREIGN PRIVATE ISSUER \nPURSUANT TO RULE 13a-16 OR 15d-16 UNDER \nTHE SECURITIES EXCHANGE ACT OF 1934 \nFor the month of November 2026 \nCommission file number: 001-38203 \n\n## Mynd.ai, Inc.\n\n...\n\nINFORMATION CONTAINED IN THIS REPORT ON FORM 6-K On November 6, 2026, Mynd.ai, Inc. (“Mynd” or the “Company”) announced that it will change the ratio of its American Depositary Shares (“ADSs”) to its ordinary shares from one ADS representing ten (10) ordinary shares to one ADS representing seventy-five (75) ordinary shares. For the Company’s ADS holders, the change in the ADS ratio will have the same effect as a one-for-7.5 reverse ADS split. The ADS ratio change is expected to become effective on or about December 7, 2026 (U.S. Eastern Time), subject to completion of the applicable procedures with the Company’s depositary, Citibank, N.A. (the “Depositary”), and other relevant parties. The ADSs will continue to trade on the NYSE American under the symbol “MYND,” with a new CUSIP number of 628988206. The ordinary shares of the Company will not be affected by the change in the ADS ratio, and no ordinary shares will be issued or cancelled in connection with it. The exchange of every seven and one-half (7.5) then-held ADSs for one new ADS is expected to occur automatically on the effective date, with the then-held ADSs being cancelled and new ADSs issued by the Depositary. Fractional new ADSs will not be issued in connection with the change in the ADS ratio. Instead, fractional entitlements to new ADSs will be aggregated and sold by the Depositary, and the net cash proceeds from the sale, after deduction of applicable fees, taxes and expenses, will be distributed to the applicable ADS holders in accordance with the terms of the deposit agreement. On November 6, 2026, the Company issued a press release regarding the ADS ratio change, a copy of which is attached hereto as Exhibit 99.1 and is incorporated herein by reference.\n\n...\n\nMynd.ai Announces Change to American Depositary Share Ratio Alpharetta, GA., November 6, 2026 – Mynd.ai, Inc. (NYSE American: MYND) (“Mynd” or the “Company”), a global provider of interactive technology and AI solutions for education and commercial customers, today announced that it will change the ratio of its American Depositary Shares (“ADSs”) to its ordinary shares from one ADS representing ten (10) ordinary shares to a new ratio of one ADS representing seventy-five (75) ordinary shares. For the Company’s ADS holders, the change in the ADS ratio will have the same effect as a one-for-7.5 reverse ADS split. The ADS ratio change is expected to become effective on or about December 7, 2027 (U.S. Eastern Time), subject to completion of the applicable procedures with the Company’s depositary, Citibank, N.A. (the “Depositary”), and other relevant parties. The ADSs will continue to trade on the NYSE American under the symbol “MYND,” with a new CUSIP number of 628988206.\n\n\n---\n\nTitle: Ready Capital Corporation Announces One-For-Ten Reverse ...\nURL: https://www.morningstar.com/news/globe-newswire/9883737/ready-capital-corporation-announces-one-for-ten-reverse-stock-split\nPublished: 2026-11-23T21:40:00.000Z\nAuthor: N/A\nHighlights:\nNEW YORK, Nov. 23, 2026 (GLOBE NEWSWIRE) -- Ready Capital Corporation (“Ready Capital” or the “Company”) (NYSE: RC) today announced that its Board of Directors (the “Board”) has approved a reverse stock split of Ready Capital’s outstanding shares of common stock at a ratio of one-for-ten (the “Reverse Stock Split”).\n\n...\n\nThe Reverse Stock Split is scheduled to take effect at 5:00 p.m. Eastern Time on December 7, 2026 (the \"Effective Time\"). At the Effective Time, every ten issued and outstanding shares of common stock of the Company will be combined into one share of common stock of the Company. The Board also approved a reduction of the Company’s authorized shares of common stock from 500,000,000 to 50,000,000, effective immediately following the Effective Time. Following the Reverse Stock Split, the Company will file articles of amendment so the par value of the common stock will remain $0.0001 per share. Trading in Ready Capital’s common stock on a split-adjusted basis is expected to begin at the market open on December 8, 2026. Ready Capital’s common stock will continue trading on the New York Stock Exchange (“NYSE”) under the symbol \"RC\" but will be under a new CUSIP number: 75574U820.\n\n\n---\n\nTitle: Ryde Group 1-for-150 Reverse Share Split Effective December 4\nURL: https://kalkine.com/news/announcements/ryde-group-1-for-150-reverse-share-split-effective-december-4\nPublished: 2026-11-24T11:16:07.000Z\nAuthor: Vinay Lochav\nHighlights:\nRyde Group Ltd filed a Form 6-K on November 24, 2026, furnishing details of a 1-for-150 reverse share split of its Class A and Class B ordinary shares, with an effective date of December 4, 2026.\n\n...\n\n- Effective date: The reverse share split becomes\n\n\n---\n\nTitle: Form 8-K - Current report\nURL: https://www.advfn.com/stock-market/AMEX/OGEN/stock-news/99845701/form-8-k-current-report\nPublished: 2026-12-04T21:05:25.000Z\nAuthor: Edgar (US Regulatory\nHighlights:\nDate of Report: November 30, 2026\n\n(Date of earliest event reported)\n\n...\n\nSecurities registered pursuant to Section 12(b) of the Act:\n\n| Title of each class | Trading Symbol(s) | Name of each exchange on which registered |\n| --- | --- | --- |\n| Common Stock | OGEN | NYSE American |\n\n...\n\nItem 5.03. Amendments to Articles of Incorporation or Bylaws; Change in Fiscal Year.\n\nOn November 30, 2026, Oragenics, Inc. (the “ Company”) filed Articles of Amendment (the “ Amendment”) to its Amended and Restated Articles of Incorporation, as amended, with the Secretary of State of Florida to effect a One-for-Six and One-Half (1-for-6.5) reverse stock split (the “ Reverse Stock Split”) of the Company’s shares of Common Stock, par value $0.001 per share (the “ Common Stock”). The Company anticipates that the Reverse Stock Split will become effective at 12:01 a.m. Eastern Time on December 7, 2026 (the “ Effective Time”) and that the Common Stock will begin trading on the NYSE American LLC (the “ NYSE American”) on a post-split basis at the open of business on December 7, 2026.\n\nThe Company’s shareholders approved the Reverse Stock Split at the Company’s 2025 Annual Meeting of Stockholders held on June 29, 2026, at a ratio between One-for-Two (1-for-2) and One-for Fifty (1-for-50), with such ratio to be determined in the discretion of the Company’s Board of Directors (the “ Board”) and with such reverse stock split to be effected at such time and date as determined by the Board in its sole discretion. On November 25, 2026, the Board selected the One-for-Six and One-Half reverse stock split ratio.\n\nReason for the Reverse Stock Split\n\nThe Reverse Stock Split is being effected to enable the Company to expeditiously meet the continued listing standards of the NYSE American and to reduce the risk of the Common Stock being delisted from the NYSE American due to its trading price falling below the level that the NYSE American considers low.\n\nEffects of the Reverse Stock Split\n\nSplit Adjustment; No Fractional Shares. At the Effective Time, the total number of shares of the Company’s Common Stock held by each shareholder will be converted automatically into the number of whole shares of Common Stock equal to (i) the number of issued and outstanding shares of Common Stock held by such shareholder immediately prior to the Reverse Stock Split, divided by (ii) 6.5. No fractional shares will be issued, and no cash or other consideration will be paid. Instead, the Company will issue one whole share of the post-Reverse Stock Split Common Stock to any shareholder who otherwise would have received a fractional share as a result of the Reverse Stock Split.\n\nCapitalization. Prior to the Effective Time, the Company is authorized to issue 350,000,000 shares of Common Stock. The Reverse Stock Split will not affect the number of authorized shares of Common Stock. As a result, following the Reverse Stock Split, the Company will remain authorized to issue 350,000,000 shares of Common Stock. The Reverse Stock Split will not have any effect on the par value of the Common Stock.\n\nThe Reverse Stock Split will not affect the Company’s authorized preferred stock, and following the Reverse Stock Split, the Company will remain authorized to issue 50,000,000 shares of preferred stock. Additionally, the Reverse Stock Split will not affect the par value of the preferred stock or of any previously designated series of preferred stock, except that, where applicable, proportionate adjustments will be made to the conversion rates of any outstanding preferred stock.\n\nEach shareholder’s percentage ownership interest in the Company and proportional voting power will remain virtually unchanged as a result of the Reverse Stock Split, except for minor changes and adjustments that will result from rounding fractional shares up to whole shares. The rights and privileges of the holders of shares of Common Stock will be substantially unaffected by the Reverse Stock Split.\n\n...\n\nSymbol; CUSIP Number. Following the Reverse Stock Split, the Common Stock will continue to trade on the NYSE American under the symbol “OGEN” but will trade under a new CUSIP number, 684023 807.\n\nNon-Certi"}
+{"err":false,"id":"call_8782790a2f6d4fb0b80d298f","k":"tool","name":"web_fetch","t":"URL: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=&type=8-K&dateb=&owner=include&count=40\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nSEC.gov\nEDGAR\nLatest Filings\nFilings search tools\nEDGAR Company Search Results\nSEC Home »\nCompany Search »\nCurrent Page\nThe value you submitted is not valid. Please try a different selection.\nhttps://www.sec.gov/cgi-bin/browse-edgar\nHome | Search the Next-Generation EDGAR System | Previous Page\nModified 07/18/2014"}
+{"k":"reasoning","t":"Confirmed"}
+{"k":"reasoning","t":":\n- OGEN"}
+{"k":"reasoning","t":": 1-for"}
+{"k":"reasoning","t":"-6.5, NY"}
+{"k":"reasoning","t":"SE American"}
+{"k":"reasoning","t":", effective 12"}
+{"k":"reasoning","t":":01 a"}
+{"k":"reasoning","t":".m"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" ET Dec 7"}
+{"k":"reasoning","t":", post-split trading Dec"}
+{"k":"reasoning","t":" 7. ("}
+{"k":"reasoning","t":"So"}
+{"k":"reasoning","t":" Mom"}
+{"k":"reasoning","t":"o/S"}
+{"k":"reasoning","t":"plitScanner"}
+{"k":"reasoning","t":" \""}
+{"k":"reasoning","t":"1-for-6\""}
+{"k":"reasoning","t":" is wrong;"}
+{"k":"reasoning","t":" Dil"}
+{"k":"reasoning","t":"utionScan"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"1-for-6 also"}
+{"k":"reasoning","t":" wrong;"}
+{"k":"reasoning","t":" Stack"}
+{"k":"reasoning","t":"year 1-for-6"}
+{"k":"reasoning","t":".5 correct.)\n- R"}
+{"k":"reasoning","t":"YDE: 1-for"}
+{"k":"reasoning","t":"-150, effective Dec"}
+{"k":"reasoning","t":" 4 close"}
+{"k":"reasoning","t":" of business, split"}
+{"k":"reasoning","t":"-adjusted trading Dec"}
+{"k":"reasoning","t":" 7 on"}
+{"k":"reasoning","t":" NYSE American. So R"}
+{"k":"reasoning","t":"YDE's ex-date is"}
+{"k":"reasoning","t":" Dec 7 for"}
+{"k":"reasoning","t":" trading; effective"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 4."}
+{"k":"reasoning","t":" Hmm —"}
+{"k":"reasoning","t":" \"ex-date\""}
+{"k":"reasoning","t":" for"}
+{"k":"reasoning","t":" a"}
+{"k":"reasoning","t":" reverse"}
+{"k":"reasoning","t":" split: the first"}
+{"k":"reasoning","t":" day trading"}
+{"k":"reasoning","t":" post"}
+{"k":"reasoning","t":"-split. R"}
+{"k":"reasoning","t":"YDE's is"}
+{"k":"reasoning","t":" Dec 7"}
+{"k":"reasoning","t":".\n- MY"}
+{"k":"reasoning","t":"ND: ADS"}
+{"k":"reasoning","t":" ratio change"}
+{"k":"reasoning","t":" 1-for-7"}
+{"k":"reasoning","t":".5 effective ~"}
+{"k":"reasoning","t":"Dec 7"}
+{"k":"reasoning","t":", NYSE American"}
+{"k":"reasoning","t":".\n- RC:"}
+{"k":"reasoning","t":" 1-for-10"}
+{"k":"reasoning","t":", effective 5:00"}
+{"k":"reasoning","t":" pm ET"}
+{"k":"reasoning","t":" Dec 7, split-adjusted"}
+{"k":"reasoning","t":" trading begins"}
+{"k":"reasoning","t":" Dec 8. So"}
+{"k":"reasoning","t":" RC"}
+{"k":"reasoning","t":" is NOT"}
+{"k":"reasoning","t":" a"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 7 ex"}
+{"k":"reasoning","t":"-date but Dec 8."}
+{"k":"reasoning","t":" Important"}
+{"k":"reasoning","t":" nuance"}
+{"k":"reasoning","t":" —"}
+{"k":"reasoning","t":" the \"effective"}
+{"k":"reasoning","t":" date\" is"}
+{"k":"reasoning","t":" Dec 7 after"}
+{"k":"reasoning","t":" close"}
+{"k":"reasoning","t":" but trading Dec"}
+{"k":"reasoning","t":" 8. Lead"}
+{"k":"reasoning","t":" asked ex"}
+{"k":"reasoning","t":"-dates effective"}
+{"k":"reasoning","t":" today or next session"}
+{"k":"reasoning","t":" (Mon"}
+{"k":"reasoning","t":" 7 Dec"}
+{"k":"reasoning","t":"). RC"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" exposure would be Dec 8"}
+{"k":"reasoning","t":" open"}
+{"k":"reasoning","t":". I should"}
+{"k":"reasoning","t":" note it"}
+{"k":"reasoning","t":" separately"}
+{"k":"reasoning","t":".\n- AP"}
+{"k":"reasoning","t":"RE"}
+{"k":"reasoning","t":": 1-for-8"}
+{"k":"reasoning","t":", Dec"}
+{"k":"reasoning","t":" 8, Nasdaq ("}
+{"k":"reasoning","t":"confirmed by"}
+{"k":"reasoning","t":" ECA "}
+{"k":"reasoning","t":"906).\n\nAlso NY"}
+{"k":"reasoning","t":"SE-l"}
+{"k":"reasoning","t":"isted ab"}
+{"k":"reasoning","t":"rd"}
+{"k":"reasoning","t":"n Income"}
+{"k":"reasoning","t":" Credit Strategies"}
+{"k":"reasoning","t":" Fund ACP "}
+{"k":"reasoning","t":"1-for-4 on"}
+{"k":"reasoning","t":" Dec 7 (a"}
+{"k":"reasoning","t":" fund). Let me verify that"}
+{"k":"reasoning","t":" with"}
+{"k":"reasoning","t":" a primary source. And"}
+{"k":"reasoning","t":" check"}
+{"k":"reasoning","t":" whether"}
+{"k":"reasoning","t":" there are"}
+{"k":"reasoning","t":" any"}
+{"k":"reasoning","t":" other NYSE/N"}
+{"k":"reasoning","t":"Y"}
+{"k":"reasoning","t":"SE American"}
+{"k":"reasoning","t":" splits"}
+{"k":"reasoning","t":" effective"}
+{"k":"reasoning","t":" Dec 7 —"}
+{"k":"reasoning","t":" e"}
+{"k":"reasoning","t":".g. check"}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE corporate"}
+{"k":"reasoning","t":" actions"}
+{"k":"reasoning","t":" notices"}
+{"k":"reasoning","t":" list"}
+{"k":"reasoning","t":". NYSE notices"}
+{"k":"reasoning","t":" are"}
+{"k":"reasoning","t":" at https://www.ny"}
+{"k":"reasoning","t":"se.com"}
+{"k":"reasoning","t":"/mark"}
+{"k":"reasoning","t":"ets/not"}
+{"k":"reasoning","t":"ices —"}
+{"k":"reasoning","t":" hmm. There"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" also \"NYSE"}
+{"k":"reasoning","t":" American"}
+{"k":"reasoning","t":"\" notices"}
+{"k":"reasoning","t":". Let me try fetching"}
+{"k":"reasoning","t":" the splits"}
+{"k":"reasoning","t":"c"}
+{"k":"reasoning","t":"anner full"}
+{"k":"reasoning","t":" calendar and NYSE notice"}
+{"k":"reasoning","t":" pages"}
+{"k":"reasoning","t":" as"}
+{"k":"reasoning","t":" secondary"}
+{"k":"reasoning","t":" cross"}
+{"k":"reasoning","t":"-check, plus"}
+{"k":"reasoning","t":" a primary for A"}
+{"k":"reasoning","t":"CP.\n\nAlso need C"}
+{"k":"reasoning","t":"IGL"}
+{"k":"reasoning","t":" (Concorde"}
+{"k":"reasoning","t":" International, Nasdaq"}
+{"k":"reasoning","t":", 1-for-15"}
+{"k":"reasoning","t":", Dec 7"}
+{"k":"reasoning","t":") — verify"}
+{"k":"reasoning","t":" via nas"}
+{"k":"reasoning","t":"daqtra"}
+{"k":"reasoning","t":"der ECA."}
+{"k":"reasoning","t":" Which"}
+{"k":"reasoning","t":" alert"}
+{"k":"reasoning","t":" number? Let's"}
+{"k":"reasoning","t":" search nas"}
+{"k":"reasoning","t":"daqtrader for CIG"}
+{"k":"reasoning","t":"L.\n\nAlso V"}
+{"k":"reasoning","t":"WAV"}
+{"k":"reasoning","t":", VIVS, Y"}
+{"k":"reasoning","t":"MAT"}
+{"k":"reasoning","t":", LAB"}
+{"k":"reasoning","t":"T"}
+{"k":"reasoning","t":", ABTS"}
+{"k":"reasoning","t":", FRSX"}
+{"k":"reasoning","t":", OPNW, AP"}
+{"k":"reasoning","t":"RE"}
+{"k":"reasoning","t":" confirmed via"}
+{"k":"reasoning","t":" ECA"}
+{"k":"reasoning","t":". That"}
+{"k":"reasoning","t":" covers"}
+{"k":"reasoning","t":" Nasdaq"}
+{"k":"reasoning","t":". Any"}
+{"k":"reasoning","t":" other"}
+{"k":"reasoning","t":" Nasdaq splits"}
+{"k":"reasoning","t":" Dec 7 not"}
+{"k":"reasoning","t":" in"}
+{"k":"reasoning","t":" alerts"}
+{"k":"reasoning","t":"? Let me fetch"}
+{"k":"reasoning","t":" nasdaqtrader corporate"}
+{"k":"reasoning","t":" action"}
+{"k":"reasoning","t":" alerts"}
+{"k":"reasoning","t":" index"}
+{"k":"reasoning","t":" for"}
+{"k":"reasoning","t":" Dec 3"}
+{"k":"reasoning","t":"-"}
+{"k":"reasoning","t":"4 to"}
+{"k":"reasoning","t":" see"}
+{"k":"reasoning","t":" all EC"}
+{"k":"reasoning","t":"As.\n\nLet me do"}
+{"k":"reasoning","t":" parallel"}
+{"k":"reasoning","t":": fetch E"}
+{"k":"reasoning","t":"CA list"}
+{"k":"reasoning","t":" page (https"}
+{"k":"reasoning","t":"://www"}
+{"k":"reasoning","t":".nasdaqtrader.com"}
+{"k":"reasoning","t":"/T"}
+{"k":"reasoning","t":"raderNews.aspx"}
+{"k":"reasoning","t":"?id"}
+{"k":"reasoning","t":"=ECA"}
+{"k":"reasoning","t":"2026 ..."}
+{"k":"reasoning","t":" h"}
+{"k":"reasoning","t":"mm index"}
+{"k":"reasoning","t":"). Try"}
+{"k":"reasoning","t":" https"}
+{"k":"reasoning","t":"://www.nasdaq"}
+{"k":"reasoning","t":"trader.com"}
+{"k":"reasoning","t":"/TraderNews.aspx?"}
+{"k":"reasoning","t":"Id"}
+{"k":"reasoning","t":"=ECA"}
+{"k":"reasoning","t":"2026-901"}
+{"k":"reasoning","t":" etc. Better"}
+{"k":"reasoning","t":": fetch the news"}
+{"k":"reasoning","t":" list:"}
+{"k":"reasoning","t":" https://www.nas"}
+{"k":"reasoning","t":"daqtrader.com"}
+{"k":"reasoning","t":"/TraderNews.aspx?"}
+{"k":"reasoning","t":"type"}
+{"k":"reasoning","t":"=ECA —"}
+{"k":"reasoning","t":" not"}
+{"k":"reasoning","t":" sure"}
+{"k":"reasoning","t":". Let"}
+{"k":"reasoning","t":" me instead"}
+{"k":"reasoning","t":" search"}
+{"k":"reasoning","t":" for CIGL"}
+{"k":"reasoning","t":" and ACP"}
+{"k":"reasoning","t":" primary"}
+{"k":"reasoning","t":".\n\nUse sub"}
+{"k":"reasoning","t":"agents?"}
+{"k":"reasoning","t":" Parallel"}
+{"k":"reasoning","t":" fetches fine"}
+{"k":"reasoning","t":"."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"Confirmed:\\n- OGEN: 1-for-6.5, NYSE American, effective 12:01 a.m. ET Dec 7, post-split trading Dec 7. (So Momo/SplitScanner \\\"1-for-6\\\" is wrong; DilutionScan 1-for-6 also wrong; Stackyear 1-for-6.5 correct.)\\n- RYDE: 1-for-150, effective Dec 4 close of business, split-adjusted trading Dec 7 on NYSE American. So RYDE's ex-date is Dec 7 for trading; effective Dec 4. Hmm — \\\"ex-date\\\" for a reverse split: the first day trading post-split. RYDE's is Dec 7.\\n- MYND: ADS ratio change 1-for-7.5 effective ~Dec 7, NYSE American.\\n- RC: 1-for-10, effective 5:00 pm ET Dec 7, split-adjusted trading begins Dec 8. So RC is NOT a Dec 7 ex-date but Dec 8. Important nuance — the \\\"effective date\\\" is Dec 7 after close but trading Dec 8. Lead asked ex-dates effective today or next session (Mon 7 Dec). RC's exposure would be Dec 8 open. I should note it separately.\\n- APRE: 1-for-8, Dec 8, Nasdaq (confirmed by ECA 906).\\n\\nAlso NYSE-listed abrdn Income Credit Strategies Fund ACP 1-for-4 on Dec 7 (a fund). Let me verify that with a primary source. And check whether there are any other NYSE/NYSE American splits effective Dec 7 — e.g. check NYSE corporate actions notices list. NYSE notices are at https://www.nyse.com/markets/notices — hmm. There's also \\\"NYSE American\\\" notices. Let me try fetching the splitscanner full calendar and NYSE notice pages as secondary cross-check, plus a primary for ACP.\\n\\nAlso need CIGL (Concorde International, Nasdaq, 1-for-15, Dec 7) — verify via nasdaqtrader ECA. Which alert number? Let's search nasdaqtrader for CIGL.\\n\\nAlso VWAV, VIVS, YMAT, LABT, ABTS, FRSX, OPNW, APRE confirmed via ECA. That covers Nasdaq. Any other Nasdaq splits Dec 7 not in alerts? Let me fetch nasdaqtrader corporate action alerts index for Dec 3-4 to see all ECAs.\\n\\nLet me do parallel: fetch ECA list page (https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026 ... hmm index). Try https://www.nasdaqtrader.com/TraderNews.aspx?Id=ECA2026-901 etc. Better: fetch the news list: https://www.nasdaqtrader.com/TraderNews.aspx?type=ECA — not sure. Let me instead search for CIGL and ACP primary.\\n\\nUse subagents? Parallel fetches fine.\",\"assistant_hash\":\"fb3b1e2c15f1120f23c4d2c045f02902edae9bb2128ed31052696874c941d572\",\"tool_call_ids\":[\"call_d65d1517e892471e974bb18f\",\"call_dd6d3d4925094c7c9790c94a\"]}","k":"custom"}
+{"k":"assistant","t":"<working>Verifying remaining tickers…</working>"}
+{"args":"{\"query\": \"nasdaqtrader.com Equity Corporate Actions Alert Concorde International Group CIGL reverse stock split\"}","id":"call_d65d1517e892471e974bb18f","k":"call","name":"web_search"}
+{"args":"{\"query\": \"abrdn Income Credit Strategies Fund ACP one-for-four reverse split December 2026 NYSE\"}","id":"call_dd6d3d4925094c7c9790c94a","k":"call","name":"web_search"}
+{"err":false,"id":"call_d65d1517e892471e974bb18f","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: Equity Corporate Actions Alert #2026 - 898 Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for Concorde International Group Ltd. (CIGL)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-898\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nEquity Corporate Actions Alert #2026 - 898 Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for Concorde International Group Ltd. (CIGL)\n\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 898 Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for Concorde International Group Ltd. (CIGL) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources Press Release | Concorde International Group Ltd. (CIGL) will effect a one-for-fifteen (1-15) reverse split and par value change of its Class A Ordinary Shares. The reverse stock split and par value change from 0.00001 to 0.00015 will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to G2452S209. If you would like to register as a market maker in CIGL, contact Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100. |\n| --- | --- |\n\n\n---\n\nTitle: 2026 Equity Corporate Actions Alert Index\nURL: https://www.nasdaqtrader.com/Trader.aspx?cat_id=105&id=archiveheadlines\nPublished: N/A\nAuthor: N/A\nHighlights:\n## Equity News\n* [Trader Alerts](/Trader.aspx?id=archiveheadlines&cat_id=2)\n* [Technical\n\n...\n\n* [ETP New Listings Trader Alerts](/Trader.aspx?id=archiveheadlines&cat_id=112)\n* [Corporate Action Alerts](/Trader.aspx?id=archiveheadlines&cat_id=105)\n\n\n---\n\nTitle: Concorde International Group Ltd. Form 6-K filed December 3, 2026\nURL: https://www.sec.gov/Archives/edgar/data/2001794/000121390026126279/ea0314246-6k_concorde.htm\nPublished: 2026-12-03T16:00:27.000Z\nAuthor: N/A\nHighlights:\nUNITED STATES\n\nWASHINGTON, D.C. 20549\n\nSECURITIES EXCHANGE ACT OF 1934\n\nFor the month of December 2026\n\nCommission File Number 001-42606\n\nCONCORDE INTERNATIONAL GROUP LTD\n\n(Translation of registrant’s name into English)\n\n3 Ang Mo Kio Street 62, #01-49 LINK@AMK\n\nSingapore 569139\n\n(Address of principal executive offices)\n\nIndicate by check mark whether the registrant files or will file annual reports under cover of Form 20-F or Form 40-F:\n\nForm 20-F ☒ Form 40-F ☐\n\nINFORMATION CONTAINED IN THIS FORM 6-K REPORT\n\nOn December 3, 2026, Concorde International Group Ltd. (the “Company”) issued a press release announcing a 15-for-1 reverse stock split (share consolidation) of the Company’s Class A Ordinary Shares and Class B Ordinary Shares effective on December 7, 2026 (the “Reverse Stock Split”).\n\nBeginning with the opening of trading on December 7, 2026, the Company’s Class A Ordinary Shares will begin trading on a post-Reverse Stock Split basis on the Nasdaq Capital Market under the same symbol “CIGL”, but under a new CUSIP number of G2452S 209 (ISIN VGG2452S2091). The objective of the Reverse Stock Split is to enable the Company to regain compliance with Nasdaq Marketplace Rule 5550(a)(2) and maintain its listing on the Nasdaq Capital Market.\n\nUpon the effectiveness of the Reverse Stock Split, every fifteen (15) Class A Ordinary Shares with a par value of US$0.00001 each will be consolidated into one (1) Class A Ordinary Share with a par value of US$0.00015 each, and every fifteen (15) Class B Ordinary Shares with a par value of US$0.00001 each will be consolidated into one (1) Class B Ordinary Share with a par value of US$0.00015 each.\n\nNo fractional shares will be issued as a result of the Reverse Stock Split. Instead, any fractional shares that would have resulted from the Reverse Stock Split will be rounded up to the next whole number.\n\nBased on shares outstanding as of mid-September 2026 of approximately 226,759,450 Class A Ordinary Shares and 20,311,112 Class B Ordinary Shares (total approximately 247,070,562), the Company expects approximately 16,471,371 shares outstanding in the aggregate on a post-split basis, subject to final confirmation by the Transfer Agent based on shares outstanding of record as of the effective date after applying the 15:1 consolidation and rounding up of fractional entitlements. The Reverse Stock Split affects all shareholders uniformly and will not alter any shareholder’s percentage interest in the Company’s outstanding ordinary shares, except for adjustments that may result from the treatment of fractional shares. The Reverse Stock Split was approved by the Company’s Board of Directors on November 10, 2026.\n\nThe Company has elected to follow home country (British Virgin Islands) practice in lieu of the shareholder approval requirements of Nasdaq Marketplace Rule 5635 in connection with the Reverse Stock Split. Accordingly, no shareholder approval of the Reverse Stock Split was required. In connection with the Reverse Stock Split, the authorized share capital of the Company’s Class A and Class B shares will be adjusted such that the new authorized share amount is 23,333,333.\n\nA copy of the press release is attached hereto as Exhibit 99.1.\n\n...\n\nthis ... and ... not ... deemed\n\n\n---\n\nTitle: Concorde International Group Ltd. Announces 15-for-1 Reverse Stock Split | Nasdaq\nURL: https://www.nasdaq.com/press-release/concorde-international-group-ltd-announces-15-1-reverse-stock-split-2026-12-03\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\n## Concorde International Group Ltd. Announces 15-for-1 Reverse Stock Split\n\nPublished\n\nDec 3, 2026 11:00am EST\n\nSINGAPORE, Dec. 04, 2026 (GLOBE NEWSWIRE) -- Concorde International Group Ltd. (hereinafter referred to as “Concorde” or the “Company”), a company listed on the NASDAQ under the ticker symbol CIGL, today announced that it expects to implement a 15-for-1 reverse stock split of its Class A Ordinary Shares and Class B Ordinary Shares. The effective date is scheduled to be Monday, December 7, 2026, subject to the Company’s satisfaction of Nasdaq Operations notice requirements, with trading to begin on a split-adjusted basis at the market open on that day. Trading in the Class A Ordinary Shares will continue on the Nasdaq Stock Market under the symbol “CIGL”. The new CUSIP number for the Class A Ordinary Shares following the reverse stock split will be G2452S 209 (ISIN VGG2452S2091). In the event that the effective date is delayed, the Company will update the effective date via a subsequent press release.\n\nThe reverse stock split at a ratio of 15-for-1 shares was approved by the Company’s Board of Directors and no shareholder approval is required.\n\nUpon the effectiveness of the reverse stock split, every 15 shares of the Company’s issued and outstanding Class A Ordinary Shares and Class B Ordinary Shares will automatically be converted into one share of issued and outstanding Class A Ordinary Shares and Class B Ordinary Shares, respectively. No fractional shares will be issued as a result of the reverse stock split. Instead, any fractional shares that would have resulted from the split will be rounded up to the next whole number.\n\nThe reverse stock split affects all stockholders uniformly and will not alter any stockholder’s percentage interest in the Company’s outstanding ordinary shares, except for adjustments that may result from the treatment of fractional shares.\n\nIn connection with the reverse stock split, the Company has filed or will file a Certificate of Amendment / Amended Articles with the relevant authority in the British Virgin Islands to reduce the authorized number of shares, with the new authorized Class A and Class B ordinary share amount set at 23,333,333, reflecting the reduction at the same ratio as the reduction in the issued and outstanding shares, with corresponding change to the par value per share of US$0.00015. Old CUSIPs will be retired and the new CUSIP assigned as noted above. The trading symbol remains CIGL.\n\nBased on shares outstanding as of mid-September 2026 of approximately 226,759,450 Class A Ordinary Shares and 20,311,112 Class B Ordinary Shares (total approximately 247,070,562), the Company expects approximately 16,471,371 shares outstanding in the aggregate on a post-split basis, subject to final confirmation by the Transfer Agent based on shares outstanding of record as of the effective date after applying the 15:1 consolidation and rounding up of fractional entitlements.\n\n\n---\n\nTitle: Concorde International Group Announces 15-for-1 Reverse Stock Split - TipRanks.com\nURL: https://www.tipranks.com/news/company-announcements/concorde-international-group-announces-15-for-1-reverse-stock-split\nPublished: N/A\nAuthor: N/A\nHighlights:\nThe board had approved the split on November 10, and no shareholder approval was required under the company’s British Virgin\n\n...\n\nThis article was AI-generated from the company’s official filing, with automated quality checks and editorial spot-checks.\n\n\n---\n\nTitle: ayondo® - my Community, my social investment network, my spirit\nURL: https://ayondo.com/en/feed/broadcast/x/nasdaq/advanced\nPublished: N/A\nAuthor: N/A\nHighlights:\n## ECA2026-898 - Information Regarding the Reverse Stock Split, Par Value and CUSIP Number Change for Concorde International Group Ltd. (CIGL) | Concorde International Group Ltd \n\n| News Category | Alert | Markets | What You Need To Know |\n| --- | --- | --- | --- |\n| Equity Corporate Actions Alert | #2026-898 | The Nasdaq Stock Market | |\n\n\n---\n\nTitle: Concorde International Group Ltd. Announces 15-for-1\nURL: https://www.globenewswire.com/news-release/2026/12/03/3415027/0/en/concorde-international-group-ltd-announces-15-for-1-reverse-stock-split.html\nPublished: 2026-12-03T16:00:00.000Z\nAuthor: Concorde International Group Ltd\nHighlights:\nSINGAPORE, Dec. 04, 2026 ... The effective date is scheduled to be Monday, December 7, 2026, subject to the Company’s satisfaction of Nasdaq Operations notice requirements, with trading to begin on a split-adjusted basis at the market open on that day.\n\n\n---\n\nTitle: Concorde International 15-for-1 Reverse Split Effective Dec 7\nURL: https://kalkine.com/news/announcements/concorde-international-15-for-1-reverse-split-effective-dec-7\nPublished: 2026-12-03T16:03:25.000Z\nAuthor: Aakashdeep\nHighlights:\n03 December 2026 08:03 AM PST\n\n...\n\nThe company disclosed that the stated objective of the reverse stock split is \"to enable the Company to regain compliance with Nasdaq Marketplace Rule 5550(a)(2) and maintain its listing on the Nasdaq Capital Market.\""}
+{"err":false,"id":"call_dd6d3d4925094c7c9790c94a","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: abrdn Income Credit Strategies Fund (ACP) Announces Upcoming 1-for-4 Reverse Stock Split\nURL: https://www.prnewswire.com/news-releases/abrdn-income-credit-strategies-fund-acp-announces-upcoming-1-for-4-reverse-stock-split-302946182.html\nPublished: 2026-11-20T21:17:00.000Z\nAuthor: abrdn Income Credit Strategies Fund\nHighlights:\n# abrdn Income Credit Strategies Fund (ACP) Announces Upcoming 1-for-4 Reverse Stock Split\n\nNov 20, 2026, 16:17 ET\n\nPHILADELPHIA, Nov. 20, 2026 /PRNewswire/ -- The Board of Trustees of abrdn Income Credit Strategies Fund (NYSE: ACP) has approved a 1-for-4 reverse stock split of the Fund's issued and outstanding common shares, effective prior to the opening of trading on December 7, 2026.\n\nThe Board approved the reverse stock split to increase the Fund's per-share market price. The Board believes a higher share price may reduce certain trading and administrative frictions associated with lower-priced securities, increase the Fund's suitability for certain investment platforms and intermediary programs, and better align the Fund's share price with industry trading conventions.\n\nThe aggregate value of a shareholder's investment is not expected to change solely as a result of the reverse stock split, although the market value of Fund shares will continue to fluctuate based on market conditions.\n\nUnder the terms of the transaction, every four common shares will be consolidated into one common share. No fractional shares will be issued; fractional share entitlements will be aggregated and sold, with the net proceeds distributed to affected shareholders. The transaction will apply equally to all shareholders and will not affect any shareholder's proportionate ownership interest, other than minor adjustments resulting from the treatment of fractional shares.\n\nFollowing the transaction, the Fund's common shares will continue to trade on the New York Stock Exchange under the symbol ACP. A new CUSIP number will be assigned to the Fund.\n\n| Transaction Details | |\n| --- | --- |\n| Ticker | ACP (unchanged) |\n| Reverse Split Ratio | 1-for-4 |\n| Effective / Split-Adjusted Trading Date | December 7, 2026, prior to the opening of trading |\n| Old CUSIP | 003057106 |\n| New CUSIP | 003057304 |\n\nThe reverse stock split will not alter the Fund's current distribution policy. The Fund currently pays a monthly distribution of $0.055 per common share, which represented an annualized distribution rate of approximately 12.5% of the Fund's net asset value as of September 10, 2026. After giving effect to the 1-for-4 reverse stock split, the monthly distribution is expected to adjust proportionately to $0.22 per common share, subject to declaration by the Board. This proportional adjustment is not expected to change the aggregate distribution received by a shareholder solely as a result of the reverse stock split, other than with respect to fractional shares.\n\nShareholders holding shares through a brokerage account will generally have their holdings adjusted automatically. Shareholders holding physical share certificates or those with questions regarding their account should contact the Fund's transfer agent, Computershare Trust Company, N.A. Please refer to the contact details at the end of this release.\n\nImportant Information\n\nShares of closed-end funds are listed for trading on national securities exchanges and are bought and sold in the secondary market. The market price of a fund's shares is determined by supply and demand and may be greater than (a \"premium\") or less than (a \"discount\") the fund's net asset value (NAV). A fund's investment return and principal value will fluctuate, and investors may receive more or less than their original investment upon the sale of shares.\n\n...\n\nThe trading price of a closed-end fund's shares may be influenced by various factors, including market conditions, investor sentiment, and other external forces, and is not directly controlled by the fund, its Board of Trustees, or its investment adviser. As a result, shares may trade at a premium to or discount from NAV at any given time. A premium to NAV may not be sustained, and a discount to NAV may increase or decrease over time. Investors should consider these risks when purchasing or selling closed-end fund shares.\n\n\n---\n\nTitle: abrdn Income Credit Strategies Fund approves 1-for-4 reverse split By Investing.com\nURL: https://www.investing.com/news/company-news/abrdn-income-credit-strategies-fund-approves-1for4-reverse-split-93CH-5042648\nPublished: 2026-11-20T21:20:28.000Z\nAuthor: N/A\nHighlights:\nNEW YORK - The Board of Trustees of abrdn Income Credit Strategies Fund\n\n...\n\nThe fund’s shares will continue to trade on the New York Stock Exchange under the symbol ACP, though a new CUSIP number, 003057304, will replace the old number 003057106.\n\n\n---\n\nTitle: abrdn Income Credit Strategies Fund Sets 1-for-4 Reverse Split for Dec. 7 — TradingView News\nURL: https://www.tradingview.com/news/tradingview:6f1e4ae0eddf3:0-abrdn-income-credit-strategies-fund-sets-1-for-4-reverse-split-for-dec-7/\nPublished: 2026-11-20T21:17:00.000Z\nAuthor: N/A\nHighlights:\nThe Fund approved a 1-for-4 reverse split, effective before trading opens on December 7, 2026. Its monthly distribution is expected to adjust\n\n...\n\nBased on the original press release from abrdn Income Credit Strategies Fund distributed by PR Newswire.\n\n\n---\n\nTitle: ACP Abrdn Income Credit Strategies Fund\nURL: https://finance.yahoo.com/quote/ACP/\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Abrdn Income Credit Strategies Fund (ACP)\n\n 4.1100 -0.0500 (-1.20%) \n\n As of 10:37:28 AM EST. Market Open. \n\n Reverse stock split ACP announces 1 for 4 split effective Dec. 7, 2026 \n\nACP\n\n 4.1100 -0.0500 -1.20%\n\n...\n\n- Open \n\n4.1100 \n- Bid 4.1100 x\n\n\n---\n\nTitle: abrdn Income Credit Strategies 1-for-4 Reverse Split Set for Dec. 7\nURL: https://kalkine.com/news/announcements/abrdn-income-credit-strategies-1-for-4-reverse-split-set-for-dec-7\nPublished: 2026-11-20T21:58:58.000Z\nAuthor: Nitish Kishor\nHighlights:\n- Reverse split ratio: Every four common shares will be consolidated into one common share on December 7, 2026.\n- Ticker unchanged: The Fund's common shares will continue to trade on the New York Stock Exchange under the symbol ACP following the split.\n\n\n---\n\nTitle: Abrdn Income Credit Strategies Fund (NYSE:ACP) Shares Set to Reverse Split on Monday, December 7th\nURL: https://www.americanbankingnews.com/2026/11/29/abrdn-income-credit-strategies-fund-nyseacp-shares-set-to-reverse-split-on-monday-december-7th.html\nPublished: 2026-11-29T00:00:00.000Z\nAuthor: N/A\nHighlights:\nPosted by ABMN Staff on Nov 29th, 2026\n\n...\n\nShares of Abrdn Income Credit Strategies Fund (NYSE:ACP – Free Report) are scheduled to reverse split before the market opens on Monday, December 7th. The 1-4 reverse split was recently announced. The number of shares owned by shareholders will be adjusted after the closing bell on Sunday, December 6th.\n\n\n---\n\nTitle: ACP Reverse Split: 1-for-4 Effective Dec 7, 2026 | Momo Meter™\nURL: https://momometer.com/reverse-splits/acp-2026-12-07\nPublished: N/A\nAuthor: N/A\nHighlights:\n# ACP reverse split: 1-for-4, effective Dec 7, 2026\n\nEffective Monday, December 7, 2026 (tomorrow). ACP (abrdn Income Credit Strategies Fund) will combine its shares 1-for-4: every 4 shares will become 1. The price per share moves by the same factor; the company's total value does not change.\n\n| Ratio | 1-for-4 (every 4 shares become 1) |\n| --- | --- |\n| Effective date | Effective Monday, December 7, 2026 (tomorrow) |\n| Momo Meter alerts | no alerts in 90 days |\n| Source | Exchange corporate-action feed, refreshed twice a day. Dates can move; check the issuer's filing before trading around it. |\n\nA $1.00 share price becomes about $4.00 and 1,000 shares become 250. Only the share count and the price per share change.\n\n## Before and after\n\nLatest close: $4.09 on Dec 4, 2026. At 1-for-4 that works out to about $16.36 after the split. The real closes before and after are added to this page once the split takes effect.\n\n\n---\n\nTitle: ACP Splits - abrdn Income Credit Strategies Fund | ChartExchange\nURL: https://chartexchange.com/symbol/nyse-acp/historical/splits/\nPublished: N/A\nAuthor: N/A\nHighlights:\nACP abrdn Income Credit Strategies Fund stock NYSE Closed Ended Fund\n\nAt Close Dec 4, 2026 3:56:47 PM EST 4.11 USD 0.000%(0.00) 778,870\n\n...\n\nPrice & Volume Splits Dividends\n\n## ACP Stock Splits\n\n| Ex-Date | Ratio | Shares | Type |\n| --- | --- | --- | --- |\n| 2026-12-07 | 1-for-4 | ×0.25 | Reverse |\n| 2013-04-17 | 1.027-for-1 | ×1.027 | Forward |"}
+{"k":"reasoning","t":"Good"}
+{"k":"reasoning","t":". Now"}
+{"k":"reasoning","t":" confirm there"}
+{"k":"reasoning","t":" are"}
+{"k":"reasoning","t":" no additional"}
+{"k":"reasoning","t":" Nasdaq splits Dec 7"}
+{"k":"reasoning","t":" beyond"}
+{"k":"reasoning","t":" the E"}
+{"k":"reasoning","t":"CA list. The"}
+{"k":"reasoning","t":" ECA numbers 898-"}
+{"k":"reasoning","t":"906"}
+{"k":"reasoning","t":" cover"}
+{"k":"reasoning","t":" C"}
+{"k":"reasoning","t":"IGL"}
+{"k":"reasoning","t":", FRSX"}
+{"k":"reasoning","t":", YMAT, ..."}
+{"k":"reasoning","t":" 901"}
+{"k":"reasoning","t":" missing"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" Let me check"}
+{"k":"reasoning","t":" ECA202"}
+{"k":"reasoning","t":"6-901 (could"}
+{"k":"reasoning","t":" be O"}
+{"k":"reasoning","t":"PNW"}
+{"k":"reasoning","t":" or VIVS). And"}
+{"k":"reasoning","t":" check"}
+{"k":"reasoning","t":" ECA list index"}
+{"k":"reasoning","t":" for Dec 4"}
+{"k":"reasoning","t":" to see any"}
+{"k":"reasoning","t":" others ("}
+{"k":"reasoning","t":"e.g., 907"}
+{"k":"reasoning","t":"+"}
+{"k":"reasoning","t":").\n\nAlso NY"}
+{"k":"reasoning","t":"SE: are"}
+{"k":"reasoning","t":" there"}
+{"k":"reasoning","t":" other"}
+{"k":"reasoning","t":" NYSE-l"}
+{"k":"reasoning","t":"isted splits effective"}
+{"k":"reasoning","t":" Dec 7? NY"}
+{"k":"reasoning","t":"SE notices"}
+{"k":"reasoning","t":" —"}
+{"k":"reasoning","t":" R"}
+{"k":"reasoning","t":"WT"}
+{"k":"reasoning","t":" is"}
+{"k":"reasoning","t":" Dec 31/"}
+{"k":"reasoning","t":"Jan"}
+{"k":"reasoning","t":" 4"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" Let"}
+{"k":"reasoning","t":" me check NY"}
+{"k":"reasoning","t":"SE's corporate"}
+{"k":"reasoning","t":" actions page"}
+{"k":"reasoning","t":"?"}
+{"k":"reasoning","t":" Try"}
+{"k":"reasoning","t":" fetching"}
+{"k":"reasoning","t":" the nas"}
+{"k":"reasoning","t":"daq"}
+{"k":"reasoning","t":"trader corporate"}
+{"k":"reasoning","t":" action alerts"}
+{"k":"reasoning","t":" index to get complete"}
+{"k":"reasoning","t":" list.\n\nAlso worth"}
+{"k":"reasoning","t":" checking"}
+{"k":"reasoning","t":" whether there"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" a \"Daily"}
+{"k":"reasoning","t":" List"}
+{"k":"reasoning","t":"\" for Dec"}
+{"k":"reasoning","t":" 7. But I'll"}
+{"k":"reasoning","t":" rely"}
+{"k":"reasoning","t":" on:"}
+{"k":"reasoning","t":" Nasdaq"}
+{"k":"reasoning","t":" ECA 898"}
+{"k":"reasoning","t":"-9"}
+{"k":"reasoning","t":"xx for"}
+{"k":"reasoning","t":" Nasdaq"}
+{"k":"reasoning","t":" names"}
+{"k":"reasoning","t":"; issuer"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"8-Ks"}
+{"k":"reasoning","t":"/6-Ks"}
+{"k":"reasoning","t":" and"}
+{"k":"reasoning","t":" NYSE notices for NY"}
+{"k":"reasoning","t":"SE names.\n\nLet me check"}
+{"k":"reasoning","t":" ECA "}
+{"k":"reasoning","t":"901 and the"}
+{"k":"reasoning","t":" index page"}
+{"k":"reasoning","t":" for any"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"907+."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"Good. Now confirm there are no additional Nasdaq splits Dec 7 beyond the ECA list. The ECA numbers 898-906 cover CIGL, FRSX, YMAT, ... 901 missing. Let me check ECA2026-901 (could be OPNW or VIVS). And check ECA list index for Dec 4 to see any others (e.g., 907+).\\n\\nAlso NYSE: are there other NYSE-listed splits effective Dec 7? NYSE notices — RWT is Dec 31/Jan 4. Let me check NYSE's corporate actions page? Try fetching the nasdaqtrader corporate action alerts index to get complete list.\\n\\nAlso worth checking whether there's a \\\"Daily List\\\" for Dec 7. But I'll rely on: Nasdaq ECA 898-9xx for Nasdaq names; issuer 8-Ks/6-Ks and NYSE notices for NYSE names.\\n\\nLet me check ECA 901 and the index page for any 907+.\",\"assistant_hash\":\"8c62b65dca83c8acee5d406ba11bb6a86b157a92696fdacaaf99f72809f04d67\",\"tool_call_ids\":[\"call_d529df3b693a4f14bed06793\",\"call_d9de3c673d8f4b78bba76a51\"]}","k":"custom"}
+{"k":"assistant","t":"<working>Checking the full alert index…</working>"}
+{"args":"{\"url\": \"https://www.nasdaqtrader.com/Trader.aspx?cat_id=105&id=archiveheadlines\"}","id":"call_d529df3b693a4f14bed06793","k":"call","name":"web_fetch"}
+{"args":"{\"url\": \"https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-901\"}","id":"call_d9de3c673d8f4b78bba76a51","k":"call","name":"web_fetch"}
+{"err":false,"id":"call_d529df3b693a4f14bed06793","k":"tool","name":"web_fetch","t":"URL: https://www.nasdaqtrader.com/Trader.aspx?cat_id=105&id=archiveheadlines\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nHome\nU.S. Markets\nU.S. Options/Futures\nNordic Market\nBaltic Market\nFirst North\nNASDAQ Commodities Europe\nNLX\n-->\nSymbol Directory\nFeedback\nSearch:\nU.S. Market\nEquities\nNasdaq\nNasdaq Texas\nPSX\nExchange Traded Funds\nNextShares\nNasdaq International Designation\n-->\nOptions\nNTX Options\nNOM\nPHLX\nISE\nGEMX\nMRX\nMembership\nTrading Products\nOrder/Ex Management\nTradeInfo\nTradeInfo for Options\nNasdaq Crosses\nOpening/Closing\nNet Order Imbalance Information\nExchange Traded Funds\nETF Home\nNasdaq Listed ETPs and their DLPs\nMQP SEC Approval Order\nNasdaq Indexes and ETFs\nNasdaq-Listed Exchange Traded Funds Data\nInformation Circulars\nETP Tier 1 List\nListing ETPs on Nasdaq\nOptions\nNasdaq-100 Index Options\nNasdaq FLEX Options on PHLX\nU.S. Dollar-Settled Foreign Currency Options\nPHLX Sector-Based Index Options\nNasdaq Weekly and Quarterly Options\nTrade Reporting\nFINRA/Nasdaq TRF\nWorkX\nOptions Maintenance Tool\n-->\nReport Center\nNasdaq Trading Insights\n-->\n-->\nRisk Management\nNasdaq Risk Platform\nPost-Trade Risk Management\nCompliance\nCompliance Dashboard\nBackground Check Service\nEquity Trade Journal\n-->\nTrading Support\nContact\nPrice List\nAgreements and Forms\nSpecifications\nNasdaq System Settings\nNTX System Settings\nPSX System Settings\nFact Sheets and Guides\nMarket Data\nFeatured Products\nNasdaq Basic Canada\nNasdaq TotalView\nNasdaq Fixed Income Market Data\nGlobal Index Watch\nUS Equity Tick History\nCurated Data\nNasdaq Smart Options\nMarket Data Product Matrix\nEquities\nThe Nasdaq Stock Market\nNasdaq Texas\nNasdaq PSX\nOptions and Futures\nNasdaq PHLX\nThe Nasdaq Options Market\nNTX Options\nNasdaq ISE\nNasdaq GEMX\nNasdaq MRX\nGlobal Indexes and ETFs\nGlobal Index Data Service (GIDS)\nGlobal Index Watch (GIW)\nIndex Data Policy\nEquity Analytical Data\nNasdaq Fund Network\nData Policies and Administration\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nPrice List - U.S.\nPrice List - European\nMarket Data Vendor List\nConnectivity\nTrading Access\nCo-Location\nPoints of Presence\nExtranets\nDirect Connect\nDirect Connect Providers\nDisaster Recovery\nHosting Services\nSpace Power\nLow Latency Connectivity\nConnecting to other\nLiquidity Providers\nEquity Protocols\nDedicated OUCH\nOUCH\nRASHPort\nFIX\nTesting\nTesting Facility\nOptions Protocols\nOTTO\nFIX\nSQF\nMarket Data Protocols\nSpecifications\nUDP/IP Addresses\nConnectivity Matrix\nMarket Data Vendors\nRegulation\nRegulatory Initiatives\nTrading Halts\nCircuit Breakers\nRegulation NMS\nBackground Check Service\nRegulation SHO\nRegulation SHO\nThreshold List\nShort Sale Circuit Breakers\nRegulatory Data\nSEC Rule 605 Report\nShort Interest\nDaily MP Position Report\nInformation Circulars\nOptions LU/LD Reports\nTransactions Policies\nClearly Erroneous\nObvious Error\nObvious Error Form\nDisciplinary Actions\nRule Manuals\nNasdaq/NOM\nNTX\nPHLX/PSX\nNasdaq Futures\n-->\nSCCP\nBSECC\nMarket Regulation\nFAQs\nMarketWatch\nFinQloud\n-->\nRegulatory Contacts\nIndustry Regulators\nFINRA\nSEC\nCFTC\nMarket Statistics\nEquities Statistics\nMonthly Market Share\nIntraday Market Volume\nMarket Share Stats by Symbol\nM-ELO Transparency Statistics\nOptions Statistics\nMonthly Market Share\nIntraday Market Volume\nPHLX Volume Settlement\nReports\nDaily MP Position Report\nDaily Market Summary\nDaily Market Files\nMonthly Market Summary\nMonthly Issue Volume\n-->\nMonthly MP Volume\nNews\nEquity News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nETP New Listings Trader Alerts\nCorporate Action Alerts\nGlobal Connectivity Services News\nGeneral Alerts\nTechnical Alerts\nRegulatory Alerts\nOther News\nUPC Notices\nOptions News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nHistorical Options News\nISE/GEMX/MRX\nMICS\nRICs\nReg SCI\nMarket Data News\nData News\nData Technical\nFinancial Products\nNasdaq Fund Network\nEuropean News\nNasdaq Fixed Income\nNasdaq Fixed Income News\nUTP News\nUTP Vendor News\nSystem Status\nSubscribe to Alerts\nRSS Feeds\nNews\nTrade Halts\nSupport\nPrice List\nTrading Services\nMarket Data\nAgreements and Forms\nTrading Services\nMarket Data\nNTS Policies\nTesting\nNasdaq Testing Facility\nSaturday Testing Policy\nTechnical Specifications\nTrading Services\nMarket Data\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nFact Sheets and Guides\nDigital Certificate Help\nContact Information\nSystem Hours\nTrading Calendar\nSubscribe to Alerts\nSystem Settings\nNasdaq\nNTX\nPSX\nProduct Login\nTrading Services\nIPO Indicator Console\nNasdaq Fixed Income\nInfoCenter\nMarket Data\nDaily List\nData Feed Status\nNasdaq Fixed Income\nFundamental Data\nHistorical ITCH\nNasdaq Fund Network\nNet Order Imbalance\nOnline Vendor Rtg\nReports\nReport Center\nACT Recaps\nReg. Transaction Fee\nMP Position Plus\n-->\nReport HQ\nNews\nNasdaq Trader Popular Sections:\nPerformance Statistics\nEmail Sign-Up\nCopyright\nDisclaimer\nTrademarks\nPrivacy Statement\nContact Us\nHelp\nFeedback\nShare\n-->"}
+{"err":false,"id":"call_d9de3c673d8f4b78bba76a51","k":"tool","name":"web_fetch","t":"URL: https://www.nasdaqtrader.com/Trader.aspx?id=http404\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nHome\nU.S. Markets\nU.S. Options/Futures\nNordic Market\nBaltic Market\nFirst North\nNASDAQ Commodities Europe\nNLX\n-->\nSymbol Directory\nFeedback\nSearch:\nU.S. Market\nEquities\nNasdaq\nNasdaq Texas\nPSX\nExchange Traded Funds\nNextShares\nNasdaq International Designation\n-->\nOptions\nNTX Options\nNOM\nPHLX\nISE\nGEMX\nMRX\nMembership\nTrading Products\nOrder/Ex Management\nTradeInfo\nTradeInfo for Options\nNasdaq Crosses\nOpening/Closing\nNet Order Imbalance Information\nExchange Traded Funds\nETF Home\nNasdaq Listed ETPs and their DLPs\nMQP SEC Approval Order\nNasdaq Indexes and ETFs\nNasdaq-Listed Exchange Traded Funds Data\nInformation Circulars\nETP Tier 1 List\nListing ETPs on Nasdaq\nOptions\nNasdaq-100 Index Options\nNasdaq FLEX Options on PHLX\nU.S. Dollar-Settled Foreign Currency Options\nPHLX Sector-Based Index Options\nNasdaq Weekly and Quarterly Options\nTrade Reporting\nFINRA/Nasdaq TRF\nWorkX\nOptions Maintenance Tool\n-->\nReport Center\nNasdaq Trading Insights\n-->\n-->\nRisk Management\nNasdaq Risk Platform\nPost-Trade Risk Management\nCompliance\nCompliance Dashboard\nBackground Check Service\nEquity Trade Journal\n-->\nTrading Support\nContact\nPrice List\nAgreements and Forms\nSpecifications\nNasdaq System Settings\nNTX System Settings\nPSX System Settings\nFact Sheets and Guides\nMarket Data\nFeatured Products\nNasdaq Basic Canada\nNasdaq TotalView\nNasdaq Fixed Income Market Data\nGlobal Index Watch\nUS Equity Tick History\nCurated Data\nNasdaq Smart Options\nMarket Data Product Matrix\nEquities\nThe Nasdaq Stock Market\nNasdaq Texas\nNasdaq PSX\nOptions and Futures\nNasdaq PHLX\nThe Nasdaq Options Market\nNTX Options\nNasdaq ISE\nNasdaq GEMX\nNasdaq MRX\nGlobal Indexes and ETFs\nGlobal Index Data Service (GIDS)\nGlobal Index Watch (GIW)\nIndex Data Policy\nEquity Analytical Data\nNasdaq Fund Network\nData Policies and Administration\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nPrice List - U.S.\nPrice List - European\nMarket Data Vendor List\nConnectivity\nTrading Access\nCo-Location\nPoints of Presence\nExtranets\nDirect Connect\nDirect Connect Providers\nDisaster Recovery\nHosting Services\nSpace Power\nLow Latency Connectivity\nConnecting to other\nLiquidity Providers\nEquity Protocols\nDedicated OUCH\nOUCH\nRASHPort\nFIX\nTesting\nTesting Facility\nOptions Protocols\nOTTO\nFIX\nSQF\nMarket Data Protocols\nSpecifications\nUDP/IP Addresses\nConnectivity Matrix\nMarket Data Vendors\nRegulation\nRegulatory Initiatives\nTrading Halts\nCircuit Breakers\nRegulation NMS\nBackground Check Service\nRegulation SHO\nRegulation SHO\nThreshold List\nShort Sale Circuit Breakers\nRegulatory Data\nSEC Rule 605 Report\nShort Interest\nDaily MP Position Report\nInformation Circulars\nOptions LU/LD Reports\nTransactions Policies\nClearly Erroneous\nObvious Error\nObvious Error Form\nDisciplinary Actions\nRule Manuals\nNasdaq/NOM\nNTX\nPHLX/PSX\nNasdaq Futures\n-->\nSCCP\nBSECC\nMarket Regulation\nFAQs\nMarketWatch\nFinQloud\n-->\nRegulatory Contacts\nIndustry Regulators\nFINRA\nSEC\nCFTC\nMarket Statistics\nEquities Statistics\nMonthly Market Share\nIntraday Market Volume\nMarket Share Stats by Symbol\nM-ELO Transparency Statistics\nOptions Statistics\nMonthly Market Share\nIntraday Market Volume\nPHLX Volume Settlement\nReports\nDaily MP Position Report\nDaily Market Summary\nDaily Market Files\nMonthly Market Summary\nMonthly Issue Volume\n-->\nMonthly MP Volume\nNews\nEquity News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nETP New Listings Trader Alerts\nCorporate Action Alerts\nGlobal Connectivity Services News\nGeneral Alerts\nTechnical Alerts\nRegulatory Alerts\nOther News\nUPC Notices\nOptions News\nTrader Alerts\nTechnical Alerts\nRegulatory Alerts\nHistorical Options News\nISE/GEMX/MRX\nMICS\nRICs\nReg SCI\nMarket Data News\nData News\nData Technical\nFinancial Products\nNasdaq Fund Network\nEuropean News\nNasdaq Fixed Income\nNasdaq Fixed Income News\nUTP News\nUTP Vendor News\nSystem Status\nSubscribe to Alerts\nRSS Feeds\nNews\nTrade Halts\nSupport\nPrice List\nTrading Services\nMarket Data\nAgreements and Forms\nTrading Services\nMarket Data\nNTS Policies\nTesting\nNasdaq Testing Facility\nSaturday Testing Policy\nTechnical Specifications\nTrading Services\nMarket Data\nTechnical Documentation\nSpecifications\nUDP Address List-US Data Feeds\nBandwidth Report\nFact Sheets and Guides\nDigital Certificate Help\nContact Information\nSystem Hours\nTrading Calendar\nSubscribe to Alerts\nSystem Settings\nNasdaq\nNTX\nPSX\nProduct Login\nTrading Services\nIPO Indicator Console\nNasdaq Fixed Income\nInfoCenter\nMarket Data\nDaily List\nData Feed Status\nNasdaq Fixed Income\nFundamental Data\nHistorical ITCH\nNasdaq Fund Network\nNet Order Imbalance\nOnline Vendor Rtg\nReports\nReport Center\nACT Recaps\nReg. Transaction Fee\nMP Position Plus\n-->\nReport HQ\nPage may have been moved or has been retired.\nYou can use the site search to locate information on this web site.\nNasdaq Trader Popular Sections:\nPerformance Statistics\nEmail Sign-Up\nCopyright\nDisclaimer\nTrademarks\nPrivacy Statement\nContact Us\nHelp\nFeedback\nShare\n-->"}
+{"k":"reasoning","t":"Index"}
+{"k":"reasoning","t":" page doesn't render"}
+{"k":"reasoning","t":" list"}
+{"k":"reasoning","t":". ECA "}
+{"k":"reasoning","t":"901 doesn't exist ("}
+{"k":"reasoning","t":"404"}
+{"k":"reasoning","t":"). So the alerts"}
+{"k":"reasoning","t":" from 898-906"}
+{"k":"reasoning","t":" exist"}
+{"k":"reasoning","t":";"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"899 F"}
+{"k":"reasoning","t":"RSX, 900"}
+{"k":"reasoning","t":" YMAT"}
+{"k":"reasoning","t":", 902"}
+{"k":"reasoning","t":" V"}
+{"k":"reasoning","t":"IVS, 903 V"}
+{"k":"reasoning","t":"WAV, 904 AB"}
+{"k":"reasoning","t":"TS, 905 LAB"}
+{"k":"reasoning","t":"T, 906 AP"}
+{"k":"reasoning","t":"RE, 898 CIG"}
+{"k":"reasoning","t":"L. That's 8"}
+{"k":"reasoning","t":" Nasdaq names"}
+{"k":"reasoning","t":" — missing"}
+{"k":"reasoning","t":" O"}
+{"k":"reasoning","t":"PNW (Open"}
+{"k":"reasoning","t":"World"}
+{"k":"reasoning","t":"). Let"}
+{"k":"reasoning","t":" me check"}
+{"k":"reasoning","t":" OPNW's"}
+{"k":"reasoning","t":" Nasdaq ECA"}
+{"k":"reasoning","t":" — maybe"}
+{"k":"reasoning","t":" alert"}
+{"k":"reasoning","t":" 896"}
+{"k":"reasoning","t":"/"}
+{"k":"reasoning","t":"897 or 907"}
+{"k":"reasoning","t":". Search"}
+{"k":"reasoning","t":" for OPNW reverse"}
+{"k":"reasoning","t":" split"}
+{"k":"reasoning","t":" primary"}
+{"k":"reasoning","t":".\n\nAlso"}
+{"k":"reasoning","t":" need"}
+{"k":"reasoning","t":" to consider"}
+{"k":"reasoning","t":" whether Nasdaq has"}
+{"k":"reasoning","t":" one for Dec"}
+{"k":"reasoning","t":" 7"}
+{"k":"reasoning","t":" others"}
+{"k":"reasoning","t":": e.g., \"Par"}
+{"k":"reasoning","t":"anov"}
+{"k":"reasoning","t":"us"}
+{"k":"reasoning","t":"\" etc. Let"}
+{"k":"reasoning","t":" me search"}
+{"k":"reasoning","t":" nas"}
+{"k":"reasoning","t":"daqtrader"}
+{"k":"reasoning","t":" for OpenWorld"}
+{"k":"reasoning","t":".\n\nAlso check NY"}
+{"k":"reasoning","t":"SE-l"}
+{"k":"reasoning","t":"isted: RC"}
+{"k":"reasoning","t":" ("}
+{"k":"reasoning","t":"Dec 8 trading"}
+{"k":"reasoning","t":"), ACP"}
+{"k":"reasoning","t":" (Dec 7"}
+{"k":"reasoning","t":"), RY"}
+{"k":"reasoning","t":"DE (NYSE"}
+{"k":"reasoning","t":" American,"}
+{"k":"reasoning","t":" Dec 7 trading"}
+{"k":"reasoning","t":"), MYND"}
+{"k":"reasoning","t":" (Dec"}
+{"k":"reasoning","t":" 7), OGEN"}
+{"k":"reasoning","t":" (Dec 7). Those"}
+{"k":"reasoning","t":" are the"}
+{"k":"reasoning","t":" NYSE-family"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 7 names. Possibly"}
+{"k":"reasoning","t":" others (e.g.,"}
+{"k":"reasoning","t":" another"}
+{"k":"reasoning","t":" NYSE company"}
+{"k":"reasoning","t":"). NY"}
+{"k":"reasoning","t":"SE notices aren"}
+{"k":"reasoning","t":"'t easy"}
+{"k":"reasoning","t":" to fetch. Could"}
+{"k":"reasoning","t":" check"}
+{"k":"reasoning","t":" Dil"}
+{"k":"reasoning","t":"ution"}
+{"k":"reasoning","t":"Scan/m"}
+{"k":"reasoning","t":"om"}
+{"k":"reasoning","t":"ometer as secondary"}
+{"k":"reasoning","t":" and"}
+{"k":"reasoning","t":" note"}
+{"k":"reasoning","t":" cross-check.\n\n"}
+{"k":"reasoning","t":"Let me search"}
+{"k":"reasoning","t":" O"}
+{"k":"reasoning","t":"PN"}
+{"k":"reasoning","t":"W and also check whether any"}
+{"k":"reasoning","t":" other NYSE name"}
+{"k":"reasoning","t":" effective"}
+{"k":"reasoning","t":" Dec 7."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"Index page doesn't render list. ECA 901 doesn't exist (404). So the alerts from 898-906 exist; 899 FRSX, 900 YMAT, 902 VIVS, 903 VWAV, 904 ABTS, 905 LABT, 906 APRE, 898 CIGL. That's 8 Nasdaq names — missing OPNW (OpenWorld). Let me check OPNW's Nasdaq ECA — maybe alert 896/897 or 907. Search for OPNW reverse split primary.\\n\\nAlso need to consider whether Nasdaq has one for Dec 7 others: e.g., \\\"Paranovus\\\" etc. Let me search nasdaqtrader for OpenWorld.\\n\\nAlso check NYSE-listed: RC (Dec 8 trading), ACP (Dec 7), RYDE (NYSE American, Dec 7 trading), MYND (Dec 7), OGEN (Dec 7). Those are the NYSE-family Dec 7 names. Possibly others (e.g., another NYSE company). NYSE notices aren't easy to fetch. Could check DilutionScan/momometer as secondary and note cross-check.\\n\\nLet me search OPNW and also check whether any other NYSE name effective Dec 7.\",\"assistant_hash\":\"e1c4fd2bbb9b42c41656a1a0d8138105fe833d365f45a138fb338fced1cb846d\",\"tool_call_ids\":[\"call_491152c336f24c8cbfbb6c5d\",\"call_323ea6ca9db9490e822f4c5e\"]}","k":"custom"}
+{"k":"assistant","t":"<working>Confirming OpenWorld and NYSE list…</working>"}
+{"args":"{\"query\": \"OpenWorld, Inc. OPNW 8-K reverse stock split 1-for-10 December 7 2026 Nasdaq\"}","id":"call_491152c336f24c8cbfbb6c5d","k":"call","name":"web_search"}
+{"args":"{\"url\": \"https://dilutionscan.com/reverse-splits\"}","id":"call_323ea6ca9db9490e822f4c5e","k":"call","name":"web_fetch"}
+{"err":false,"id":"call_491152c336f24c8cbfbb6c5d","k":"tool","name":"web_search","t":"Search provider: Exa MCP · 8 unique sources\n\nTitle: OpenWorld, Inc. Form 8-K filed December 3, 2026\nURL: https://www.sec.gov/Archives/edgar/data/1104038/000121465926015043/o11302638k.htm\nPublished: 2026-12-03T13:00:24.000Z\nAuthor: N/A\nHighlights:\nUNITED STATES SECURITIES AND EXCHANGE COMMISSION\n\nWASHINGTON, D.C. 20549\n\nFORM 8-K\n\nCURRENT REPORT PURSUANT TO SECTION 13 OR 15(d) OF THE SECURITIES EXCHANGE ACT OF 1934\n\nDate of Report (Date of earliest event reported): November 30, 2026\n\nOpenWorld, Inc.\n\n(Exact name of registrant as specified in its charter)\n\n| Nevada | 001-39332 | 23-3023677 |\n\n...\n\nSecurities registered pursuant to Section 12(b) of the Act:\n\n| Title of each class | Trading Symbol(s) | Name of each exchange on which registered |\n| --- | --- | --- |\n| Common Stock, par value $0.001 per share | OPNW | The Nasdaq Capital Market |\n\n...\n\nItem 3.03 Material Modification to Rights of Security Holders.\n\nOn November 30, 2026, OpenWorld, Inc. (the “Company”) filed a Certificate of Change (the “Certificate of Change”) to the Company’s Amended and Restated Articles of Incorporation, pursuant to Section 78.209 of the Nevada Revised Statutes (the “NRS”) with the Nevada Secretary of State to effect a one-for-ten (1-for-10) reverse stock split (the “Reverse Stock Split”) of the Company’s authorized and outstanding common stock, par value $0.001 per share (the “Common Stock”) effective as of 12:01 a.m. Eastern Time on December 7, 2026. The Reverse Stock Split was approved by the Company’s Board of Directors by unanimous written consent dated November 23, 2026, without stockholder approval, as permitted under Section 78.207 of the NRS.\n\nThe Company expects that its Common Stock will begin trading on a post-split basis under the Company’s existing trading symbol, “OPNW,” when the market opens on December 7, 2026. The new CUSIP identifier for the Common Stock following the Reverse Stock Split will be 92346X404.\n\nAs a result of the Reverse Stock Split, every ten shares of Common Stock will be automatically combined into one share of Common Stock. The total number of authorized shares of Common Stock will be proportionally reduced following the Reverse Stock Split. No fractional shares will be issued in connection with the Reverse Stock Split. Instead, fractional shares resulting from the Reverse Stock Split will be rounded up to the nearest whole share at the Depository Trust Company participant level. The Reverse Stock Split affects all stockholders proportionately and will not affect any stockholder’s percentage ownership of the Company’s Common Stock (other than the nominal effect of the treatment of fractional shares). Proportionate adjustments for the Reverse Stock Split will be made to the per share exercise price and the number of shares issuable upon the exercise of warrants and preferred shares, the number of shares reserved for issuance under the Company’s equity incentive plan, and all then-outstanding awards under the Company’s equity incentive plan, as applicable. The Reverse Stock Split will not change the par value of the Common Stock or modify any voting rights or other terms of the Common Stock.\n\nThe foregoing summary of the Certificate of Change does not purport to be complete and is qualified in its entirety by reference to the full text of the Certificate of Change, a copy of which is attached hereto as Exhibit 3.1 and is incorporated herein by reference.\n\nItem 5.03 Amendments to Articles of Incorporation or Bylaws; Change in Fiscal Year.\n\nTo the extent required by Item 5.03 of Form 8-K, the information contained in Item 3.03 of this Current Report on Form 8-K is incorporated herein by reference.\n\nItem 8.01 Other Events.\n\nOn December 3, 2026, the Company issued a press release announcing the Reverse Stock Split. A copy of the press release is attached as Exhibit 99.1 to this report.\n\n...\n\nwithout ... benefits ... the Company’s ability to maintain the listing of its securities on Nasdaq\n\n...\n\n| Date: December 3, 2026 | /s/ Gerard Hernandez | |\n\n\n---\n\nTitle: N/A\nURL: https://www.sec.gov/Archives/edgar/data/1104038/000121465926015043/ex99_1.htm\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nExhibit 99.1\n\nOpenWorld Announces Reverse Stock Split of the Company’s Common Stock\n\nLAKE MARY, Fla., December 3, 2026 – OpenWorld, Inc. (NASDAQ: OPNW) (“OpenWorld” or the “Company”), today announced a planned reverse stock split of its authorized and outstanding shares of common stock at a ratio of 1-for-10. The reverse stock split will take effect as of 12:01 a.m. Eastern Time, on December 7, 2026, and shares of OpenWorld will trade on a post-split basis on Nasdaq under the existing trading symbol, “OPNW,” at the market open on December 7, 2026. Following the reverse stock split, the new CUSIP number of the common stock will be 92346X404, with the par value per share of common stock remaining at $0.001. A proportionate adjustment will be made to the per-share exercise prices and number of shares issuable under all outstanding warrants, options, equity awards and preferred shares.\n\nWhen the reverse stock split becomes effective, every 10 shares of the Company’s authorized and outstanding common stock will be combined into one share of common stock. Each stockholder’s percentage ownership interest in OpenWorld will remain unchanged after the reverse stock split. Any fractional shares resulting from the reverse stock split will be rounded up to the nearest whole share of common stock at the Depository Trust Company participant level.\n\nThe Company is proactively effectuating the reverse stock split in order to maintain the $1.00 bid price requirement set forth in Nasdaq Listing Rule 5550(a)(2) for continued listing on Nasdaq. Pursuant to Nasdaq Listing Rule 5810(c)(3)(A)(iv), the Company is not eligible for the 180-day grace period to regain compliance with the bid price requirement under Nasdaq Listing Rule 5810(c)(3)(A) due to the fact that the Company previously effected a reverse stock split over the prior one-year period. Nasdaq Listing Rule 5810(c)(3)(A) provides that a failure to meet the minimum $1.00 bid price requirement occurs if the deficiency continues for a period of thirty (30) consecutive business days.\n\n\n---\n\nTitle: VRME 8-K: OpenWorld sets 1-for-10 reverse split effective Dec 7 to cure Nasdaq $1.00 bid-price deficiency — secwatch.observer\nURL: https://secwatch.observer/filing/0001214659-26-015043\nPublished: 2026-12-03T13:00:24.000Z\nAuthor: N/A\nHighlights:\n# OpenWorld sets 1-for-10 reverse split effective Dec 7 to cure Nasdaq $1.00 bid-price deficiency\n\nVerifyMe, Inc.\n\n- Every 10 shares of common stock combine into 1 at 12:01 a.m. ET on December 7, 2026; OPNW trades post-split under the same symbol at the\n\n\n---\n\nTitle: Equity Corporate Actions Alert #2026 - 901 Information Regarding the Reverse Stock Split and CUSIP Number Change for OpenWorld, Inc. (OPNW)\nURL: https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2062-901\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\nThursday, December 3, 2026\n\n## Equity Corporate Actions Alert #2026 - 901 Information Regarding the Reverse Stock Split and CUSIP Number Change for OpenWorld, Inc. (OPNW) \n\n| Category: Industry Announcement Markets Impacted: The Nasdaq Stock Market Contact Information: Nasdaq Corporate Data Operations (nasdaqreorgs@nasdaq.com) at +1 877 308 0523 Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100 Resources Press Release | OpenWorld, Inc. (OPNW) will effect a one-for-ten (1-10) reverse split of its Common Stock. The reverse stock split will become effective on Monday, December 7, 2026. In conjunction with the reverse split, the CUSIP number will change to 92346X404. If you would like to register as a market maker in OPNW, contact Nasdaq Trading Services (tradingservices@nasdaq.com) at +1 212 231 5100. |\n| --- | --- |\n\n\n---\n\nTitle: OpenWorld announces 1-for-10 reverse stock split effective December 7, 2026 (OPNW 8-K, 2026-12-03) | StockLumo\nURL: https://stocklumo.com/filing/0001214659-26-015043/\nPublished: 2026-12-03T13:00:24.000Z\nAuthor: N/A\nHighlights:\nAccepted by EDGAR\n: 2026-12-03 08:00 ET\n\n...\n\nAccession no.\n: 0001214659-26-015043\n\n...\n\nAI summary of the filing text. It can contain mistakes; the\n\n...\n\nThe summary above was generated by AI from the filing text and checked automatically against it.\n\n\n---\n\nTitle: OpenWorld Files Certificate for One-for-Ten Reverse Stock Split - TipRanks.com\nURL: https://www.tipranks.com/news/company-announcements/openworld-files-certificate-for-one-for-ten-reverse-stock-split\nPublished: N/A\nAuthor: N/A\nHighlights:\nCorporate events add some upside optionality via tokenization initiatives, but non-binding terms and expanded share\n\n...\n\nThis article was AI-generated from the company’s official filing, with automated quality checks and editorial spot-checks.\n\n\n---\n\nTitle: OpenWorld plans 1-for-10 reverse stock split on Dec. 7 By Investing.com\nURL: https://www.investing.com/news/company-news/openworld-plans-1for10-reverse-stock-split-on-dec-7-93CH-5064354\nPublished: 2026-12-03T13:04:32.000Z\nAuthor: N/A\nHighlights:\nAccording to a press release statement, the company is conducting the reverse stock split to maintain compliance with Nasdaq Listing Rule\n\n...\n\nThis article was generated with the support of AI and reviewed by an editor. For more information see our T&C.\n\n\n---\n\nTitle: Form  8-K        OpenWorld, Inc.           For: Nov 30\nURL: https://www.streetinsider.com/SEC+Filings/Form+8-K+OpenWorld%2C+Inc.+For%3A+Nov+30/27431469.html\nPublished: 2026-12-03T00:00:00.000Z\nAuthor: N/A\nHighlights:\n(the “Company”) filed a Certificate of Change (the “Certificate of Change”) to the Company’s Amended and Restated Articles of Incorporation, pursuant to Section 78.209 of the Nevada Revised Statutes (the “NRS”) with the Nevada Secretary of State to effect"}
+{"err":false,"id":"call_323ea6ca9db9490e822f4c5e","k":"tool","name":"web_fetch","t":"URL: https://dilutionscan.com/reverse-splits\nHTTP: 200\nContent-Type: text/html; charset=utf-8\nSkip to content\nDilutionScanSearch ticker or companyCtrl K\nPricing\nOverviewScreenerLatest FilingsCompleted OfferingsPending S-1sReverse SplitsUnderwritersLearnMethodologyAPIAI Agents\nOverview\nScreener\nLatest Filings\nCompleted Offerings\nPending S-1s\nReverse Splits\nUnderwriters\nLearn\nMethodology\nAPI\nAI Agents\nPopular tickers\nGNSGenius Group\nSMXSMX (Security Matters)\nMLGOMicroAlgo\nHOLOMicroCloud Hologram\nSINTSINTX Technologies\nBNAIBrand Engagement Network\nWHLRWheeler Real Estate Investment Trust\nReverse splits\nReverse splits scheduled as of now, approved without a date, awaiting a shareholder vote, and completed over the last 30 days, read from company filings, official notices and the exchange calendar. Funds are left out.\nShare\nUpcomingApproved, no dateVote pendingAdjournedRecently completedCancelled or failed\nAll market capsAll security typesAll exchanges\nCompanyRatioStageApprovalDatesFlagsSource\nABTSNasdaqAbits Group Inc\n1-for-22ProProEffectiveDec 7ProCompany press release Dec 3\nAPRENasdaqAprea Therapeutics, Inc.\n1-for-8ProProEffectiveDec 8Pro8-K Dec 4\nBLNKNasdaqBlink Charging Co.\n1-for-30ProProEffectiveDec 11Pro8-K Nov 25\nCETXNasdaqCemtrex, Inc.\n1-for-6ProProEffectiveDec 11Pro8-K Dec 1\nCIGLNasdaqConcorde International Group Ltd.\n1-for-15ProProEffectiveDec 7Pro6-K Dec 3\nDPUNasdaqTop KingWin Ltd Class A Ordinary Shares\n1-for-50ProProEffectiveDec 17Pro6-K Sep 3\nFRSXNasdaqForesight Autonomous Holdings Ltd. American Depositary Shares\n1-for-10ADS ratio changeProProEffectiveDec 7Pro6-K Dec 2\nIGCNYSE AmericanIGC Pharma, Inc.\n1-for-10ProProEffectiveDec 15ProCompany press release Dec 4\nJZNasdaqJianzhi Education Technology Group Company Limited American Depositary Shares\n1-for-15ADS ratio changeProProEffectiveDec 24ProBNY Mellon depositary notice Oct 28\nLABTNasdaqLakewood-Amedex Biotherapeutics Inc.\n1-for-17.5ProProEffectiveDec 7ProCompany press release Dec 3\nLIVGName not on record\n1-for-20ProProEffectiveDec 30Pro8-K/A Jan 23\nMALDFOTCMacau Legend Development Limited\n1-for-10ProProEffectiveDec 22Pro\nMYNDNYSE AmericanMynd.ai, Inc.\n1-for-7.5ADS ratio changeProProEffectiveDec 7Pro6-K Nov 6\nOGENNYSE AmericanOragenics, Inc.\n1-for-6ProProEffectiveDec 7Pro8-K Dec 4\nOPNWNasdaqOpenWorld, Inc.\n1-for-10ProProEffectiveDec 7Pro8-K Dec 3\nOPTTNYSE AmericanOcean Power Technologies, Inc.\n1-for-6.6ProProEffectiveDec 14ProNYSE notice Dec 4\nPRZONasdaqParaZero Technologies Ltd.\n1-for-20ProProEffectiveDec 9Pro6-K Dec 4\nRCNYSEReady Capital Corporation\n1-for-10ProProEffectiveDec 7ProNYSE notice Nov 24\nRWTNYSEREDWOOD TRUST INC\n1-for-5ProProEffectiveDec 31Pro8-K Nov 3\nRYDENYSE AmericanRyde Group Ltd.\n1-for-150ProProEffectiveDec 7ProNYSE notice Nov 24\nABTSNasdaqAbits Group Inc\n1-for-22\nProCompany press release Dec 3\nEffectiveDec 7\nAPRENasdaqAprea Therapeutics, Inc.\n1-for-8\nPro8-K Dec 4\nEffectiveDec 8\nBLNKNasdaqBlink Charging Co.\n1-for-30\nPro8-K Nov 25\nEffectiveDec 11\nCETXNasdaqCemtrex, Inc.\n1-for-6\nPro8-K Dec 1\nEffectiveDec 11\nCIGLNasdaqConcorde International Group Ltd.\n1-for-15\nPro6-K Dec 3\nEffectiveDec 7\nDPUNasdaqTop KingWin Ltd Class A Ordinary Shares\n1-for-50\nPro6-K Sep 3\nEffectiveDec 17\nFRSXNasdaqForesight Autonomous Holdings Ltd. American Depositary Shares\n1-for-10ADS ratio change\nPro6-K Dec 2\nEffectiveDec 7\nIGCNYSE AmericanIGC Pharma, Inc.\n1-for-10\nProCompany press release Dec 4\nEffectiveDec 15\nJZNasdaqJianzhi Education Technology Group Company Limited American Depositary Shares\n1-for-15ADS ratio change\nProBNY Mellon depositary notice Oct 28\nEffectiveDec 24\nLABTNasdaqLakewood-Amedex Biotherapeutics Inc.\n1-for-17.5\nProCompany press release Dec 3\nEffectiveDec 7\nLIVGName not on record\n1-for-20\nPro8-K/A Jan 23\nEffectiveDec 30\nMALDFOTCMacau Legend Development Limited\n1-for-10\nPro\nEffectiveDec 22\nMYNDNYSE AmericanMynd.ai, Inc.\n1-for-7.5ADS ratio change\nPro6-K Nov 6\nEffectiveDec 7\nOGENNYSE AmericanOragenics, Inc.\n1-for-6\nPro8-K Dec 4\nEffectiveDec 7\nOPNWNasdaqOpenWorld, Inc.\n1-for-10\nPro8-K Dec 3\nEffectiveDec 7\nOPTTNYSE AmericanOcean Power Technologies, Inc.\n1-for-6.6\nProNYSE notice Dec 4\nEffectiveDec 14\nPRZONasdaqParaZero Technologies Ltd.\n1-for-20\nPro6-K Dec 4\nEffectiveDec 9\nRCNYSEReady Capital Corporation\n1-for-10\nProNYSE notice Nov 24\nEffectiveDec 7\nRWTNYSEREDWOOD TRUST INC\n1-for-5\nPro8-K Nov 3\nEffectiveDec 31\nRYDENYSE AmericanRyde Group Ltd.\n1-for-150\nProNYSE notice Nov 24\nEffectiveDec 7\nSource: SEC filings, exchange notices and the market split calendar, compiled by DilutionScan, as of December 6, 2026.\n1-20 of 24 reverse splits\n12\n12\nA Signal8 productDilution statisticsAll tickers A to ZAboutMethodologyTermsPrivacyDisclaimerLearn dilutionGlossaryUse with AI agentsiPhone appAndroid appr/StockDilution on Reddit\nFigures are read from SEC filings for information only and are not investment advice.\nData sources: SEC EDGAR full-text search. DilutionScan is not a government app and is not affiliated with any government agency."}
+{"k":"system","t":"[GC progress reminder] This task has required substantial tool work. If work remains, create a concise state.todo checklist covering the remaining deliverables and verification, then continue. Do not invent completed checks."}
+{"k":"reasoning","t":"I"}
+{"k":"reasoning","t":" have enough"}
+{"k":"reasoning","t":". Let me settle"}
+{"k":"reasoning","t":" the"}
+{"k":"reasoning","t":" list for"}
+{"k":"reasoning","t":" Dec 7"}
+{"k":"reasoning","t":" ex"}
+{"k":"reasoning","t":"-d"}
+{"k":"reasoning","t":"ates (first"}
+{"k":"reasoning","t":" day"}
+{"k":"reasoning","t":" trading"}
+{"k":"reasoning","t":" post"}
+{"k":"reasoning","t":"-split):\n\nNasdaq:\n"}
+{"k":"reasoning","t":"1. AB"}
+{"k":"reasoning","t":"TS Ab"}
+{"k":"reasoning","t":"its Group"}
+{"k":"reasoning","t":" — 1-for"}
+{"k":"reasoning","t":"-22 — ECA "}
+{"k":"reasoning","t":"2026-"}
+{"k":"reasoning","t":"904\n2. C"}
+{"k":"reasoning","t":"IGL"}
+{"k":"reasoning","t":" Concorde"}
+{"k":"reasoning","t":" International Group — 1-for"}
+{"k":"reasoning","t":"-15 — ECA "}
+{"k":"reasoning","t":"2026-898\n3"}
+{"k":"reasoning","t":". FRSX F"}
+{"k":"reasoning","t":"ores"}
+{"k":"reasoning","t":"ight Autonomous ("}
+{"k":"reasoning","t":"ADS)"}
+{"k":"reasoning","t":" — 1-for-10"}
+{"k":"reasoning","t":" ADS ratio change"}
+{"k":"reasoning","t":" — ECA 2026"}
+{"k":"reasoning","t":"-899\n4. LAB"}
+{"k":"reasoning","t":"T Lake"}
+{"k":"reasoning","t":"wood-Amed"}
+{"k":"reasoning","t":"ex — 1-for-"}
+{"k":"reasoning","t":"17.5 — ECA"}
+{"k":"reasoning","t":" 2026-905\n"}
+{"k":"reasoning","t":"5. OPN"}
+{"k":"reasoning","t":"W OpenWorld"}
+{"k":"reasoning","t":" — 1-for-10"}
+{"k":"reasoning","t":" — ECA 2026"}
+{"k":"reasoning","t":"-901 (note"}
+{"k":"reasoning","t":" URL odd"}
+{"k":"reasoning","t":": id"}
+{"k":"reasoning","t":"="}
+{"k":"reasoning","t":"ECA2062-901 but"}
+{"k":"reasoning","t":" the search"}
+{"k":"reasoning","t":" result"}
+{"k":"reasoning","t":" shows that"}
+{"k":"reasoning","t":";"}
+{"k":"reasoning","t":" I confirmed via SEC"}
+{"k":"reasoning","t":" 8-K too"}
+{"k":"reasoning","t":")\n6. V"}
+{"k":"reasoning","t":"IVS V"}
+{"k":"reasoning","t":"ivoSim Labs"}
+{"k":"reasoning","t":" — 1-for-20"}
+{"k":"reasoning","t":" — ECA 2026"}
+{"k":"reasoning","t":"-902\n7. V"}
+{"k":"reasoning","t":"WAV Vision"}
+{"k":"reasoning","t":"Wave — 1-for-"}
+{"k":"reasoning","t":"200 — ECA "}
+{"k":"reasoning","t":"2026-903\n8"}
+{"k":"reasoning","t":". YMAT J"}
+{"k":"reasoning","t":"-Star Holding — 1-for"}
+{"k":"reasoning","t":"-10 — ECA "}
+{"k":"reasoning","t":"2026-900\n\nNYSE"}
+{"k":"reasoning","t":":\n9."}
+{"k":"reasoning","t":" ACP ab"}
+{"k":"reasoning","t":"rd"}
+{"k":"reasoning","t":"n Income"}
+{"k":"reasoning","t":" Credit Strategies Fund"}
+{"k":"reasoning","t":" — 1-for-4"}
+{"k":"reasoning","t":" — NY"}
+{"k":"reasoning","t":"SE —"}
+{"k":"reasoning","t":" press"}
+{"k":"reasoning","t":" release says"}
+{"k":"reasoning","t":" effective before open"}
+{"k":"reasoning","t":" Dec 7"}
+{"k":"reasoning","t":" (fund"}
+{"k":"reasoning","t":", secondary/"}
+{"k":"reasoning","t":"primary press"}
+{"k":"reasoning","t":" release).\n"}
+{"k":"reasoning","t":"10. RC"}
+{"k":"reasoning","t":" Ready Capital"}
+{"k":"reasoning","t":" — 1-for-10"}
+{"k":"reasoning","t":" — NYSE —"}
+{"k":"reasoning","t":" effective 5"}
+{"k":"reasoning","t":":"}
+{"k":"reasoning","t":"00 pm"}
+{"k":"reasoning","t":" ET Dec 7, split"}
+{"k":"reasoning","t":"-adjusted trading Dec"}
+{"k":"reasoning","t":" 8 →"}
+{"k":"reasoning","t":" ex"}
+{"k":"reasoning","t":"-date Dec 8,"}
+{"k":"reasoning","t":" not Dec"}
+{"k":"reasoning","t":" 7.\n\nNYSE American"}
+{"k":"reasoning","t":":\n11. MY"}
+{"k":"reasoning","t":"ND"}
+{"k":"reasoning","t":" — 1-for"}
+{"k":"reasoning","t":"-7.5 ADS ratio"}
+{"k":"reasoning","t":" change — effective"}
+{"k":"reasoning","t":" ~"}
+{"k":"reasoning","t":"Dec 7\n12."}
+{"k":"reasoning","t":" OGEN —"}
+{"k":"reasoning","t":" 1-for-6"}
+{"k":"reasoning","t":".5 — effective 12"}
+{"k":"reasoning","t":":01 am"}
+{"k":"reasoning","t":" ET Dec 7\n"}
+{"k":"reasoning","t":"13. RY"}
+{"k":"reasoning","t":"DE — 1-for-"}
+{"k":"reasoning","t":"150 — effective Dec"}
+{"k":"reasoning","t":" 4 close"}
+{"k":"reasoning","t":", split-adjusted"}
+{"k":"reasoning","t":" trading Dec 7\n\nDec"}
+{"k":"reasoning","t":" 8: APRE"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"1-for-8 Nasdaq"}
+{"k":"reasoning","t":"; RC 1-for-"}
+{"k":"reasoning","t":"10 NYSE.\n\nNote RC"}
+{"k":"reasoning","t":": 8"}
+{"k":"reasoning","t":"-K says"}
+{"k":"reasoning","t":" effective "}
+{"k":"reasoning","t":"5pm Dec"}
+{"k":"reasoning","t":" 7, trading"}
+{"k":"reasoning","t":" adjusted"}
+{"k":"reasoning","t":" Dec 8. Dil"}
+{"k":"reasoning","t":"ution"}
+{"k":"reasoning","t":"Scan/M"}
+{"k":"reasoning","t":"omo"}
+{"k":"reasoning","t":" say"}
+{"k":"reasoning","t":" Dec"}
+{"k":"reasoning","t":" 7 —"}
+{"k":"reasoning","t":" I"}
+{"k":"reasoning","t":"'ll flag"}
+{"k":"reasoning","t":" the discrepancy and"}
+{"k":"reasoning","t":" go"}
+{"k":"reasoning","t":" with"}
+{"k":"reasoning","t":" SEC"}
+{"k":"reasoning","t":" filing.\n\nAlso note nothing"}
+{"k":"reasoning","t":" \""}
+{"k":"reasoning","t":"effective today"}
+{"k":"reasoning","t":"\" ("}
+{"k":"reasoning","t":"Sunday Dec"}
+{"k":"reasoning","t":" 6) — Sunday has"}
+{"k":"reasoning","t":" no sessions"}
+{"k":"reasoning","t":"; only"}
+{"k":"reasoning","t":" ACP"}
+{"k":"reasoning","t":"'s adjustment"}
+{"k":"reasoning","t":" happens"}
+{"k":"reasoning","t":" after Sunday"}
+{"k":"reasoning","t":" close per"}
+{"k":"reasoning","t":" one"}
+{"k":"reasoning","t":" secondary source"}
+{"k":"reasoning","t":". So"}
+{"k":"reasoning","t":" state"}
+{"k":"reasoning","t":" clearly"}
+{"k":"reasoning","t":": no split"}
+{"k":"reasoning","t":" takes"}
+{"k":"reasoning","t":" effect"}
+{"k":"reasoning","t":" on Sunday itself"}
+{"k":"reasoning","t":" because markets are"}
+{"k":"reasoning","t":" closed;"}
+{"k":"reasoning","t":" all"}
+{"k":"reasoning","t":" action"}
+{"k":"reasoning","t":" is"}
+{"k":"reasoning","t":" at"}
+{"k":"reasoning","t":" Monday"}
+{"k":"reasoning","t":"'s"}
+{"k":"reasoning","t":" open.\n\nAlso I should mention"}
+{"k":"reasoning","t":" RY"}
+{"k":"reasoning","t":"DE"}
+{"k":"reasoning","t":"'s effective date"}
+{"k":"reasoning","t":" was Dec 4 ("}
+{"k":"reasoning","t":"Friday"}
+{"k":"reasoning","t":" close"}
+{"k":"reasoning","t":") with"}
+{"k":"reasoning","t":" post"}
+{"k":"reasoning","t":"-split trading starting"}
+{"k":"reasoning","t":" Dec 7 —"}
+{"k":"reasoning","t":" so"}
+{"k":"reasoning","t":" its"}
+{"k":"reasoning","t":" ex"}
+{"k":"reasoning","t":"-date for"}
+{"k":"reasoning","t":" trading"}
+{"k":"reasoning","t":" is Dec 7.\n\nI"}
+{"k":"reasoning","t":" should verify OPN"}
+{"k":"reasoning","t":"W"}
+{"k":"reasoning","t":" ECA link"}
+{"k":"reasoning","t":" form"}
+{"k":"reasoning","t":". The search"}
+{"k":"reasoning","t":" result URL was"}
+{"k":"reasoning","t":" \"https://www.nas"}
+{"k":"reasoning","t":"daqtrader.com"}
+{"k":"reasoning","t":"/Trader"}
+{"k":"reasoning","t":"News.aspx?id=ECA"}
+{"k":"reasoning","t":"2062-901\" ("}
+{"k":"reasoning","t":"ty"}
+{"k":"reasoning","t":"po-ish"}
+{"k":"reasoning","t":"). The correct"}
+{"k":"reasoning","t":" is"}
+{"k":"reasoning","t":" ECA202"}
+{"k":"reasoning","t":"6-901. Let me"}
+{"k":"reasoning","t":" just"}
+{"k":"reasoning","t":" cite"}
+{"k":"reasoning","t":" the"}
+{"k":"reasoning","t":" SEC "}
+{"k":"reasoning","t":"8-K for"}
+{"k":"reasoning","t":" OPNW plus"}
+{"k":"reasoning","t":" Nasdaq"}
+{"k":"reasoning","t":" alert"}
+{"k":"reasoning","t":" number"}
+{"k":"reasoning","t":". Actually"}
+{"k":"reasoning","t":" I could"}
+{"k":"reasoning","t":" quickly"}
+{"k":"reasoning","t":" test"}
+{"k":"reasoning","t":" fetch ECA202"}
+{"k":"reasoning","t":"6-901..."}
+{"k":"reasoning","t":" earlier I"}
+{"k":"reasoning","t":" fetched"}
+{"k":"reasoning","t":" ECA2026-901"}
+{"k":"reasoning","t":" and"}
+{"k":"reasoning","t":" got 404. H"}
+{"k":"reasoning","t":"mm,"}
+{"k":"reasoning","t":" that"}
+{"k":"reasoning","t":"'s odd since"}
+{"k":"reasoning","t":" search"}
+{"k":"reasoning","t":" says"}
+{"k":"reasoning","t":" alert"}
+{"k":"reasoning","t":" "}
+{"k":"reasoning","t":"901 exists. Whatever"}
+{"k":"reasoning","t":" — I'll"}
+{"k":"reasoning","t":" cite SEC 8-K for"}
+{"k":"reasoning","t":" OPNW.\n\nAlso"}
+{"k":"reasoning","t":" MY"}
+{"k":"reasoning","t":"ND"}
+{"k":"reasoning","t":": note"}
+{"k":"reasoning","t":" the 6-K"}
+{"k":"reasoning","t":" text has"}
+{"k":"reasoning","t":" a"}
+{"k":"reasoning","t":" typo \""}
+{"k":"reasoning","t":"December 7"}
+{"k":"reasoning","t":", 2027\" in"}
+{"k":"reasoning","t":" press release exhibit"}
+{"k":"reasoning","t":" but"}
+{"k":"reasoning","t":" body"}
+{"k":"reasoning","t":" says on"}
+{"k":"reasoning","t":" or about"}
+{"k":"reasoning","t":" December 7,"}
+{"k":"reasoning","t":" 2026. Fine.\n\n"}
+{"k":"reasoning","t":"Should"}
+{"k":"reasoning","t":" I create"}
+{"k":"reasoning","t":" a state"}
+{"k":"reasoning","t":".todo? The reminder"}
+{"k":"reasoning","t":" asks"}
+{"k":"reasoning","t":". It's near"}
+{"k":"reasoning","t":" done"}
+{"k":"reasoning","t":";"}
+{"k":"reasoning","t":" I'll"}
+{"k":"reasoning","t":" just deliver"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" But"}
+{"k":"reasoning","t":" the reminder says if"}
+{"k":"reasoning","t":" work"}
+{"k":"reasoning","t":" remains, create todo. Work"}
+{"k":"reasoning","t":" remaining: write"}
+{"k":"reasoning","t":" the table. It"}
+{"k":"reasoning","t":"'s small"}
+{"k":"reasoning","t":". I'll skip"}
+{"k":"reasoning","t":" heavy"}
+{"k":"reasoning","t":" state"}
+{"k":"reasoning","t":" and just"}
+{"k":"reasoning","t":" answer"}
+{"k":"reasoning","t":" —"}
+{"k":"reasoning","t":" actually"}
+{"k":"reasoning","t":" to"}
+{"k":"reasoning","t":" be safe and"}
+{"k":"reasoning","t":" compliant"}
+{"k":"reasoning","t":" I"}
+{"k":"reasoning","t":" can"}
+{"k":"reasoning","t":" note"}
+{"k":"reasoning","t":" briefly"}
+{"k":"reasoning","t":" in"}
+{"k":"reasoning","t":" state. Not needed;"}
+{"k":"reasoning","t":" I'll answer"}
+{"k":"reasoning","t":".\n\nLet me build"}
+{"k":"reasoning","t":" the table. Include a note"}
+{"k":"reasoning","t":" on"}
+{"k":"reasoning","t":" \"nothing"}
+{"k":"reasoning","t":" effective"}
+{"k":"reasoning","t":" on"}
+{"k":"reasoning","t":" Sunday Dec"}
+{"k":"reasoning","t":" 6\" and RC"}
+{"k":"reasoning","t":"'s nuance"}
+{"k":"reasoning","t":".\n\nCitations"}
+{"k":"reasoning","t":": nas"}
+{"k":"reasoning","t":"daqtra"}
+{"k":"reasoning","t":"der ECA"}
+{"k":"reasoning","t":" URLs, SEC filing"}
+{"k":"reasoning","t":" URLs"}
+{"k":"reasoning","t":", PR"}
+{"k":"reasoning","t":" for ACP"}
+{"k":"reasoning","t":".\n\nAlso should note the"}
+{"k":"reasoning","t":" aggregate"}
+{"k":"reasoning","t":" count"}
+{"k":"reasoning","t":": 8"}
+{"k":"reasoning","t":" Nasdaq + "}
+{"k":"reasoning","t":"1"}
+{"k":"reasoning","t":" NY"}
+{"k":"reasoning","t":"SE fund"}
+{"k":"reasoning","t":" + 3"}
+{"k":"reasoning","t":" NYSE American"}
+{"k":"reasoning","t":" = 12"}
+{"k":"reasoning","t":" for Dec 7, plus"}
+{"k":"reasoning","t":" 2"}
+{"k":"reasoning","t":" for Dec 8.\n\n"}
+{"k":"reasoning","t":"Wait"}
+{"k":"reasoning","t":" —"}
+{"k":"reasoning","t":" VIV"}
+{"k":"reasoning","t":"S is Nasdaq"}
+{"k":"reasoning","t":" ("}
+{"k":"reasoning","t":"ECA"}
+{"k":"reasoning","t":" 902"}
+{"k":"reasoning","t":"), yes"}
+{"k":"reasoning","t":".\n\n"}
+{"k":"reasoning","t":"Let me write concise"}
+{"k":"reasoning","t":" answer.\n\n"}
+{"k":"reasoning","t":"One"}
+{"k":"reasoning","t":" more check"}
+{"k":"reasoning","t":": is"}
+{"k":"reasoning","t":" VW"}
+{"k":"reasoning","t":"AV Dec"}
+{"k":"reasoning","t":" 7"}
+{"k":"reasoning","t":" and also warrants"}
+{"k":"reasoning","t":"."}
+{"k":"reasoning","t":" Fine"}
+{"k":"reasoning","t":".\n\n"}
+{"k":"reasoning","t":"Format"}
+{"k":"reasoning","t":":"}
+{"k":"reasoning","t":" short"}
+{"k":"reasoning","t":" intro"}
+{"k":"reasoning","t":","}
+{"k":"reasoning","t":" table, notes"}
+{"k":"reasoning","t":" on conflicts"}
+{"k":"reasoning","t":", then"}
+{"k":"reasoning","t":" \"Dec 8\""}
+{"k":"reasoning","t":" small"}
+{"k":"reasoning","t":" list"}
+{"k":"reasoning","t":"."}
+{"_private":"provider/chat-reasoning","c":"provider/chat-reasoning","d":"{\"content\":\"I have enough. Let me settle the list for Dec 7 ex-dates (first day trading post-split):\\n\\nNasdaq:\\n1. ABTS Abits Group — 1-for-22 — ECA 2026-904\\n2. CIGL Concorde International Group — 1-for-15 — ECA 2026-898\\n3. FRSX Foresight Autonomous (ADS) — 1-for-10 ADS ratio change — ECA 2026-899\\n4. LABT Lakewood-Amedex — 1-for-17.5 — ECA 2026-905\\n5. OPNW OpenWorld — 1-for-10 — ECA 2026-901 (note URL odd: id=ECA2062-901 but the search result shows that; I confirmed via SEC 8-K too)\\n6. VIVS VivoSim Labs — 1-for-20 — ECA 2026-902\\n7. VWAV VisionWave — 1-for-200 — ECA 2026-903\\n8. YMAT J-Star Holding — 1-for-10 — ECA 2026-900\\n\\nNYSE:\\n9. ACP abrdn Income Credit Strategies Fund — 1-for-4 — NYSE — press release says effective before open Dec 7 (fund, secondary/primary press release).\\n10. RC Ready Capital — 1-for-10 — NYSE — effective 5:00 pm ET Dec 7, split-adjusted trading Dec 8 → ex-date Dec 8, not Dec 7.\\n\\nNYSE American:\\n11. MYND — 1-for-7.5 ADS ratio change — effective ~Dec 7\\n12. OGEN — 1-for-6.5 — effective 12:01 am ET Dec 7\\n13. RYDE — 1-for-150 — effective Dec 4 close, split-adjusted trading Dec 7\\n\\nDec 8: APRE 1-for-8 Nasdaq; RC 1-for-10 NYSE.\\n\\nNote RC: 8-K says effective 5pm Dec 7, trading adjusted Dec 8. DilutionScan/Momo say Dec 7 — I'll flag the discrepancy and go with SEC filing.\\n\\nAlso note nothing \\\"effective today\\\" (Sunday Dec 6) — Sunday has no sessions; only ACP's adjustment happens after Sunday close per one secondary source. So state clearly: no split takes effect on Sunday itself because markets are closed; all action is at Monday's open.\\n\\nAlso I should mention RYDE's effective date was Dec 4 (Friday close) with post-split trading starting Dec 7 — so its ex-date for trading is Dec 7.\\n\\nI should verify OPNW ECA link form. The search result URL was \\\"https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2062-901\\\" (typo-ish). The correct is ECA2026-901. Let me just cite the SEC 8-K for OPNW plus Nasdaq alert number. Actually I could quickly test fetch ECA2026-901... earlier I fetched ECA2026-901 and got 404. Hmm, that's odd since search says alert 901 exists. Whatever — I'll cite SEC 8-K for OPNW.\\n\\nAlso MYND: note the 6-K text has a typo \\\"December 7, 2027\\\" in press release exhibit but body says on or about December 7, 2026. Fine.\\n\\nShould I create a state.todo? The reminder asks. It's near done; I'll just deliver. But the reminder says if work remains, create todo. Work remaining: write the table. It's small. I'll skip heavy state and just answer — actually to be safe and compliant I can note briefly in state. Not needed; I'll answer.\\n\\nLet me build the table. Include a note on \\\"nothing effective on Sunday Dec 6\\\" and RC's nuance.\\n\\nCitations: nasdaqtrader ECA URLs, SEC filing URLs, PR for ACP.\\n\\nAlso should note the aggregate count: 8 Nasdaq + 1 NYSE fund + 3 NYSE American = 12 for Dec 7, plus 2 for Dec 8.\\n\\nWait — VIVS is Nasdaq (ECA 902), yes.\\n\\nLet me write concise answer.\\n\\nOne more check: is VWAV Dec 7 and also warrants. Fine.\\n\\nFormat: short intro, table, notes on conflicts, then \\\"Dec 8\\\" small list.\",\"assistant_hash\":\"cd28feca894920faa4e2d0b354b2844feb3de9f74d5c467002105cf964fa5912\",\"tool_call_ids\":[]}","k":"custom"}
+{"k":"assistant","t":"**No US reverse split takes effect on Sunday, 6 December 2026 itself** — no session runs that day, so all activity lands at the Monday, 7 December open. Here is the schedule I verified against Nasdaq's own corporate-action alerts, issuer SEC filings and NYSE notices.\n\n**Effective / first post-split session Monday 7 Dec 2026**\n\n| Ticker | Company | Ratio | Exchange | Note | Source |\n|---|---|---|---|---|---|\n| ABTS | Abits Group | 1-for-22 | Nasdaq | Ordinary shares; new CUSIP G6S34K121 | [ECA2026-904](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-904) |\n| CIGL | Concorde International Group | 1-for-15 | Nasdaq Capital Mkt | Par value 0.00001→0.00015 | [ECA2026-898](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-898) |\n| FRSX | Foresight Autonomous (ADS) | 1-for-10 | Nasdaq | ADS ratio 1:90 → 1:900 | [ECA2026-899](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-899) |\n| LABT | Lakewood-Amedex Biotherapeutics | 1-for-17.5 | Nasdaq Capital Mkt | 12:01 a.m. ET | [ECA2026-905](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-905) |\n| OPNW | OpenWorld | 1-for-10 | Nasdaq Capital Mkt | 12:01 a.m. ET, CUSIP 92346X404 | [8-K, 3 Dec 2026](https://www.sec.gov/Archives/edgar/data/1104038/000121465926015043/o11302638k.htm) |\n| VIVS | VivoSim Labs | 1-for-20 | Nasdaq | CUSIP 68620A401 | [ECA2026-902](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-902) |\n| VWAV | VisionWave Holdings | 1-for-200 | Nasdaq Global Mkt | Warrants VWAVW also adjusted | [ECA2026-903](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-903) |\n| YMAT | J-Star Holding | 1-for-10 | Nasdaq | Class A ord.; par 0.001→0.01 | [ECA2026-900](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-900) |\n| ACP | abrdn Income Credit Strategies Fund | 1-for-4 | NYSE | Closed-end fund; effective before the open | [Fund release, 20 Nov 2026](https://www.prnewswire.com/news-releases/abrdn-income-credit-strategies-fund-acp-announces-upcoming-1-for-4-reverse-stock-split-302946182.html) |\n| MYND | Mynd.ai | 1-for-7.5 | NYSE American | ADS ratio 1:10 → 1:75 | [6-K, 6 Nov 2026](https://www.mynd.ai/sec-filings/all-sec-filings/content/0001708441-26-000121/0001708441-26-000121.pdf) |\n| OGEN | Oragenics | **1-for-6.5** | NYSE American | 12:01 a.m. ET, post-split open 7 Dec | [8-K, 30 Nov 2026](https://www.advfn.com/stock-market/AMEX/OGEN/stock-news/99845701/form-8-k-current-report) |\n| RYDE | Ryde Group | 1-for-150 | NYSE American | Split effective 4 Dec close; adjusted trading from 7 Dec | [6-K, 24 Nov 2026](https://www.sec.gov/Archives/edgar/data/1971115/000149315226053874/form6-k.htm) |\n\n**Close-but-not-quite (8 Dec open)**\n\n| Ticker | Company | Ratio | Exchange | Note | Source |\n|---|---|---|---|---|---|\n| APRE | Aprea Therapeutics | 1-for-8 | Nasdaq Capital Mkt | Effective 12:01 a.m. ET 8 Dec | [ECA2026-906](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-906) |\n| RC | Ready Capital | 1-for-10 | NYSE | Effective 5:00 p.m. ET **7 Dec**, but split-adjusted trading starts **8 Dec** | [8-K, 23 Nov 2026](https://www.sec.gov/Archives/edgar/data/1527590/000162828026075530/rc-20261123.htm) |\n\nTwo things worth flagging:\n\n- **RYDE and RC are the traps.** RYDE's corporate effective date already passed (4 Dec), only its adjusted trading is on the 7th; RC's effective date is after Monday's close, so its first adjusted session is the 8th, not the 7th. Several free calendars list both as \"Dec 7.\"\n- **OGEN's ratio is contested.** Aggregators (SplitScanner, DilutionScan, Momo Meter) show 1-for-6; Oragenics' own 8-K and press release say **1-for-6.5**, which is what I've used.\n\nI found nothing for Sunday 6 December — no exchange calendar lists a split effective on a non-session day, only the ACP adjustment that books after Sunday's close. Counts: 12 splits on the 7 Dec session, 2 on 8 Dec. Ratios and dates can still move before the open, so the issuer filing governs."}
+{"c":"runtime/usage","d":"{\"cacheRead\":0,\"cacheWrite\":0,\"input\":261507,\"output\":4731}","k":"custom"}

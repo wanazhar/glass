@@ -1,0 +1,43 @@
+[
+ {
+  "tools": true,
+  "rendered": true,
+  "clean": true,
+  "pass": true,
+  "toolsRun": [
+   "glass.marble.delegate",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_fetch",
+   "web_search",
+   "web_fetch",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_search",
+   "web_fetch",
+   "web_search",
+   "web_fetch",
+   "state"
+  ],
+  "failedTools": [],
+  "attachments": [],
+  "reply": "4 Dec and IGC 1-for-10 on 15 Dec (secondary tracker only, \"NYSE notice Dec 4\").\n5. **Sources that failed:** `stockanalysis.com/list/upcoming-reverse-stock-splits/` and `stockanalysis.com/reverse-splits/` both returned HTTP 404, so no stockanalysis figures appear above. I did not read the Nasdaq trader corporate-actions alerts directly; the Nasdaq names are sourced to the companies' own 8-K/6-K filings. One aggregator ([signal8.ai/reverse-splits](https://signal8.ai/reverse-splits)) claims 24 US reverse splits scheduled between 7 Dec 2026 and 5 Jan 2027 as of today \u2014 I did not verify that count.",
+  "role": "lead",
+  "case": "reverse-split",
+  "conversationId": "chat-18eec121cb3befd8-11d",
+  "note": "Offline rescore of the confirmation run with worker-task attribution (handoff.workerTaskId)."
+ }
+]

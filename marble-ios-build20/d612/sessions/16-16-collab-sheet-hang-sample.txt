@@ -1,0 +1,91 @@
+    1985 Thread_79031   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 1985 start  (in dyld) + 6992  [0x1049c84e4]
+    +   1985 start_sim  (in dyld_sim) + 20  [0x1046f30e4]
+    +     1985 __debug_main_executable_dylib_entry_point  (in Glass Marble.debug.dylib) + 28  [0x108161450]  /<compiler-generated>:0
+    +       1985 static MarbleAppDelegate.$main()  (in Glass Marble.debug.dylib) + 32  [0x10815abdc]  /<compiler-generated>:0
+    +         1985 static UIApplicationDelegate.main()  (in Glass Marble.debug.dylib) + 128  [0x10815ac68]  /<compiler-generated>:0
+    +           1985 ???  (in UIKitCore)  load address 0x185289000 + 0x3c1820  [0x18564a820]
+    +             1985 UIApplicationMain  (in UIKitCore) + 120  [0x186b9f910]
+    +               1985 -[UIApplication _run]  (in UIKitCore) + 776  [0x1864a54cc]
+    +                 1985 GSEventRunModal  (in GraphicsServices) + 116  [0x1933599c0]
+    +                   1985 _CFRunLoopRunSpecificWithOptions  (in CoreFoundation) + 496  [0x18041c904]
+    +                     1508 __CFRunLoopRun  (in CoreFoundation) + 1128  [0x180421978]
+    +                     ! 1508 __CFRunLoopServiceMachPort  (in CoreFoundation) + 156  [0x1804227c0]
+    +                     !   1508 mach_msg  (in libsystem_kernel.dylib) + 20  [0x237a49ef0]
+    +                     !     1508 mach_msg_overwrite  (in libsystem_kernel.dylib) + 484  [0x237a51c44]
+    +                     !       1508 mach_msg2_internal  (in libsystem_kernel.dylib) + 72  [0x237a5ae84]
+    +                     !         1508 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x237a49b70]
+    +                     460 __CFRunLoopRun  (in CoreFoundation) + 760  [0x180421808]
+    +                     ! 460 __CFRunLoopDoSources0  (in CoreFoundation) + 220  [0x180422634]
+    +                     !   460 __CFRunLoopDoSource0  (in CoreFoundation) + 168  [0x180422ea4]
+    +                     !     460 __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE0_PERFORM_FUNCTION__  (in CoreFoundation) + 24  [0x180422f5c]
+    +                     !       460 UC::DriverCore::continueProcessing()  (in UpdateCycle) + 80  [0x2343d22c0]
+    +                     !         459 schedulerStepScheduledMainSectionContinue  (in UIKitCore) + 56  [0x1863b6064]
+    +                     !         : 459 _UIUpdateSequenceRunNext  (in UIKitCore) + 120  [0x18590339c]
+    +                     !         :   240 ???  (in UIKitCore)  load address 0x185289000 + 0x169788  [0x1853f2788]
+    +                     !         :   | 240 ???  (in UIKitCore)  load address 0x185289000 + 0x169c88  [0x1853f2c88]
+    +                     !         :   |   240 static ViewGraphHostUpdate.dispatchImmediately<A>(_:)  (in SwiftUICore) + 40  [0x1d3a49218]
+    +                     !         :   |     237 static Update.dispatchImmediately<A>(reason:_:)  (in SwiftUICore) + 332  [0x1d3d0a8c4]
+    +                     !         :   |     + 237 ???  (in UIKitCore)  load address 0x185289000 + 0x1ea30  [0x1852a7a30]
+    +                     !         :   |     +   237 ???  (in UIKitCore)  load address 0x185289000 + 0x169994  [0x1853f2994]
+    +                     !         :   |     +     237 ???  (in UIKitCore)  load address 0x185289000 + 0xac264  [0x185335264]
+    +                     !         :   |     +       237 partial apply for closure #1 in closure #1 in _UIHostingView.beginTransaction()  (in SwiftUI) + 64  [0x1d295e28c]
+    +                     !         :   |     +         237 static Update.ensure<A>(_:)  (in SwiftUICore) + 96  [0x1d3d0a2f0]
+    +                     !         :   |     +           237 closure #1 in static Update.ensure<A>(_:)  (in SwiftUICore) + 48  [0x1d3d0b718]
+    +                     !         :   |     +             237 partial apply for closure #1 in closure #1 in closure #1 in _UIHostingView.beginTransaction()  (in SwiftUI) + 20  [0x1d295e2b0]
+    +                     !         :   |     +               237 closure #1 in closure #1 in closure #1 in _UIHostingView.beginTransaction()  (in SwiftUI) + 144  [0x1d2954830]
+    +                     !         :   |     +                 237 ViewGraphRootValueUpdater.updateGraph<A>(body:)  (in SwiftUICore) + 136  [0x1d43bf084]
+    +                     !         :   |     +                   237 ViewGraphRootValueUpdater._updateViewGraph<A>(body:)  (in SwiftUICore) + 200  [0x1d43c079c]
+    +                     !         :   |     +                     237 <deduplicated_symbol>  (in SwiftUICore) + 20  [0x1d41904c0]
+    +                     !         :   |     +                       237 <deduplicated_symbol>  (in SwiftUI) + 20  [0x1d2954860]
+    +                     !         :   |     +                         237 GraphHost.flushTransactions()  (in SwiftUICore) + 176  [0x1d3f322dc]
+    +                     !         :   |     +                           236 specialized GraphHost.runTransaction(_:do:id:)  (in SwiftUICore) + 352  [0x1d3f4ca50]
+    +                     !         :   |     +                           ! 232 AG::Subgraph::update(unsigned int)  (in AttributeGraph) + 952  [0x1c42da590]
+    +                     !         :   |     +                           ! : 231 AG::Graph::UpdateStack::update()  (in AttributeGraph) + 488  [0x1c42cb6c0]
+    +                     !         :   |     +                           ! : | 221 partial apply for implicit closure #1 in closure #1 in closure #1 in Attribute.init<A>(_:)  (in SwiftUICore) + 28  [0x1d3a882d4]
+    +                     !         :   |     +                           ! : | + 155 DynamicBody.updateValue()  (in SwiftUICore) + 840  [0x1d3d0744c]
+    +                     !         :   |     +                           ! : | + ! 152 closure #1 in DynamicBody.updateValue()  (in SwiftUICore) + 936  [0x1d3d07af4]
+    +                     !         :   |     +                           ! : | + ! : 148 protocol witness for BodyAccessor.updateBody(of:changed:) in conformance ViewBodyAccessor<A>  (in SwiftUICore) + 12  [0x1d3be116c]
+    +                     !         :   |     +                           ! : | + ! : | 148 ViewBodyAccessor.updateBody(of:changed:)  (in SwiftUICore) + 180  [0x1d3be0cc4]
+    +                     !         :   |     +                           ! : | + ! : |   147 closure #1 in ViewBodyAccessor.updateBody(of:changed:)  (in SwiftUICore) + 864  [0x1d3be1054]
+    +                     !         :   |     +                           ! : | + ! : |   + 132 protocol witness for View.body.getter in conformance MarbleCollaborationSheet  (in Glass Marble.debug.dylib) + 12  [0x108210
+    +                     !         :   |     +                           ! : | + ! : |   + ! 118 MarbleCollaborationSheet.body.getter  (in Glass Marble.debug.dylib) + 1120  [0x10820a610]  MarbleCollaborationSheet.swift:
+    +                     !         :   |     +                           ! : | + ! : |   + ! : 118 NavigationStack.init<>(root:)  (in SwiftUI) + 88  [0x1d3051d44]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   61 closure #1 in MarbleCollaborationSheet.body.getter  (in Glass Marble.debug.dylib) + 936  [0x10820b0ac]  MarbleCollabora
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | 22 MarbleCollaborationSheet.selectedItem.getter  (in Glass Marble.debug.dylib) + 356  [0x10820961c]  MarbleCollaboration
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + 18 MarbleCollaborationSheet.items.getter  (in Glass Marble.debug.dylib) + 160  [0x1082093a8]  MarbleCollaborationSheet
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + ! 18 MarbleCollaborationSheet.conversationIDs.getter  (in Glass Marble.debug.dylib) + 132  [0x108209044]  MarbleCollab
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !   18 _ArrayProtocol.filter(_:)  (in libswiftCore.dylib) + 464  [0x1982709b4]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !     18 partial apply for closure #1 in MarbleCollaborationSheet.conversationIDs.getter  (in Glass Marble.debug.dylib
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !       18 closure #1 in MarbleCollaborationSheet.conversationIDs.getter  (in Glass Marble.debug.dylib) + 64  [0x10820
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         17 MarbleCollaborationSheet.taskIDs.getter  (in Glass Marble.debug.dylib) + 40  [0x108208d10]  MarbleCollabo
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         : 17 MarbleCollaborationSheet.seeds.getter  (in Glass Marble.debug.dylib) + 100  [0x108208950]  MarbleCollab
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   14 static MarbleCollaboration.items(entries:liveTools:tasks:workerEntries:workerLiveTools:)  (in Glass M
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   | 14 Sequence.compactMap<A>(_:)  (in libswiftCore.dylib) + 12  [0x1983bc7f0]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   13 Sequence._compactMap<A>(_:)  (in libswiftCore.dylib) + 700  [0x1983bcab4]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   + 13 partial apply for closure #2 in static MarbleCollaboration.items(entries:liveTools:tasks:worker
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +   13 closure #2 in static MarbleCollaboration.items(entries:liveTools:tasks:workerEntries:workerLi
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     3 static MarbleCollaboration.makeItem(key:records:entries:liveTools:tasks:workerEntries:worker
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     ! 3 Sequence.compactMap<A>(_:)  (in libswiftCore.dylib) + 12  [0x1983bc7f0]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !   3 Sequence._compactMap<A>(_:)  (in libswiftCore.dylib) + 700  [0x1983bcab4]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !     3 partial apply for closure #2 in static MarbleCollaboration.makeItem(key:records:entrie
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       1 closure #2 in static MarbleCollaboration.makeItem(key:records:entries:liveTools:task
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       : 1 Sequence.compactMap<A>(_:)  (in libswiftCore.dylib) + 12  [0x1983bc7f0]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :   1 Sequence._compactMap<A>(_:)  (in libswiftCore.dylib) + 612  [0x1983bca5c]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :     1 Array.append(_:)  (in libswiftCore.dylib) + 32  [0x19825e0f4]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :       1 Array._makeUniqueAndReserveCapacityIfNotUnique()  (in libswiftCore.dylib) + 
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :         1 _ArrayBuffer._consumeAndCreateNew(bufferIsUnique:minimumCapacity:growForAp
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :           1 swift_allocObject  (in libswiftCore.dylib) + 20  [0x19818bf5c]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       1 closure #2 in static MarbleCollaboration.makeItem(key:records:entries:liveTools:task
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       : 1 _ArrayProtocol.filter(_:)  (in libswiftCore.dylib) + 408  [0x19827097c]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :   1 protocol witness for IteratorProtocol.next() in conformance IndexingIterator<A> 
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :     1 <deduplicated_symbol>  (in libswiftCore.dylib) + 28  [0x198491b4c]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :       1 Array.subscript.read  (in libswiftCore.dylib) + 32  [0x19825c7c0]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       :         1 destroy for MarbleEntry  (in Glass Marble.debug.dylib) + 528  [0x107fe4b8c
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !       1 closure #2 in static MarbleCollaboration.makeItem(key:records:entries:liveTools:task
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !         1 Sequence.compactMap<A>(_:)  (in libswiftCore.dylib) + 12  [0x1983bc7f0]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !           1 Sequence._compactMap<A>(_:)  (in libswiftCore.dylib) + 632  [0x1983bca70]
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !             1 protocol witness for IteratorProtocol.next() in conformance IndexingIterator<A
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !               1 initializeWithCopy for MarbleCollaboration.HandoffRecord  (in Glass Marble.d
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     !                 1 DYLD-STUB$$swift_bridgeObjectRetain  (in Glass Marble.debug.dylib) + 0  [0
+    +                     !         :   |     +                           ! : | + ! : |   + ! :   | + !         :   |   +     3 static MarbleCollaboration.makeItem(key:records:entries:liveTools:tasks:workerEntries:worker

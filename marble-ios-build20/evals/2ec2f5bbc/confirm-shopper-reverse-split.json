@@ -1,0 +1,25 @@
+[
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "data/1174940/000149315226055399/form8-k.htm), [SEC 6-K, Ryde Group](https://www.sec.gov/Archives/edgar/data/1971115/000149315226053874/form6-k.htm), [SEC 8-K, VisionWave](https://www.sec.gov/Archives/edgar/data/2038439/000173112226001510/e8104_8-k.htm), [Nasdaq corporate actions alert 2026-903](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-903), [Lakewood-Amedex release via Nasdaq](https://www.nasdaq.com/press-release/lakewood-amedex-biotherapeutics-announces-1-175-reverse-stock-split-regain-compliance).\n\nWant me to narrow this to one exchange, or to names with a specific market cap?",
+    "role": "shopper",
+    "case": "reverse-split",
+    "conversationId": "chat-18eec1758f24e1e0-130",
+    "seconds": 193
+  }
+]

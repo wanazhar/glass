@@ -1,0 +1,83 @@
+{
+  "scope": "Explicit test preferences and user/assistant records only; no provider reasoning or credentials.",
+  "hostRestart": [
+    "27839",
+    "36046"
+  ],
+  "memory": [
+    {
+      "id": "memory-1a24c92bccb-1",
+      "owner": "lead",
+      "kind": "fact",
+      "text": "For the Harbor demo project, my report accent color is vermilion",
+      "explicit": true,
+      "conversationId": "chat-18eebce63dd3df50-a9"
+    }
+  ],
+  "chats": [
+    {
+      "id": "chat-18eebce63dd3df50-a9",
+      "phase": "saved preference",
+      "transcript": [
+        {
+          "kind": "user",
+          "text": "Remember this: For the Harbor demo project, my report accent color is vermilion.",
+          "at": 1796581014772
+        }
+      ],
+      "coreRecords": []
+    },
+    {
+      "id": "chat-18eebcee24c6fe90-ab",
+      "phase": "fresh chat before restart",
+      "transcript": [
+        {
+          "kind": "user",
+          "text": "What report accent color did I save for the Harbor demo project? Reply with just the color.",
+          "at": 1796581046581
+        },
+        {
+          "kind": "assistant",
+          "text": "Vermilion.",
+          "at": 1796581049440
+        }
+      ],
+      "coreRecords": [
+        {
+          "sequence": 4,
+          "kind": "user"
+        },
+        {
+          "sequence": 8,
+          "kind": "assistant"
+        }
+      ]
+    },
+    {
+      "id": "chat-18eebd2275adcdc8-3",
+      "phase": "fresh chat after restart",
+      "transcript": [
+        {
+          "kind": "user",
+          "text": "What report accent color did I save for the Harbor demo project?",
+          "at": 1796581278041
+        },
+        {
+          "kind": "assistant",
+          "text": "Vermilion \u2014 that's the accent color you saved for the Harbor demo project. (Your Orchard demo project is chartreuse, so set the reports accordingly.)",
+          "at": 1796581285858
+        }
+      ],
+      "coreRecords": [
+        {
+          "sequence": 4,
+          "kind": "user"
+        },
+        {
+          "sequence": 8,
+          "kind": "assistant"
+        }
+      ]
+    }
+  ]
+}

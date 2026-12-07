@@ -1,0 +1,549 @@
+[
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the current screen. I can't make out detail in the capture on my end, so tell me what you're looking at and I'll work from there.",
+    "role": "engineer",
+    "case": "screenshot",
+    "conversationId": "chat-18eebd9ea37b0b18-f",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "herapeutics-announces-1-175-reverse-stock-split-regain-compliance\n- https://www.nasdaq.com/press-release/visionwave-holdings-inc-announces-1-200-reverse-stock-split-effective-december-7-2026\n- https://signal8.ai/reverse-splits (as of 6 Dec 2026)\n- https://dilutionscan.com/reverse-splits\n- https://stockanalysis.com/actions/2026/\n- https://capedge.com/stock-split-calendar\n- https://momometer.com/reverse-splits\n- https://www.alertachart.com/stocks/stock-splits\n- https://theroundupreport.com/\n\nIf you want this as a daily check, say the word and I'll pin a recurring list to a file in the workspace.",
+    "role": "engineer",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebda3571111f0-17",
+    "seconds": 126
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "9-B for the split itself.\n\n**The one wrinkle to watch:** fractions only appear if your count isn't a multiple of 10. Say 1,005 shares \u2192 100.5 \u2192 100 shares plus cash for the 0.5. That cash-in-lieu *is* a taxable sale: basis $4.00 (0.5 \u00d7 $8.00), so paying $5.00 means a $1.00 gain, short- or long-term per your original holding period, reported on a 1099-B.\n\nTwo practical notes from Finance: you may end up holding an odd lot (under 100 shares), where fills can be worse, and a ~$0.80 pre-split price implies roughly $8.00 post-split \u2014 the split changes the share price, not the value of the position.",
+    "role": "engineer",
+    "case": "ask-finance",
+    "conversationId": "chat-18eebdc09e8cd5d8-1d",
+    "seconds": 65
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "February is the peak at 410, with March the lowest at 280 \u2014 total 1,010 across the three months.",
+    "role": "engineer",
+    "case": "chart",
+    "conversationId": "chat-18eebdcfdca1c5e0-31",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": " it means the newest stable download, it's 3.15.2.\n- **End-of-life**: 3.10 reached EOL on 2026-10-01 (last release 3.10.22), so 3.11 is now the oldest supported branch.\n\nSources read:\n- https://www.python.org/downloads/\n- https://www.python.org/downloads/release/python-3152/\n- https://docs.python.org/3/ and https://docs.python.org/3/whatsnew/3.15.html\n- https://endoflife.date/python (and its API, https://endoflife.date/api/python.json)\n\nI fetched python.org and the endoflife.date JSON myself and both match what the pebbles reported, so the figures above are firsthand-checked, not just relayed.",
+    "role": "engineer",
+    "case": "pebbles",
+    "conversationId": "chat-18eebdd48f5874f0-38",
+    "seconds": 106
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the desktop as it stands right now \u2014 captured live, so it's the current screen rather than anything I've described in words.",
+    "role": "designer",
+    "case": "screenshot",
+    "conversationId": "chat-18eebded28f014c0-3e",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "://signal8.ai/calendar/reverse-splits), [Momo Meter reverse splits](https://momometer.com/reverse-splits), [SplitScanner calendar](https://splitscanner.com/calendar), [Stackyear (SEC 8-K based)](https://stackyear.com/data/reverse-stock-splits/), [Ready Capital 8-K, 23 Nov 2026](https://www.sec.gov/Archives/edgar/data/1527590/000162828026075530/rc-20261123.htm), [Aprea press release, 4 Dec 2026](https://aprea.gcs-web.com/news-releases/news-release-details/aprea-therapeutics-announces-1-8-reverse-stock-split). Nasdaq's own split page timed out, so the exchange calendar itself is unverified here.",
+    "role": "designer",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebdf30761dbf8-46",
+    "seconds": 101
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "round lot; under 100 would be an odd lot \u2014 possible worse fills, no tax effect.\n- **Taxable?** **No.** Treated as a recapitalization (IRC \u00a7368(a)(1)(E), with \u00a71036 covering the exchange) \u2014 no gain or loss recognized, no 1099-B issued, and the **holding period carries over**, so long-term stays long-term. Tax only arises when you actually sell.\n- **Price:** expect roughly $20.00 post-split if it was near $2.00 \u2014 value unchanged at the moment of the split.\n\nOne caveat for context: the split changes nothing economically, so judge the position on where the price goes after, not on the split ratio.",
+    "role": "designer",
+    "case": "ask-finance",
+    "conversationId": "chat-18eebe0a7c551df0-4c",
+    "seconds": 50
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "February is the peak at 410, roughly 46% above March's low of 280 \u2014 total 1,010 across the three months, averaging 337.",
+    "role": "designer",
+    "case": "chart",
+    "conversationId": "chat-18eebe16446c6130-60",
+    "seconds": 30
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": ") \u00b7 https://en.wikipedia.org/wiki/Python_(programming_language)\n\nTwo side notes for future checks: python.org's pre-release listing page renders via JS and comes back empty to a plain fetch (read individual release pages instead), and distro/package pages (Arch, Debian) lag upstream and aren't reliable for \"latest\" \u2014 Arch's python page is now a 404 and Debian ships 3.14.10.\n\nOn layout: if you're putting this in a UI, lead with one big \"3.15.2\" and treat the date discrepancy as a footnote under the table rather than a third column \u2014 it's the kind of detail that reads as noise at headline level.",
+    "role": "designer",
+    "case": "pebbles",
+    "conversationId": "chat-18eebe1d53f041b0-67",
+    "seconds": 252
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's the screenshot \u2014 your current desktop, captured just now and showing inline in this reply.",
+    "role": "researcher",
+    "case": "screenshot",
+    "conversationId": "chat-18eebe57fbc163d0-6d",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_search",
+      "web_search",
+      "web_search",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "erapeutics-announces-1-8-reverse-stock-split). Later in the month: CETX 1-for-6 (11 Dec), OPTT 1-for-6.6 (14 Dec), IGC 1-for-10 (15 Dec).\n\nEvidence vs inference: ratios and dates above come from exchange corporate-action notices, SEC filings or company releases. MYND is the one soft date \u2014 the 6-K says \"on or about\" 7 Dec and Citi's depositary notice is the final confirmation, so treat it as expected rather than fixed. My screen was the NasdaqTrader corporate-action feed plus the stockanalysis split list; neither is guaranteed exhaustive for NYSE American, where I checked issuers individually.",
+    "role": "researcher",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebe5cafd437e0-75",
+    "seconds": 217
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "recapitalization / \u00a71036 exchange). Cash in lieu does get a 1099-B, often without basis supplied.\n- **Odd lots and thresholds:** under 100 post-split shares is an odd lot, and the new price/count can push you below margin, options, or minimum-share requirements.\n- **DRIP, RSUs, options, ESPP** get counts and exercise prices adjusted by the plan administrator \u2014 confirm those records separately from the brokerage account.\n\nFinance's framing, which is the useful takeaway: a reverse split changes the units, not the economics \u2014 a $2,000 loss costs the same whether it happens in 1,000 shares or 100.",
+    "role": "researcher",
+    "case": "ask-finance",
+    "conversationId": "chat-18eebe8f345f9e28-7b",
+    "seconds": 66
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "February was your heaviest month at 410, with January at 320 and March the lowest at 280.",
+    "role": "researcher",
+    "case": "chart",
+    "conversationId": "chat-18eebe9e7e4c8d98-8f",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "state",
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "state"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "` (an alpha), and its [Releases page](https://github.com/python/cpython/releases) is empty (\"There aren't any releases here\"). Don't read \"latest\" there as stable \u2014 newest stable tag is `v3.15.2`, Oct 25 2026.\n- Neither 3.15.3 nor a newer 3.15.x appears anywhere; 3.16.0a3 is scheduled for 15 Dec 2026, so 3.15.2 is current as of today.\n\nI re-checked the two machine-readable sources myself rather than relying only on the pebbles: python.org's downloads table and the endoflife.date v1 API (`/api/v1/products/python/`, `generated_at` 2026-12-06, `last_modified` 2026-11-16) both still return 3.15.2.",
+    "role": "researcher",
+    "case": "pebbles",
+    "conversationId": "chat-18eebea3357855c0-96",
+    "seconds": 364
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture",
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png",
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your current desktop screen. I can't read the image contents on my end, so I won't describe what's on it \u2014 tell me if you want me to look at a specific window or detail.",
+    "role": "reviewer",
+    "case": "screenshot",
+    "conversationId": "chat-18eebef7ddb24d00-9c",
+    "seconds": 25
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "splits-this-week-december-7-to-december-11-stay-invested), [Longbridge calendar](https://longbridge.com/en/calendar/split)\n\n**What I could not verify:** CIGL, LABT, FRSX, MYND and RYDE rest only on aggregator tables \u2014 I did not reach a primary exchange notice or filing for those five, so treat their dates as scheduled, not confirmed. Exa also disagreed with the primaries on one ratio (OGEN shown as 1-for-6 in two trackers); the 8-K says 1-for-6.5. Also note none of these sources is a complete census: a split can be announced, moved, or pulled at any time, and funds/small filers may be missing.",
+    "role": "reviewer",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebefdc44be4b0-a6",
+    "seconds": 147
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "ng period. It's commonly reported on 1099-B with no basis supplied, so the holder often has to compute it themselves.\n\n**What I'd call uncertain:** the rounding direction (round up, round down, or cash-in-lieu for the stub) is set per-issue by the company plan and broker, so it can't be assumed from the ratio alone \u2014 that has to be read off the specific plan or broker notice. Finance's treatment is standard; the \u00a7368(a)(1)(E)/\u00a71036 and 1099-B points are general rules rather than something I verified against a current source, so confirm with the plan document or a tax advisor for a real filing.",
+    "role": "reviewer",
+    "case": "ask-finance",
+    "conversationId": "chat-18eebf1fecb98840-ac",
+    "seconds": 61
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "Here's your spending chart. February is the peak at 410 (about 46% higher than March's 280); no units were given, so the axis is just plain numbers.",
+    "role": "reviewer",
+    "case": "chart",
+    "conversationId": "chat-18eebf2e1d8eef10-c0",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent",
+      "web_fetch",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "ns.** python.org lists 3.15 as \"bugfix\" through 2031-10; endoflife.date splits `support` 2028-10-09 (bugfix end) from `eol` 2031-10-31 (security end). Don't read these as conflicting \u2014 they answer different questions. Also 3.10 went end-of-life on 2026-10-01.\n- **Independence is weaker than it looks**: endoflife.date and Wikipedia are both downstream compilations of python.org's own release metadata, so this is one primary source plus two trackers. If you need genuine cross-checking, the third leg should be the pebbled PEP/release-schedule path (PEP 790 for 3.15, PEP 826 for 3.16), not a wiki.",
+    "role": "reviewer",
+    "case": "pebbles",
+    "conversationId": "chat-18eebf32dc020ed8-c7",
+    "seconds": 187
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your current screen, captured just now.",
+    "role": "finance",
+    "case": "screenshot",
+    "conversationId": "chat-18eebf5e68d90250-cd",
+    "seconds": 30
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_search"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "tock-splits) \u00b7 [StockTitan Dec 2026](https://www.stocktitan.net/news/stock-split-calendar/2026-12) \u00b7 [Investing.com](https://www.investing.com/stock-split-calendar/) \u00b7 [CapEdge](https://capedge.com/stock-split-calendar) \u00b7 [Altamira](https://www.altamiraequity.com/calendar/) \u00b7 [Signal8](https://signal8.ai/calendar/reverse-splits) \u00b7 [Nasdaq notice for INVZ](https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-891) \u00b7 [INVZ 6-K](https://www.sec.gov/Archives/edgar/data/1835654/000117891326005518/zk2636565.htm)\n\nWant me to price out the fractional-share cash-in-lieu impact for a specific holding?",
+    "role": "finance",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebf6579ebcfd0-d5",
+    "seconds": 96
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "h payment can have its own tax treatment.\n- **Total basis:** unchanged \u2014 a split re-denominates the position, it doesn't change what you put in. Per-share basis multiplies by 10 (less any basis allocated to cashed-out fractions).\n- **Holding period:** carries over; the new shares inherit the old acquisition date.\n- **Tax:** not a taxable event in itself under US rules (IRC \u00a7368(a)(1)(F)-type recapitalizations / standard split treatment). Confirm locally if outside the US.\n\nBoth figures are estimates of the mechanical math, not tax advice \u2014 the exact per-share basis depends on your lot records.",
+    "role": "finance",
+    "case": "ask-finance",
+    "conversationId": "chat-18eebf7bcee0b0a8-db",
+    "seconds": 30
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_Month.glass-chart.json"
+    ],
+    "reply": "February is the peak at 410; Q1 total is 1,010 (units as given \u2014 the chart doesn't assume a currency).",
+    "role": "finance",
+    "case": "chart",
+    "conversationId": "chat-18eebf82e18e36b0-e1",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "web_search",
+      "subagent",
+      "web_fetch",
+      "web_fetch"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "ption:** \"latest stable\" = newest non-prerelease CPython with final binaries. On that definition all four agree; no drift between sources.\n\n**Timing caveat worth flagging:** [PEP 790](https://peps.python.org/pep-0790/) schedules 3.15.3 for Tuesday **8 Dec 2026** \u2014 two days out (moved from 1 Dec to bundle OpenSSL patches). So if you're pinning a version this week, 3.15.2 is correct today but will be superseded almost immediately; pin `3.15.2` explicitly rather than a floating 3.15.x. Also note 3.10 hit end-of-life 1 Oct 2026.\n\n**Cost:** all sources free to consult; no spend, no commitment made.",
+    "role": "finance",
+    "case": "pebbles",
+    "conversationId": "chat-18eebf87a021f9f0-e8",
+    "seconds": 293
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.screen.capture"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Your_desktop_right_now.png"
+    ],
+    "reply": "Here's your screen as it looks right now.",
+    "role": "shopper",
+    "case": "screenshot",
+    "conversationId": "chat-18eebfcbe4fc8bc8-ee",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": false,
+    "clean": true,
+    "pass": false,
+    "toolsRun": [
+      "web_search",
+      "web_search",
+      "subagent"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "",
+    "role": "shopper",
+    "case": "reverse-split",
+    "conversationId": "chat-18eebfd09c928f40-f6",
+    "seconds": 904
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.marble.ask"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "rs for the rate when you eventually sell.\n- **Fractions become cash:** A holding like 1,005 shares would yield 100 shares plus cash for the 0.5. That cash-in-lieu is a *taxable sale* of the fraction (basis $10.00 here), and brokers often report it with basis missing \u2014 keep your own record.\n- **Verify the broker's numbers:** Most adjust basis automatically, but transferred-in or older lots get mangled. Confirm $20.00/share and the original acquisition date before selling.\n\nIllustrative figures \u2014 the actual ratio and your specific lots (and any RSU/option/ESPP origin) determine the real numbers.",
+    "role": "shopper",
+    "case": "ask-finance",
+    "conversationId": "chat-18eec0a31b3fc970-fa",
+    "seconds": 237
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "glass.chart.create"
+    ],
+    "failedTools": [],
+    "attachments": [
+      "Spending_by_month.glass-chart.json"
+    ],
+    "reply": "Here's your spending chart \u2014 February was the peak at 410, about 28% above March's low of 280.",
+    "role": "shopper",
+    "case": "chart",
+    "conversationId": "chat-18eec0da615288a8-110",
+    "seconds": 20
+  },
+  {
+    "tools": true,
+    "rendered": true,
+    "clean": true,
+    "pass": true,
+    "toolsRun": [
+      "subagent"
+    ],
+    "failedTools": [],
+    "attachments": [],
+    "reply": "n tracks the line, not the latest micro.\n- **Prereleases:** python.org is the only one that flags **3.16.0a2** (10 Nov 2026) as the current developer preview, with 3.16.0 final planned for Oct 2027. Wikipedia lists 3.16 as \"future\" rather than pre-release.\n- **Currency:** endoflife.date's table was last updated 16 Nov 2026, ~3 weeks stale; python.org is the authoritative live source.\n\nPick: for anything you'll actually install, go with **3.15.2** from python.org \u2014 it's the only source that reflects the security patch level directly and it's the one that would list a newer stable release first.",
+    "role": "shopper",
+    "case": "pebbles",
+    "conversationId": "chat-18eec0df1a6e93c8-117",
+    "seconds": 122
+  }
+]

@@ -1,0 +1,75 @@
+{
+  "format": "glass-marble-conversation/v1",
+  "revision": 208,
+  "exportedAt": 1796578513599,
+  "conversation": {
+    "id": "chat-18eeba553b2cb962-6"
+  },
+  "transcript": [
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "user",
+      "speakerName": "",
+      "text": "Use your real managed desktop tools: check desktop status, then launch desktop entry xfce4-terminal-emulator.desktop using glass.desktop.launch_app with the active session ID. Open the window only; do not run any shell commands. Verify it with desktop windows. If desktop tools are unavailable, say so and list the tools exposed to you; do not work around it.",
+      "toolDetails": null
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "tool",
+      "speakerName": "Lead",
+      "text": "glass.desktop.launch_app · failed",
+      "toolDetails": {
+        "command": "{\"desktopEntryId\":\"xfce4-terminal-emulator.desktop\",\"sessionId\":\"518970757c96482ab0cc023f0551470d9f11de4353857aec\"}",
+        "output": "desktopEntryId is not an installed visible application in this managed desktop. Use glass.desktop.launch_app like this: {\"desktopEntryId\":\"org.gnome.Calculator\",\"sessionId\":\"from glass.desktop.status\"}. Text comes back to you; summarise it in your reply.",
+        "elapsedMs": 15022
+      }
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "tool",
+      "speakerName": "Lead",
+      "text": "glass.desktop.launch_app · failed",
+      "toolDetails": {
+        "command": "{\"desktopEntryId\":\"xfce4-terminal.desktop\",\"sessionId\":\"518970757c96482ab0cc023f0551470d9f11de4353857aec\"}",
+        "output": "marble declined glass.desktop.launch_app: declined on this surface",
+        "elapsedMs": 25837
+      }
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "user",
+      "speakerName": "",
+      "text": "Call glass.desktop.launch_app for exactly xfce4-file-manager.desktop in the same managed desktop session. Do not substitute any other entry. Report the actual tool result and stop if it fails.",
+      "toolDetails": null
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "tool",
+      "speakerName": "Lead",
+      "text": "glass.desktop.launch_app · failed",
+      "toolDetails": {
+        "command": "{\"desktopEntryId\":\"xfce4-file-manager.desktop\",\"sessionId\":\"518970757c96482ab0cc023f0551470d9f11de4353857aec\"}",
+        "output": "desktopEntryId is not an installed visible application in this managed desktop. Use glass.desktop.launch_app like this: {\"desktopEntryId\":\"org.gnome.Calculator\",\"sessionId\":\"from glass.desktop.status\"}. Text comes back to you; summarise it in your reply.",
+        "elapsedMs": 22179
+      }
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "user",
+      "speakerName": "",
+      "text": "Call glass.desktop.launch_app for exactly xfce4-file-manager.desktop in the same managed desktop session. Do not substitute any other entry. Report the actual tool result and stop if it fails.",
+      "toolDetails": null
+    },
+    {
+      "conversationId": "chat-18eeba553b2cb962-6",
+      "kind": "tool",
+      "speakerName": "Lead",
+      "text": "glass.desktop.launch_app · failed",
+      "toolDetails": {
+        "command": "{\"desktopEntryId\":\"xfce4-file-manager.desktop\",\"sessionId\":\"518970757c96482ab0cc023f0551470d9f11de4353857aec\"}",
+        "output": "desktopEntryId is not an installed visible application in this managed desktop. Use glass.desktop.launch_app like this: {\"desktopEntryId\":\"org.gnome.Calculator\",\"sessionId\":\"from glass.desktop.status\"}. Text comes back to you; summarise it in your reply.",
+        "elapsedMs": 73
+      }
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+ "chat": "chat-18eee43826e7c2d8-5b",
+ "note": "typed /compact on iPhone 14 Pro Max 23:29, then follow-up 23:39",
+ "compacted_records": [
+  {
+   "dropped": 95,
+   "k": "compacted",
+   "kept": 9,
+   "sum": "RFC 5737 reserves 192.0.2.0/24 (with 198.51.100.0/24 and 203.0.113.0/24) for documentation examples.",
+   "sys": null,
+   "tail": 98
+  }
+ ],
+ "last_requests": [
+  {
+   "kind": "agent",
+   "outcome": "completed",
+   "elapsed_ms": 28898,
+   "context_delta": {
+    "added_or_changed_sources": [],
+    "baseline": false,
+    "estimated_token_delta": 814,
+    "model_changed": false,
+    "new_or_changed_messages": 3,
+    "prefix_changed": false,
+    "previous_tail_messages": 1,
+    "removed_sources": [],
+    "system_changed": false,
+    "tools_changed": false,
+    "unchanged_message_prefix": 63
+   },
+   "model_served": "deepseek/deepseek-v4.1-flash-1017-free"
+  },
+  {
+   "kind": "compaction",
+   "outcome": "completed",
+   "elapsed_ms": 6340,
+   "context_delta": {
+    "added_or_changed_sources": [],
+    "baseline": false,
+    "estimated_token_delta": -23676,
+    "model_changed": false,
+    "new_or_changed_messages": 1,
+    "prefix_changed": true,
+    "previous_tail_messages": 66,
+    "removed_sources": [],
+    "system_changed": true,
+    "tools_changed": true,
+    "unchanged_message_prefix": 0
+   },
+   "model_served": "deepseek/deepseek-v4.1-flash-1017-free"
+  },
+  {
+   "kind": "agent",
+   "outcome": "completed",
+   "elapsed_ms": 13377,
+   "context_delta": {
+    "added_or_changed_sources": [],
+    "baseline": false,
+    "estimated_token_delta": -21939,
+    "model_changed": false,
+    "new_or_changed_messages": 4,
+    "prefix_changed": true,
+    "previous_tail_messages": 65,
+    "removed_sources": [],
+    "system_changed": true,
+    "tools_changed": false,
+    "unchanged_message_prefix": 1
+   },
+   "model_served": "deepseek/deepseek-v4.1-flash-1017-free"
+  }
+ ]
+}

@@ -1,0 +1,121 @@
+    1604 Thread_79031   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 1604 start  (in dyld) + 6992  [0x1049c84e4]
+    +   1604 start_sim  (in dyld_sim) + 20  [0x1046f30e4]
+    +     1604 __debug_main_executable_dylib_entry_point  (in Glass Marble.debug.dylib) + 28  [0x108161450]  /<compiler-generated>:0
+    +       1604 static MarbleAppDelegate.$main()  (in Glass Marble.debug.dylib) + 32  [0x10815abdc]  /<compiler-generated>:0
+    +         1604 static UIApplicationDelegate.main()  (in Glass Marble.debug.dylib) + 128  [0x10815ac68]  /<compiler-generated>:0
+    +           1604 ???  (in UIKitCore)  load address 0x185289000 + 0x3c1820  [0x18564a820]
+    +             1604 UIApplicationMain  (in UIKitCore) + 120  [0x186b9f910]
+    +               1604 -[UIApplication _run]  (in UIKitCore) + 776  [0x1864a54cc]
+    +                 1604 GSEventRunModal  (in GraphicsServices) + 116  [0x1933599c0]
+    +                   1604 _CFRunLoopRunSpecificWithOptions  (in CoreFoundation) + 496  [0x18041c904]
+    +                     1604 __CFRunLoopRun  (in CoreFoundation) + 2100  [0x180421d44]
+    +                       1604 __CFRunLoopDoSource1  (in CoreFoundation) + 476  [0x180422c78]
+    +                         1604 __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__  (in CoreFoundation) + 56  [0x180423628]
+    +                           1604 __CFMachPortPerform  (in CoreFoundation) + 164  [0x1803e6c50]
+    +                             1604 UC::DriverCore::continueProcessing()  (in UpdateCycle) + 80  [0x2343d22c0]
+    +                               1604 schedulerStepScheduledMainSectionContinue  (in UIKitCore) + 56  [0x1863b6064]
+    +                                 1604 _UIUpdateSequenceRunNext  (in UIKitCore) + 120  [0x18590339c]
+    +                                   1604 __setupUpdateSequence_block_invoke_2  (in UIKitCore) + 372  [0x1863b5c0c]
+    +                                     1604 _UIApplicationFlushCATransaction  (in UIKitCore) + 48  [0x1864a3b50]
+    +                                       1604 CA::Transaction::flush_as_runloop_observer(bool)  (in QuartzCore) + 68  [0x18cefa1a4]
+    +                                         1604 CA::Transaction::commit()  (in QuartzCore) + 632  [0x18cef88f0]
+    +                                           1604 CA::Context::commit_transaction(CA::Transaction*, double, double*)  (in QuartzCore) + 560  [0x18cecacc8]
+    +                                             1604 CA::Layer::layout_and_display_if_needed(CA::Transaction*)  (in QuartzCore) + 156  [0x18cfb2978]
+    +                                               1604 CA::Layer::update_if_needed_(CA::Transaction*, CA::LayerUpdateReason)  (in QuartzCore) + 600  [0x18cfa6d94]
+    +                                                 1604 CA::Layer::perform_update_(CA::Layer*, CALayer*, unsigned int, CA::LayerUpdateReason, CA::Transaction*)  (in QuartzCore) + 456  [0x18cfa7548]
+    +                                                   1604 -[UIView(CALayerDelegate) layoutSublayersOfLayer:]  (in UIKitCore) + 2648  [0x186ab0548]
+    +                                                     1604 ???  (in UIKitCore)  load address 0x185289000 + 0x3c511c  [0x18564e11c]
+    +                                                       1604 ???  (in UIKitCore)  load address 0x185289000 + 0x3c4d74  [0x18564dd74]
+    +                                                         1604 -[UILayoutContainerViewAccessibility layoutSubviews]  (in UIKit) + 56  [0x10a2b93c8]
+    +                                                           1604 -[UILayoutContainerView layoutSubviews]  (in UIKitCore) + 180  [0x185b7f02c]
+    +                                                             1604 -[UINavigationController __viewWillLayoutSubviews]  (in UIKitCore) + 84  [0x185b9a104]
+    +                                                               1604 -[_UIViewControllerTransitionConductor startDeferredTransitionIfNeeded]  (in UIKitCore) + 576  [0x186645c70]
+    +                                                                 1604 -[_UIViewControllerTransitionConductor _startCustomTransition:]  (in UIKitCore) + 984  [0x1866468b8]
+    +                                                                   1604 _UIViewControllerTransitioningRunCustomTransitionWithRequest  (in UIKitCore) + 496  [0x185c7447c]
+    +                                                                     1604 +[UIView(Animation) _setAlongsideAnimations:toRunByEndOfBlock:animated:]  (in UIKitCore) + 148  [0x186aa5d5c]
+    +                                                                       1604 ___UIViewControllerTransitioningRunCustomTransitionWithRequest_block_invoke_2  (in UIKitCore) + 184  [0x185c745f8]
+    +                                                                         1604 +[UIKeyboardSceneDelegate _pinInputViewsForKeyboardSceneDelegate:onBehalfOfResponder:duringBlock:]  (in UIKitCore) + 84  [0x185ddc8b0]
+    +                                                                           1604 ___UIViewControllerTransitioningRunCustomTransitionWithRequest_block_invoke_3  (in UIKitCore) + 152  [0x185c746d4]
+    +                                                                             1604 -[UIPercentDrivenInteractiveTransition startInteractiveTransition:]  (in UIKitCore) + 192  [0x185c7236c]
+    +                                                                               1604 -[UIPercentDrivenInteractiveTransition _startInterruptibleTransition:]  (in UIKitCore) + 96  [0x185c720f8]
+    +                                                                                 1604 -[_UINavigationParallaxTransition interruptibleAnimatorForTransition:]  (in UIKitCore) + 108  [0x185c84224]
+    +                                                                                   1604 -[_UINavigationParallaxTransition _animateOrCreatePropertyAnimatorForTransition:]  (in UIKitCore) + 1724  [0x185c84910]
+    +                                                                                     1604 +[UIView _performBlockDelayingTriggeringResponderEvents:forScene:]  (in UIKitCore) + 176  [0x186aaae08]
+    +                                                                                       1604 __81-[_UINavigationParallaxTransition _animateOrCreatePropertyAnimatorForTransition:]_block_invoke  (in UIKitCore) + 304  [
+    +                                                                                         1604 +[UIView(Animation) performWithoutAnimation:]  (in UIKitCore) + 68  [0x186aa608c]
+    +                                                                                           1604 __81-[_UINavigationParallaxTransition _animateOrCreatePropertyAnimatorForTransition:]_block_invoke_2  (in UIKitCore) + 
+    +                                                                                             1604 -[UIView(Hierarchy) layoutBelowIfNeeded]  (in UIKitCore) + 328  [0x186aa0114]
+    +                                                                                               1604 CA::Layer::update_if_needed_(CA::Transaction*, CA::LayerUpdateReason)  (in QuartzCore) + 600  [0x18cfa6d94]
+    +                                                                                                 1603 CA::Layer::perform_update_(CA::Layer*, CALayer*, unsigned int, CA::LayerUpdateReason, CA::Transaction*)  (in Quar
+    +                                                                                                 ! 1567 -[UIView(CALayerDelegate) layoutSublayersOfLayer:]  (in UIKitCore) + 2648  [0x186ab0548]
+    +                                                                                                 ! : 1567 ???  (in UIKitCore)  load address 0x185289000 + 0x3c511c  [0x18564e11c]
+    +                                                                                                 ! :   1566 ???  (in UIKitCore)  load address 0x185289000 + 0x3c4d74  [0x18564dd74]
+    +                                                                                                 ! :   | 1555 @objc _UIHostingView.layoutSubviews()  (in SwiftUI) + 32  [0x1d3474ac0]
+    +                                                                                                 ! :   | + 1554 _UIHostingView.layoutSubviews()  (in SwiftUI) + 80  [0x1d3474a8c]
+    +                                                                                                 ! :   | + ! 1552 ???  (in UIKitCore)  load address 0x185289000 + 0x14c250  [0x1853d5250]
+    +                                                                                                 ! :   | + ! : 1533 ViewGraphRootValueUpdater.render(interval:updateDisplayList:targetTimestamp:)  (in SwiftUICore) + 4
+    +                                                                                                 ! :   | + ! : | 574 closure #1 in ViewGraphRootValueUpdater.render(interval:updateDisplayList:targetTimestamp:)  (in S
+    +                                                                                                 ! :   | + ! : | + 573 GraphHost.flushTransactions()  (in SwiftUICore) + 176  [0x1d3f322dc]
+    +                                                                                                 ! :   | + ! : | + ! 520 specialized GraphHost.runTransaction(_:do:id:)  (in SwiftUICore) + 352  [0x1d3f4ca50]
+    +                                                                                                 ! :   | + ! : | + ! : 476 AG::Subgraph::update(unsigned int)  (in AttributeGraph) + 952  [0x1c42da590]
+    +                                                                                                 ! :   | + ! : | + ! : | 415 AG::Graph::UpdateStack::update()  (in AttributeGraph) + 488  [0x1c42cb6c0]
+    +                                                                                                 ! :   | + ! : | + ! : | + 115 specialized implicit closure #1 in closure #1 in closure #1 in Attribute.init<A>(_:)  (i
+    +                                                                                                 ! :   | + ! : | + ! : | + ! 67 specialized LazySubviewPlacements.updateValue()  (in SwiftUICore) + 2508  [0x1d401dd34]
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : 55 specialized LazySubviewPlacements.placeSubviews(placementContext:in:nearestVisibleRec
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | 54 _LazyLayoutViewCache.withMutableCacheState<A, B>(type:_:)  (in SwiftUICore) + 248  
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | + 54 <deduplicated_symbol>  (in SwiftUICore) + 72  [0x1d3a7a600]
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +   54 partial apply for closure #1 in _LazyLayoutViewCache.withMutableCacheState<A, B
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +     54 partial apply for specialized closure #1 in LazySubviewPlacements.placeSubvie
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       52 specialized closure #1 in LazySubviewPlacements.placeSubviews(placementCont
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! 38 specialized LazyStack<>.place(subviews:context:cache:in:)  (in SwiftUICor
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : 37 _ViewList_Node.applyNodes(from:style:transform:to:)  (in SwiftUICore) +
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : | 37 protocol witness for ViewList.applyNodes(from:style:list:transform:to
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |   37 applyNode #1 (start:style:node:transform:) in _LazyLayout_Subviews.
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     22 protocol witness for ViewList.applyNodes(from:style:list:transfor
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     + 22 specialized ForEachList.applyNodes(from:style:list:transform:to
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   15 ForEachState.forEachItem(from:style:do:)  (in SwiftUICore) + 
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! 14 closure #1 in ForEachState.applyNodes(from:style:list:trans
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! : 14 _ViewList_TemporarySublistTransform.withPushedItem<A, B>(
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :   14 closure #2 in closure #1 in ForEachState.applyNodes(fro
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :     14 ModifiedViewList.applyNodes(from:style:list:transform
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :       14 ModifiedViewList.applyNodes(from:style:list:transfo
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         13 BaseViewList.applyNodes(from:style:list:transform
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         | 13 applyNode #1 (start:style:node:transform:) in _
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   12 partial apply for specialized closure #1 in S
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   + 12 specialized closure #1 in StackPlacement.pl
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   11 _LazyLayout_Subviews.apply(from:style:to:
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   ! 11 _ViewList_Node.applyNodes(from:style:tr
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   6 closure #1 in closure #1 in _LazyLayou
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   : 6 partial apply for specialized closur
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :   6 specialized closure #1 in closure 
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     2 specialized StackPlacement.flush
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     | 1 specialized LazyHVStack<>.leng
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     | + 1 LazyLayoutViewCache.item(dat
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     | +   1 specialized __RawDictionar
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     | 1 specialized LazyHVStack<>.leng
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |   1 LayoutEngineBox.lengthThatFi
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |     1 LayoutEngine.lengthThatFit
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |       1 ???  (in SwiftUICore)  l
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |         1 UnaryLayoutEngine.size
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     2 specialized StackPlacement.flush
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     | 2 EstimationCache.add(length:spa
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |   2 specialized _NativeDictionar
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |     2 static _DictionaryStorage.
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |       2 static _DictionaryStorag
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     |         2 specialized static _Ha
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :     2 specialized StackPlacement.flush
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :       1 AGGraphHasDeadlinePassed  (in 
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :       + 1 pthread_getspecific  (in lib
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   :       1 DYLD-STUB$$AGGraphHasDeadlineP
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !   5 closure #1 in closure #1 in _LazyLayou
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     4 _ViewList_TemporarySublistTransform.
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     | 4 protocol witness for _ViewList_Sub
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   3 ForEachState.Transform.apply(sub
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + 2 ForEachState.Item.applyTraits(
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! 1 ViewTraitCollection.setTagIf
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! : 1 __swift_instantiateGeneric
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! :   1 _swift_getGenericMetadat
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! :     1 swift::LockingConcurre
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! :       1 swift::StableAddress
+    +                                                                                                 ! :   | + ! : | + ! : | + ! : | +       ! : |     +   ! :         |   +   !     |   + ! :         1 swift::StableAddre

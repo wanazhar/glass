@@ -27,6 +27,17 @@ pub enum Approval {
     #[default]
     Deny,
     Approve,
+    SignedIn,
+    CredentialsFilled,
+}
+
+impl Approval {
+    pub fn is_approved(self) -> bool {
+        matches!(
+            self,
+            Self::Approve | Self::SignedIn | Self::CredentialsFilled
+        )
+    }
 }
 
 /// Selectable host posture for one durable conversation.
@@ -85,7 +96,11 @@ impl HostPolicy {
 
     /// Record an explicit Allow/Deny decision from the host surface.
     pub fn decide(&mut self, approval: Approval) {
-        self.mode = approval;
+        self.mode = if approval.is_approved() && approval != Approval::Approve {
+            Approval::Approve
+        } else {
+            approval
+        };
     }
 }
 
@@ -152,13 +167,32 @@ pub fn answer_tool(
     note: Option<&str>,
     cancel: Option<CancelToken<'_>>,
 ) -> Result<ToolAnswer, MarbleError> {
-    if approval != Approval::Approve {
-        let outcome = refusal(call, note);
-        answer(client, request_id, &outcome)?;
-        return Ok(ToolAnswer::Answered(outcome));
+    match approval {
+        Approval::Deny => {
+            let outcome = refusal(call, note);
+            answer(client, request_id, &outcome)?;
+            return Ok(ToolAnswer::Answered(outcome));
+        }
+        Approval::CredentialsFilled => {
+            let outcome = ToolOutcome::ok("The person signed in.");
+            answer(client, request_id, &outcome)?;
+            return Ok(ToolAnswer::Answered(outcome));
+        }
+        Approval::Approve | Approval::SignedIn => {}
     }
+
+    let signed_in = approval == Approval::SignedIn;
     match execute_interruptibly(router, call, cancel, scope) {
         Some(outcome) => {
+            let outcome = if signed_in {
+                if outcome.is_error {
+                    ToolOutcome::error("Browser sign-in could not be completed.")
+                } else {
+                    ToolOutcome::ok("The person signed in.")
+                }
+            } else {
+                outcome
+            };
             answer(client, request_id, &outcome)?;
             Ok(ToolAnswer::Answered(outcome))
         }
@@ -285,6 +319,74 @@ mod tests {
             task_id: "task-1",
             deadline: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signed_in_browser_click_executes_the_original_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-signed-in-click-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let browser = root.join("glass-browser");
+        let calls = root.join("calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls = {calls:?}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[{{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}]}}
+    elif method == "tools/call":
+        with open(calls, "a") as output:
+            output.write(request["params"]["name"] + "\n")
+        result = {{"content":[{{"type":"text","text":"clicked"}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&browser, script).unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let browser = Arc::new(crate::browser::BrowserPool::new(browser).unwrap());
+        let router = ToolRouter::new(&root).unwrap().with_browser(browser);
+        let mut runtime_command = Command::new("sh");
+        runtime_command.arg("-c").arg("cat >/dev/null");
+        let mut runtime =
+            glass_runtime_client::RuntimeClient::spawn_command(runtime_command).unwrap();
+        let call = glass_runtime_client::protocol::ToolRequest {
+            session_id: "session-1".into(),
+            turn_id: serde_json::json!("turn-1"),
+            call_id: "call-1".into(),
+            name: "glass.browser.click".into(),
+            arguments: serde_json::json!({"target":"ref=sign-in"}),
+        };
+
+        let outcome = answer_tool_request(
+            &mut runtime,
+            serde_json::json!("request-1"),
+            &call,
+            Approval::SignedIn,
+            &router,
+        )
+        .unwrap();
+
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "browser_click\n");
+        drop(router);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -2625,8 +2625,8 @@ async fn handle_request_inner(
         {
             Ok(result) => success_response(request.id.response_value(), result),
             Err(error) => {
-                let text = typed_browser_error(error.as_ref())
-                    .unwrap_or_else(|| "browser tool failed".to_string());
+                let tool = request.params["name"].as_str().unwrap_or_default();
+                let text = browser_tool_error(tool, error.as_ref());
                 let mut content = vec![json!({"type": "text", "text": text})];
                 if requested_failure_trace(request) {
                     let trace = match session.as_ref() {
@@ -2814,6 +2814,21 @@ fn typed_browser_error(error: &(dyn std::error::Error + 'static)) -> Option<Stri
                 .downcast_ref::<DownloadError>()
                 .and_then(|error| serde_json::to_string(error).ok())
         })
+}
+
+fn browser_tool_error(tool: &str, error: &(dyn std::error::Error + 'static)) -> String {
+    if matches!(
+        tool,
+        "browser_type"
+            | "browser_fill_form"
+            | "browser_logins"
+            | "browser_clipboard"
+            | "browser_upload_file"
+    ) {
+        return "browser tool failed".to_string();
+    }
+    let message = typed_browser_error(error).unwrap_or_else(|| error.to_string());
+    super::secrets::redact(&message)
 }
 
 fn canonical_payload_request(
@@ -12627,6 +12642,19 @@ document.body.textContent = window.dialogTrace.join("|");
     }
 
     #[test]
+    fn browser_action_errors_retain_safe_causes_and_hide_sensitive_tool_errors() {
+        let error = std::io::Error::other("target did not resolve uniquely");
+        assert_eq!(
+            browser_tool_error("browser_click", &error),
+            "target did not resolve uniquely"
+        );
+        assert_eq!(
+            browser_tool_error("browser_fill_form", &error),
+            "browser tool failed"
+        );
+    }
+
+    #[test]
     fn serializes_download_failures_as_typed_mcp_content() {
         for (kind, expected) in [
             (
@@ -12722,7 +12750,10 @@ document.body.textContent = window.dialogTrace.join("|");
         let result = response.result.unwrap();
 
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "browser tool failed");
+        assert_eq!(
+            result["content"][0]["text"],
+            "includeScreenshot must be a boolean"
+        );
         assert!(!result.to_string().contains("yes"));
         assert!(session.is_none());
     }

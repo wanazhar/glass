@@ -116,6 +116,23 @@ final class MarbleNotificationTests: XCTestCase {
         ))
     }
 
+    func testNeedsYouOpensItsChatBeforeDeferringQuestionSheet() {
+        var navigation = MarbleNavigation()
+        let target = MarbleNeedsYouTarget(conversationId: "shopper-chat", approvalId: "question")
+
+        navigation.openNeedsYou(target)
+
+        XCTAssertEqual(navigation.tab, .everyone)
+        XCTAssertEqual(navigation.everyonePath, [.conversation("shopper-chat")])
+        XCTAssertEqual(navigation.pendingNeedsYou, target)
+        XCTAssertTrue(navigation.suppressesNeedsYouQuestionSheet(
+            ticket: "question", conversationId: "shopper-chat"
+        ))
+        XCTAssertFalse(navigation.suppressesNeedsYouQuestionSheet(
+            ticket: "other", conversationId: "shopper-chat"
+        ))
+    }
+
     func testPrivateCopyOfEveryoneReplyIsMutedWhenEitherChatIsVisible() throws {
         let payload = #"{"sequence":11,"conversationId":"ada-chat","taskId":"ada-turn","kind":"reply","data":{"id":"private","kind":"assistant","text":"Ready"}}"#
         let reply = try JSONDecoder().decode(MarbleEvent.self, from: Data(payload.utf8))

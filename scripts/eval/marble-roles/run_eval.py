@@ -15,7 +15,8 @@ settles, then scores the chat's transcript:
 A case passes when all three hold. Results are written as JSON and Markdown.
 
 Usage:
-  run_eval.py --host http://127.0.0.1:4790 --out results/roles.json \
+  run_eval.py --host http://127.0.0.1:4790 --token-file ~/.marble-token \
+      --out results/roles.json \
       [--role lead --role researcher] [--case screenshot] [--timeout 900]
 """
 
@@ -69,14 +70,18 @@ LINK = re.compile(r"https?://[^\s)>\]]+")
 
 
 class Host:
-    def __init__(self, base):
+    def __init__(self, base, token_file=None):
         self.base = base.rstrip("/")
+        self.token = token_file.read_text().strip() if token_file else None
 
     def call(self, method, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
+        headers = {"content-type": "application/json"}
+        if self.token:
+            headers["authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(
             self.base + path, data=data, method=method,
-            headers={"content-type": "application/json"},
+            headers=headers,
         )
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read() or b"{}")
@@ -131,6 +136,30 @@ def score(case, role, rows):
     }
 
 
+def case_rows(transcript, conversation):
+    """This chat's rows plus the work it caused in other chats.
+
+    A hand-off or delegated reply lands here, but the Marble that wrote it ran
+    its tools in its own thread; credit them to this chat. Delegated workers
+    run under their own task id, named by the hand-off row's workerTaskId.
+    """
+    own = [row for row in transcript if row.get("conversationId") == conversation]
+    task_ids = {row.get("taskId") for row in own}
+    while True:
+        workers = {
+            (row.get("handoff") or {}).get("workerTaskId")
+            for row in transcript
+            if row.get("taskId") in task_ids and isinstance(row.get("handoff"), dict)
+        } - {None} - task_ids
+        if not workers:
+            break
+        task_ids |= workers
+    return own + [
+        row for row in transcript
+        if row.get("conversationId") != conversation and row.get("taskId") in task_ids
+    ]
+
+
 def run_case(host, role, case, timeout):
     created = host.call("POST", "/api/conversations", {"marbleId": role})
     conversation = (created.get("conversation") or created)["id"]
@@ -151,13 +180,7 @@ def run_case(host, role, case, timeout):
         state = host.state()
         transcript = state.get("transcript", [])
         own = [row for row in transcript if row.get("conversationId") == conversation]
-        # A hand-off or delegated reply lands here, but the Marble that wrote it
-        # ran its tools in its own thread; credit them to this chat.
-        task_ids = {row.get("taskId") for row in own}
-        rows = own + [
-            row for row in transcript
-            if row.get("conversationId") != conversation and row.get("taskId") in task_ids
-        ]
+        rows = case_rows(transcript, conversation)
         # Cases run one at a time, so any busy task is this case's work: an
         # asked Marble answering in its own chat, or the asker's follow-up.
         busy = [
@@ -194,12 +217,13 @@ def markdown(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="http://127.0.0.1:4790")
+    parser.add_argument("--token-file", type=Path, help="file containing the host bearer token")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--role", action="append", help="marble id; default every Marble on the roster")
     parser.add_argument("--case", action="append", help="case id; default every case")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
-    host = Host(args.host)
+    host = Host(args.host, args.token_file)
     roster = [m["id"] for m in host.state().get("prism", {}).get("marbles", [])]
     roles = args.role or roster
     cases = [c for c in CASES if not args.case or c["id"] in args.case]

@@ -63,7 +63,13 @@ jobs:
         run: cargo fmt -p glass-marble -- --check
       - name: Lint
         run: cargo clippy -p glass-marble --all-targets --locked -- -D warnings
+      - name: Build the browser binary for the sign-in fixture
+        run: |
+          cargo build -p glass-browser --bin glass-browser --locked
+          test -x target/debug/glass-browser
       - name: Test against the offline fake Core
+        env:
+          GC_BROWSER_BIN: ${{ github.workspace }}/target/debug/glass-browser
         run: cargo test -p glass-marble --locked
       - name: Check the Core capability matrix against the code
         run: python3 scripts/check-marble-core-matrix.py

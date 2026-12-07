@@ -10,6 +10,7 @@
 
 pub mod activity;
 pub mod attachments;
+pub mod browser;
 pub mod build_info;
 pub mod capture;
 pub mod chart;
@@ -17,6 +18,7 @@ pub mod control;
 pub mod conversation;
 pub mod core_ops;
 pub mod crates;
+pub mod desktop;
 pub mod events;
 pub mod everyone;
 pub mod failure;

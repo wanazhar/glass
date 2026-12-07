@@ -15,13 +15,13 @@ struct MarbleWorkWidget: Widget {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(headline(context))
                         .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(context.state.needsYouReason == nil ? 1 : 2)
                         .truncationMode(.tail)
                         .minimumScaleFactor(0.9)
                     statusSubtitle(context)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(context.state.needsYouReason == nil ? 1 : 2)
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -31,6 +31,7 @@ struct MarbleWorkWidget: Widget {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .activityBackgroundTint(Color(uiColor: .secondarySystemBackground))
+            .widgetURL(activityURL(context))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
@@ -61,7 +62,12 @@ struct MarbleWorkWidget: Widget {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(headline(context))
             } compactTrailing: {
-                if context.isStale {
+                if context.state.needsYouReason != nil {
+                    Circle()
+                        .fill(MarbleAvatarAppearance.fill(for: context.state.hue))
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel("Marble needs you")
+                } else if context.isStale {
                     Text("—")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -80,6 +86,7 @@ struct MarbleWorkWidget: Widget {
                     .accessibilityLabel(headline(context))
             }
             .keylineTint(MarbleAvatarAppearance.fill(for: context.state.hue))
+            .widgetURL(activityURL(context))
         }
     }
 
@@ -90,6 +97,9 @@ struct MarbleWorkWidget: Widget {
     private func headline(_ context: Context) -> String {
         if context.isStale {
             return "\(context.state.agentName)"
+        }
+        if let reason = context.state.needsYouReason {
+            return "Marble needs you: \(reason)"
         }
         if let work = concurrentWork(context), !work.names.isEmpty {
             let total = work.count + 1
@@ -106,6 +116,7 @@ struct MarbleWorkWidget: Widget {
     }
 
     private func compactBadge(_ context: Context) -> String {
+        if context.state.needsYouReason != nil { return "Needs you" }
         if let work = concurrentWork(context), work.count > 0 {
             return "\(work.count + 1)"
         }
@@ -118,6 +129,9 @@ struct MarbleWorkWidget: Widget {
     }
 
     private func statusSubtitle(_ context: Context) -> Text {
+        if context.state.needsYouReason != nil {
+            return Text("Tap to open this chat")
+        }
         let phase: LocalizedStringKey
         if context.isStale {
             phase = "Status unavailable"
@@ -140,17 +154,8 @@ struct MarbleWorkWidget: Widget {
     @ViewBuilder
     private func avatarStack(_ context: Context, size: CGFloat) -> some View {
         let peers = concurrentWork(context)?.peers ?? []
-        if peers.isEmpty {
-            MarbleFeltLiveAvatar(
-                agentName: context.state.agentName,
-                glyph: context.state.glyph,
-                hue: context.state.hue,
-                phase: context.state.phase,
-                stale: context.isStale,
-                size: size
-            )
-        } else {
-            HStack(spacing: -size * 0.24) {
+        Group {
+            if peers.isEmpty {
                 MarbleFeltLiveAvatar(
                     agentName: context.state.agentName,
                     glyph: context.state.glyph,
@@ -159,24 +164,44 @@ struct MarbleWorkWidget: Widget {
                     stale: context.isStale,
                     size: size
                 )
-                .zIndex(3)
-                ForEach(Array(peers.prefix(2).enumerated()), id: \.offset) { idx, peer in
+            } else {
+                HStack(spacing: -size * 0.24) {
                     MarbleFeltLiveAvatar(
-                        agentName: peer.name,
-                        glyph: peer.glyph,
-                        hue: peer.hue,
+                        agentName: context.state.agentName,
+                        glyph: context.state.glyph,
+                        hue: context.state.hue,
                         phase: context.state.phase,
                         stale: context.isStale,
-                        size: size * 0.92
+                        size: size
                     )
-                    .zIndex(Double(2 - idx))
+                    .zIndex(3)
+                    ForEach(Array(peers.prefix(2).enumerated()), id: \.offset) { idx, peer in
+                        MarbleFeltLiveAvatar(
+                            agentName: peer.name,
+                            glyph: peer.glyph,
+                            hue: peer.hue,
+                            phase: context.state.phase,
+                            stale: context.isStale,
+                            size: size * 0.92
+                        )
+                        .zIndex(Double(2 - idx))
+                    }
                 }
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if context.state.needsYouReason != nil {
+                Circle()
+                    .fill(MarbleAvatarAppearance.fill(for: context.state.hue))
+                    .frame(width: max(6, size * 0.25), height: max(6, size * 0.25))
+                    .overlay(Circle().stroke(Color(uiColor: .secondarySystemBackground), lineWidth: 1))
             }
         }
     }
 
     private func compactStop(_ context: Context) -> some View {
-        Button(intent: MarbleStopTurnIntent(taskIDs: context.state.listedTaskIDs, hostID: context.attributes.hostID)) {
+        if context.state.needsYouReason != nil { return AnyView(EmptyView()) }
+        return AnyView(Button(intent: MarbleStopTurnIntent(taskIDs: context.state.listedTaskIDs, hostID: context.attributes.hostID)) {
             Text("Stop")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
@@ -187,6 +212,20 @@ struct MarbleWorkWidget: Widget {
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(context.state.phase == .stopping && context.state.listedTaskIDs.count == 1 && !context.isStale)
+        )
+    }
+
+    private func activityURL(_ context: Context) -> URL? {
+        guard let conversationId = context.state.conversationId,
+              let approvalId = context.state.approvalId else { return nil }
+        var components = URLComponents()
+        components.scheme = "glassmarble"
+        components.host = "needs-you"
+        components.queryItems = [
+            URLQueryItem(name: "conversation", value: conversationId),
+            URLQueryItem(name: "card", value: approvalId),
+        ]
+        return components.url
     }
 }
 

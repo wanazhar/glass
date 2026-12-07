@@ -145,10 +145,13 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 target: target, threadId: threadId, mirroredInEveryone: mirroredInEveryone
             ) ?? false
         }
-        // A notification can launch the app cold; honour its target too.
+        // A notification or deep link can launch the app cold; honour its target too.
         if let response = connectionOptions.notificationResponse,
            let id = marbleConversationId(from: response.notification.request.content.userInfo) {
             navigation.queuePendingOpen(id)
+        }
+        if let url = connectionOptions.urlContexts.first?.url {
+            openNeedsYouURL(url)
         }
         let root = MarbleSceneHost(scenePhaseBridge: scenePhaseBridge, content: Group {
             if ProcessInfo.processInfo.arguments.contains("-MarbleSkipLaunchIntro") {
@@ -171,6 +174,20 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.tintColor = UIColor(named: "AccentColor")
         window.makeKeyAndVisible()
         self.window = window
+    }
+
+    /// Deep links never reach SwiftUI's `.onOpenURL` here: this app owns its
+    /// window through a scene delegate, so URLs arrive as scene URL contexts.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            openNeedsYouURL(context.url)
+        }
+    }
+
+    private func openNeedsYouURL(_ url: URL) {
+        guard let target = MarbleNeedsYouLink.target(from: url),
+              !store.isDeletedConversation(target.conversationId) else { return }
+        navigation.openNeedsYou(target)
     }
 
     func sceneWillResignActive(_ scene: UIScene) {

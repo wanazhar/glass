@@ -26,6 +26,8 @@ final class MarbleNavigationModel: ObservableObject {
     func draftResolved(_ id: String) { state.draftResolved(id) }
     func deleted(_ id: String) { state.deleted(id) }
     func notificationTapped(_ id: String) { state.notificationTapped(id) }
+    func openNeedsYou(_ target: MarbleNeedsYouTarget) { state.openNeedsYou(target) }
+    func clearPendingNeedsYou() { state.clearPendingNeedsYou() }
     func queuePendingOpen(_ id: String) { state.queuePendingOpen(id) }
     func drainPendingOpen() -> String? { state.drainPendingOpen() }
     func signOut() { state.signOut() }
@@ -47,6 +49,12 @@ struct MarbleRootView: View {
                         },
                         threadConversation: { id in store.threadPage(id)?.thread.conversationId }
                     )
+                    if request.isQuestion,
+                       navigation.state.suppressesNeedsYouQuestionSheet(
+                        ticket: request.ticket, conversationId: request.conversationId
+                       ) {
+                        return nil
+                    }
                     let isRenderedInline = request.isQuestion
                         && request.conversationId == visibleConversation
                         && request.threadId == navigation.state.visibleThreadId
@@ -457,6 +465,9 @@ struct MarbleChatView: View {
                             Button("Chat info", systemImage: "info.circle") { showsInfo = true }
                             Button("Marbles working together", systemImage: "person.2") { showsCollaboration = true }
                             Button("Commands", systemImage: "command") { showsCommands = true }
+                            Button("Compact chat", systemImage: "arrow.down.right.and.arrow.up") {
+                                executeCommand("compact", conversationId: conversationId)
+                            }
                             Button("Fork chat", systemImage: "arrow.triangle.branch") {
                                 Task {
                                     if let id = await store.fork(conversationId: conversationId, from: nil) {
@@ -550,11 +561,8 @@ struct MarbleChatView: View {
 
     private func sendWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) -> Bool {
         if attachments.isEmpty, let conversationId,
-           let command = MarbleCommand.typed(text, offered: offeredCommands) {
-            Task {
-                let outcome = await store.runCommand(command.name, conversationId: conversationId)
-                commandResult = MarbleCommandResult(name: command.name, outcome: outcome)
-            }
+           case .action(let name) = MarbleComposerDispatch.resolve(text, offered: offeredCommands) {
+            executeCommand(name, conversationId: conversationId)
             return true
         }
         return store.send(
@@ -564,6 +572,13 @@ struct MarbleChatView: View {
             attachments: attachments
         ) { [weak navigation] id in
             if case .draft = route { navigation?.draftResolved(id) }
+        }
+    }
+
+    private func executeCommand(_ name: String, conversationId: String) {
+        Task {
+            let outcome = await store.runCommand(name, conversationId: conversationId)
+            commandResult = MarbleCommandResult(name: name, outcome: outcome)
         }
     }
 
@@ -728,9 +743,19 @@ struct MarbleHumanQuestionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(MarbleTheme.tint)
+            HStack(spacing: 9) {
+                MarbleAvatar(
+                    agent: MarbleAgent(agentName: store.agentName(forConversation: request.conversationId) ?? "Marble")
+                        ?? .marble,
+                    mood: .thinking,
+                    size: .activity,
+                    surface: .card,
+                    isActive: false
+                )
+                Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.tint)
+            }
             ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(question.question)

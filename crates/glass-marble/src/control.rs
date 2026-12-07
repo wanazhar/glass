@@ -41,6 +41,57 @@ fn denied_rule_for(rule: &str, path: &str) -> bool {
         .any(|component| component == rule || component.starts_with(&format!("{rule}.")))
 }
 
+fn normalize_origin(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err("an origin grant must be an http(s) origin".into());
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return Err("an origin grant must be an http(s) origin".into());
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.contains(['?', '#', '\\']) {
+        return Err("an origin grant must not include credentials or a path".into());
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or_else(|| "an origin grant has an invalid port".to_string())?;
+            (host, Some(port))
+        }
+        _ => (authority, None),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        || host
+            .split('.')
+            .any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return Err("an origin grant has an invalid host".into());
+    }
+    let port =
+        port.filter(|port| !matches!((scheme.as_str(), *port), ("http", 80) | ("https", 443)));
+    Ok(match port {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+fn origin_host(origin: &str) -> Option<String> {
+    let origin = normalize_origin(origin).ok()?;
+    let authority = origin.split_once("://")?.1;
+    Some(authority.split(':').next()?.to_owned())
+}
+
 /// Whether one grant scope contains `path`. An empty scope is the whole
 /// workspace.
 fn scope_contains(scope: &str, path: &str) -> bool {
@@ -152,6 +203,15 @@ impl ControlProfile {
 }
 
 /// Standing answer for one tool and one path scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrantScopeKind {
+    #[default]
+    Path,
+    Origin,
+    App,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlGrant {
@@ -162,6 +222,10 @@ pub struct ControlGrant {
     #[serde(default)]
     pub path_prefix: String,
     #[serde(default)]
+    pub scope_kind: GrantScopeKind,
+    #[serde(default)]
+    pub scope_value: String,
+    #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub uses: u64,
@@ -169,15 +233,41 @@ pub struct ControlGrant {
 
 impl ControlGrant {
     fn covers(&self, tool: &str, path: &str) -> bool {
-        self.tool == tool && scope_contains(&self.path_prefix, path)
+        if self.tool != tool {
+            return false;
+        }
+        match self.scope_kind {
+            GrantScopeKind::Path => scope_contains(
+                if self.scope_value.is_empty() {
+                    &self.path_prefix
+                } else {
+                    &self.scope_value
+                },
+                path,
+            ),
+            GrantScopeKind::Origin => {
+                normalize_origin(path).is_ok_and(|origin| origin == self.scope_value)
+            }
+            GrantScopeKind::App => path.eq_ignore_ascii_case(&self.scope_value),
+        }
     }
 
     /// Human-readable scope, used by the surfaces.
     pub fn scope_label(&self) -> String {
-        if self.path_prefix.is_empty() {
-            "whole workspace".to_string()
-        } else {
-            self.path_prefix.clone()
+        match self.scope_kind {
+            GrantScopeKind::Path => {
+                let prefix = if self.scope_value.is_empty() {
+                    &self.path_prefix
+                } else {
+                    &self.scope_value
+                };
+                if prefix.is_empty() {
+                    "whole workspace".to_string()
+                } else {
+                    prefix.to_string()
+                }
+            }
+            GrantScopeKind::Origin | GrantScopeKind::App => self.scope_value.clone(),
         }
     }
 }
@@ -191,6 +281,1231 @@ pub enum Verdict {
     Ask,
     /// Marble refuses the call and tells Core why.
     Deny { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutonomySettings {
+    pub sign_in: bool,
+    pub payment: bool,
+    pub send_as_user: bool,
+    pub delete: bool,
+    pub irreversible: bool,
+    pub ask_before_everything: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AutonomySettingsInput {
+    #[serde(alias = "sign_in")]
+    sign_in: bool,
+    payment: bool,
+    #[serde(alias = "send_as_user")]
+    send_as_user: bool,
+    delete: bool,
+    irreversible: bool,
+    #[serde(alias = "ask_before_everything")]
+    ask_before_everything: bool,
+}
+
+impl Default for AutonomySettingsInput {
+    fn default() -> Self {
+        Self {
+            sign_in: true,
+            payment: true,
+            send_as_user: true,
+            delete: true,
+            irreversible: true,
+            ask_before_everything: false,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AutonomySettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let input = AutonomySettingsInput::deserialize(deserializer)?;
+        Ok(Self {
+            sign_in: true,
+            payment: true,
+            send_as_user: input.send_as_user,
+            delete: input.delete,
+            irreversible: input.irreversible,
+            ask_before_everything: input.ask_before_everything,
+        })
+    }
+}
+
+impl Default for AutonomySettings {
+    fn default() -> Self {
+        Self {
+            sign_in: true,
+            payment: true,
+            send_as_user: true,
+            delete: true,
+            irreversible: true,
+            ask_before_everything: false,
+        }
+    }
+}
+
+impl AutonomySettings {
+    pub fn normalize(&mut self) {
+        self.sign_in = true;
+        self.payment = true;
+    }
+
+    pub fn asks_for(&self, category: &str) -> bool {
+        match category {
+            "sign_in" | "payment" => true,
+            "send_as_user" => self.send_as_user,
+            "delete" => self.delete,
+            "irreversible" => self.irreversible,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserActionRisk {
+    pub category: String,
+    pub detail: String,
+    pub sign_in_mode: Option<BrowserSignInMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserSignInMode {
+    Credentials,
+    Approve,
+}
+
+pub fn classify_browser_action(
+    tool: &str,
+    arguments: &Value,
+    last_snapshot: Option<&str>,
+) -> Option<BrowserActionRisk> {
+    let login_restore = tool == "glass.browser.logins"
+        && matches!(
+            arguments["action"].as_str(),
+            Some("load" | "fill" | "restore")
+        );
+    if !crate::browser::is_act_tool(tool) {
+        return None;
+    }
+    let details = serde_json::to_string(arguments).unwrap_or_default();
+    let snapshot_metadata = browser_action_metadata(last_snapshot.unwrap_or_default());
+    let evidence = format!("{tool} {details} {snapshot_metadata}").to_ascii_lowercase();
+    let page_payment_evidence = last_snapshot.is_some_and(browser_payment_evidence);
+    let target_payment_evidence =
+        browser_target_name_payment_evidence(tool, arguments, page_payment_evidence)
+            || last_snapshot.is_some_and(|snapshot| {
+                browser_target_has_payment_evidence(tool, arguments, snapshot)
+            });
+    let sign_in_fields = last_snapshot
+        .map(browser_credential_fields)
+        .unwrap_or_default();
+    let payment_fields = last_snapshot
+        .map(browser_payment_fields)
+        .unwrap_or_default();
+    let submit_like = browser_submit_like_action(tool, arguments, last_snapshot);
+    let payment_entry = browser_target_fields(tool, arguments, &payment_fields);
+    let payment =
+        !login_restore && (target_payment_evidence || (page_payment_evidence && payment_entry));
+    let sensitive_entry =
+        last_snapshot.is_some_and(|snapshot| browser_secret_entry(tool, arguments, Some(snapshot)));
+    let login_submit = last_snapshot.is_some()
+        && !sign_in_fields.is_empty()
+        && matches!(
+            tool,
+            "glass.browser.press_key" | "glass.browser.click_at" | "glass.browser.click"
+        )
+        && submit_like;
+    let sign_in = login_restore || sensitive_entry || login_submit;
+    let sign_in_mode = if sign_in && !payment {
+        Some(if login_restore {
+            BrowserSignInMode::Approve
+        } else if sensitive_entry || sign_in_fields.iter().any(|field| field.empty) {
+            BrowserSignInMode::Credentials
+        } else {
+            BrowserSignInMode::Approve
+        })
+    } else {
+        None
+    };
+    let category = if payment {
+        "payment"
+    } else if sign_in {
+        "sign_in"
+    } else if ["send", "post", "publish", "message", "recipient"]
+        .iter()
+        .any(|word| evidence.contains(word))
+    {
+        "send_as_user"
+    } else if ["delete", "remove", "trash", "discard"]
+        .iter()
+        .any(|word| evidence.contains(word))
+    {
+        "delete"
+    } else if [
+        "confirm",
+        "close account",
+        "unsubscribe",
+        "cancel account",
+        "irreversible",
+    ]
+    .iter()
+    .any(|word| evidence.contains(word))
+    {
+        "irreversible"
+    } else {
+        return None;
+    };
+    Some(BrowserActionRisk {
+        category: category.into(),
+        detail: browser_action_detail(category, arguments, last_snapshot),
+        sign_in_mode,
+    })
+}
+
+/// Explicit charge phrases ("place order", "pay now") classify on the label
+/// alone. Bare single verbs ("purchase", "checkout", "order", "buy") classify
+/// only when the page itself shows payment evidence, because the same verbs
+/// label mere navigation links on carts and review pages.
+fn browser_target_name_payment_evidence(
+    tool: &str,
+    arguments: &Value,
+    page_payment_evidence: bool,
+) -> bool {
+    if tool != "glass.browser.click" {
+        return false;
+    }
+    let Some(target) = arguments["target"]
+        .as_str()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+    else {
+        return false;
+    };
+    let target_name = target
+        .strip_prefix("name=")
+        .or_else(|| target.strip_prefix("text="))
+        .or_else(|| {
+            target
+                .split([';', ','])
+                .find_map(|selector| selector.trim().strip_prefix("name="))
+        })
+        .or_else(|| (!target.contains('=') && !target.contains(" | ")).then_some(target.as_str()));
+    target_name.is_some_and(|name| {
+        browser_payment_action_label(name)
+            || (page_payment_evidence && browser_bare_payment_verb(name))
+    })
+}
+
+fn browser_bare_payment_verb(label: &str) -> bool {
+    let normalized = label
+        .to_ascii_lowercase()
+        .replace(['-', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        normalized.as_str(),
+        "purchase" | "checkout" | "order" | "buy"
+    )
+}
+
+fn browser_payment_action_label(label: &str) -> bool {
+    let normalized = label
+        .to_ascii_lowercase()
+        .replace(['-', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    normalized == "pay"
+        || normalized.starts_with("pay ")
+        || [
+            "place order",
+            "submit order",
+            "confirm order",
+            "submit payment",
+            "confirm payment",
+            "make payment",
+            "complete purchase",
+            "purchase now",
+            "buy now",
+        ]
+        .iter()
+        .any(|word| normalized.contains(word))
+}
+
+fn browser_target_has_payment_evidence(tool: &str, arguments: &Value, snapshot: &str) -> bool {
+    browser_target_payment_evidence(
+        tool,
+        arguments,
+        snapshot,
+        browser_payment_evidence(snapshot),
+    )
+}
+
+fn browser_target_payment_evidence(
+    tool: &str,
+    arguments: &Value,
+    snapshot: &str,
+    page_payment_evidence: bool,
+) -> bool {
+    if tool != "glass.browser.click" {
+        return false;
+    }
+    let Some(target) = form_target(arguments) else {
+        return false;
+    };
+    fn collect(value: &Value, target: &str, found: &mut bool, page_payment_evidence: bool) {
+        match value {
+            Value::Object(object) => {
+                if object.get("role").is_some_and(Value::is_string)
+                    && form_target_matches(value, target)
+                {
+                    let label = ["name", "label", "title", "ariaLabel", "aria_label", "text"]
+                        .iter()
+                        .filter_map(|key| value.get(*key).and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    *found |= browser_payment_action_label(&label)
+                        || (page_payment_evidence && browser_bare_payment_verb(&label));
+                }
+                for child in object.values() {
+                    collect(child, target, found, page_payment_evidence);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, target, found, page_payment_evidence);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(snapshot) else {
+        return false;
+    };
+    let mut found = false;
+    collect(&value, &target, &mut found, page_payment_evidence);
+    found
+}
+
+fn browser_submit_like_action(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
+    match tool {
+        "glass.browser.press_key" => arguments["key"].as_str().is_some_and(|key| {
+            key.split('+').any(|part| {
+                matches!(
+                    part.trim().to_ascii_lowercase().as_str(),
+                    "enter" | "return"
+                )
+            })
+        }),
+        "glass.browser.click_at" => true,
+        "glass.browser.click" => {
+            let Some(snapshot) = snapshot else {
+                return true;
+            };
+            !browser_target_is_unique_non_submit_control(
+                snapshot,
+                &form_target(arguments).unwrap_or_default(),
+            )
+        }
+        _ => false,
+    }
+}
+
+fn browser_target_is_unique_non_submit_control(snapshot: &str, target: &str) -> bool {
+    fn collect(value: &Value, matches: &mut Vec<bool>, target: &str) {
+        match value {
+            Value::Object(object) => {
+                let role = object
+                    .get("role")
+                    .or_else(|| object.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if browser_role_is_interactive(role) && form_target_matches(value, target) {
+                    matches.push(browser_control_is_non_submit(value, role));
+                }
+                for child in object.values() {
+                    collect(child, matches, target);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, matches, target);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(snapshot) else {
+        return false;
+    };
+    let mut matches = Vec::new();
+    collect(&value, &mut matches, target);
+    matches.len() == 1 && matches[0]
+}
+
+fn browser_role_is_interactive(role: &str) -> bool {
+    let role = role.to_ascii_lowercase();
+    [
+        "button",
+        "link",
+        "textbox",
+        "checkbox",
+        "radio",
+        "combobox",
+        "listbox",
+        "option",
+        "menuitem",
+        "switch",
+        "tab",
+        "slider",
+        "input",
+        "textarea",
+        "select",
+        "spinbutton",
+        "password",
+        "passcode",
+    ]
+    .iter()
+    .any(|kind| role.contains(kind))
+}
+
+fn browser_control_is_non_submit(value: &Value, role: &str) -> bool {
+    let kinds = ["type", "inputType", "input_type"]
+        .iter()
+        .filter_map(|key| value.get(*key).and_then(Value::as_str))
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    if kinds
+        .iter()
+        .any(|kind| matches!(kind.as_str(), "submit" | "image"))
+    {
+        return false;
+    }
+
+    let role = role.to_ascii_lowercase();
+    if [
+        "link",
+        "tab",
+        "checkbox",
+        "radio",
+        "switch",
+        "textbox",
+        "searchbox",
+        "combobox",
+        "listbox",
+        "option",
+        "menuitem",
+        "slider",
+        "spinbutton",
+        "input",
+        "textarea",
+        "select",
+        "password",
+        "passcode",
+    ]
+    .iter()
+    .any(|kind| role.contains(kind))
+    {
+        return true;
+    }
+    role.contains("button")
+        && (kinds
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "button" | "reset"))
+            || browser_non_submit_button_name(value))
+}
+
+fn browser_non_submit_button_name(value: &Value) -> bool {
+    let name = ["name", "label", "title", "ariaLabel", "aria_label", "text"]
+        .iter()
+        .filter_map(|key| value.get(*key).and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    name.contains("password")
+        && (name.contains("show") || name.contains("hide") || name.contains("forgot"))
+        || name.contains("remember me")
+}
+
+fn browser_target_fields(tool: &str, arguments: &Value, fields: &[Value]) -> bool {
+    let targets = if tool.ends_with(".fill_form") {
+        arguments["fields"]
+            .as_array()
+            .map(|fields| fields.iter().map(form_target).collect::<Vec<_>>())
+            .unwrap_or_default()
+    } else {
+        vec![form_target(arguments)]
+    };
+    targets.into_iter().any(|target| match target {
+        Some(target) => fields
+            .iter()
+            .any(|field| form_target_matches(field, &target)),
+        None => !fields.is_empty(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BrowserCredentialField {
+    pub id: String,
+    pub label: String,
+    pub secret: bool,
+    pub empty: bool,
+}
+
+pub(crate) fn browser_credential_fields(snapshot: &str) -> Vec<BrowserCredentialField> {
+    browser_credential_form_fields(snapshot)
+        .into_iter()
+        .map(|field| {
+            let password = is_password_field(&field);
+            let otp = is_otp_field(&field);
+            let label = field_label(&field).unwrap_or_else(|| {
+                if password {
+                    "Password".into()
+                } else if otp {
+                    "Verification code".into()
+                } else {
+                    "Email or username".into()
+                }
+            });
+            let id = ["reference", "ref", "id", "selector"]
+                .iter()
+                .find_map(|key| field.get(*key).and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_owned();
+            let has_value = ["value", "currentValue", "current_value", "inputValue"]
+                .iter()
+                .find_map(|key| field.get(*key).and_then(Value::as_str))
+                .is_some_and(|value| !value.trim().is_empty());
+            BrowserCredentialField {
+                id,
+                label,
+                secret: password || otp,
+                empty: !has_value,
+            }
+        })
+        .collect()
+}
+
+fn browser_credential_form_fields(snapshot: &str) -> Vec<Value> {
+    let payment_page = browser_payment_evidence(snapshot);
+    let fields = browser_form_fields(snapshot);
+    let fields = fields
+        .into_iter()
+        .filter(|field| !(payment_page && is_payment_field(field)))
+        .collect::<Vec<_>>();
+    let has_password = fields.iter().any(is_password_field);
+    fields
+        .into_iter()
+        .filter(|field| {
+            let password = is_password_field(field);
+            let otp = is_otp_field(field);
+            let username = has_password && is_username_field(field);
+            password || otp || username
+        })
+        .collect()
+}
+
+fn browser_payment_fields(snapshot: &str) -> Vec<Value> {
+    if !browser_payment_evidence(snapshot) {
+        return Vec::new();
+    }
+    browser_form_fields(snapshot)
+        .into_iter()
+        .filter(is_payment_field)
+        .collect()
+}
+
+fn browser_payment_evidence(snapshot: &str) -> bool {
+    let metadata = browser_action_metadata(snapshot).to_ascii_lowercase();
+    [
+        "payment",
+        "payment method",
+        "payment details",
+        "credit card",
+        "checkout",
+        "billing",
+        "purchase",
+        "pay now",
+        "place order",
+    ]
+    .iter()
+    .any(|word| metadata.contains(word))
+        || browser_form_fields(snapshot).iter().any(|field| {
+            let autocomplete = field
+                .get("autocomplete")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let text = field_text(field);
+            autocomplete
+                .split_whitespace()
+                .any(|token| token.starts_with("cc-"))
+                || ["card number", "cvv", "cvc", "expiry", "expiration"]
+                    .iter()
+                    .any(|marker| text.contains(marker))
+        })
+}
+
+fn field_label(field: &Value) -> Option<String> {
+    [
+        "name",
+        "label",
+        "placeholder",
+        "ariaLabel",
+        "aria_label",
+        "title",
+    ]
+    .iter()
+    .find_map(|key| {
+        field
+            .get(*key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    })
+    .map(str::to_owned)
+}
+
+fn field_text(field: &Value) -> String {
+    [
+        "name",
+        "label",
+        "placeholder",
+        "ariaLabel",
+        "aria_label",
+        "title",
+        "autocomplete",
+        "inputType",
+        "input_type",
+        "type",
+    ]
+    .iter()
+    .filter_map(|key| field.get(*key).and_then(Value::as_str))
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase()
+}
+
+fn is_payment_field(field: &Value) -> bool {
+    let text = field_text(field);
+    field
+        .get("autocomplete")
+        .and_then(Value::as_str)
+        .is_some_and(|autocomplete| {
+            autocomplete
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .any(|token| token.starts_with("cc-"))
+        })
+        || [
+            "card number",
+            "cvv",
+            "cvc",
+            "security code",
+            "expiry",
+            "expiration",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn is_password_field(field: &Value) -> bool {
+    let text = field_text(field);
+    text.contains("input type password")
+        || field.get("inputType").and_then(Value::as_str) == Some("password")
+        || field.get("input_type").and_then(Value::as_str) == Some("password")
+        || field
+            .get("autocomplete")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                value
+                    .split_whitespace()
+                    .any(|token| matches!(token, "current-password" | "new-password"))
+            })
+        || text.contains("password")
+        || text.contains("passwd")
+}
+
+fn is_otp_field(field: &Value) -> bool {
+    let text = field_text(field);
+    [
+        "one-time-code",
+        "one-time code",
+        "verification code",
+        "passcode",
+        "auth code",
+        "otp",
+        "security code",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+fn is_username_field(field: &Value) -> bool {
+    let text = field_text(field);
+    field.get("inputType").and_then(Value::as_str) == Some("email")
+        || field.get("input_type").and_then(Value::as_str) == Some("email")
+        || field
+            .get("autocomplete")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.split_whitespace().any(|token| token == "username"))
+        || ["username", "user name", "email", "login"]
+            .iter()
+            .any(|marker| text.contains(marker))
+}
+pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
+    if !matches!(
+        tool.strip_prefix("glass.browser."),
+        Some("type" | "fill_form")
+    ) {
+        return false;
+    }
+    let Some(snapshot) = snapshot else {
+        return true;
+    };
+    let credential_fields = browser_credential_form_fields(snapshot);
+    let all_fields = browser_form_fields(snapshot);
+    let targets = if tool.ends_with(".fill_form") {
+        arguments["fields"]
+            .as_array()
+            .map(|fields| fields.iter().map(form_target).collect::<Vec<_>>())
+            .unwrap_or_default()
+    } else {
+        vec![form_target(arguments)]
+    };
+    targets.into_iter().any(|target| match target {
+        Some(target) => {
+            credential_fields
+                .iter()
+                .any(|field| form_target_matches(field, &target))
+                || (!all_fields
+                    .iter()
+                    .any(|field| form_target_matches(field, &target))
+                    && !credential_fields.is_empty())
+        }
+        None => !credential_fields.is_empty(),
+    })
+}
+
+fn browser_form_fields(snapshot: &str) -> Vec<Value> {
+    fn collect(value: &Value, fields: &mut Vec<Value>) {
+        match value {
+            Value::Object(object) => {
+                let role = object
+                    .get("role")
+                    .or_else(|| object.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let input_type = ["inputType", "input_type", "type"]
+                    .iter()
+                    .filter_map(|key| value.get(*key).and_then(Value::as_str))
+                    .find(|value| !value.is_empty());
+                let autocomplete = object
+                    .get("autocomplete")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                let placeholder = object
+                    .get("placeholder")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty());
+                if [
+                    "textbox",
+                    "input",
+                    "password",
+                    "searchbox",
+                    "combobox",
+                    "checkbox",
+                    "radio",
+                    "spinbutton",
+                ]
+                .iter()
+                .any(|kind| role.contains(kind))
+                    || input_type.is_some_and(|input_type| {
+                        !matches!(
+                            input_type.to_ascii_lowercase().as_str(),
+                            "button" | "submit" | "reset" | "image"
+                        )
+                    })
+                    || autocomplete.is_some()
+                    || placeholder.is_some()
+                {
+                    fields.push(value.clone());
+                }
+                for child in object.values() {
+                    collect(child, fields);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, fields);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Ok(value) = serde_json::from_str::<Value>(snapshot) {
+        let mut fields = Vec::new();
+        collect(&value, &mut fields);
+        return fields;
+    }
+    Vec::new()
+}
+
+fn form_target(value: &Value) -> Option<String> {
+    [
+        "target",
+        "selector",
+        "reference",
+        "ref",
+        "id",
+        "name",
+        "label",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key).and_then(Value::as_str))
+    .map(str::to_ascii_lowercase)
+}
+
+/// The reference grammar the browser locator parser accepts: native
+/// `r<digits>:n<digits>` and Chromium `r<digits>:<context>:b<digits>`, where
+/// the context may contain hyphens and hex digits.
+fn is_browser_reference(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('r') else {
+        return false;
+    };
+    let mut parts = rest.split(':');
+    let valid_digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(revision), Some(node), None, None) => {
+            valid_digits(revision) && node.strip_prefix('n').is_some_and(valid_digits)
+        }
+        (Some(revision), Some(context), Some(node), None) => {
+            valid_digits(revision)
+                && !context.is_empty()
+                && context
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && node.strip_prefix('b').is_some_and(valid_digits)
+        }
+        _ => false,
+    }
+}
+
+/// Splits a target into key/value selector pairs. Documented locators are
+/// parsed with the browser's grammar first — `name=` and `text=` take the
+/// full remainder (punctuation included) and `role=` pairs split only at the
+/// `;name=` or `[name=...]` boundary — before the legacy delimiter split.
+fn locator_selector_pairs(target: &str) -> Vec<(String, String)> {
+    let trimmed = target.trim();
+    for prefix in ["name=", "text="] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return vec![(
+                prefix.trim_end_matches('=').to_string(),
+                rest.trim().to_string(),
+            )];
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("role=") {
+        if let Some((role, name)) = rest.split_once(";name=").or_else(|| {
+            rest.split_once("[name=")
+                .map(|(role, name)| (role, name.strip_suffix(']').unwrap_or(name)))
+        }) {
+            return vec![
+                ("role".to_string(), role.trim().to_string()),
+                ("name".to_string(), name.trim().to_string()),
+            ];
+        }
+        return vec![("role".to_string(), rest.trim().to_string())];
+    }
+    trimmed
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.split_once('=')
+                .map_or((String::new(), part.to_string()), |(key, value)| {
+                    (key.trim().to_string(), value.trim().to_string())
+                })
+        })
+        .collect()
+}
+
+fn form_target_matches(field: &Value, target: &str) -> bool {
+    let selectors = locator_selector_pairs(target);
+    !selectors.is_empty()
+        && selectors.iter().all(|(key, value)| {
+            let key = key.as_str();
+            let value = value.as_str();
+            let values = match key.to_ascii_lowercase().as_str() {
+                "role" => vec!["role", "type"],
+                "name" => vec!["name", "label", "placeholder", "ariaLabel", "aria_label"],
+                "text" => vec!["text", "name", "label"],
+                "id" | "selector" | "ref" | "reference" => {
+                    vec!["id", "selector", "reference", "ref"]
+                }
+                _ => vec![
+                    "role",
+                    "type",
+                    "inputType",
+                    "input_type",
+                    "autocomplete",
+                    "name",
+                    "label",
+                    "placeholder",
+                    "ariaLabel",
+                    "aria_label",
+                    "id",
+                    "selector",
+                    "reference",
+                    "ref",
+                ],
+            };
+            values
+                .iter()
+                .filter_map(|field_key| field.get(*field_key).and_then(Value::as_str))
+                .any(|field_value| {
+                    let needle = value.trim_start_matches('#').to_ascii_lowercase();
+                    let haystack = field_value.to_ascii_lowercase();
+                    // Identity keys compare exactly — substring matching would
+                    // conflate b5 with b50 — after normalizing the `ref=` prefix
+                    // native snapshots retain. Keyed name= locators are exact
+                    // (the native resolver treats them as exact accessible
+                    // names), text= locators stay substring, and bare browser
+                    // references compare by exact identity.
+                    let keyed_identity = matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "id" | "selector" | "ref" | "reference"
+                    );
+                    let exact_name = key.eq_ignore_ascii_case("name");
+                    let bare_reference = key.is_empty() && is_browser_reference(&needle);
+                    if keyed_identity || bare_reference {
+                        let normalize = |value: &str| {
+                            value
+                                .trim_start_matches("ref=")
+                                .trim_start_matches('#')
+                                .to_ascii_lowercase()
+                        };
+                        normalize(&haystack) == normalize(&needle)
+                    } else if exact_name {
+                        haystack == needle
+                    } else {
+                        haystack.contains(&needle)
+                    }
+                })
+        })
+}
+
+fn browser_action_metadata(snapshot: &str) -> String {
+    fn collect(value: &Value, output: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                let role = object
+                    .get("role")
+                    .or_else(|| object.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                for key in ["title", "pageTitle", "page_title", "heading"] {
+                    if let Some(value) = object.get(key).and_then(Value::as_str) {
+                        output.push(value.to_owned());
+                    }
+                }
+                let interactive = [
+                    "button", "link", "textbox", "checkbox", "radio", "combobox", "listbox",
+                    "option", "menuitem", "switch", "tab", "slider", "input", "textarea", "select",
+                ]
+                .iter()
+                .any(|kind| role.contains(kind))
+                    || role.contains("password")
+                    || role.contains("passcode");
+                if interactive {
+                    for key in [
+                        "role",
+                        "type",
+                        "name",
+                        "label",
+                        "placeholder",
+                        "ariaLabel",
+                        "aria_label",
+                        "title",
+                    ] {
+                        if let Some(value) = object.get(key).and_then(Value::as_str) {
+                            output.push(value.to_owned());
+                        }
+                    }
+                }
+                for value in object.values() {
+                    collect(value, output);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    collect(value, output);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(snapshot) {
+        let mut output = Vec::new();
+        collect(&value, &mut output);
+        return output.join(" ");
+    }
+    snapshot
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            [
+                "button ",
+                "link ",
+                "textbox ",
+                "checkbox ",
+                "radio ",
+                "combobox ",
+                "menuitem ",
+                "input ",
+                "type=password",
+                "role=button",
+                "role=link",
+                "role=textbox",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix) || line.contains(prefix))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Pull the purchase context out of page text: the first currency amount and
+/// the short line just before it, which is how storefront checkouts present
+/// the item being bought.
+fn payment_context_from_page(page: &str) -> Option<(Option<String>, String)> {
+    let lines: Vec<&str> = page
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut priced: Vec<(usize, &str, String)> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(amount) = first_currency_amount(line) {
+            priced.push((index, line, amount));
+        }
+    }
+    if priced.is_empty() {
+        return None;
+    }
+    // Only quote an amount that can be tied to the charge itself: either a
+    // line that labels it as the total, or the single amount on the page.
+    // A page full of line-item prices with no clear total falls back to
+    // generic payment text rather than guessing the wrong figure.
+    if let Some((_, _, amount)) = priced.iter().find(|(_, line, _)| {
+        let lower = line.to_lowercase();
+        lower.contains("total") || lower.contains("amount due") || lower.contains("order")
+    }) {
+        // A labeled total is the charge itself, but the line before it is a
+        // shipping or tax row rather than the item, so quote the amount only.
+        return Some((None, amount.clone()));
+    }
+    if priced.len() != 1 {
+        return None;
+    }
+    let (index, _, amount) = &priced[0];
+    let item = index
+        .checked_sub(1)
+        .and_then(|before| lines.get(before))
+        .filter(|before| before.len() <= 60 && first_currency_amount(before).is_none())
+        .map(|before| (*before).to_owned());
+    Some((item, amount.clone()))
+}
+
+/// First currency amount in `text`, scanned on character boundaries and
+/// continuing through digit grouping (commas, periods and grouping spaces).
+fn first_currency_amount(text: &str) -> Option<String> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for position in 0..chars.len() {
+        let (byte_start, ch) = chars[position];
+        let prefix_len = if matches!(ch, '$' | '\u{20ac}' | '\u{a3}') {
+            1
+        } else if (ch == 'R' || ch == 'r')
+            && chars
+                .get(position + 1)
+                .is_some_and(|(_, next)| *next == 'M' || *next == 'm')
+        {
+            2
+        } else {
+            continue;
+        };
+        let mut cursor = position + prefix_len;
+        while chars.get(cursor).is_some_and(|(_, c)| *c == ' ') {
+            cursor += 1;
+        }
+        let digit_start = cursor;
+        if !chars.get(cursor).is_some_and(|(_, c)| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut end = cursor;
+        let mut fraction_seen = false;
+        while let Some((_, c)) = chars.get(end) {
+            if c.is_ascii_digit() {
+                end += 1;
+                continue;
+            }
+            if matches!(c, '.' | ',') {
+                fraction_seen = true;
+                end += 1;
+                continue;
+            }
+            // A space only continues the amount when it groups digit triples
+            // in the integer part: "$1 234.50" groups, while the quantity in
+            // "$49.99 2 items" is not part of the charge.
+            if *c == ' ' && !fraction_seen {
+                let triple = (1..=3).all(|offset| {
+                    chars
+                        .get(end + offset)
+                        .is_some_and(|(_, next)| next.is_ascii_digit())
+                });
+                let bounded = chars
+                    .get(end + 4)
+                    .is_none_or(|(_, next)| !next.is_ascii_digit());
+                if triple && bounded {
+                    end += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        let byte_end = chars.get(end).map(|(byte, _)| *byte).unwrap_or(text.len());
+        let amount = text[byte_start..byte_end].trim_end_matches(['.', ',', ' ']);
+        if amount.chars().skip(prefix_len).any(|c| c.is_ascii_digit()) {
+            return Some(amount.trim().to_owned());
+        }
+        let _ = digit_start;
+    }
+    None
+}
+
+fn browser_action_detail(category: &str, arguments: &Value, page: Option<&str>) -> String {
+    fn find(value: &Value, keys: &[&str]) -> Option<String> {
+        match value {
+            Value::Object(object) => {
+                for key in keys {
+                    if let Some(value) = object.get(*key) {
+                        if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            // Internal element references are meaningless to
+                            // people, so a bare `ref=r…:n…` never reaches the
+                            // needs-you copy.
+                            if !is_internal_element_ref(text) {
+                                return Some(humanize_locator_text(text));
+                            }
+                        }
+                        if value.is_number() {
+                            return Some(value.to_string());
+                        }
+                    }
+                }
+                object.values().find_map(|value| find(value, keys))
+            }
+            Value::Array(values) => values.iter().find_map(|value| find(value, keys)),
+            _ => None,
+        }
+    }
+    let value = |keys: &[&str]| find(arguments, keys);
+    match category {
+        "payment" => {
+            if let Some((item, amount)) = page.and_then(payment_context_from_page) {
+                return match item {
+                    Some(item) => format!("pay {amount} for {item}"),
+                    None => format!("pay {amount}"),
+                };
+            }
+            match value(&["amount", "price", "total"]) {
+                Some(amount) => format!("pay {amount}"),
+                None => match value(&["target", "label", "name", "item"]) {
+                    Some(item) => format!("confirm payment for {}", humanize_locator_text(&item)),
+                    None => "make this payment".into(),
+                },
+            }
+        }
+        "send_as_user" => match value(&["recipient", "to", "target"]) {
+            Some(recipient) => format!("send a message to {recipient}"),
+            None => "send or publish this message".into(),
+        },
+        "delete" => match value(&["item", "name", "label", "target"]) {
+            Some(item) => {
+                let item = humanize_locator_text(&item);
+                if item.trim().eq_ignore_ascii_case("delete") {
+                    "delete this element on the page".into()
+                } else {
+                    format!("delete {item}")
+                }
+            }
+            None => "delete this element on the page".into(),
+        },
+        "sign_in" => "sign in".into(),
+        _ => "make this irreversible change".into(),
+    }
+}
+
+/// Reduce locator syntax such as `role=button;name=Pay now` to the accessible
+/// name a person recognizes, leaving anything else unchanged.
+fn humanize_locator_text(text: &str) -> String {
+    let mut has_locator_key = false;
+    let mut name = None;
+    for segment in text.split(';') {
+        let segment = segment.trim();
+        if let Some((key, value)) = segment.split_once('=') {
+            let key = key.trim();
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            if matches!(key, "role" | "tag" | "type" | "id") {
+                has_locator_key = true;
+            } else if matches!(key, "name" | "text") && !value.is_empty() {
+                name = Some(value.to_owned());
+            }
+        }
+    }
+    match (has_locator_key, name) {
+        (true, Some(name)) => name,
+        _ => text.to_owned(),
+    }
+}
+
+fn is_internal_element_ref(text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix("ref=r")
+        && let Some((revision, index)) = rest.split_once(":n")
+    {
+        return !revision.is_empty()
+            && revision.chars().all(|c| c.is_ascii_digit())
+            && !index.is_empty()
+            && index.chars().all(|c| c.is_ascii_digit());
+    }
+    // Chromium-backed references look like `r10:<target-id>:b54`.
+    if let Some(rest) = text.strip_prefix('r') {
+        let mut parts = rest.splitn(3, ':');
+        if let (Some(revision), Some(target), Some(branch)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            return !revision.is_empty()
+                && revision.chars().all(|c| c.is_ascii_digit())
+                && target.len() >= 8
+                && target.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+                && branch.starts_with('b')
+                && branch[1..].chars().all(|c| c.is_ascii_digit())
+                && branch.len() > 1;
+        }
+    }
+    false
 }
 
 /// One recorded control decision.
@@ -250,6 +1565,10 @@ pub struct QueuedTurn {
 pub struct ControlState {
     #[serde(default)]
     pub profile: ControlProfile,
+    #[serde(default)]
+    pub autonomy: AutonomySettings,
+    #[serde(default)]
+    pub browser_restricted: bool,
     /// While paused, new messages wait in the queue instead of becoming turns.
     #[serde(default)]
     pub paused: bool,
@@ -275,6 +1594,8 @@ impl Default for ControlState {
     fn default() -> Self {
         Self {
             profile: ControlProfile::default(),
+            autonomy: AutonomySettings::default(),
+            browser_restricted: false,
             paused: false,
             grants: Vec::new(),
             denied_paths: default_denied_paths(),
@@ -285,6 +1606,26 @@ impl Default for ControlState {
 }
 
 impl ControlState {
+    pub fn browser_policy(&self) -> (bool, Vec<String>) {
+        (
+            self.browser_restricted,
+            self.restricted_browser_hosts().unwrap_or_default(),
+        )
+    }
+
+    pub fn restricted_browser_hosts(&self) -> Option<Vec<String>> {
+        self.browser_restricted.then(|| {
+            self.grants
+                .iter()
+                .filter(|grant| {
+                    grant.scope_kind == GrantScopeKind::Origin
+                        && grant.tool.starts_with("glass.browser.")
+                })
+                .filter_map(|grant| origin_host(&grant.scope_value))
+                .collect()
+        })
+    }
+
     /// Classify one governed call before it runs.
     ///
     /// Order matters: an unknown namespace cannot be governed at all, deny rules
@@ -298,7 +1639,9 @@ impl ControlState {
         }
         // Asking another Marble for help is governed internally — refusal,
         // depth, and count live in the pool, not on an approval card.
-        if crate::tools::MARBLE_TOOLS.contains(&tool) {
+        if crate::tools::MARBLE_TOOLS.contains(&tool)
+            && !crate::desktop::DESKTOP_TOOLS.contains(&tool)
+        {
             return Verdict::Allow {
                 reason: "Marble answers its own tools without an approval card".into(),
             };
@@ -380,26 +1723,53 @@ impl ControlState {
     /// Remember a standing grant, reusing an identical one. The scope is
     /// validated here so a grant can never reach outside the workspace.
     pub fn grant(&mut self, tool: &str, path_prefix: &str) -> Result<ControlGrant, String> {
+        self.grant_scoped(tool, GrantScopeKind::Path, path_prefix)
+    }
+
+    pub fn grant_scoped(
+        &mut self,
+        tool: &str,
+        scope_kind: GrantScopeKind,
+        scope_value: &str,
+    ) -> Result<ControlGrant, String> {
         let tool = tool.trim();
         if !tool.starts_with("glass.") {
             return Err(format!("a grant must name a glass.* tool, not {tool}"));
         }
-        if is_write_tool(tool) && tool != WORKSPACE_WRITE {
+        if scope_kind == GrantScopeKind::Path && is_write_tool(tool) && tool != WORKSPACE_WRITE {
             return Err(format!("{tool} is not a grantable tool"));
         }
-        let raw = path_prefix.trim();
-        if raw.starts_with('/') || raw.split('/').any(|part| part == "..") {
-            return Err("a grant scope must stay inside the workspace".into());
-        }
-        let prefix = raw.trim_matches('/');
-        if prefix.len() > 256 {
+        let value = match scope_kind {
+            GrantScopeKind::Path => {
+                let raw = scope_value.trim();
+                if raw.starts_with('/') || raw.split('/').any(|part| part == "..") {
+                    return Err("a grant scope must stay inside the workspace".into());
+                }
+                raw.trim_matches('/').to_string()
+            }
+            GrantScopeKind::Origin => {
+                if !tool.starts_with("glass.browser.") {
+                    return Err("origin grants are only valid for browser tools".into());
+                }
+                normalize_origin(scope_value)?
+            }
+            GrantScopeKind::App => {
+                if !crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+                    return Err("app grants are only valid for desktop tools".into());
+                }
+                let app = scope_value.trim();
+                if app.is_empty() || app.len() > 256 || app.contains(['/', '\\']) {
+                    return Err("an app grant must name one application".into());
+                }
+                app.to_string()
+            }
+        };
+        if value.len() > 256 {
             return Err("a grant scope is too long".into());
         }
-        if let Some(existing) = self
-            .grants
-            .iter()
-            .find(|grant| grant.tool == tool && grant.path_prefix == prefix)
-        {
+        if let Some(existing) = self.grants.iter().find(|grant| {
+            grant.tool == tool && grant.scope_kind == scope_kind && grant.scope_label() == value
+        }) {
             return Ok(existing.clone());
         }
         if self.grants.len() >= GRANT_LIMIT {
@@ -410,7 +1780,13 @@ impl ControlState {
         let grant = ControlGrant {
             id: next_id("grant"),
             tool: tool.to_string(),
-            path_prefix: prefix.to_string(),
+            path_prefix: if scope_kind == GrantScopeKind::Path {
+                value.clone()
+            } else {
+                String::new()
+            },
+            scope_kind,
+            scope_value: value,
             created_at: now_millis(),
             uses: 0,
         };
@@ -519,6 +1895,94 @@ impl ControlState {
 }
 
 #[cfg(test)]
+mod reference_matching_tests {
+    #[test]
+    fn chromium_references_with_shared_context_do_not_conflate_node_ids() {
+        assert!(super::is_browser_reference("r10:c1700000000-ab12:b5"));
+        assert!(super::is_browser_reference("r2:n87"));
+        assert!(!super::is_browser_reference("recovery: get help"));
+        assert!(!super::is_browser_reference("room: deluxe"));
+    }
+
+    #[test]
+    fn b5_does_not_match_b50_in_payment_snapshots() {
+        let snapshot = serde_json::json!({
+            "elements": [
+                {"role": "link", "name": "Help", "ref": "r10:c1700000000-ab12:b5"},
+                {"role": "button", "name": "Pay now", "ref": "r10:c1700000000-ab12:b50"}
+            ]
+        })
+        .to_string();
+        let help_click = serde_json::json!({"target": "r10:c1700000000-ab12:b5"});
+        let pay_click = serde_json::json!({"target": "r10:c1700000000-ab12:b50"});
+        assert!(!super::browser_target_has_payment_evidence(
+            "glass.browser.click",
+            &help_click,
+            &snapshot
+        ));
+        assert!(super::browser_target_has_payment_evidence(
+            "glass.browser.click",
+            &pay_click,
+            &snapshot
+        ));
+    }
+
+    #[test]
+    fn exact_native_names_do_not_match_longer_payment_buttons() {
+        let snapshot = serde_json::json!({
+            "elements": [
+                {"role": "link", "name": "Room: Deluxe", "ref": "r1:n1"},
+                {"role": "button", "name": "Pay for Room: Deluxe", "ref": "r1:n2"}
+            ]
+        })
+        .to_string();
+        let click = serde_json::json!({"target": "name=Room: Deluxe"});
+        assert!(!super::browser_target_has_payment_evidence(
+            "glass.browser.click",
+            &click,
+            &snapshot
+        ));
+    }
+
+    #[test]
+    fn comma_named_help_link_on_login_page_needs_no_approval() {
+        let snapshot = serde_json::json!({
+            "elements": [
+                {"role": "link", "name": "Help, tips and tricks", "ref": "r1:n5"},
+                {"role": "input", "type": "password", "name": "password", "ref": "r1:n6"}
+            ]
+        })
+        .to_string();
+        let click = serde_json::json!({"target": "name=Help, tips and tricks"});
+        assert!(super::form_target_matches(
+            &serde_json::json!({"role": "link", "name": "Help, tips and tricks"}),
+            "name=Help, tips and tricks"
+        ));
+        assert!(!super::browser_target_has_payment_evidence(
+            "glass.browser.click",
+            &click,
+            &snapshot
+        ));
+    }
+
+    #[test]
+    fn ref_prefixed_native_snapshots_match_bare_references() {
+        let snapshot = serde_json::json!({
+            "elements": [
+                {"role": "button", "name": "Pay now", "ref": "ref=r2:n87"}
+            ]
+        })
+        .to_string();
+        let click = serde_json::json!({"target": "r2:n87"});
+        assert!(super::browser_target_has_payment_evidence(
+            "glass.browser.click",
+            &click,
+            &snapshot
+        ));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -611,6 +2075,666 @@ mod tests {
                 .unwrap()
                 .scope_label(),
             "whole workspace"
+        );
+    }
+
+    #[test]
+    fn browser_origin_and_desktop_app_grants_can_cover_write_tools() {
+        let mut control = ControlState::default();
+        assert!(
+            control
+                .grant_scoped(
+                    "glass.browser.click",
+                    GrantScopeKind::Origin,
+                    "https://example.com/path",
+                )
+                .is_ok()
+        );
+        assert!(matches!(
+            control.classify("glass.browser.click", "https://example.com/"),
+            Verdict::Allow { .. }
+        ));
+        assert!(
+            control
+                .grant_scoped(
+                    crate::desktop::DESKTOP_INPUT,
+                    GrantScopeKind::App,
+                    "Firefox",
+                )
+                .is_ok()
+        );
+        assert!(matches!(
+            control.classify(crate::desktop::DESKTOP_INPUT, "Firefox"),
+            Verdict::Allow { .. }
+        ));
+        assert!(
+            control
+                .grant_scoped("glass.browser.click", GrantScopeKind::Path, "docs",)
+                .is_err()
+        );
+        assert!(
+            control
+                .grant_scoped(crate::desktop::DESKTOP_INPUT, GrantScopeKind::Path, "docs",)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn browser_and_desktop_writes_follow_each_control_posture() {
+        for tool in ["glass.browser.click", crate::desktop::DESKTOP_INPUT] {
+            let mut control = ControlState {
+                profile: ControlProfile::Observe,
+                ..ControlState::default()
+            };
+            assert!(matches!(control.classify(tool, ""), Verdict::Deny { .. }));
+            control.profile = ControlProfile::Workspace;
+            assert!(matches!(control.classify(tool, ""), Verdict::Ask));
+            control.profile = ControlProfile::Unattended;
+            assert!(matches!(control.classify(tool, ""), Verdict::Allow { .. }));
+        }
+        let control = ControlState {
+            profile: ControlProfile::Observe,
+            ..ControlState::default()
+        };
+        assert!(matches!(
+            control.classify(crate::desktop::DESKTOP_WINDOWS, ""),
+            Verdict::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn payment_amount_extraction_is_unicode_safe_and_total_aware() {
+        assert_eq!(
+            first_currency_amount("Price: \u{20ac}24.00"),
+            Some("\u{20ac}24.00".to_owned())
+        );
+        assert_eq!(
+            first_currency_amount("RM 42.90"),
+            Some("RM 42.90".to_owned())
+        );
+        assert_eq!(
+            first_currency_amount("$1 234.50"),
+            Some("$1 234.50".to_owned())
+        );
+        assert_eq!(first_currency_amount("$5 shipping"), Some("$5".to_owned()));
+        assert_eq!(
+            first_currency_amount("$1 234 567"),
+            Some("$1 234 567".to_owned())
+        );
+        assert_eq!(
+            first_currency_amount("Total: $49.99 2 items"),
+            Some("$49.99".to_owned())
+        );
+        assert_eq!(first_currency_amount("no amounts here"), None);
+        // unicode text before the amount must not panic or corrupt the scan
+        assert_eq!(
+            first_currency_amount("h\u{e9}llo \u{20ac}\u{20ac} then $360"),
+            Some("$360".to_owned())
+        );
+        // several unlabeled amounts are ambiguous: no total is quoted
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\n$360\nShipping\n$5"),
+            None
+        );
+        // a labeled total wins over line items and quotes the amount only
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\n$360\nShipping\n$5\nTotal: $365"),
+            Some((None, "$365".to_owned()))
+        );
+        // a single product price pairs with the line above it
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\n$360"),
+            Some((Some("Samsung galaxy s6".to_owned()), "$360".to_owned()))
+        );
+    }
+
+    #[test]
+    fn browser_risks_use_actionable_element_metadata_not_page_prose() {
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"role=button;name=Pay now"}),
+            Some(r#"{"role":"button","name":"Pay $24"}"#),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "payment");
+        // The needs-you card must show the amount the person is about to pay,
+        // so page-visible currency amounts win over the bare button label.
+        assert_eq!(risk.detail, "pay $24");
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"role=button;name=Open"}),
+                Some("Paragraph: this guide says to pay now."),
+            )
+            .is_none()
+        );
+        assert!(browser_secret_entry(
+            "glass.browser.fill_form",
+            &serde_json::json!({"fields":[{"target":"name=Password","value":"secret"}]}),
+            None,
+        ));
+        assert!(!browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"name=Search","text":"browser tools"}),
+            Some("Paragraph: enter your password to sign in."),
+        ));
+    }
+
+    #[test]
+    fn sign_in_risk_requires_credential_entry_or_submit_target() {
+        let menu = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"link","reference":"sign-in-link","name":"Sign in"}
+            ]}
+        })
+        .to_string();
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=sign-in-link"}),
+                Some(&menu),
+            )
+            .is_none()
+        );
+
+        let login = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"textbox","reference":"email","name":"Email","input_type":"email"},
+                {"role":"textbox","reference":"password","name":"Password","input_type":"password"},
+                {"role":"button","reference":"submit","name":"Sign in"},
+                {"role":"link","reference":"help","name":"Need help"}
+            ]}
+        })
+        .to_string();
+        let submit = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"role=button;name=Sign in"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(submit.category, "sign_in");
+        assert_ne!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=help"}),
+                Some(&login),
+            )
+            .as_ref()
+            .map(|risk| risk.category.as_str()),
+            Some("sign_in")
+        );
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.type",
+                &serde_json::json!({"target":"ref=password","text":"secret"}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        for action in ["fill", "load"] {
+            let risk = classify_browser_action(
+                "glass.browser.logins",
+                &serde_json::json!({"action":action}),
+                Some(&login),
+            )
+            .unwrap();
+            assert_eq!(risk.category, "sign_in");
+            assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
+        }
+        assert_ne!(
+            classify_browser_action(
+                "glass.browser.logins",
+                &serde_json::json!({"action":"list"}),
+                Some(&login),
+            )
+            .as_ref()
+            .map(|risk| risk.category.as_str()),
+            Some("sign_in")
+        );
+    }
+
+    #[test]
+    fn credential_page_enter_coordinate_and_ambiguous_clicks_need_sign_in_approval() {
+        let login = serde_json::json!({
+            "title":"Sign in",
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email","value":"person@example.test","empty":false},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","value":"","empty":true},
+                {"role":"button","reference":"sign-in-one","name":"Sign in"},
+                {"role":"button","reference":"sign-in-two","name":"Sign in"},
+                {"role":"link","reference":"forgot","name":"Forgot password"}
+            ]
+        })
+        .to_string();
+        let enter = classify_browser_action(
+            "glass.browser.press_key",
+            &serde_json::json!({"key":"Enter"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(enter.category, "sign_in");
+        assert_eq!(enter.sign_in_mode, Some(BrowserSignInMode::Credentials));
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.click_at",
+                &serde_json::json!({"x":20,"y":30}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        assert_eq!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"name=Sign in"}),
+                Some(&login),
+            )
+            .unwrap()
+            .category,
+            "sign_in"
+        );
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"ref=forgot"}),
+                Some(&login),
+            )
+            .is_none()
+        );
+        let filled = serde_json::json!({
+            "elements":[
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","value":"already-entered","empty":false},
+                {"role":"button","reference":"submit","name":"Sign in"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=submit"}),
+            Some(&filled),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
+    }
+
+    #[test]
+    fn unknown_credential_field_values_require_the_credentials_handoff() {
+        let login = serde_json::json!({
+            "title":"Sign in",
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email","empty":false},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password","empty":false},
+                {"role":"button","reference":"submit","name":"Sign in"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=submit"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Credentials));
+    }
+
+    #[test]
+    fn uniquely_resolved_non_submit_login_controls_do_not_prompt() {
+        let login = serde_json::json!({
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email"},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password"},
+                {"role":"checkbox","reference":"remember-checkbox","name":"Remember me"},
+                {"role":"radio","reference":"remember-radio","name":"Remember me"},
+                {"role":"switch","reference":"visibility-switch","name":"Show password"},
+                {"role":"link","reference":"forgot-link","name":"Forgot password"},
+                {"role":"tab","reference":"create-account","name":"Create account"},
+                {"role":"button","reference":"show-password","name":"Show password"},
+                {"role":"button","reference":"forgot-button","name":"Forgot password"},
+                {"role":"button","reference":"remember-button","name":"Remember me"},
+                {"role":"button","reference":"explicit-button","name":"Continue","type":"button"},
+                {"role":"button","reference":"submit","name":"Sign in"}
+            ]
+        })
+        .to_string();
+        for target in [
+            "ref=remember-checkbox",
+            "ref=remember-radio",
+            "ref=visibility-switch",
+            "ref=forgot-link",
+            "ref=create-account",
+            "ref=show-password",
+            "ref=forgot-button",
+            "ref=remember-button",
+            "ref=explicit-button",
+        ] {
+            assert!(
+                classify_browser_action(
+                    "glass.browser.click",
+                    &serde_json::json!({"target":target}),
+                    Some(&login),
+                )
+                .is_none(),
+                "{target} should resolve to a non-submit control"
+            );
+        }
+        for target in ["ref=missing", "name=Sign in"] {
+            assert_eq!(
+                classify_browser_action(
+                    "glass.browser.click",
+                    &serde_json::json!({"target":target}),
+                    Some(&login),
+                )
+                .unwrap()
+                .category,
+                "sign_in",
+                "{target} should remain conservative"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_login_restore_is_approved_even_without_page_fields() {
+        let risk = classify_browser_action(
+            "glass.browser.logins",
+            &serde_json::json!({"action":"load"}),
+            Some(r#"{"title":"Blank page","elements":[]}"#),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Approve));
+    }
+
+    #[test]
+    fn checkout_card_code_is_payment_not_a_browser_credential() {
+        let checkout = serde_json::json!({
+            "title":"Checkout",
+            "elements":[
+                {"role":"textbox","reference":"security-code","name":"Security code","autocomplete":"cc-csc","value":"","empty":true},
+                {"role":"button","reference":"order","name":"Place order"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=security-code","text":"123"}),
+            Some(&checkout),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "payment");
+        assert_eq!(risk.sign_in_mode, None);
+        assert!(crate::browser::browser_sign_in_fields(&checkout).is_empty());
+        let mixed = serde_json::json!({
+            "title":"Checkout",
+            "elements":[
+                {"role":"textbox","reference":"card","autocomplete":"cc-number","name":"Card number"},
+                {"role":"textbox","reference":"password","inputType":"password","name":"Password","empty":true},
+                {"role":"button","reference":"order","name":"Place order"}
+            ]
+        })
+        .to_string();
+        let submit = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=order"}),
+            Some(&mixed),
+        )
+        .unwrap();
+        assert_eq!(submit.category, "payment");
+        assert_eq!(submit.sign_in_mode, None);
+    }
+
+    #[test]
+    fn checkout_sign_in_submit_is_not_reclassified_by_payment_evidence_elsewhere() {
+        let checkout = serde_json::json!({
+            "title":"Checkout · payment details",
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email","autocomplete":"username"},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password"},
+                {"role":"textbox","reference":"card","name":"Card number","autocomplete":"cc-number"},
+                {"role":"button","reference":"sign-in","name":"Sign in"},
+                {"role":"button","reference":"place-order","name":"Place order"}
+            ]
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"role=button;name=Sign in"}),
+            Some(&checkout),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Credentials));
+    }
+
+    #[test]
+    fn unlabeled_password_and_username_fields_get_safe_fallback_labels() {
+        let login = serde_json::json!({
+            "title":"Sign in",
+            "elements":[
+                {"role":"textbox","reference":"email-ref","autocomplete":"username","value":"","empty":true},
+                {"role":"textbox","reference":"password-ref","inputType":"password","value":"","empty":true}
+            ]
+        })
+        .to_string();
+        let fields = crate::browser::browser_sign_in_fields(&login);
+        assert_eq!(fields[0]["label"], "Email or username");
+        assert_eq!(fields[1]["label"], "Password");
+        let otp = serde_json::json!({
+            "elements":[
+                {"role":"textbox","reference":"otp-ref","autocomplete":"one-time-code"}
+            ]
+        })
+        .to_string();
+        assert_eq!(
+            crate::browser::browser_sign_in_fields(&otp)[0]["label"],
+            "Verification code"
+        );
+        let risk = classify_browser_action(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=password-ref","text":"not-logged"}),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Credentials));
+    }
+
+    #[test]
+    fn browser_secret_entry_checks_only_the_resolved_target_field() {
+        let snapshot = r#"{
+            "fields": [
+                {"role":"textbox","name":"Search","type":"search","reference":"search-ref"},
+                {"role":"textbox","name":"Password","type":"password","reference":"password-ref"},
+                {"role":"textbox","name":"Code","autocomplete":"section-login one-time-code","reference":"code-ref"}
+            ]
+        }"#;
+        assert!(!browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=search-ref","text":"reset password"}),
+            Some(snapshot),
+        ));
+        assert!(!browser_secret_entry(
+            "glass.browser.fill_form",
+            &serde_json::json!({"fields":[{"target":"ref=search-ref","value":"reset password"}]}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=password-ref","text":"sensitive"}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.fill_form",
+            &serde_json::json!({"fields":[{"target":"ref=unknown-ref","value":"x"}]}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=code-ref","text":"123456"}),
+            Some(snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"name=Search","text":"x"}),
+            None,
+        ));
+    }
+
+    #[test]
+    fn browser_secret_entry_matches_supported_credential_target_syntaxes() {
+        let snapshot = r#"{
+            "fields": [
+                {"role":"textbox","name":"Password","type":"password","inputType":"password","reference":"password-ref","id":"password"}
+            ]
+        }"#;
+        let targets = [
+            (
+                "reference",
+                serde_json::json!({"target":"ref=password-ref"}),
+            ),
+            (
+                "role and name",
+                serde_json::json!({"target":"role=textbox;name=Password"}),
+            ),
+            ("plain name", serde_json::json!({"target":"Password"})),
+            (
+                "accessible-name locator",
+                serde_json::json!({"target":"name=Password"}),
+            ),
+            (
+                "text locator",
+                serde_json::json!({"target":"text=Password"}),
+            ),
+            ("CSS locator", serde_json::json!({"target":"css=#password"})),
+            ("ordinal locator", serde_json::json!({"target":"ordinal=2"})),
+            (
+                "encoded role/name locator",
+                serde_json::json!({"target":"role64=dGV4dGJveA==;name64=UGFzc3dvcmQ="}),
+            ),
+        ];
+        for (syntax, arguments) in targets {
+            assert!(
+                browser_secret_entry("glass.browser.type", &arguments, Some(snapshot)),
+                "{syntax} should resolve to the credential field"
+            );
+        }
+    }
+
+    #[test]
+    fn autonomy_decode_always_requires_sign_in_and_payment_approval() {
+        let autonomy: AutonomySettings = serde_json::from_value(serde_json::json!({
+            "signIn": false,
+            "payment": false,
+            "sendAsUser": false,
+            "delete": false,
+            "irreversible": true,
+            "askBeforeEverything": true
+        }))
+        .unwrap();
+        assert!(autonomy.sign_in);
+        assert!(autonomy.payment);
+        assert!(!autonomy.send_as_user);
+        assert!(!autonomy.delete);
+        assert!(autonomy.irreversible);
+        assert!(autonomy.ask_before_everything);
+    }
+
+    #[test]
+    fn autonomy_settings_round_trip_as_camel_case_and_accept_snake_case() {
+        let autonomy = AutonomySettings {
+            sign_in: true,
+            payment: true,
+            send_as_user: false,
+            delete: false,
+            irreversible: false,
+            ask_before_everything: true,
+        };
+        let card = crate::prism::AgentCard {
+            autonomy: Some(autonomy.clone()),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&card).unwrap();
+        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
+        assert!(encoded["autonomy"]["send_as_user"].is_null());
+        let decoded: crate::prism::AgentCard = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.autonomy, Some(autonomy));
+
+        let snake: AutonomySettings = serde_json::from_value(serde_json::json!({
+            "sign_in": false,
+            "payment": false,
+            "send_as_user": false,
+            "delete": false,
+            "irreversible": false,
+            "ask_before_everything": true
+        }))
+        .unwrap();
+        assert!(snake.sign_in && snake.payment);
+        assert!(!snake.send_as_user && !snake.delete && !snake.irreversible);
+        assert!(snake.ask_before_everything);
+    }
+
+    #[test]
+    fn host_autonomy_settings_round_trip_and_accept_snake_case() {
+        let state = ControlState {
+            autonomy: AutonomySettings {
+                sign_in: true,
+                payment: true,
+                send_as_user: false,
+                delete: true,
+                irreversible: false,
+                ask_before_everything: true,
+            },
+            ..ControlState::default()
+        };
+        let encoded = serde_json::to_value(&state).unwrap();
+        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
+        assert!(encoded["autonomy"]["send_as_user"].is_null());
+        let decoded: ControlState = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.autonomy, state.autonomy);
+
+        let snake: ControlState = serde_json::from_value(serde_json::json!({
+            "autonomy": {
+                "sign_in": false,
+                "payment": false,
+                "send_as_user": false,
+                "delete": false,
+                "irreversible": false,
+                "ask_before_everything": true
+            }
+        }))
+        .unwrap();
+        assert!(snake.autonomy.sign_in);
+        assert!(snake.autonomy.payment);
+        assert!(!snake.autonomy.send_as_user);
+        assert!(!snake.autonomy.delete);
+        assert!(!snake.autonomy.irreversible);
+        assert!(snake.autonomy.ask_before_everything);
+    }
+
+    #[test]
+    fn shared_browser_policy_returns_the_restricted_origin_grants() {
+        let mut state = ControlState {
+            browser_restricted: true,
+            ..ControlState::default()
+        };
+        state.grants.push(ControlGrant {
+            id: "grant".into(),
+            tool: "glass.browser.navigate".into(),
+            path_prefix: String::new(),
+            scope_kind: GrantScopeKind::Origin,
+            scope_value: "https://Example.com/path".into(),
+            created_at: 0,
+            uses: 0,
+        });
+        assert_eq!(
+            state.browser_policy(),
+            (true, vec!["example.com".to_string()])
         );
     }
 

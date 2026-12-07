@@ -4,12 +4,13 @@ import UIKit
 /// Settings submenus, grouped by what they are for. Activity and Scheduled
 /// live here instead of in their own tabs.
 enum MarbleSettingsRoute: String, Hashable, CaseIterable {
-    case connection, marbles, activity, scheduled, notifications, data, about
+    case connection, marbles, autonomy, activity, scheduled, notifications, data, about
 
     var title: String {
         switch self {
         case .connection: "Connection"
         case .marbles: "Agents and models"
+        case .autonomy: "What Marbles can do on their own"
         case .activity: "Approvals"
         case .scheduled: "Scheduled"
         case .notifications: "Notifications"
@@ -22,6 +23,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         switch self {
         case .connection: "desktopcomputer"
         case .marbles: "circle.hexagongrid"
+        case .autonomy: "hand.raised"
         case .activity: "checkmark.shield"
         case .scheduled: "clock"
         case .notifications: "bell"
@@ -35,6 +37,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         switch self {
         case .connection: ConnectionSettingsView()
         case .marbles: MarblesModelsSettingsView()
+        case .autonomy: MarbleAutonomySettingsView()
         case .activity: ApprovalPolicySettingsView()
         case .scheduled: ScheduledView()
         case .notifications: NotificationSettingsView()
@@ -57,6 +60,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.connection")
                 link(.marbles)
+                link(.autonomy)
             }
             .marbleRowBackground()
             Section {
@@ -121,6 +125,60 @@ struct SettingsView: View {
 
     private func rowLabel(_ route: MarbleSettingsRoute, title: String? = nil, detail: Text? = nil) -> some View {
         MarbleSettingsLabel(title ?? route.title, systemImage: route.systemImage, detail: detail)
+    }
+}
+
+struct MarbleAutonomySettingsView: View {
+    @EnvironmentObject private var store: MarbleStore
+    var marbleId: String? = nil
+    @State private var settings = MarbleAutonomy()
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Sign-ins", isOn: binding(\.signIn))
+                    .disabled(true)
+                    .accessibilityIdentifier("autonomy.signIn")
+                Toggle("Payments and purchases", isOn: binding(\.payment))
+                    .disabled(true)
+                    .accessibilityIdentifier("autonomy.payment")
+                Toggle("Sending or posting as you", isOn: binding(\.sendAsUser))
+                    .accessibilityIdentifier("autonomy.sendAsUser")
+                Toggle("Deleting things", isOn: binding(\.delete))
+                    .accessibilityIdentifier("autonomy.delete")
+                Toggle("Irreversible changes", isOn: binding(\.irreversible))
+                    .accessibilityIdentifier("autonomy.irreversible")
+                Toggle("Ask before everything", isOn: binding(\.askBeforeEverything))
+                    .accessibilityIdentifier("autonomy.askBeforeEverything")
+            } footer: {
+                Text("Marbles read, browse, search and make changes you can undo on their own, and ask you first for anything switched on here.")
+            }
+            .marbleRowBackground()
+        }
+        .marbleFormBackground()
+        .navigationTitle("What Marbles can do on their own")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: marbleId) {
+            await store.loadAutonomySettings()
+            if let marbleId,
+               let marble = store.prism.marbles.first(where: { $0.id == marbleId }) {
+                settings = marble.card?.autonomy ?? store.hostAutonomy
+            } else {
+                settings = store.hostAutonomy
+            }
+        }
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<MarbleAutonomy, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { settings[keyPath: keyPath] },
+            set: { value in
+                var updated = settings
+                updated[keyPath: keyPath] = value
+                settings = updated
+                Task { await store.setAutonomy(updated, marbleId: marbleId) }
+            }
+        )
     }
 }
 

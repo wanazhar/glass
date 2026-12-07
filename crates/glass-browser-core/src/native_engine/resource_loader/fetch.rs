@@ -481,6 +481,7 @@ impl NativeResourceLoader {
         let mut redirected = false;
         let mut no_cors_cross_origin = cross_origin;
         let mut pending_cookies = Vec::new();
+        let mut has_set_cookie = false;
         let response = loop {
             let mut request_url = current_url.clone();
             request_url.set_fragment(None);
@@ -595,6 +596,13 @@ impl NativeResourceLoader {
                         pending_cookies.push((current_url.clone(), cookie.to_owned()));
                     }
                 }
+                // Store cookies as each response arrives so redirect follow-up
+                // requests in this chain already carry them, per RFC 6265.
+                for (cookie_url, cookie) in pending_cookies.drain(..) {
+                    has_set_cookie = true;
+                    self.cookie_changes
+                        .extend(self.network.store_cookie(&cookie_url, &cookie));
+                }
             }
             if !is_http_redirect(response.status()) {
                 break response;
@@ -606,10 +614,6 @@ impl NativeResourceLoader {
                 });
             }
             if redirect_mode == NativeFetchRedirectMode::Manual {
-                for (cookie_url, cookie) in pending_cookies {
-                    self.cookie_changes
-                        .extend(self.network.store_cookie(&cookie_url, &cookie));
-                }
                 return Ok(NativeFetchResponseStream {
                     response: NativeFetchResponse {
                         url: without_fragment(current_url.as_str()).to_owned(),
@@ -726,7 +730,6 @@ impl NativeResourceLoader {
             .unwrap_or_default()
             .to_owned();
         let response_headers = response.headers().clone();
-        let has_set_cookie = !pending_cookies.is_empty();
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             let Some(cached) = stale_cached_fetch else {
                 return Err(NativeEngineError::Network {
@@ -739,10 +742,6 @@ impl NativeResourceLoader {
                     operation: "fetch cache revalidation".into(),
                     reason: "HTTP 304 was received after a fetch redirect".into(),
                 });
-            }
-            for (cookie_url, cookie) in pending_cookies {
-                self.cookie_changes
-                    .extend(self.network.store_cookie(&cookie_url, &cookie));
             }
             let mut cached_response = cached.response.clone();
             let cached_body = std::mem::take(&mut cached_response.body);
@@ -774,10 +773,6 @@ impl NativeResourceLoader {
                 final_credentials,
             )
         {
-            for (cookie_url, cookie) in pending_cookies {
-                self.cookie_changes
-                    .extend(self.network.store_cookie(&cookie_url, &cookie));
-            }
             return Err(NativeEngineError::Network {
                 operation: "fetch CORS policy".into(),
                 reason: "cross-origin fetch response did not authorize the document origin".into(),
@@ -792,10 +787,6 @@ impl NativeResourceLoader {
                     .and_then(|length| usize::try_from(length).ok())
                     .unwrap_or(usize::MAX),
             ));
-        }
-        for (cookie_url, cookie) in pending_cookies {
-            self.cookie_changes
-                .extend(self.network.store_cookie(&cookie_url, &cookie));
         }
         let opaque = cors_mode == NativeCorsMode::NoCors && no_cors_cross_origin;
         let content_type = if opaque {

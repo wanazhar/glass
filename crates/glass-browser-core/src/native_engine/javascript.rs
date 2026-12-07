@@ -2215,6 +2215,44 @@ fn script_command_batch_error(
     }
 }
 
+fn stale_or_detached_script_target(error: &NativeEngineError) -> bool {
+    match error {
+        NativeEngineError::DetachedTarget => true,
+        NativeEngineError::TargetNotActionable { reason } => {
+            reason.contains("stale")
+                || reason.contains("detached")
+                || reason.contains("not present in the current document generation")
+        }
+        _ => false,
+    }
+}
+
+fn apply_page_script_commands(
+    document: &mut NativeDocument,
+    commands: &[NativeScriptCommand],
+) -> Result<Vec<(NativeNodeId, NativeEventKind)>, NativeEngineError> {
+    let mut events = Vec::new();
+    for command in commands {
+        let mut next = document.clone();
+        match next.apply_script_commands(std::slice::from_ref(command)) {
+            Ok(mut effects) => {
+                *document = next;
+                events.append(&mut effects);
+            }
+            Err(error) if stale_or_detached_script_target(&error) => {
+                tracing::debug!("skipping stale or detached page-script command");
+            }
+            Err(error) => {
+                return Err(script_command_batch_error(
+                    std::slice::from_ref(command),
+                    error,
+                ));
+            }
+        }
+    }
+    Ok(events)
+}
+
 pub(crate) struct NativePageScriptCommandQueues<'a> {
     pub(crate) pending_fetches: &'a mut Vec<NativeScriptCommand>,
     pub(crate) websocket_commands: &'a mut Vec<NativeScriptCommand>,
@@ -2293,13 +2331,11 @@ pub(crate) fn apply_page_script_evaluation(
             })
             .collect::<Vec<_>>();
         let (effects, acknowledgement_payload) = if request_ids.is_empty() {
-            let applied = document
-                .apply_script_commands(&commands)
-                .map_err(|error| script_command_batch_error(&commands, error))?;
+            let applied = apply_page_script_commands(document, &commands)?;
             (applied, None)
         } else {
             let mut next = document.clone();
-            match next.apply_script_commands(&commands) {
+            match apply_page_script_commands(&mut next, &commands) {
                 Ok(effects) => {
                     *document = next;
                     (effects, Some(font_face_install_success_payload()))
@@ -3612,6 +3648,9 @@ mod native_service_worker_client_tests;
 #[cfg(test)]
 #[path = "javascript/tests/native_shared_element_methods_tests.rs"]
 mod native_shared_element_methods_tests;
+#[cfg(test)]
+#[path = "javascript/tests/native_stale_script_command_tests.rs"]
+mod native_stale_script_command_tests;
 #[cfg(test)]
 #[path = "javascript/tests/native_timer_probe_tests.rs"]
 mod native_timer_probe_tests;

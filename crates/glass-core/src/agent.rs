@@ -905,9 +905,11 @@ impl<'a> Agent<'a> {
     fn declined_answer(&mut self, mut value: serde_json::Value) -> serde_json::Value {
         if value["status"] == "cancelled" {
             if self.human.is_some() {
-                value["note"] = serde_json::json!(
-                    "The person declined. Carry on without it and say plainly what you could not do."
-                );
+                if value["note"].as_str().is_none() {
+                    value["note"] = serde_json::json!(
+                        "The person declined. Carry on without it and say plainly what you could not do."
+                    );
+                }
             } else {
                 self.steer = Some(String::new());
             }
@@ -2630,7 +2632,12 @@ impl<'a> Agent<'a> {
                             _ => None,
                         };
                         if response["status"] == "cancelled" {
-                            return Ok(serde_json::json!({"status":"cancelled"}));
+                            let mut cancelled = serde_json::json!({"status":"cancelled"});
+                            if let Some(note) = response.get("note").and_then(|note| note.as_str())
+                            {
+                                cancelled["note"] = serde_json::json!(note);
+                            }
+                            return Ok(cancelled);
                         }
                         if response["status"] != "answered" {
                             return Err("Secret response was not accepted".into());
@@ -6801,6 +6808,12 @@ mod recovery_tests {
         assert!(!offered.contains(&"bash".to_string()));
         let declined = agent.declined_answer(serde_json::json!({"status":"cancelled"}));
         assert!(declined["note"].as_str().unwrap().contains("declined"));
+        let repeated_decline_note = "The person declined to share this. Don't ask for it again in this task; continue without it, or say exactly what is blocked.";
+        let repeated = agent.declined_answer(serde_json::json!({
+            "status":"cancelled",
+            "note":repeated_decline_note,
+        }));
+        assert_eq!(repeated["note"], repeated_decline_note);
         assert!(
             agent.steer.is_none(),
             "a host decline must not stop the turn"

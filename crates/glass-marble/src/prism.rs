@@ -134,6 +134,8 @@ pub struct AgentCard {
     pub model: String,
     pub when_to_speak: WhenToSpeak,
     pub tools: AgentTools,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<crate::control::AutonomySettings>,
     pub in_everyone: bool,
     pub max_tokens: Option<u32>,
     pub reasoning_budget: Option<u32>,
@@ -161,8 +163,8 @@ fn template_card(when_to_speak: WhenToSpeak, native: &[&str], tools: &[&str]) ->
 
 /// Core tools that only read: web lookups, the task list and pebbles.
 const READ_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
-/// Read-only Core tools plus the glass-browser catalog.
-const BROWSE_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent", "browser"];
+/// Read-only Core tools.
+const BROWSE_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
 /// Everything a read-only Marble holds from Marble's own tools.
 const READ_TOOLS: &[&str] = &[
     WORKSPACE_LIST,
@@ -196,10 +198,37 @@ const LEAD_ALLOWED: &[&str] = &[
 /// the workspace; Lead alone hands off and orchestrates.
 pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
     let owned = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
+    let with_browser = |mut names: Vec<String>, access: &[&str]| {
+        names.extend(access.iter().map(|name| (*name).to_string()));
+        names
+    };
     Some(match id {
-        "lead" => (owned(READ_NATIVE), LEAD_ALLOWED.to_vec()),
-        "engineer" | "marble" => (crate::tools::all_native_tools(), WRITE_TOOLS.to_vec()),
-        "designer" | "researcher" | "shopper" => (owned(BROWSE_NATIVE), READ_TOOLS.to_vec()),
+        "lead" => (
+            with_browser(owned(READ_NATIVE), &[crate::tools::DESKTOP_CONTROL]),
+            LEAD_ALLOWED.to_vec(),
+        ),
+        "engineer" => (
+            with_browser(owned(READ_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            WRITE_TOOLS.to_vec(),
+        ),
+        "marble" => (
+            with_browser(
+                crate::tools::CORE_TOOLS
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
+                &[crate::tools::BROWSER_TOOLS],
+            ),
+            WRITE_TOOLS.to_vec(),
+        ),
+        "researcher" | "designer" => (
+            with_browser(owned(BROWSE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            READ_TOOLS.to_vec(),
+        ),
+        "shopper" => (
+            with_browser(owned(BROWSE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            READ_TOOLS.to_vec(),
+        ),
         "reviewer" | "finance" => (owned(READ_NATIVE), READ_TOOLS.to_vec()),
         _ => return None,
     })
@@ -207,11 +236,36 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 
 /// Build 20 replaced all-or-nothing native access and fixed 8 tool / 120 s
 /// budgets; this brings saved built-in cards to the new role access.
-const TOOLS_VERSION: u8 = 20;
+const TOOLS_VERSION: u8 = 22;
+const CUSTOM_TOOLS_VERSION: u8 = 20;
+
+pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {
+    const RETIRED_CORE_DESKTOP_TOOLS: &[&str] = &[
+        "desktop_status",
+        "desktop_screenshot",
+        "desktop_observe",
+        "desktop_act",
+        "desktop_input",
+        "desktop_launch_app",
+        "desktop_clipboard",
+        "desktop_windows",
+        "desktop_files",
+        "desktop_wait",
+        "desktop_record",
+    ];
+    let before = card.tools.native.len();
+    card.tools
+        .native
+        .retain(|tool| !RETIRED_CORE_DESKTOP_TOOLS.contains(&tool.as_str()));
+    before != card.tools.native.len()
+}
 
 impl AgentCard {
     pub(crate) fn validate(&mut self) -> Result<(), String> {
         self.tools.validate()?;
+        if let Some(autonomy) = &mut self.autonomy {
+            autonomy.normalize();
+        }
         self.model = self.model.trim().to_owned();
         self.voice = self.voice.trim().to_owned();
         if self.model.chars().count() > 180 || self.voice.chars().count() > PERSONA_LIMIT {
@@ -366,10 +420,30 @@ impl PrismState {
         if self.tools_version >= TOOLS_VERSION {
             return false;
         }
+        let custom_lists = self.tools_version >= CUSTOM_TOOLS_VERSION;
         let upgrade = |id: &str, card: &mut AgentCard| {
+            retire_core_desktop_tools(card);
             if let Some((native, allowed)) = role_tools(id) {
-                card.tools.native = native;
-                card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+                if custom_lists {
+                    for tool in native.iter().filter(|tool| {
+                        tool.starts_with("browser_")
+                            || tool.as_str() == crate::tools::DESKTOP_CONTROL
+                    }) {
+                        if !card.tools.native.contains(tool) {
+                            card.tools.native.push(tool.clone());
+                        }
+                    }
+                    for tool in allowed.iter().filter(|tool| {
+                        tool.starts_with("glass.browser.") || tool.starts_with("glass.desktop.")
+                    }) {
+                        if !card.tools.allowed.iter().any(|existing| existing == tool) {
+                            card.tools.allowed.push((*tool).into());
+                        }
+                    }
+                } else {
+                    card.tools.native = native;
+                    card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+                }
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
             }
@@ -1198,6 +1272,8 @@ pub struct PrismPool {
     events: EventBus,
     cancels: CancelRegistry,
     approvals: ApprovalInbox,
+    browser: Option<Arc<crate::browser::BrowserPool>>,
+    desktop: Option<Arc<crate::desktop::DesktopProxy>>,
     /// Each marble's engines by slot, started on first use. A chat keeps the
     /// slot its first turn ran on (its `lane`), because its Core session lives
     /// in that slot's store.
@@ -1322,6 +1398,8 @@ impl PrismPool {
             events: parts.events,
             cancels: parts.cancels,
             approvals: parts.approvals,
+            browser: None,
+            desktop: None,
             engines: Mutex::new(HashMap::new()),
             slot_turns: Mutex::new(HashMap::new()),
             dispatch_claims: Mutex::new(HashMap::new()),
@@ -1337,6 +1415,24 @@ impl PrismPool {
         }
     }
 
+    pub fn with_browser_pool(mut self, browser: Arc<crate::browser::BrowserPool>) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    pub fn with_desktop_proxy(
+        mut self,
+        desktop: Option<Arc<crate::desktop::DesktopProxy>>,
+    ) -> Self {
+        self.desktop = desktop;
+        self
+    }
+
+    pub(crate) fn release_browser_workspace(&self, workspace: &Path) {
+        if let Some(browser) = &self.browser {
+            browser.release(workspace);
+        }
+    }
     /// Absolute workspace root for one marble, refusing a missing directory.
     fn workspace_root(&self, marble: &PrismMarble) -> Result<PathBuf, String> {
         let root = if marble.workspace.is_empty() {
@@ -2247,6 +2343,8 @@ impl PrismPool {
         }
         let router = ToolRouter::new(root)
             .map_err(|error| format!("cannot open {}'s workspace: {error}", marble.name))?
+            .with_browser_opt(self.browser.clone())
+            .with_desktop(self.desktop.clone())
             .with_marble({
                 let pool = Arc::downgrade(self);
                 let owner = marble.id.clone();
@@ -2541,6 +2639,7 @@ impl PrismPool {
         conversation.set_store(self.store.as_deref());
         conversation.set_knowledge_owner(&marble.id);
         conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
+        conversation.set_autonomy(marble.card.as_ref().and_then(|card| card.autonomy.clone()));
         {
             let state = self.lock_state();
             let roster = state
@@ -2552,6 +2651,8 @@ impl PrismPool {
                 .collect();
             conversation.set_roster(roster, marble.id == "lead");
             conversation.set_read_only_posture(!state.control.profile.allows_writes());
+            let (restricted, allowed_hosts) = state.control.browser_policy();
+            conversation.set_browser_policy(restricted, allowed_hosts);
         }
         if let Some(card) = marble.card.as_ref() {
             conversation.set_session_limits(
@@ -2998,6 +3099,11 @@ impl PrismPool {
                 None
             }
         };
+        if let Some((_, task_id)) = &accepted
+            && let Some(desktop) = &self.desktop
+        {
+            desktop.release_task(task_id);
+        }
         drop(guard);
         self.resume_held();
         reply
@@ -3135,6 +3241,12 @@ impl PrismPool {
 
     /// Stop every prism engine, used when a marble leaves the roster.
     pub fn shutdown_marble(&self, id: &str) {
+        if let Some(marble) = self.lock_state().prism.get(id).cloned()
+            && let Ok(workspace) = self.workspace_root(&marble)
+            && let Some(browser) = &self.browser
+        {
+            browser.release(&workspace);
+        }
         let engine = self
             .engines
             .lock()
@@ -3169,6 +3281,9 @@ impl PrismPool {
             if let Err(error) = guard.shutdown() {
                 tracing::warn!(marble = %id, %error, "could not stop a prism engine");
             }
+        }
+        if let Some(browser) = &self.browser {
+            browser.release_all();
         }
     }
 }
@@ -3294,6 +3409,148 @@ mod tests {
 
     use super::*;
     use crate::control::ControlState;
+
+    #[test]
+    fn browser_defaults_include_marble_engineer_and_browser_roles_only() {
+        for role in ["marble", "engineer", "researcher", "shopper", "designer"] {
+            let (native, _) = role_tools(role).expect("built-in role");
+            assert!(
+                native.contains(&crate::tools::BROWSER_TOOLS.to_string()),
+                "{role}"
+            );
+        }
+        for role in ["lead", "finance", "reviewer"] {
+            let (native, _) = role_tools(role).expect("built-in role");
+            assert!(
+                !native.contains(&crate::tools::BROWSER_TOOLS.to_string()),
+                "{role}"
+            );
+        }
+        let (lead, _) = role_tools("lead").unwrap();
+        assert!(lead.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
+        let (engineer, _) = role_tools("engineer").unwrap();
+        assert!(!engineer.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
+    }
+
+    #[test]
+    fn retired_core_desktop_tools_are_removed_without_losing_host_desktop_access() {
+        let mut card = AgentCard::default();
+        card.tools.native = vec![
+            "web_search".into(),
+            "desktop_status".into(),
+            "desktop_control".into(),
+            "desktop_act".into(),
+        ];
+        assert!(retire_core_desktop_tools(&mut card));
+        assert_eq!(
+            card.tools.native,
+            [
+                "web_search".to_string(),
+                crate::tools::DESKTOP_CONTROL.into()
+            ]
+        );
+        assert!(!retire_core_desktop_tools(&mut card));
+    }
+
+    #[test]
+    fn v20_upgrade_preserves_customized_lead_lists_and_pre20_still_migrates() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        state.tools_version = CUSTOM_TOOLS_VERSION;
+        let lead = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        lead.tools.native = vec!["web_search".into(), "desktop_status".into()];
+        lead.tools.allowed = vec![crate::tools::WORKSPACE_READ.into()];
+        assert!(state.upgrade_tools());
+        let lead = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            lead.tools.native,
+            [
+                crate::tools::DESKTOP_CONTROL.to_string(),
+                "web_search".to_string()
+            ]
+        );
+        assert_eq!(
+            lead.tools.allowed,
+            vec![crate::tools::WORKSPACE_READ.to_string()]
+        );
+
+        let mut legacy = PrismState::default();
+        assert!(legacy.install_template());
+        legacy.tools_version = CUSTOM_TOOLS_VERSION - 1;
+        let lead = legacy
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        lead.tools.native = vec!["custom_native".into()];
+        lead.tools.allowed = vec![crate::tools::WORKSPACE_READ.into()];
+        assert!(legacy.upgrade_tools());
+        let lead = legacy
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!lead.tools.native.iter().any(|tool| tool == "custom_native"));
+        assert!(
+            lead.tools
+                .native
+                .contains(&crate::tools::DESKTOP_CONTROL.into())
+        );
+    }
+
+    #[test]
+    fn current_tool_version_keeps_browser_read_disabled_after_restart() {
+        let mut state = PrismState::default();
+        state.install_template();
+        assert_eq!(state.tools_version, TOOLS_VERSION);
+        let researcher = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        researcher.tools.native = vec!["web_search".into(), crate::tools::BROWSER_ACT.into()];
+        researcher
+            .tools
+            .allowed
+            .retain(|tool| !tool.starts_with("glass.browser."));
+
+        let serialized = serde_json::to_value(&state).unwrap();
+        let mut restarted = serde_json::from_value::<PrismState>(serialized).unwrap();
+        assert!(!restarted.install_template());
+        let researcher = restarted
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!researcher.tools.browser_read());
+        assert!(!researcher.tools.allows_host_tool("glass.browser.snapshot"));
+    }
 
     #[test]
     fn an_idle_everyone_lane_rejects_a_later_held_candidate() {

@@ -16,6 +16,7 @@ public enum MarbleMood: String, CaseIterable, Sendable {
 }
 
 public enum MarbleAvatarSize: Int, CaseIterable, Sendable {
+    case activity = 24
     case list = 40
     case roster = 46
     case row = 56
@@ -23,7 +24,9 @@ public enum MarbleAvatarSize: Int, CaseIterable, Sendable {
     case hero = 160
 
     public var points: CGFloat { CGFloat(rawValue) }
-    fileprivate var pixels: Int { (self == .roster ? Self.row.rawValue : rawValue) * 3 }
+    fileprivate var pixels: Int {
+        (self == .roster ? Self.row.rawValue : self == .activity ? Self.list.rawValue : rawValue) * 3
+    }
 }
 
 public enum MarbleAvatarSurface: String, Sendable {

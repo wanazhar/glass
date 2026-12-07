@@ -2641,6 +2641,56 @@ fn routines_can_hold_a_quiet_window() {
 }
 
 #[test]
+fn state_includes_everyone_group_metadata_and_omits_unavailable_project_fields() {
+    let mut state = ProductState::default();
+    state.conversation_mut(glass_marble::everyone::EVERYONE_CONVERSATION);
+    state.start_everyone_thread("Everyone group thread");
+    let server = free_server(state);
+    let (status, body) = server.handle("GET", "/api/state", "");
+    assert_eq!(status, 200, "{body}");
+    let state: Value = serde_json::from_str(&body).unwrap();
+    let everyone = state["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|conversation| conversation["id"] == glass_marble::everyone::EVERYONE_CONVERSATION)
+        .unwrap();
+    assert_eq!(everyone["groupId"], "everyone");
+    assert_eq!(everyone["groupName"], "Everyone");
+    assert!(everyone.get("projectId").is_none());
+    assert!(everyone.get("projectName").is_none());
+    let group_thread = state["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["title"] == "Everyone group thread")
+        .unwrap();
+    assert_eq!(group_thread["groupId"], group_thread["id"]);
+    assert_eq!(group_thread["groupName"], "Everyone group thread");
+}
+
+#[test]
+fn link_preview_requires_authentication_and_rejects_non_https_urls() {
+    let server = server_with(
+        test_state(),
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(Some("s3cret".into())),
+    );
+    let target = "/api/link-preview?url=http%3A%2F%2Fexample.com";
+    assert_eq!(server.handle("GET", target, "").0, 401);
+    let response = server.handle_request(
+        &RequestHead::new("GET", target).with_header("authorization", "Bearer s3cret"),
+        "",
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap()["error"],
+        "invalid_preview_url"
+    );
+}
+
+#[test]
 fn state_revalidates_with_an_etag_instead_of_resending_the_document() {
     let server = free_server(test_state());
     let first = server.handle_request(&RequestHead::new("GET", "/api/state?lean=1"), "");
@@ -9968,6 +10018,37 @@ fn lead_ask_mirrors_researcher_chart_attachment_into_thread_history() {
         drop(state);
         std::thread::sleep(Duration::from_millis(20));
     };
+    // The handoff row settles after the worker task it mirrors, so wait for
+    // it the same way the task itself was waited for.
+    let asked = {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let found = state
+                .lock()
+                .unwrap()
+                .transcript
+                .iter()
+                .find(|entry| {
+                    entry.kind == "handoff"
+                        && entry.handoff.as_ref().is_some_and(|handoff| {
+                            handoff.to == "researcher" && handoff.status == "finished"
+                        })
+                })
+                .cloned();
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the asker has a settled handoff row"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let handoff = asked.handoff.unwrap();
+    assert!(!handoff.batch_id.is_empty());
+    assert_eq!(handoff.worker_task_id, task_id);
+    assert_eq!(handoff.thread_id, thread_id);
     let (status, body) = server.handle("GET", &format!("/api/threads/{thread_id}"), "");
     assert_eq!(status, 200, "{body}");
     let body: Value = serde_json::from_str(&body).unwrap();

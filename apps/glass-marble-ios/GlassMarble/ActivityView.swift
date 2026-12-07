@@ -73,10 +73,9 @@ struct ActivityView: View {
                         VStack(spacing: MarbleSurfaceMetrics.spacing) {
                             ForEach(pendingApprovals) { approval in
                                 ApprovalCard(approval: approval) { allow, remember in
-                                    Task {
-                                        await store.decide(approval, allow: allow, remember: remember)
-                                        await store.refreshActivity(filter: filter)
-                                    }
+                                    let succeeded = await store.decide(approval, allow: allow, remember: remember)
+                                    await store.refreshActivity(filter: filter)
+                                    return succeeded
                                 }
                             }
                         }

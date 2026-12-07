@@ -137,6 +137,7 @@ fn strip_self_mention<'a>(text: &'a str, name: &str) -> &'a str {
 struct ToolRows {
     rows: Vec<(String, String, String)>,
     details: HashMap<String, (Instant, crate::state::ToolDetails)>,
+    names: HashMap<String, String>,
 }
 
 /// How Core's answer to a call from a rejected, unexecuted batch begins.
@@ -185,6 +186,11 @@ impl ToolRows {
             return self.rows.len() != before;
         }
         if event.kind == "tool_start" {
+            let name = data["tool"]
+                .as_str()
+                .or_else(|| data["name"].as_str())
+                .unwrap_or_default();
+            self.names.insert(id.to_owned(), name.to_owned());
             self.details.entry(id.to_string()).or_insert_with(|| {
                 let command = data["arguments"]["command"]
                     .as_str()
@@ -255,6 +261,10 @@ impl ToolRows {
                 .push((id.into(), format!("{label} · {status}"), label));
         }
         true
+    }
+
+    fn tool_name(&self, call_id: &str) -> Option<&str> {
+        self.names.get(call_id).map(String::as_str)
     }
 }
 
@@ -2252,6 +2262,12 @@ impl Conversation {
         }
     }
 
+    fn publish_reasoning_end(&self, started: &mut Option<Instant>) {
+        if let Some(started) = started.take() {
+            self.publish("reasoning_end", reasoning_end_data(started));
+        }
+    }
+
     pub fn set_active(&mut self, conversation_id: &str, task_id: &str) {
         self.active_conversation = conversation_id.to_string();
         self.active_task = task_id.to_string();
@@ -2342,6 +2358,7 @@ impl Conversation {
         let mut auxiliary: Vec<String> = Vec::new();
         let mut cancelled = false;
         let mut tools = ToolRows::default();
+        let mut reasoning_started = None;
         loop {
             let now = Instant::now();
             if let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel) {
@@ -2404,6 +2421,7 @@ impl Conversation {
             match incoming {
                 Incoming::Response { id, result } => {
                     if id.as_str() == Some(expected) {
+                        self.publish_reasoning_end(&mut reasoning_started);
                         self.note_answered(expected);
                         return result.map_err(|error| {
                             MarbleError::Protocol(format!(
@@ -2431,6 +2449,11 @@ impl Conversation {
                     )));
                 }
                 Incoming::Event(mut event) => {
+                    if event.kind == "reasoning" {
+                        reasoning_started.get_or_insert_with(Instant::now);
+                    } else {
+                        self.publish_reasoning_end(&mut reasoning_started);
+                    }
                     if self.suppress_tools
                         && matches!(
                             event.kind.as_str(),
@@ -2460,11 +2483,32 @@ impl Conversation {
                         budget.observe(&event);
                     }
                     self.note_engine_tool(&event);
-                    if !matches!(
+                    if event.kind == "tool_progress" {
+                        let call_id = event.data["callId"].as_str().unwrap_or_default();
+                        if let Some(data) = tools
+                            .tool_name(call_id)
+                            .and_then(|tool| tool_progress_data(tool, &event.data))
+                        {
+                            self.publish("tool_progress", data);
+                        }
+                    } else if !matches!(
                         event.kind.as_str(),
                         "text" | "reasoning" | "text_block_start" | "compacted"
                     ) {
-                        self.publish(&event.kind, event.data.clone());
+                        let mut data = event.data.clone();
+                        if event.kind == "tool_end"
+                            && let Some(tool) = data["tool"].as_str()
+                            && is_shell_or_code_tool(tool)
+                            && let Some(code) = data["exitCode"]
+                                .as_i64()
+                                .or_else(|| data["exit_code"].as_i64())
+                                .or_else(|| {
+                                    shell_exit_code(data["text"].as_str().unwrap_or_default())
+                                })
+                        {
+                            data["exitCode"] = value!(code);
+                        }
+                        self.publish(&event.kind, data);
                     }
                     sink(&event);
                 }
@@ -3057,6 +3101,55 @@ impl Conversation {
                 Incoming::Unknown(_) => {}
             }
         }
+    }
+}
+
+fn is_shell_or_code_tool(name: &str) -> bool {
+    matches!(name, "bash" | "shell" | "python" | "python3" | "code") || name.starts_with("code_")
+}
+
+fn shell_exit_code(text: &str) -> Option<i64> {
+    let (_, code) = text.split_once("[exit ")?;
+    code.split_once(']')?.0.parse().ok()
+}
+
+fn tool_progress_data(tool: &str, data: &Value) -> Option<Value> {
+    if !is_shell_or_code_tool(tool) {
+        return None;
+    }
+    let call_id = data["callId"].as_str()?;
+    let delta = data["text"].as_str().or_else(|| data["delta"].as_str())?;
+    (!delta.is_empty()).then(|| value!({"callId": call_id, "delta": delta}))
+}
+
+fn reasoning_end_data(started: Instant) -> Value {
+    value!({"durationMs": started.elapsed().as_millis() as u64})
+}
+
+#[cfg(test)]
+mod event_contract_tests {
+    use super::*;
+
+    #[test]
+    fn core_tool_progress_is_normalized_for_code_tools_only() {
+        assert_eq!(
+            tool_progress_data("bash", &value!({"callId":"call-1","text":"output\n"})),
+            Some(value!({"callId":"call-1","delta":"output\n"}))
+        );
+        assert!(
+            tool_progress_data(
+                "browser_snapshot",
+                &value!({"callId":"call-2","text":"page"}),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn shell_exit_code_and_reasoning_duration_are_typed() {
+        assert_eq!(shell_exit_code("[exit 12]\nfailed"), Some(12));
+        assert_eq!(shell_exit_code("[exit 0]\n"), Some(0));
+        assert!(reasoning_end_data(Instant::now())["durationMs"].is_u64());
     }
 }
 

@@ -56,6 +56,10 @@ Catalogue discovery returns all entries instead of silently cutting off after 24
 
 ## Research basis
 
-[Codex's public prompt](https://github.com/openai/codex/blob/main/codex-rs/models-manager/prompt.md) gives explicit planning triggers and progress-update rules. [OpenAI's prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) recommends compact plans for substantial tasks and reconciliation before completion. [OMP's todo guidance](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/prompts/system/eager-todo.md) covers the whole request and avoids redundant updates. GC adopts those principles using its existing state tool and durable checklist.
+- [Codex's public prompt](https://github.com/openai/codex/blob/main/codex-rs/models-manager/prompt.md) gives explicit planning triggers and progress-update rules.
+- [OpenAI's prompting guide](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide) recommends compact plans for substantial tasks and reconciliation before completion.
+- [OMP's todo guidance](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/prompts/system/eager-todo.md) covers the whole request and avoids redundant updates.
+
+GC adopts those principles using its existing state tool and durable checklist.
 
 Deterministic provider fixtures verify instruction delivery and tool lifecycle, including resume and small terminals. They do not establish compliance by every live provider model.

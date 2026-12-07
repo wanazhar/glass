@@ -5915,93 +5915,38 @@
         },
         {
           "level": "3",
-          "title": "Parent-owned cookie authority",
-          "anchor": "parent-owned-cookie-authority"
+          "title": "Implementation evidence",
+          "anchor": "implementation-evidence"
         },
         {
           "level": "3",
-          "title": "Parent-owned image preloads",
-          "anchor": "parent-owned-image-preloads"
+          "title": "Parent-owned network, cookie, and storage authority",
+          "anchor": "parent-owned-network-cookie-and-storage-authority"
         },
         {
           "level": "3",
-          "title": "Parent-owned video posters",
-          "anchor": "parent-owned-video-posters"
+          "title": "Resource loading and document behavior",
+          "anchor": "resource-loading-and-document-behavior"
         },
         {
           "level": "3",
-          "title": "Page EventSource CORS-error response cookies",
-          "anchor": "page-eventsource-cors-error-response-cookies"
+          "title": "Workers, Fetch, XHR, EventSource, and WebSocket",
+          "anchor": "workers-fetch-xhr-eventsource-and-websocket"
         },
         {
           "level": "3",
-          "title": "Browser-owned SharedWorker EventSource CORS-error response cookies",
-          "anchor": "browser-owned-sharedworker-eventsource-cors-error-response-cookies"
+          "title": "DOM, focus, activation, and dialogs",
+          "anchor": "dom-focus-activation-and-dialogs"
         },
         {
           "level": "3",
-          "title": "Page EventSource default credentials",
-          "anchor": "page-eventsource-default-credentials"
+          "title": "XHR document responses and parsing",
+          "anchor": "xhr-document-responses-and-parsing"
         },
         {
           "level": "3",
-          "title": "Page EventSource redirect response cookies",
-          "anchor": "page-eventsource-redirect-response-cookies"
-        },
-        {
-          "level": "3",
-          "title": "Shared-profile cookie synchronization",
-          "anchor": "shared-profile-cookie-synchronization"
-        },
-        {
-          "level": "3",
-          "title": "Direct Fetch from SharedWorker",
-          "anchor": "direct-fetch-from-sharedworker"
-        },
-        {
-          "level": "3",
-          "title": "ServiceWorker message-event Fetch",
-          "anchor": "serviceworker-message-event-fetch"
-        },
-        {
-          "level": "3",
-          "title": "Fetch referrer policy containers",
-          "anchor": "fetch-referrer-policy-containers"
-        },
-        {
-          "level": "3",
-          "title": "Service Worker Navigation Preload",
-          "anchor": "service-worker-navigation-preload"
-        },
-        {
-          "level": "3",
-          "title": "Explicit `tabindex` focus baseline",
-          "anchor": "explicit-tabindex-focus-baseline"
-        },
-        {
-          "level": "3",
-          "title": "XMLHttpRequest credentials",
-          "anchor": "xmlhttprequest-credentials"
-        },
-        {
-          "level": "3",
-          "title": "XHR document responses",
-          "anchor": "xhr-document-responses"
-        },
-        {
-          "level": "3",
-          "title": "Synchronous JavaScript dialog contract",
-          "anchor": "synchronous-javascript-dialog-contract"
-        },
-        {
-          "level": "3",
-          "title": "Before-unload confirmation contract",
-          "anchor": "before-unload-confirmation-contract"
-        },
-        {
-          "level": "3",
-          "title": "Dynamic module loading contract",
-          "anchor": "dynamic-module-loading-contract"
+          "title": "Dynamic modules and rooted files",
+          "anchor": "dynamic-modules-and-rooted-files"
         },
         {
           "level": "2",

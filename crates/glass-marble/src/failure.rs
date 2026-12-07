@@ -3,12 +3,17 @@ use serde::{Deserialize, Serialize};
 pub const MESSAGE: &str = "Couldn't get a reply from the model. Try again.";
 
 pub(crate) fn transient(error: &str) -> bool {
+    let normalized = error.to_ascii_lowercase();
     matches!(
         FailureInfo::of(error).category.as_str(),
         "network" | "timeout"
-    ) || ["HTTP 429", "HTTP 502", "HTTP 503", "HTTP 504"]
+    ) || ["http 429", "http 502", "http 503", "http 504"]
         .iter()
-        .any(|status| error.contains(status))
+        .any(|status| normalized.contains(status))
+}
+
+pub(crate) fn provider_limited(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("http 429")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,5 +74,12 @@ mod tests {
                     .contains("secret-token")
             );
         }
+    }
+
+    #[test]
+    fn lowercase_http_rate_limit_is_transient_and_identified_as_a_provider_limit() {
+        let error = "http 429: rate limit exceeded";
+        assert!(transient(error));
+        assert!(provider_limited(error));
     }
 }

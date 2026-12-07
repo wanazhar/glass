@@ -487,6 +487,8 @@ pub struct MarbleServer {
     prism: Option<Arc<PrismPool>>,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
+    /// The Core binary, for requests that need no open conversation.
+    core_binary: Option<std::path::PathBuf>,
     /// The TLS identity, when the operator serves https on the same port.
     tls: Option<Arc<crate::tls::TlsIdentity>>,
 }
@@ -529,7 +531,9 @@ impl MarbleServer {
             state.prune_threads();
             parts.events.attach_replies(&mut state);
             for (task, thread) in &state.task_threads {
-                parts.events.bind_thread(task, thread);
+                parts
+                    .events
+                    .bind_thread(task, thread, state.thread_chat(thread).as_deref());
             }
         }
         Self {
@@ -546,12 +550,14 @@ impl MarbleServer {
             login: LoginThrottle::default(),
             prism: None,
             crates: None,
+            core_binary: None,
             tls: None,
         }
     }
 
     /// Serve https on the same port next to plain http.
     pub fn with_tls(mut self, tls: Arc<crate::tls::TlsIdentity>) -> Self {
+        crate::human::set_secure_transport(true);
         self.tls = Some(tls);
         self
     }
@@ -566,6 +572,41 @@ impl MarbleServer {
     pub fn with_crates(mut self, crates: CrateMap) -> Self {
         self.crates = Some(crates);
         self
+    }
+
+    /// Ask Core itself for models and provider status.
+    pub fn with_core_binary(mut self, binary: std::path::PathBuf) -> Self {
+        self.core_binary = Some(binary);
+        self
+    }
+
+    fn core_call(&self, method: &str, params: Value) -> Option<Value> {
+        let binary = self.core_binary.as_ref()?;
+        let storage =
+            std::env::temp_dir().join(format!("glass-marble-core-ops-{}", std::process::id()));
+        let cwd = std::env::current_dir().ok()?;
+        match crate::core_ops::call(binary, &cwd, &storage, method, params) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                tracing::warn!(%error, method, "Core request failed");
+                None
+            }
+        }
+    }
+
+    /// Like [`Self::core_call`], inside a throwaway Core session.
+    fn core_session_call(&self, method: &str) -> Option<Value> {
+        let binary = self.core_binary.as_ref()?;
+        let storage =
+            std::env::temp_dir().join(format!("glass-marble-core-ops-{}", std::process::id()));
+        let cwd = std::env::current_dir().ok()?;
+        match crate::core_ops::call_in_session(binary, &cwd, &storage, method, json!({})) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                tracing::warn!(%error, method, "Core session request failed");
+                None
+            }
+        }
     }
 
     /// Route corrections through the engine lanes instead of one channel.
@@ -792,6 +833,13 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/commands" {
             return self.commands_response();
         }
+        if head.method == "GET" && path == "/api/human-input" {
+            return Response::json(200, json!({"requests": crate::human::pending()}))
+                .with_header("Cache-Control", "no-store");
+        }
+        if head.method == "POST" && path == "/api/human-input" {
+            return Self::answer_human_input(body).with_header("Cache-Control", "no-store");
+        }
         if head.method == "POST" && path == "/api/commands/execute" {
             return self.execute_command(body);
         }
@@ -909,6 +957,9 @@ impl MarbleServer {
             }
             if let Some(id) = rest.strip_suffix("/remove") {
                 return self.remove_marble(&decode_path_segment(id));
+            }
+            if let Some(id) = rest.strip_suffix("/tips/clear") {
+                return self.clear_tool_tips(&decode_path_segment(id));
             }
         }
         if head.method == "GET" && path == "/api/memory" {
@@ -1110,11 +1161,33 @@ impl MarbleServer {
 
     /// `GET /api/prism` — the marble roster and what it has done.
     fn prism_response(&self) -> Response {
-        let mut document = { self.lock_state().prism_document() };
+        let (mut document, tips) = {
+            let state = self.lock_state();
+            (state.prism_document(), json!(state.tool_tips))
+        };
         if let Value::Object(map) = &mut document {
             map.insert("engine".into(), json!(self.prism.is_some()));
+            map.insert("toolTips".into(), tips);
         }
         Response::json(200, document)
+    }
+
+    /// `POST /api/prism/marbles/{id}/tips/clear` — forget one Marble's tool tips.
+    fn clear_tool_tips(&self, id: &str) -> Response {
+        let cleared = {
+            let mut guard = self.lock_state();
+            let cleared = guard.tool_tips.remove(id).is_some();
+            if cleared {
+                guard.bump();
+            }
+            cleared
+        };
+        if cleared {
+            self.save_state();
+            self.events
+                .publish("", "", "prism", json!({"toolTipsCleared": id}));
+        }
+        Response::json(200, json!({"ok": true}))
     }
 
     /// `POST /api/prism/marbles` — add one named marble to the roster.
@@ -1547,18 +1620,41 @@ impl MarbleServer {
                 }
             }
         };
-        {
+        // A send to a marble with no chat yet is scoped to the marble, and its
+        // first turn gives the marble a chat; a retry arriving after that must
+        // still find the first send, so marble sends also match by marble.
+        let marble_scope = (path != "/api/everyone")
+            .then(|| {
+                parsed.get("marbleId").and_then(Value::as_str).or_else(|| {
+                    parsed
+                        .get("marbles")
+                        .and_then(Value::as_array)
+                        .and_then(|ids| ids.first())
+                        .and_then(Value::as_str)
+                })
+            })
+            .flatten()
+            .map(|id| format!("marble:{id}"));
+        let mut scopes = vec![scope.clone()];
+        scopes.extend(marble_scope.filter(|marble| marble != &scope));
+        // A client retry of a send that is still being accepted waits for
+        // that first send's answer instead of failing.
+        let retry_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
             let state = self.lock_state();
-            if let Some(previous) = state
-                .client_sends
-                .iter()
-                .find(|send| send.message.id == id && send.scopes.contains(&scope))
-            {
-                return match &previous.response {
-                    Some(response) => Response::json(previous.status, response.clone()),
-                    None => Response::error(409, "client_message_pending"),
-                };
+            let Some(previous) = state.client_sends.iter().find(|send| {
+                send.message.id == id && scopes.iter().any(|s| send.scopes.contains(s))
+            }) else {
+                break;
+            };
+            if let Some(response) = &previous.response {
+                return Response::json(previous.status, response.clone());
             }
+            if std::time::Instant::now() >= retry_deadline {
+                return Response::error(409, "client_message_pending");
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(100));
         }
         let client = crate::state::ClientMessage {
             id: id.into(),
@@ -1568,7 +1664,7 @@ impl MarbleServer {
             let mut state = self.lock_state();
             state.client_sends.push(crate::state::ClientSend {
                 message: client.clone(),
-                scopes: vec![scope.clone()],
+                scopes: scopes.clone(),
                 status: 202,
                 response: None,
             });
@@ -2010,7 +2106,7 @@ impl MarbleServer {
         });
         crate::everyone::claim(&mut state, source, source);
         state.record_failure(&conversation_id, source, error);
-        crate::everyone::mirror_settlement(&mut state, source, "", "failed");
+        crate::everyone::mirror_settlement(&mut state, source, "", "failed", &[]);
         state.bump();
         drop(state);
         self.save_state();
@@ -2459,6 +2555,9 @@ impl MarbleServer {
     }
 
     fn conversation_stats(&self, id: &str) -> Response {
+        // Core reports the session's model and window; token counts come from
+        // the `usage` events Core sent for this chat's turns.
+        let session = self.core_session_call("session/validate");
         let state = self.lock_state();
         let Some(conv) = state.conversations.iter().find(|c| c.id == id) else {
             return Response::error(404, "unknown_conversation");
@@ -2493,7 +2592,12 @@ impl MarbleServer {
             json!({
                 "conversationId": conv.id,
                 "marbleId": conv.marble_id.as_deref().unwrap_or("marble"),
-                "model": state.model.as_str(),
+                "model": session
+                    .as_ref()
+                    .and_then(|session| session["model"].as_str())
+                    .unwrap_or(state.model.as_str()),
+                "contextWindow": session.as_ref().map(|session| session["contextWindow"].clone()),
+                "imageInput": session.as_ref().map(|session| session["imageInput"].clone()),
                 "turns": turns,
                 "messages": messages,
                 "toolCalls": tool_calls,
@@ -2506,85 +2610,33 @@ impl MarbleServer {
     }
 
     fn compact_conversation(&self, id: &str) -> Response {
-        let compacted = {
+        let core = {
             let mut state = self.lock_state();
-            if !state.conversations.iter().any(|c| c.id == id) {
+            let Some(record) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
-            }
-            let matching_indices: Vec<usize> = state
+            };
+            let messages = state
                 .transcript
                 .iter()
-                .enumerate()
-                .filter(|(_, e)| e.conversation_id == id)
-                .map(|(i, _)| i)
-                .collect();
-            if matching_indices.len() <= 6 {
-                return Response::json(
-                    200,
-                    json!({"ok": true, "compacted": 0, "remaining": matching_indices.len()}),
-                );
+                .filter(|e| {
+                    e.conversation_id == id && matches!(e.kind.as_str(), "user" | "assistant")
+                })
+                .count();
+            if messages < 2 {
+                return Response::json(200, json!({"ok": true, "compacted": 0, "queued": false}));
             }
-            let drop_count = matching_indices.len() - 4;
-            let dropped_entries: Vec<crate::state::TranscriptEntry> = matching_indices
-                [..drop_count]
-                .iter()
-                .map(|&i| state.transcript[i].clone())
-                .collect();
-            let retained_entries: Vec<crate::state::TranscriptEntry> = matching_indices
-                [drop_count..]
-                .iter()
-                .map(|&i| state.transcript[i].clone())
-                .collect();
-            let summary = summarize_compacted_entries(&dropped_entries);
-            let drop_set: std::collections::HashSet<usize> =
-                matching_indices[..drop_count].iter().copied().collect();
-            let mut idx = 0usize;
-            state.transcript.retain(|_| {
-                let keep = !drop_set.contains(&idx);
-                idx += 1;
-                keep
-            });
-            state.push_transcript(crate::state::TranscriptEntry {
-                id: format!("compact-{}", crate::next_request_id()),
-                conversation_id: id.to_string(),
-                kind: "system".into(),
-                text: format!("Compacted {drop_count} earlier entries."),
-                at: now_millis(),
-                ..Default::default()
-            });
-            let record = state.conversation_mut(id);
-            let combined_summary = if record.compaction_summary.trim().is_empty() {
-                summary
-            } else if summary.trim().is_empty() {
-                record.compaction_summary.clone()
-            } else {
-                const MAX_COMBINED_SUMMARY_BYTES: usize = 10_000;
-                let joined = format!("{}\n{}", record.compaction_summary.trim(), summary.trim());
-                if joined.len() > MAX_COMBINED_SUMMARY_BYTES {
-                    let mut start = joined.len() - MAX_COMBINED_SUMMARY_BYTES;
-                    while start < joined.len() && !joined.is_char_boundary(start) {
-                        start += 1;
-                    }
-                    let tail = &joined[start..];
-                    tail.find('\n')
-                        .map_or(tail, |nl| &tail[nl + 1..])
-                        .to_string()
-                } else {
-                    joined
-                }
-            };
-            record.engine_conversation_id.clear();
-            record.needs_engine_session = true;
-            record.compaction_summary = combined_summary.clone();
-            record.seed_context =
-                crate::state::format_seed_context(&retained_entries, Some(&combined_summary));
+            if record.engine_conversation_id.is_empty() && record.engine_fork.is_none() {
+                return Response::json(200, json!({"ok": true, "compacted": 0, "queued": false}));
+            }
+            // Core runs its tiered compaction (trim, summary, eviction) on this
+            // same conversation before the next turn, keeping state notes and
+            // the todo. It is backend-only: no transcript row and no event.
+            state.conversation_mut(id).compact_next = true;
             state.bump();
-            drop_count
+            messages
         };
         self.save_state();
-        self.events
-            .publish(id, "", "conversation", json!({"compacted": compacted}));
-        Response::json(200, json!({"ok": true, "compacted": compacted}))
+        Response::json(200, json!({"ok": true, "compacted": core, "queued": true}))
     }
 
     fn fork_conversation(&self, id: &str, body: &str) -> Response {
@@ -2600,11 +2652,43 @@ impl MarbleServer {
             let Some(source) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
             };
+            let copied_sources: Vec<crate::state::TranscriptEntry> = state
+                .transcript
+                .iter()
+                .filter(|e| e.conversation_id == id)
+                .cloned()
+                .collect();
+            let mut hidden_facts = source.hidden_facts.clone();
+            if let Some(target) = up_to_entry {
+                let branch_from = copied_sources
+                    .iter()
+                    .position(|entry| entry.id == target)
+                    .and_then(|pos| {
+                        let kept_task = &copied_sources[pos].task_id;
+                        copied_sources[pos + 1..]
+                            .iter()
+                            .find(|entry| !entry.task_id.is_empty() && entry.task_id != *kept_task)
+                            .map(|entry| entry.at)
+                    });
+                if let Some(branch_from) = branch_from {
+                    let added = state
+                        .memory
+                        .facts
+                        .iter()
+                        .filter(|fact| fact.conversation_id == id && fact.created_at >= branch_from)
+                        .filter(|fact| !hidden_facts.contains(&fact.id))
+                        .map(|fact| fact.id.clone())
+                        .collect::<Vec<_>>();
+                    hidden_facts.extend(added);
+                }
+            }
             let mut copied: Vec<crate::state::TranscriptEntry> = Vec::new();
+            let mut renamed = std::collections::HashMap::new();
             for entry in state.transcript.iter().filter(|e| e.conversation_id == id) {
                 let mut cloned = entry.clone();
                 cloned.conversation_id = new_id.clone();
                 cloned.id = format!("fork-{}", crate::next_request_id());
+                renamed.insert(entry.id.clone(), cloned.id.clone());
                 copied.push(cloned);
                 if up_to_entry.is_some_and(|target| entry.id == target) {
                     break;
@@ -2622,12 +2706,97 @@ impl MarbleServer {
             record.lane = crate::state::ConversationRecord::UNASSIGNED_LANE;
             record.needs_engine_session = true;
             record.compaction_summary = source.compaction_summary.clone();
+            record.rewinds = source
+                .rewinds
+                .iter()
+                .filter_map(|r| {
+                    Some(crate::state::Rewind {
+                        to: renamed.get(&r.to)?.clone(),
+                        marker: renamed.get(&r.marker)?.clone(),
+                    })
+                })
+                .collect();
+            record.hidden_facts = hidden_facts;
+            // A chat with its own Core store forks inside a copy of that store,
+            // so Core still owns the forked context.
+            let store_ready = !source.private_storage
+                || self
+                    .store
+                    .as_ref()
+                    .and_then(|store| {
+                        Some((
+                            store.conversation_root(id)?,
+                            store.conversation_root(&new_id)?,
+                        ))
+                    })
+                    .filter(|(from, _)| from.is_dir())
+                    .is_some_and(|(from, to)| {
+                        copy_dir(&from, &to).is_ok() && {
+                            let memory = crate::conversation::chat_memory_file;
+                            if let Some((old, new)) = memory(&from, &self.chat_workspace(id, &from))
+                                .zip(memory(&to, &to.join("workspace")))
+                                .filter(|(old, _)| old.is_file())
+                            {
+                                let _ = new.parent().map(std::fs::create_dir_all);
+                                let _ = std::fs::copy(old, new);
+                            }
+                            true
+                        }
+                    });
+            if !source.engine_conversation_id.is_empty() && store_ready {
+                let as_of = up_to_entry.and_then(|target| {
+                    let entries: Vec<&crate::state::TranscriptEntry> =
+                        copied_sources.iter().collect();
+                    let pos = entries.iter().position(|e| e.id == target)?;
+                    let kept = entries[pos].task_id.clone();
+                    let later = entries[pos + 1..]
+                        .iter()
+                        .map(|e| e.task_id.clone())
+                        .find(|task| !task.is_empty() && *task != kept)?;
+                    source.checkpoint_at(&later)
+                });
+                if up_to_entry.is_none() || as_of.is_some() {
+                    // A rewind not yet applied to Core is where the chat's
+                    // context really is, so the fork starts there too.
+                    let pending = source.engine_fork.clone().filter(|_| up_to_entry.is_none());
+                    record.engine_fork = Some(pending.or_else(|| as_of.clone()).unwrap_or(
+                        crate::state::EngineFork {
+                            conversation: source.engine_conversation_id.clone(),
+                            as_of: None,
+                        },
+                    ));
+                    record.needs_engine_session = false;
+                    if source.private_storage {
+                        record.private_storage = true;
+                        if let Some(as_of) = &as_of
+                            && let Some(root) = self
+                                .store
+                                .as_ref()
+                                .and_then(|s| s.conversation_root(&new_id))
+                        {
+                            crate::conversation::restore_memory_at(
+                                &root,
+                                &root,
+                                &root.join("workspace"),
+                                &as_of.memory_key(),
+                            );
+                        }
+                    } else {
+                        record.lane = source.lane;
+                    }
+                }
+            }
             let summary_opt = if source.compaction_summary.trim().is_empty() {
                 None
             } else {
                 Some(source.compaction_summary.as_str())
             };
-            record.seed_context = crate::state::format_seed_context(&copied, summary_opt);
+            if record.engine_fork.is_none() {
+                record.seed_context = crate::state::format_seed_context(
+                    &crate::state::in_context(&copied, &record.rewinds),
+                    summary_opt,
+                );
+            }
             let snapshot = record.clone();
             for entry in copied {
                 state.push_transcript(entry);
@@ -2645,6 +2814,14 @@ impl MarbleServer {
         Response::json(201, json!({"ok": true, "conversation": created}))
     }
 
+    /// The workspace a private chat's Core works in; group chats share one.
+    fn chat_workspace(&self, id: &str, root: &std::path::Path) -> std::path::PathBuf {
+        crate::everyone::group_session_thread(id)
+            .and_then(|thread| self.store.as_ref()?.conversation_root(thread))
+            .unwrap_or_else(|| root.to_path_buf())
+            .join("workspace")
+    }
+
     fn rewind_conversation(&self, id: &str, body: &str) -> Response {
         let parsed: Value = match serde_json::from_str(body) {
             Ok(v) => v,
@@ -2653,55 +2830,98 @@ impl MarbleServer {
         let Some(entry_id) = parsed.get("entryId").and_then(Value::as_str) else {
             return Response::error(400, "missing_entry_id");
         };
-        let removed = {
+        let (rewound, forked) = {
             let mut state = self.lock_state();
-            if !state.conversations.iter().any(|c| c.id == id) {
+            let Some(record) = state.conversations.iter().find(|c| c.id == id).cloned() else {
                 return Response::error(404, "unknown_conversation");
-            }
-            let Some(pos) = state
-                .transcript
-                .iter()
-                .position(|e| e.conversation_id == id && e.id == entry_id)
-            else {
-                return Response::error(404, "unknown_entry");
             };
-            let mut idx = 0usize;
-            let mut dropped = 0usize;
-            state.transcript.retain(|e| {
-                let keep = !(e.conversation_id == id && idx > pos);
-                if !keep {
-                    dropped += 1;
-                }
-                idx += 1;
-                keep
-            });
-            let retained_entries: Vec<crate::state::TranscriptEntry> = state
+            let entries: Vec<crate::state::TranscriptEntry> = state
                 .transcript
                 .iter()
                 .filter(|e| e.conversation_id == id)
                 .cloned()
                 .collect();
+            let Some(pos) = entries.iter().position(|e| e.id == entry_id) else {
+                return Response::error(404, "unknown_entry");
+            };
+            let kept_task = entries[pos].task_id.clone();
+            let later_entry = entries[pos + 1..]
+                .iter()
+                .find(|entry| !entry.task_id.is_empty() && entry.task_id != kept_task);
+            let later_task = later_entry.map(|entry| entry.task_id.clone());
+            let undone_from = later_entry.map(|entry| entry.at);
+            let rewound = entries[pos + 1..]
+                .iter()
+                .filter(|e| matches!(e.kind.as_str(), "user" | "assistant"))
+                .count();
+            let checkpoint = later_task
+                .as_ref()
+                .and_then(|task| record.checkpoint_at(task));
+            let forked = checkpoint.is_some();
+            if record.private_storage
+                && let Some(checkpoint) = &checkpoint
+                && let Some(root) = self.store.as_ref().and_then(|s| s.conversation_root(id))
+            {
+                crate::conversation::restore_memory_at(
+                    &root,
+                    &root,
+                    &self.chat_workspace(id, &root),
+                    &checkpoint.memory_key(),
+                );
+            }
+            let context = crate::state::in_context(&entries[..=pos], &record.rewinds);
+            let marker = format!("rewind-{}", crate::next_request_id());
             let record = state.conversation_mut(id);
-            record.engine_conversation_id.clear();
-            record.needs_engine_session = true;
-            record.seed_context = crate::state::format_seed_context(&retained_entries, None);
+            for later in &entries[pos + 1..] {
+                if later.task_id != kept_task {
+                    record.remove_checkpoint(&later.task_id);
+                }
+            }
+            record.rewinds.push(crate::state::Rewind {
+                to: entry_id.to_string(),
+                marker: marker.clone(),
+            });
+            if let Some(checkpoint) = checkpoint {
+                // Core's rewind is context-only: the engine forks at the
+                // checkpoint before the next turn, and the chat keeps every row.
+                record.engine_fork = Some(checkpoint);
+            } else {
+                record.engine_conversation_id.clear();
+                record.needs_engine_session = true;
+                record.seed_context = crate::state::format_seed_context(&context, None);
+            }
+            state.push_transcript(crate::state::TranscriptEntry {
+                id: marker,
+                conversation_id: id.to_string(),
+                kind: "system".into(),
+                text: "Rewound to an earlier message. The messages after it stay here for reference, but they are no longer in context.".into(),
+                at: now_millis(),
+                ..Default::default()
+            });
+            if let Some(undone_from) = undone_from {
+                state
+                    .memory
+                    .facts
+                    .retain(|fact| fact.conversation_id != id || fact.created_at < undone_from);
+            }
             state.bump();
-            dropped
+            (rewound, forked)
         };
         self.save_state();
         self.events.publish(
             id,
             "",
             "conversation",
-            json!({"rewound": removed, "entryId": entry_id}),
+            json!({"rewound": rewound, "entryId": entry_id, "core": forked}),
         );
         Response::json(
             200,
-            json!({"ok": true, "removed": removed, "entryId": entry_id}),
+            json!({"ok": true, "removed": 0, "rewound": rewound, "entryId": entry_id, "core": forked}),
         )
     }
 
     fn models_response(&self) -> Response {
+        let core = self.core_call("models/list", json!({}));
         let state = self.lock_state();
         let active = if !state.model.trim().is_empty() {
             state.model.trim().to_string()
@@ -2709,6 +2929,15 @@ impl MarbleServer {
             std::env::var("MARBLE_OPENAI_COMPAT_MODEL")
                 .or_else(|_| std::env::var("GLASS_MODEL"))
                 .unwrap_or_default()
+        };
+        let active = if active.is_empty() {
+            core.as_ref()
+                .and_then(|core| core["currentModel"].as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        } else {
+            active
         };
         let mut models = Vec::new();
         if !active.is_empty() {
@@ -2726,10 +2955,36 @@ impl MarbleServer {
                 }));
             }
         }
-        Response::json(200, json!({"activeModel": active, "models": models}))
+        if let Some(listed) = core.as_ref().and_then(|core| core["models"].as_array()) {
+            for model in listed {
+                let id = model["id"]
+                    .as_str()
+                    .or_else(|| model.as_str())
+                    .unwrap_or_default();
+                if !id.is_empty() && !models.iter().any(|m| m["id"] == id) {
+                    models.push(json!({
+                        "id": id,
+                        "active": false,
+                        "imageInput": model["imageInput"].as_bool().unwrap_or(true),
+                    }));
+                }
+            }
+        }
+        Response::json(
+            200,
+            json!({"activeModel": active, "models": models, "core": core.is_some()}),
+        )
     }
 
     fn auth_status_response(&self) -> Response {
+        if let Some(status) = self.core_call("auth/status", json!({})) {
+            let ready = status["credentialReady"].as_bool().unwrap_or(false);
+            let session = self.core_session_call("session/validate");
+            return Response::json(
+                200,
+                json!({"ready": ready, "core": status, "session": session}),
+            );
+        }
         let openai_compat = std::env::var("MARBLE_OPENAI_COMPAT_API_KEY")
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
@@ -2754,11 +3009,25 @@ impl MarbleServer {
     }
 
     fn commands_response(&self) -> Response {
+        let core: Vec<Value> = self
+            .core_call("commands/list", json!({}))
+            .and_then(|catalogue| catalogue["commands"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|command| command["runtimeMode"] == "runtime")
+            .map(|command| {
+                json!({
+                    "name": command["name"],
+                    "description": command["description"],
+                    "source": "core",
+                })
+            })
+            .collect();
         Response::json(
             200,
             json!({
+                "core": core,
                 "commands": [
-                    {"name": "compact", "description": "Compact older messages in this conversation"},
                     {"name": "fork", "description": "Fork this conversation into a new chat"},
                     {"name": "rewind", "description": "Rewind conversation context to an earlier message"},
                     {"name": "stats", "description": "Show token and tool usage for this conversation"},
@@ -2767,6 +3036,49 @@ impl MarbleServer {
                 ]
             }),
         )
+    }
+
+    fn answer_human_input(body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let ticket = parsed["ticket"].as_str().unwrap_or_default();
+        if parsed["cancel"].as_bool() != Some(true)
+            && let Some(answers) = parsed["answers"].as_array()
+        {
+            let answers: Option<Vec<Vec<String>>> = answers
+                .iter()
+                .map(|chosen| {
+                    chosen
+                        .as_array()?
+                        .iter()
+                        .map(|a| a.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .collect();
+            let Some(answers) = answers else {
+                return Response::error(400, "invalid_answer");
+            };
+            return match crate::human::answer_questions(ticket, answers) {
+                Ok(()) => Response::json(200, json!({"ok": true})),
+                Err("unknown_request") => Response::error(404, "unknown_request"),
+                Err(error) => Response::error(400, error),
+            };
+        }
+        let secret = if parsed["cancel"].as_bool() == Some(true) {
+            None
+        } else {
+            match parsed["secret"].as_str() {
+                Some(secret) => Some(secret.to_owned()),
+                None => return Response::error(400, "secret_or_cancel_required"),
+            }
+        };
+        match crate::human::answer(ticket, secret) {
+            Ok(()) => Response::json(200, json!({"ok": true})),
+            Err("unknown_request") => Response::error(404, "unknown_request"),
+            Err(error) => Response::error(400, error),
+        }
     }
 
     fn execute_command(&self, body: &str) -> Response {
@@ -2787,10 +3099,16 @@ impl MarbleServer {
             "compact" => self.compact_conversation(conversation_id),
             "fork" => self.fork_conversation(conversation_id, body),
             "rewind" => self.rewind_conversation(conversation_id, body),
-            "stats" => self.conversation_stats(conversation_id),
+            "stats" => with_text(self.conversation_stats(conversation_id), stats_text),
             "clear" => self.clear_everyone(),
-            "models" => self.models_response(),
-            _ => Response::json(404, json!({"error": "unknown_command", "name": name})),
+            "models" => with_text(self.models_response(), models_text),
+            _ => match self.core_call(
+                "commands/execute",
+                json!({"name": name, "arguments": parsed["arguments"].as_str().unwrap_or("")}),
+            ) {
+                Some(result) => Response::json(200, json!({"core": true, "result": result})),
+                None => Response::json(404, json!({"error": "unknown_command", "name": name})),
+            },
         }
     }
 
@@ -3277,7 +3595,7 @@ impl MarbleServer {
             }
             for (task, thread) in &deleted.task_threads {
                 if !state.task_threads.contains_key(task) {
-                    events.bind_thread(task, thread);
+                    events.bind_thread(task, thread, deleted.thread_chat(thread).as_deref());
                 }
             }
             events.publish_replies(&deleted);
@@ -4917,6 +5235,17 @@ impl MarbleServer {
             let Some(marble) = self.lock_state().prism.get(&id).cloned() else {
                 return Response::error(404, "unknown_marble");
             };
+            // A Marble busy in another chat takes this message next instead
+            // of refusing it; its own chat still steers or follows up.
+            let busy_here = {
+                let chat = conversation_id
+                    .clone()
+                    .unwrap_or_else(|| marble.conversation_id.clone());
+                self.lock_state().tasks.iter().any(|task| {
+                    task.marble_id == id && task.status == "running" && task.conversation_id == chat
+                })
+            };
+            let queue_if_busy = queue_if_busy || !busy_here;
             let mut response = if let Some(pool) = self.prism.as_ref() {
                 match pool.dispatch_private_chat(
                     &text,
@@ -5504,7 +5833,7 @@ impl MarbleServer {
                 });
                 guard.routines.note_settled(task_id, "cancelled");
                 crate::everyone::claim(&mut guard, task_id, task_id);
-                crate::everyone::mirror_settlement(&mut guard, task_id, "", "cancelled");
+                crate::everyone::mirror_settlement(&mut guard, task_id, "", "cancelled", &[]);
                 guard.bump();
                 true
             } else {
@@ -5799,6 +6128,8 @@ impl MarbleServer {
             }
             let response = if head.method == "GET" && head.path() == "/api/tls-proof" {
                 self.tls_proof(&head, tls)
+            } else if !tls && carries_secret(&head, &body) {
+                Response::error(403, "secret_needs_https")
             } else {
                 self.handle_request_from(&head, &body, peer)
             };
@@ -6193,6 +6524,77 @@ impl<S: Write> Write for IoBuf<S> {
 }
 
 /// A TLS handshake record: content type 0x16, version 0x03 0x00..0x04.
+/// Add a plain-language `text` line to a command's structured result.
+fn with_text(response: Response, text: fn(&Value) -> String) -> Response {
+    match serde_json::from_str::<Value>(&response.body) {
+        Ok(mut value) if response.status == 200 => {
+            value["text"] = json!(text(&value));
+            Response::json(200, value)
+        }
+        _ => response,
+    }
+}
+
+fn stats_text(stats: &Value) -> String {
+    let n = |key: &str| stats[key].as_u64().unwrap_or(0);
+    let count = |key: &str, one: &str, many: &str| {
+        let value = n(key);
+        format!("{value} {}", if value == 1 { one } else { many })
+    };
+    let mut text = format!(
+        "{}, {}, {}\n{} input and {} output tokens ({} read from cache)",
+        count("turns", "turn", "turns"),
+        count("messages", "message", "messages"),
+        count("toolCalls", "tool call", "tool calls"),
+        n("inputTokens"),
+        n("outputTokens"),
+        n("cacheReadTokens"),
+    );
+    if let Some(model) = stats["model"].as_str().filter(|m| !m.is_empty()) {
+        text.push_str(&format!("\nModel: {model}"));
+        if let Some(window) = stats["contextWindow"].as_u64() {
+            text.push_str(&format!(", {window}-token context"));
+        }
+    }
+    text
+}
+
+fn models_text(models: &Value) -> String {
+    let active = models["activeModel"].as_str().unwrap_or_default();
+    let others: Vec<&str> = models["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["id"].as_str())
+        .filter(|id| *id != active)
+        .collect();
+    let mut text = if active.is_empty() {
+        "No model is set.".to_string()
+    } else {
+        format!("Using {active}.")
+    };
+    if !others.is_empty() {
+        let shown = others
+            .iter()
+            .take(8)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!("\nAlso available: {shown}"));
+        if others.len() > 8 {
+            text.push_str(&format!(" and {} more", others.len() - 8));
+        }
+    }
+    text
+}
+
+/// A secret answer, which must never travel over plain HTTP.
+fn carries_secret(head: &RequestHead, body: &str) -> bool {
+    head.method == "POST"
+        && head.path() == "/api/human-input"
+        && serde_json::from_str::<Value>(body).is_ok_and(|parsed| parsed["secret"].is_string())
+}
+
 fn is_tls_handshake(buf: &[u8]) -> bool {
     buf.len() >= 3 && buf[0] == 0x16 && buf[1] == 0x03 && buf[2] <= 0x04
 }
@@ -6251,34 +6653,18 @@ pub fn pending_approvals(approvals: &ApprovalInbox) -> Vec<PendingApproval> {
     approvals.pending()
 }
 
-fn summarize_compacted_entries(entries: &[crate::state::TranscriptEntry]) -> String {
-    const MAX_SUMMARY_CHARS: usize = 8_000;
-    let mut out = String::from("Summary of compacted earlier turns:");
-    let mut added = false;
-    for entry in entries {
-        if entry.kind != "user" && entry.kind != "assistant" {
-            continue;
-        }
-        let body = entry.text.trim();
-        if body.is_empty() {
-            continue;
-        }
-        let label = if entry.kind == "user" {
-            "User"
-        } else if !entry.speaker_name.trim().is_empty() {
-            entry.speaker_name.trim()
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
         } else {
-            "Assistant"
-        };
-        let snippet: String = body.chars().take(600).collect();
-        let line = format!("\n- {label}: {snippet}");
-        if out.len() + line.len() > MAX_SUMMARY_CHARS {
-            break;
+            std::fs::copy(entry.path(), target)?;
         }
-        out.push_str(&line);
-        added = true;
     }
-    if added { out } else { String::new() }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -6366,6 +6752,17 @@ mod tests {
         // A real ClientHello head: handshake record, TLS 1.0 on the wire.
         assert!(is_tls_handshake(&[0x16, 0x03, 0x01, 0x01, 0x2f]));
         assert!(!is_tls_handshake(b"GET / HTTP/1.1\r\n"));
+        let answer = RequestHead::new("POST", "/api/human-input");
+        assert!(carries_secret(&answer, r#"{"ticket":"t","secret":"s"}"#));
+        assert!(!carries_secret(&answer, r#"{"ticket":"t","cancel":true}"#));
+        assert!(!carries_secret(
+            &answer,
+            r#"{"ticket":"t","answers":[["a"]]}"#
+        ));
+        assert!(!carries_secret(
+            &RequestHead::new("POST", "/api/turns"),
+            r#"{"secret":"s"}"#
+        ));
         assert!(!is_tls_handshake(b"POST /api/turns HTTP/1.1\r\n"));
         assert!(!is_tls_handshake(b""));
         assert!(!is_tls_handshake(&[0x16]));

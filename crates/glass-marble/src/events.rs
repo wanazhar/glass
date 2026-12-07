@@ -32,7 +32,8 @@ struct BusState {
     pending_ids: std::collections::HashMap<String, String>,
     reply_revision: u64,
     replies_initialized: bool,
-    task_threads: std::collections::HashMap<String, String>,
+    /// Task → (thread, the chat it lives in when only that chat's rows join it).
+    task_threads: std::collections::HashMap<String, (String, Option<String>)>,
     sequence: u64,
     recent: VecDeque<TurnEvent>,
     subscribers: Vec<mpsc::SyncSender<TurnEvent>>,
@@ -121,8 +122,10 @@ impl EventBus {
         }
     }
 
-    pub fn bind_thread(&self, task: &str, thread: &str) {
-        self.lock().task_threads.insert(task.into(), thread.into());
+    pub fn bind_thread(&self, task: &str, thread: &str, local: Option<&str>) {
+        self.lock()
+            .task_threads
+            .insert(task.into(), (thread.into(), local.map(str::to_string)));
     }
     pub fn unbind_thread(&self, task: &str) {
         self.lock().task_threads.remove(task);
@@ -145,7 +148,9 @@ impl EventBus {
         mut data: Value,
     ) -> TurnEvent {
         let mut state = self.lock();
-        if let Some(thread) = state.task_threads.get(task_id) {
+        if let Some((thread, local)) = state.task_threads.get(task_id)
+            && local.as_deref().is_none_or(|chat| chat == conversation_id)
+        {
             if !data.is_object() {
                 data = json!({"value":data});
             }
@@ -356,10 +361,10 @@ mod tests {
         state
             .everyone_pending
             .insert("task:later".into(), "marble".into());
-        crate::everyone::mirror_settlement(&mut state, "later", "buffered", "completed");
+        crate::everyone::mirror_settlement(&mut state, "later", "buffered", "completed", &[]);
         bus.publish_replies(&state);
         assert!(bus.since(0).is_empty());
-        crate::everyone::mirror_settlement(&mut state, "lead", "", "cancelled");
+        crate::everyone::mirror_settlement(&mut state, "lead", "", "cancelled", &[]);
         bus.publish_replies(&state);
         bus.publish_replies(&state);
         let replies = bus.since(0);

@@ -307,6 +307,13 @@ pub struct Agent<'a> {
     hosted: Option<HostedExecution<'a>>,
     mixed_hosted: Option<HostedExecution<'a>>,
     host_attachments: Vec<Record>,
+    /// Tool results since this request began or its last goal check.
+    goal_check_results: usize,
+    /// Goal checks given on this request, so later ones can ask for the answer.
+    goal_checks: usize,
+    /// Identical web reads made on this request. Kept here, not read from the
+    /// transcript, so a read compaction dropped still counts as done.
+    request_reads: std::collections::HashMap<String, usize>,
     pub provider: &'a dyn Provider,
     pub session: &'a mut Session,
     pub state: &'a mut State,
@@ -342,6 +349,7 @@ pub struct Agent<'a> {
     human: Option<HumanDecision<'a>>,
     /// Host negotiated masked secret entry over a verified Connect ingress.
     masked_secret_input: bool,
+    host_secure_transport: bool,
     approved_calls: std::collections::HashMap<String, String>,
     /// Cached system-prompt contribution from extensions.
     ext_prompt: String,
@@ -359,6 +367,11 @@ pub struct Agent<'a> {
     runtime_turn_hash: Option<String>,
     recovering: bool,
     read_only: bool,
+    /// Host-selected subset of Core's native tools for a mixed session;
+    /// `None` keeps every native tool.
+    native_allow: Option<std::collections::HashSet<String>>,
+    /// Whether a mixed session also offers Core's browser tools.
+    mixed_browser: bool,
     automatic_memory: bool,
     /// Pre-tool-use shell hook (wave E); None = no hook configured.
     pre_tool_hook: Option<crate::hooks_shell::PreToolUse>,
@@ -573,6 +586,9 @@ impl<'a> Agent<'a> {
             hosted: None,
             mixed_hosted: None,
             host_attachments: Vec::new(),
+            goal_check_results: 0,
+            goal_checks: 0,
+            request_reads: std::collections::HashMap::new(),
             provider,
             session,
             state,
@@ -592,6 +608,7 @@ impl<'a> Agent<'a> {
             input_keys: None,
             human: None,
             masked_secret_input: false,
+            host_secure_transport: false,
             approved_calls: std::collections::HashMap::new(),
             ext_prompt: String::new(),
             prefix_bytes: 0,
@@ -605,6 +622,8 @@ impl<'a> Agent<'a> {
             runtime_turn_hash: None,
             recovering: false,
             read_only: false,
+            native_allow: None,
+            mixed_browser: false,
             automatic_memory: true,
             checkpoint_tools: false,
             pre_tool_hook: None,
@@ -684,7 +703,8 @@ impl<'a> Agent<'a> {
     /// The terminal key reader remains a trusted local prompt.
     fn secret_tools_enabled(&self) -> bool {
         if self.human.is_some() {
-            self.masked_secret_input && crate::connect::secret_transport_available()
+            self.masked_secret_input
+                && (self.host_secure_transport || crate::connect::secret_transport_available())
         } else {
             self.input_keys.is_some()
         }
@@ -743,12 +763,26 @@ impl<'a> Agent<'a> {
             }
             tools
         };
-        if !self.read_only && self.mixed_hosted.is_none() {
+        if !self.read_only && (self.mixed_hosted.is_none() || self.mixed_browser) {
             tools.extend(crate::browser_tools::schemas());
         }
         tools.extend(desktop_schemas_for_state(desktop_state, self.read_only));
         if crate::team::actor_context(&self.session.id).is_some() {
             tools.push(crate::team::schema());
+        }
+        if let Some(allow) = &self.native_allow {
+            // Asking the person is the host's negotiated channel, not a
+            // native capability a tool selection can take away.
+            tools.retain(|(name, _, _)| {
+                allow.contains(name)
+                    || matches!(
+                        name.as_str(),
+                        "ask_user_question"
+                            | "request_secret"
+                            | "web_secret_request"
+                            | "revoke_secret"
+                    )
+            });
         }
         if let Some((host_tools, _)) = &self.mixed_hosted {
             tools.extend(host_tools.iter().cloned());
@@ -863,6 +897,27 @@ impl<'a> Agent<'a> {
     /// Enable remote secret tools after the host negotiated masked secret entry.
     pub fn with_masked_secret_input(mut self, on: bool) -> Self {
         self.masked_secret_input = on;
+        self
+    }
+
+    /// A person who declines in the terminal stops the turn; one who declines
+    /// a host's prompt leaves the model to carry on without the answer.
+    fn declined_answer(&mut self, mut value: serde_json::Value) -> serde_json::Value {
+        if value["status"] == "cancelled" {
+            if self.human.is_some() {
+                value["note"] = serde_json::json!(
+                    "The person declined. Carry on without it and say plainly what you could not do."
+                );
+            } else {
+                self.steer = Some(String::new());
+            }
+        }
+        value
+    }
+
+    /// Trust a runtime host that serves its own masked prompt over HTTPS.
+    pub fn with_host_secure_transport(mut self, on: bool) -> Self {
+        self.host_secure_transport = on;
         self
     }
 
@@ -1017,6 +1072,18 @@ impl<'a> Agent<'a> {
         self
     }
 
+    /// Restrict a mixed session to the named Core tools and choose whether
+    /// it also gets the browser tools. Host-registered tools are unaffected.
+    pub fn with_native_tools(
+        mut self,
+        allow: Option<std::collections::HashSet<String>>,
+        browser: bool,
+    ) -> Self {
+        self.native_allow = allow;
+        self.mixed_browser = browser;
+        self
+    }
+
     pub fn with_image_input(mut self, enabled: bool) -> Self {
         self.image_input = enabled;
         self
@@ -1116,7 +1183,7 @@ impl<'a> Agent<'a> {
 
         let system = self.effective_system();
         if self.empty_correction {
-            messages.push(Message::User("Continue the current task from the existing tool results. Your last response contained reasoning but no answer. Produce an answer or valid tool call now; do not repeat completed actions. Keep reasoning brief.".into()));
+            messages.push(Message::User("Continue the current task from the existing tool results. Your preceding response contained reasoning but no answer. Produce an answer or valid tool call now; do not repeat completed actions. Keep reasoning brief.".into()));
         }
         let model = self.provider.model().to_string();
 
@@ -1611,6 +1678,9 @@ impl<'a> Agent<'a> {
         if let Some(error) = &self.checklist_error {
             return Err(provider::Error::Config(error.clone()));
         }
+        self.goal_check_results = 0;
+        self.goal_checks = 0;
+        self.request_reads.clear();
         self.session.validate_writes();
         if let Some(error) = self.session.write_error() {
             return Err(provider::Error::Config(format!(
@@ -1744,7 +1814,7 @@ impl<'a> Agent<'a> {
         for round in 0..self.max_tool_rounds {
             crate::team::record_notices(self.session).map_err(provider::Error::Config)?;
             let mut pressure_retries = 0;
-            let out = loop {
+            let mut out = loop {
                 let result = match self.turn(&mut pump) {
                     Ok(out) => out,
                     Err(provider::Error::Status(status, ref detail))
@@ -1905,6 +1975,12 @@ impl<'a> Agent<'a> {
             // batch before any side effect, resolve every call, then re-ask.
             let tool_validation_started = std::time::Instant::now();
             let schemas = self.request_tool_schemas.as_deref().unwrap_or_default();
+            for call in &mut out.tool_calls {
+                if let Some(name) = crate::tool_repair::separator_match(&call.name, schemas) {
+                    call.name = name;
+                }
+                crate::tool_repair::unwrap_encoded_arguments(call, schemas);
+            }
             let errors: Vec<_> = out
                 .tool_calls
                 .iter()
@@ -1969,6 +2045,8 @@ impl<'a> Agent<'a> {
                 }
                 continue;
             }
+            // Only consecutive rejected batches mean the model is stuck.
+            repairs = 0;
 
             // Independent calls run together. Correctness comes from the
             // plan, not from hope: same-path writes are serialized, destructive
@@ -2027,7 +2105,19 @@ impl<'a> Agent<'a> {
                     // Canonical keys also resolve escaped/duplicate JSON keys
                     // consistently; raw arguments remain in the intent record.
                     executable_call.arguments = crate::tool_repair::wire_arguments(&call.arguments);
-                    executable.push(executable_call);
+                    if let Some(body) = self.repeated_read(&executable_call) {
+                        self.session.append_tool_result(
+                            Record::ToolResult {
+                                name: call.name.clone(),
+                                call_id: call.id.clone(),
+                                body,
+                                is_error: Some(true),
+                            },
+                            Some(true),
+                        );
+                    } else {
+                        executable.push(executable_call);
+                    }
                 }
             }
             if let Some(trace_id) = self.active_trace_id {
@@ -2066,6 +2156,21 @@ impl<'a> Agent<'a> {
             if self.steer.is_none() {
                 for record in std::mem::take(&mut self.host_attachments) {
                     self.session.append(record);
+                }
+                // After the whole batch, so the nudge never splits a call
+                // from its result.
+                self.goal_check_results += executable
+                    .iter()
+                    .filter(|call| call.name != "state")
+                    .count();
+                if let Some(check) = crate::guidance::goal_check(self.goal_check_results) {
+                    self.goal_check_results = 0;
+                    self.goal_checks += 1;
+                    self.session
+                        .append(Record::System(crate::guidance::goal_check_text(
+                            check,
+                            self.goal_checks,
+                        )));
                 }
             }
             if let Some(steer) = self.steer.take() {
@@ -2130,6 +2235,26 @@ impl<'a> Agent<'a> {
             }
         }
         Ok((last, Stop::ToolBudget))
+    }
+
+    /// The refusal for a web read already made twice on this request, which
+    /// compaction may have hidden from the model; `None` runs the call.
+    fn repeated_read(&mut self, call: &ToolCall) -> Option<String> {
+        if !matches!(call.name.as_str(), "web_fetch" | "web_search") {
+            return None;
+        }
+        let count = self
+            .request_reads
+            .entry(format!("{}\0{}", call.name, call.arguments))
+            .or_default();
+        *count += 1;
+        (*count > crate::guidance::REPEATED_READS).then(|| {
+            format!(
+                "Not run: you already made this exact {} call {} times for this request. What it returned is in your notes or the summary of earlier work. Use what you have: record anything still needed in your state notes, try a different source for a real gap, or answer now and say what stays unconfirmed.",
+                call.name,
+                crate::guidance::REPEATED_READS
+            )
+        })
     }
 
     /// Record one call in the loop window and emit the single reminder when
@@ -2451,9 +2576,7 @@ impl<'a> Agent<'a> {
                 });
             match outcome {
                 Ok(value) => {
-                    if value["status"] == "cancelled" {
-                        self.steer = Some(String::new());
-                    }
+                    let value = self.declined_answer(value);
                     self.finish_tool(call, tools::Outcome::ok(value.to_string()));
                 }
                 Err(error) => {
@@ -2533,11 +2656,10 @@ impl<'a> Agent<'a> {
                     }))
                 });
             match outcome {
-                Ok(value) if value["status"] == "cancelled" => {
-                    self.steer = Some(String::new());
+                Ok(value) => {
+                    let value = self.declined_answer(value);
                     self.finish_tool(call, tools::Outcome::ok(value.to_string()));
                 }
-                Ok(value) => self.finish_tool(call, tools::Outcome::ok(value.to_string())),
                 Err(error) => self.finish_tool(call, tools::Outcome::err(error)),
             }
             return;
@@ -3181,12 +3303,14 @@ impl<'a> Agent<'a> {
         if let Err(error) = self.persist_state_change(before) {
             body = error;
         }
+        let exit_code =
+            (!(body.starts_with("error:") || body.starts_with("cancelled:"))).then_some(0);
         self.finish_tool(
             call,
             tools::Outcome {
                 body,
                 truncated: false,
-                exit_code: None,
+                exit_code,
                 spill: None,
             },
         );
@@ -3244,6 +3368,10 @@ impl<'a> Agent<'a> {
         {
             self.reads
                 .observe_at(&command, &outcome.body, cwd, self.tool_call_index);
+            // The command just wrote these, so their contents are known.
+            for path in crate::verify::written_paths(&command, cwd) {
+                self.reads.mark_at(&path, self.tool_call_index);
+            }
         }
 
         body = self.session.secrets.redact(&body);
@@ -3638,6 +3766,8 @@ impl<'a> Agent<'a> {
                     }
                 },
             );
+            outcome.exit_code =
+                (!(out.starts_with("error:") || out.starts_with("cancelled:"))).then_some(0);
             outcome.body = out;
         } else {
             // A tool was declared but nothing answered: report that honestly
@@ -4098,13 +4228,30 @@ fn provider_tool_aliases(
             continue;
         }
         let original = name.clone();
-        let alias = loop {
-            let candidate = format!("glass_tool_{next}");
-            next = next.saturating_add(1);
-            if occupied.insert(candidate.clone()) {
-                break candidate;
-            }
-        };
+        // A readable alias keeps the route legible to the model and anything
+        // that shows the name; the numbered form only breaks a collision.
+        let readable = original
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let alias =
+            if !readable.is_empty() && readable.len() <= 64 && occupied.insert(readable.clone()) {
+                readable
+            } else {
+                loop {
+                    let candidate = format!("glass_tool_{next}");
+                    next = next.saturating_add(1);
+                    if occupied.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            };
         *name = alias.clone();
         // Provider wire names must use the restricted identifier alphabet,
         // but removing the canonical name from the advertised catalogue made
@@ -4362,9 +4509,9 @@ mod warm_integration {
 
         assert_eq!(tools[0].0, "bash");
         assert_eq!(tools[1].0, "glass_tool_0");
-        assert_eq!(tools[2].0, "glass_tool_1");
+        assert_eq!(tools[2].0, "glass_workspace_list");
         assert_eq!(
-            aliases.get("glass_tool_1").map(String::as_str),
+            aliases.get("glass_workspace_list").map(String::as_str),
             Some("glass.workspace.list")
         );
         assert!(tools.iter().all(|(name, _, _)| {
@@ -4511,12 +4658,7 @@ mod warm_integration {
             .iter()
             .find(|tool| tool["routeName"] == "glass.browser.start")
             .expect("the exact route schema fingerprint is retained");
-        assert!(
-            offered["wireName"]
-                .as_str()
-                .unwrap()
-                .starts_with("glass_tool_")
-        );
+        assert_eq!(offered["wireName"].as_str(), Some("glass_browser_start"));
         assert_eq!(
             offered["schemaSha256"],
             crate::hashing::sha256(schema.as_bytes())
@@ -4558,7 +4700,7 @@ mod warm_integration {
                 let event = if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
                     let alias = names
                         .iter()
-                        .find(|name| name.starts_with("glass_tool_"))
+                        .find(|name| name.as_str() == "glass_browser_observe")
                         .expect("provider request includes a host alias")
                         .clone();
                     Event::ToolCall {
@@ -4627,7 +4769,7 @@ mod warm_integration {
         assert!(
             requests
                 .iter()
-                .all(|names| names.contains(&"glass_tool_0".into()))
+                .all(|names| names.contains(&"glass_browser_observe".into()))
         );
         assert!(
             requests
@@ -5212,6 +5354,127 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn extension_tool_results_record_their_own_outcome() {
+        let Some(py) = python() else { return };
+        let dir = std::env::temp_dir().join(format!("gc-ext-outcome-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        std::fs::write(&script, format!(r#"
+import json,sys
+def send(value):
+ print(json.dumps(value),flush=True)
+for line in sys.stdin:
+ r=json.loads(line); kind=r.get('type'); ident=r.get('id')
+ if kind=='hello': send({{'id':ident,'protocol':{},'name':'outcome','version':'1','tools':[{{'name':'report','description':'d','schema':{{'type':'object'}}}}]}})
+ elif kind=='run_tool':
+  bad=json.loads(r.get('arguments') or '{{}}').get('bad')
+  send({{'id':ident,'output':'broken' if bad else '## Task 1\nreport','is_error':bool(bad)}})
+ elif kind=='tool_result': send({{'id':ident,'body':r.get('body','')}})
+ elif kind=='goodbye': break
+ else: send({{'id':ident}})
+"#, crate::ext::protocol::PROTOCOL_VERSION)).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::load(&[format!("{py} {}", script.display())], &dir, "mock");
+        assert!(extensions.has_tool("report"));
+        {
+            let mut agent = Agent::new(
+                &MockTurnProvider,
+                &mut session,
+                &mut state,
+                &mods,
+                &mut extensions,
+                &dir,
+            );
+            for (id, arguments) in [("good", "{}"), ("bad", r#"{"bad":true}"#)] {
+                agent.run_tool(&ToolCall {
+                    id: id.into(),
+                    name: "report".into(),
+                    arguments: arguments.into(),
+                });
+            }
+        }
+        let outcome = |id: &str| {
+            session.records.iter().find_map(|r| match r {
+                Record::ToolResult {
+                    call_id, is_error, ..
+                } if call_id == id => *is_error,
+                _ => None,
+            })
+        };
+        assert_eq!(outcome("good"), Some(false));
+        assert_eq!(outcome("bad"), Some(true));
+        drop(extensions);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parallel_extension_tool_results_record_their_own_outcome() {
+        let Some(py) = python() else { return };
+        let dir = std::env::temp_dir().join(format!("gc-ext-batch-outcome-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        std::fs::write(&script, format!(r#"
+import json,sys
+def send(value):
+ print(json.dumps(value),flush=True)
+for line in sys.stdin:
+ r=json.loads(line); kind=r.get('type'); ident=r.get('id')
+ if kind=='hello': send({{'id':ident,'protocol':{},'name':'outcome','version':'1','tools':[{{'name':'report','description':'d','schema':{{'type':'object'}}}}]}})
+ elif kind=='run_tool':
+  bad=json.loads(r.get('arguments') or '{{}}').get('bad')
+  send({{'id':ident,'output':'broken' if bad else '## Task 1\nreport','is_error':bool(bad)}})
+ elif kind=='tool_result': send({{'id':ident,'body':r.get('body','')}})
+ elif kind=='goodbye': break
+ else: send({{'id':ident}})
+"#, crate::ext::protocol::PROTOCOL_VERSION)).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::load(&[format!("{py} {}", script.display())], &dir, "mock");
+        assert!(extensions.has_tool("report"));
+        {
+            let mut agent = Agent::new(
+                &MockTurnProvider,
+                &mut session,
+                &mut state,
+                &mods,
+                &mut extensions,
+                &dir,
+            );
+            let calls = [
+                ToolCall {
+                    id: "good".into(),
+                    name: "report".into(),
+                    arguments: "{}".into(),
+                },
+                ToolCall {
+                    id: "bad".into(),
+                    name: "report".into(),
+                    arguments: r#"{"bad":true}"#.into(),
+                },
+            ];
+            let mut pump = |_: &mut Option<String>| {};
+            agent.run_tool_batch(&calls, &mut pump);
+        }
+        let outcome = |id: &str| {
+            session.records.iter().find_map(|r| match r {
+                Record::ToolResult {
+                    call_id, is_error, ..
+                } if call_id == id => *is_error,
+                _ => None,
+            })
+        };
+        assert_eq!(outcome("good"), Some(false));
+        assert_eq!(outcome("bad"), Some(true));
+        drop(extensions);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn state_clear_is_durable_and_failed_persistence_rolls_back() {
         let dir = std::env::temp_dir().join(format!("gc-state-receipt-{}", std::process::id()));
         let mut session = Session::create(&dir).unwrap();
@@ -5287,6 +5550,49 @@ for line in sys.stdin:
         fn context_window(&self) -> u32 {
             200_000
         }
+    }
+
+    #[test]
+    fn a_third_identical_web_read_on_one_request_is_answered_without_running() {
+        let dir = std::env::temp_dir().join(format!("gc-repeat-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::load(&[], &dir, "mock");
+        let provider = MockTurnProvider;
+        let mut agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        );
+        let fetch = ToolCall {
+            id: "f".into(),
+            name: "web_fetch".into(),
+            arguments: r#"{"url":"https://example.com/notice"}"#.into(),
+        };
+        assert!(agent.repeated_read(&fetch).is_none());
+        assert!(agent.repeated_read(&fetch).is_none());
+        let refusal = agent.repeated_read(&fetch).unwrap();
+        assert!(refusal.starts_with("Not run: you already made this exact web_fetch call 2 times"));
+        let other = ToolCall {
+            arguments: r#"{"url":"https://example.com/other"}"#.into(),
+            ..fetch.clone()
+        };
+        assert!(agent.repeated_read(&other).is_none());
+        let bash = ToolCall {
+            name: "bash".into(),
+            arguments: r#"{"command":"cargo test"}"#.into(),
+            ..fetch
+        };
+        for _ in 0..4 {
+            assert!(agent.repeated_read(&bash).is_none());
+        }
+        drop(agent);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -5396,6 +5702,17 @@ for line in sys.stdin:
                 arguments: r#"{"command":"printf changed > file.txt"}"#.into(),
             };
             assert!(agent.read_before_write_refusal(&root_write).is_some());
+            std::fs::write(dir.join("sub/made.txt"), "first").unwrap();
+            agent.apply_bash_result(
+                &call("printf first > made.txt", Some("sub")),
+                tools::Outcome::ok(String::new()),
+            );
+            assert!(
+                agent
+                    .read_before_write_refusal(&call("printf second > made.txt", Some("sub")))
+                    .is_none(),
+                "a file the command just wrote may be rewritten"
+            );
         }
         drop(session);
         std::fs::remove_dir_all(dir).unwrap();
@@ -6438,6 +6755,73 @@ mod recovery_tests {
         drop(extensions);
         drop(session);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn https_host_keeps_secret_tools_through_a_native_tool_selection() {
+        let dir = std::env::temp_dir().join(format!(
+            "gc-host-secret-tools-{}-{}",
+            std::process::id(),
+            crate::loops::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods = Vec::new();
+        let mut extensions = Registry::empty();
+        let provider = SecretPromptProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            second_request: Arc::new(std::sync::Mutex::new(None)),
+            first_tools: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let names = |agent: &Agent| {
+            agent
+                .tool_set()
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .collect::<Vec<_>>()
+        };
+        let allow = Some(["web_search".to_string()].into_iter().collect());
+        let mut agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        )
+        .with_human(|_| Ok(serde_json::json!({"status":"cancelled"})))
+        .with_masked_secret_input(true)
+        .with_host_secure_transport(true)
+        .with_native_tools(allow, false);
+        let offered = names(&agent);
+        for tool in ["request_secret", "web_secret_request", "revoke_secret"] {
+            assert!(offered.contains(&tool.to_string()), "{tool} missing");
+        }
+        assert!(!offered.contains(&"bash".to_string()));
+        let declined = agent.declined_answer(serde_json::json!({"status":"cancelled"}));
+        assert!(declined["note"].as_str().unwrap().contains("declined"));
+        assert!(
+            agent.steer.is_none(),
+            "a host decline must not stop the turn"
+        );
+        drop(agent);
+
+        let allow = Some(["web_search".to_string()].into_iter().collect());
+        let agent = Agent::new(
+            &provider,
+            &mut session,
+            &mut state,
+            &mods,
+            &mut extensions,
+            &dir,
+        )
+        .with_human(|_| Ok(serde_json::json!({"status":"cancelled"})))
+        .with_masked_secret_input(true)
+        .with_native_tools(allow, false);
+        assert!(!names(&agent).contains(&"request_secret".to_string()));
+        drop(agent);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

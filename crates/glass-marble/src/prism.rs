@@ -17,6 +17,8 @@
 //! working is refused rather than silently queued behind an engine nobody can
 //! see, so presence never claims two things are happening in one place.
 
+mod routing;
+
 use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::events::EventBus;
 use crate::live::LiveStore;
@@ -24,8 +26,8 @@ use crate::state::{ProductState, TaskRecord, TranscriptEntry};
 use crate::store::{self, StateStore};
 use crate::threads::{GROUP_CONVERSATION, GroupAction, GroupThread, MemberSuggestion, Thread};
 use crate::tools::{
-    AgentTools, MARBLE_ASK, ToolOutcome, ToolRouter, WORKSPACE_LIST, WORKSPACE_READ,
-    WORKSPACE_SEARCH, WORKSPACE_WRITE,
+    AgentTools, ToolOutcome, ToolRouter, WORKSPACE_LIST, WORKSPACE_READ, WORKSPACE_SEARCH,
+    WORKSPACE_WRITE,
 };
 use crate::worker::{CancelRegistry, now_millis};
 use crate::{
@@ -133,8 +135,6 @@ pub struct AgentCard {
     pub when_to_speak: WhenToSpeak,
     pub tools: AgentTools,
     pub in_everyone: bool,
-    pub tool_call_limit: Option<usize>,
-    pub turn_timeout_secs: Option<u64>,
     pub max_tokens: Option<u32>,
     pub reasoning_budget: Option<u32>,
     pub image_input: Option<bool>,
@@ -146,24 +146,68 @@ fn role_prompt(name: &str, focus: &str) -> String {
     )
 }
 
-fn template_card(
-    when_to_speak: WhenToSpeak,
-    native: bool,
-    tools: &[&str],
-    engineer: bool,
-) -> AgentCard {
+fn template_card(when_to_speak: WhenToSpeak, native: &[&str], tools: &[&str]) -> AgentCard {
     AgentCard {
         when_to_speak,
         tools: AgentTools {
-            native,
+            native: native.iter().map(|name| (*name).into()).collect(),
             allowed: tools.iter().map(|name| (*name).into()).collect(),
+            pebbles: None,
         },
         in_everyone: true,
-        tool_call_limit: Some(if engineer { 25 } else { 8 }),
-        turn_timeout_secs: Some(if engineer { 600 } else { 120 }),
         ..Default::default()
     }
 }
+
+/// Core tools that only read: web lookups, the task list and pebbles.
+const READ_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
+/// Read-only Core tools plus the glass-browser catalog.
+const BROWSE_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent", "browser"];
+/// Everything a read-only Marble holds from Marble's own tools.
+const READ_TOOLS: &[&str] = &[
+    WORKSPACE_LIST,
+    WORKSPACE_READ,
+    WORKSPACE_SEARCH,
+    crate::tools::MARBLE_ASK,
+    crate::tools::CHART_CREATE,
+    crate::tools::SCREEN_CAPTURE,
+];
+const WRITE_TOOLS: &[&str] = &[
+    WORKSPACE_LIST,
+    WORKSPACE_READ,
+    WORKSPACE_SEARCH,
+    WORKSPACE_WRITE,
+    crate::tools::MARBLE_ASK,
+    crate::tools::CHART_CREATE,
+    crate::tools::SCREEN_CAPTURE,
+];
+const LEAD_ALLOWED: &[&str] = &[
+    WORKSPACE_LIST,
+    WORKSPACE_READ,
+    WORKSPACE_SEARCH,
+    crate::tools::MARBLE_ASK,
+    crate::tools::MARBLE_HANDOFF,
+    crate::tools::MARBLE_DELEGATE,
+    crate::tools::CHART_CREATE,
+    crate::tools::SCREEN_CAPTURE,
+];
+
+/// Built-in role access: (Core tools, Marble tools). Only Engineer changes
+/// the workspace; Lead alone hands off and orchestrates.
+pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
+    let owned = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
+    Some(match id {
+        "lead" => (owned(READ_NATIVE), LEAD_ALLOWED.to_vec()),
+        "engineer" | "marble" => (crate::tools::all_native_tools(), WRITE_TOOLS.to_vec()),
+        "designer" | "researcher" | "shopper" => (owned(BROWSE_NATIVE), READ_TOOLS.to_vec()),
+        "reviewer" | "finance" => (owned(READ_NATIVE), READ_TOOLS.to_vec()),
+        _ => return None,
+    })
+}
+
+/// Build 20 replaced all-or-nothing native access and fixed 8 tool / 120 s
+/// budgets; this brings saved built-in cards to the new role access.
+const TOOLS_VERSION: u8 = 20;
 
 impl AgentCard {
     pub(crate) fn validate(&mut self) -> Result<(), String> {
@@ -172,9 +216,6 @@ impl AgentCard {
         self.voice = self.voice.trim().to_owned();
         if self.model.chars().count() > 180 || self.voice.chars().count() > PERSONA_LIMIT {
             return Err("agent model or voice is too long".into());
-        }
-        if self.tool_call_limit == Some(0) || self.turn_timeout_secs == Some(0) {
-            return Err("turn budgets must be positive".into());
         }
         Ok(())
     }
@@ -222,10 +263,6 @@ pub struct PrismMarble {
     #[serde(default)]
     pub persona: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_timeout_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<AgentCard>,
 }
 
@@ -238,34 +275,6 @@ fn idle() -> String {
 }
 
 impl PrismMarble {
-    pub(crate) fn turn_budget(&self) -> (usize, Duration) {
-        let engineer = self.role.eq_ignore_ascii_case("engineer")
-            || self.name.eq_ignore_ascii_case("engineer");
-        let tools = self
-            .card
-            .as_ref()
-            .and_then(|card| card.tool_call_limit)
-            .or(self.tool_call_limit)
-            .filter(|limit| *limit > 0)
-            .unwrap_or(if engineer {
-                25
-            } else {
-                crate::turn::DEFAULT_TOOL_LIMIT
-            });
-        let seconds = self
-            .card
-            .as_ref()
-            .and_then(|card| card.turn_timeout_secs)
-            .or(self.turn_timeout_secs)
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or(if engineer {
-                600
-            } else {
-                crate::DEFAULT_TURN_TIMEOUT.as_secs()
-            });
-        (tools, Duration::from_secs(seconds))
-    }
-
     /// Whether this marble is running a turn right now.
     pub fn is_working(&self) -> bool {
         self.state == "working"
@@ -306,44 +315,112 @@ pub struct PrismState {
     pub default_card: Option<AgentCard>,
     #[serde(default)]
     template_installed: bool,
+    #[serde(default)]
+    tools_version: u8,
+    /// Chats each marble is working in right now, one entry per turn; an empty
+    /// entry is a turn whose new chat is not named yet. Not saved, because a
+    /// restart ends every turn.
+    #[serde(skip)]
+    turns: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl PrismState {
+    /// Whether a marble cannot take a turn in `chat` now: a turn is already
+    /// running in that chat, or every one of its engines is busy.
+    pub(crate) fn busy_in(&self, id: &str, chat: &str) -> bool {
+        self.turns.get(id).is_some_and(|chats| {
+            chats.len() >= MARBLE_ENGINES || (!chat.is_empty() && chats.iter().any(|c| c == chat))
+        })
+    }
+
+    /// Whether a turn is running in this marble chat.
+    fn chat_running(&self, id: &str, chat: &str) -> bool {
+        !chat.is_empty()
+            && self
+                .turns
+                .get(id)
+                .is_some_and(|chats| chats.iter().any(|c| c == chat))
+    }
+
+    fn claim_turn(&mut self, id: &str, chat: &str) {
+        self.turns
+            .entry(id.to_string())
+            .or_default()
+            .push(chat.to_string());
+    }
+
+    fn release_turn(&mut self, id: &str, chat: &str) {
+        if let Some(chats) = self.turns.get_mut(id) {
+            if let Some(index) = chats.iter().position(|c| c == chat) {
+                chats.remove(index);
+            }
+            if chats.is_empty() {
+                self.turns.remove(id);
+            }
+        }
+    }
+
+    /// Bring saved cards to build 20 access: built-in roles get their role
+    /// tools, every Marble can ask, and the old fixed budgets are dropped.
+    fn upgrade_tools(&mut self) -> bool {
+        if self.tools_version >= TOOLS_VERSION {
+            return false;
+        }
+        let upgrade = |id: &str, card: &mut AgentCard| {
+            if let Some((native, allowed)) = role_tools(id) {
+                card.tools.native = native;
+                card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+            } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
+                card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
+            }
+            let _ = card.tools.validate();
+        };
+        for agent in &mut self.marbles {
+            if let Some(card) = agent.card.as_mut() {
+                upgrade(&agent.id, card);
+            }
+        }
+        if let Some(card) = self.default_card.as_mut() {
+            upgrade("marble", card);
+        }
+        self.tools_version = TOOLS_VERSION;
+        true
+    }
+
     pub fn install_template(&mut self) -> bool {
         if self.template_installed && self.get("lead").is_some() {
-            return self.normalize_avatars();
+            let upgraded = self.upgrade_tools();
+            return self.normalize_avatars() || upgraded;
         }
         for agent in &mut self.marbles {
             if agent.card.is_none() {
                 agent.card = Some(AgentCard {
                     tools: AgentTools {
-                        native: true,
+                        native: crate::tools::all_native_tools(),
                         allowed: ToolRouter::catalog()
                             .into_iter()
                             .map(|tool| tool.name)
+                            .filter(|name| !crate::tools::LEAD_TOOLS.contains(&name.as_str()))
                             .collect(),
+                        pebbles: None,
                     },
                     in_everyone: true,
                     ..Default::default()
                 });
             }
         }
-        let reads = &[WORKSPACE_LIST, WORKSPACE_READ, WORKSPACE_SEARCH];
-        let write = &[
-            WORKSPACE_LIST,
-            WORKSPACE_READ,
-            WORKSPACE_SEARCH,
-            WORKSPACE_WRITE,
-        ];
         if self.default_persona.is_empty() {
             self.default_persona = role_prompt(
                 "the generalist companion",
                 "Answer everyday questions and handle light tasks. Ask one clarifying question when it would prevent a wrong answer.",
             );
         }
-        self.default_card
-            .get_or_insert_with(|| template_card(WhenToSpeak::Relevant, true, write, false));
-        for (id, name, role, glyph, hue, focus, speak, native, tools) in [
+        self.default_card.get_or_insert_with(|| {
+            let (native, tools) = role_tools("marble").expect("the default role exists");
+            let native: Vec<&str> = native.iter().map(String::as_str).collect();
+            template_card(WhenToSpeak::Relevant, &native, &tools)
+        });
+        for (id, name, role, glyph, hue, focus, speak) in [
             (
                 "lead",
                 "Lead",
@@ -352,8 +429,6 @@ impl PrismState {
                 42,
                 "Set the order, give each specialist a distinct assignment, and close with the decision and what is done. Suggest rather than add members.",
                 WhenToSpeak::Always,
-                false,
-                &[MARBLE_ASK][..],
             ),
             (
                 "engineer",
@@ -363,8 +438,6 @@ impl PrismState {
                 145,
                 "Read the relevant code before changing it, make focused fixes, and report which tests actually ran.",
                 WhenToSpeak::Relevant,
-                true,
-                write,
             ),
             (
                 "designer",
@@ -374,8 +447,6 @@ impl PrismState {
                 265,
                 "Review hierarchy, accessibility and interaction. Offer concrete visual improvements and state which screens you actually checked.",
                 WhenToSpeak::Relevant,
-                true,
-                reads,
             ),
             (
                 "researcher",
@@ -385,8 +456,6 @@ impl PrismState {
                 32,
                 "Prefer primary sources, verify claims across sources and distinguish evidence from inference. Cite sources you actually checked.",
                 WhenToSpeak::Relevant,
-                true,
-                reads,
             ),
             (
                 "reviewer",
@@ -396,8 +465,6 @@ impl PrismState {
                 152,
                 "Look for concrete regressions and missing tests. Do not edit the work; state what you verified and what remains uncertain.",
                 WhenToSpeak::Relevant,
-                false,
-                reads,
             ),
             (
                 "finance",
@@ -407,8 +474,6 @@ impl PrismState {
                 44,
                 "Show units and assumptions, distinguish estimates from actual costs, and do not make purchases or financial commitments.",
                 WhenToSpeak::Mentioned,
-                false,
-                reads,
             ),
             (
                 "shopper",
@@ -418,8 +483,6 @@ impl PrismState {
                 277,
                 "Compare a small number of products against the user's constraints. State price, currency and uncertainty. Never place an order.",
                 WhenToSpeak::Mentioned,
-                true,
-                reads,
             ),
         ] {
             if self.get(id).is_some() || (self.template_installed && id != "lead") {
@@ -446,10 +509,13 @@ impl PrismState {
             {
                 let agent = self.marbles.last_mut().expect("just added");
                 agent.id = id.into();
-                agent.card = Some(template_card(speak, native, tools, id == "engineer"));
+                let (native, tools) = role_tools(id).expect("every template role has tools");
+                let native: Vec<&str> = native.iter().map(String::as_str).collect();
+                agent.card = Some(template_card(speak, &native, &tools));
             }
         }
         self.template_installed = true;
+        self.tools_version = TOOLS_VERSION;
         self.normalize_avatars();
         true
     }
@@ -574,8 +640,6 @@ impl PrismState {
             runs: 0,
             last_error: String::new(),
             persona: valid_persona(persona)?,
-            tool_call_limit: None,
-            turn_timeout_secs: None,
             card: None,
         };
         self.marbles.push(marble);
@@ -603,8 +667,6 @@ impl PrismState {
             runs: self.dispatched,
             last_error: String::new(),
             persona: self.default_persona.clone(),
-            tool_call_limit: None,
-            turn_timeout_secs: None,
             card: self.default_card.clone(),
         }
     }
@@ -930,7 +992,7 @@ pub fn plan_dispatch(
     text: &str,
     requested: Option<&[String]>,
 ) -> Result<Vec<PrismMarble>, DispatchRefusal> {
-    plan_dispatch_with_media(state, text, requested, &[])
+    plan_dispatch_with_media(state, text, requested, &[], None)
 }
 
 fn plan_dispatch_with_media(
@@ -938,6 +1000,7 @@ fn plan_dispatch_with_media(
     text: &str,
     requested: Option<&[String]>,
     attachments: &[AttachmentRecord],
+    conversation: Option<&str>,
 ) -> Result<Vec<PrismMarble>, DispatchRefusal> {
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(refuse(400, "empty_prompt", "a dispatch needs a prompt"));
@@ -971,7 +1034,10 @@ fn plan_dispatch_with_media(
         _ => state.prism.marbles.iter().collect(),
     };
     for marble in &chosen {
-        if marble.is_working() {
+        if state
+            .prism
+            .busy_in(&marble.id, conversation.unwrap_or(&marble.conversation_id))
+        {
             return Err(refuse(
                 409,
                 "marble_busy",
@@ -1021,7 +1087,6 @@ pub struct PrismPoolParts {
 }
 
 /// One end of a marble-to-marble ask: the reply text or why there is none.
-type AskWaiter = mpsc::Sender<Result<String, String>>;
 
 #[derive(Default)]
 struct GroupLane {
@@ -1133,22 +1198,101 @@ pub struct PrismPool {
     events: EventBus,
     cancels: CancelRegistry,
     approvals: ApprovalInbox,
-    timeout: Duration,
-    engines: Mutex<HashMap<String, PrismEngine>>,
+    /// Each marble's engines by slot, started on first use. A chat keeps the
+    /// slot its first turn ran on (its `lane`), because its Core session lives
+    /// in that slot's store.
+    engines: Mutex<HashMap<String, Vec<Option<PrismEngine>>>>,
+    /// Turns running or waiting on each marble's slots.
+    slot_turns: Mutex<HashMap<String, Vec<usize>>>,
     groups: Mutex<HashMap<RoundScope, Arc<GroupLane>>>,
-    /// Marbles waiting on an ask: marble id → the channels answering that ask.
-    ask_waiters: Mutex<HashMap<String, Vec<AskWaiter>>>,
     /// Depth of the turn each task is part of, so asks cannot chain forever.
     task_depths: Mutex<HashMap<String, u8>>,
     /// Depth waiting for a dispatched task to be accepted, keyed by marble id.
     pending_depths: Mutex<HashMap<String, u8>>,
     /// How many asks one turn has made, capped so a turn cannot fan out forever.
     ask_counts: Mutex<HashMap<String, usize>>,
+    /// Routed turns waiting to start, keyed by the thread that runs them.
+    thread_tickets: Mutex<HashMap<std::thread::ThreadId, routing::Ticket>>,
+    /// Routed tasks by task id, delivered when they settle.
+    task_tickets: Mutex<HashMap<String, routing::Ticket>>,
+    /// Marbles upstream of each task in an ask chain.
+    task_chains: Mutex<HashMap<String, Vec<String>>>,
+    /// Answers each asking task waits for before it resumes.
+    batches: Mutex<HashMap<String, routing::Batch>>,
+    /// Images, files and charts tools attached to each task's reply.
+    reply_attachments: Mutex<HashMap<String, Vec<AttachmentRecord>>>,
+    /// The chat a dispatch claimed for the turn its thread runs.
+    dispatch_claims: Mutex<HashMap<std::thread::ThreadId, String>>,
 }
 
 struct PrismEngine {
     conversation: Arc<Mutex<Conversation>>,
     steer: mpsc::Sender<SteerRequest>,
+}
+
+/// How many chats one marble works on at the same time. Turns have no time cap,
+/// so a long task holds its engine; a second chat, a hand-off or an ask to the
+/// same marble starts on another engine instead of waiting behind it.
+const MARBLE_ENGINES: usize = 4;
+
+/// One turn's claim on a marble chat. Releasing it lets the next message
+/// queued for that chat start.
+struct TurnClaim {
+    pool: Arc<PrismPool>,
+    marble: String,
+    /// Empty until a turn without a named chat is accepted into one.
+    chat: Mutex<String>,
+}
+
+impl Drop for TurnClaim {
+    fn drop(&mut self) {
+        let chat = std::mem::take(&mut *self.chat.lock().unwrap_or_else(|e| e.into_inner()));
+        self.pool
+            .lock_state()
+            .prism
+            .release_turn(&self.marble, &chat);
+        self.pool.resume_held();
+    }
+}
+
+/// One turn's claim on a marble's engine slot, released when the turn ends.
+struct SlotHold {
+    pool: Arc<PrismPool>,
+    marble: String,
+    slot: usize,
+}
+
+impl Drop for SlotHold {
+    fn drop(&mut self) {
+        let mut turns = self
+            .pool
+            .slot_turns
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(count) = turns
+            .get_mut(&self.marble)
+            .and_then(|slots| slots.get_mut(self.slot))
+        {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// The slot for a chat's next turn: the slot it already has, otherwise the
+/// first idle one, otherwise the one with the fewest turns.
+fn pick_slot(assigned: Option<usize>, turns: &[usize]) -> usize {
+    if let Some(slot) = assigned.filter(|slot| *slot < MARBLE_ENGINES) {
+        return slot;
+    }
+    (0..MARBLE_ENGINES)
+        .min_by_key(|slot| {
+            (
+                turns.get(*slot).copied().unwrap_or(0) > 0,
+                turns.get(*slot).copied().unwrap_or(0),
+                *slot,
+            )
+        })
+        .unwrap_or(0)
 }
 
 impl std::fmt::Debug for PrismPool {
@@ -1178,13 +1322,18 @@ impl PrismPool {
             events: parts.events,
             cancels: parts.cancels,
             approvals: parts.approvals,
-            timeout: parts.timeout,
             engines: Mutex::new(HashMap::new()),
+            slot_turns: Mutex::new(HashMap::new()),
+            dispatch_claims: Mutex::new(HashMap::new()),
             groups: Mutex::new(HashMap::new()),
-            ask_waiters: Mutex::new(HashMap::new()),
             task_depths: Mutex::new(HashMap::new()),
             pending_depths: Mutex::new(HashMap::new()),
             ask_counts: Mutex::new(HashMap::new()),
+            thread_tickets: Mutex::new(HashMap::new()),
+            task_tickets: Mutex::new(HashMap::new()),
+            task_chains: Mutex::new(HashMap::new()),
+            batches: Mutex::new(HashMap::new()),
+            reply_attachments: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1874,7 +2023,13 @@ impl PrismPool {
     ) -> Result<PrismDispatch, DispatchRefusal> {
         let targets = {
             let state = self.lock_state();
-            let mut targets = plan_dispatch_with_media(&state, text, requested, attachments)?;
+            let mut targets = plan_dispatch_with_media(
+                &state,
+                text,
+                requested,
+                attachments,
+                conversation.filter(|id| !crate::everyone::is_session(id)),
+            )?;
             if let Some(id) = conversation.filter(|id| !crate::everyone::is_session(id)) {
                 let owner = state.conversation_agent(id).ok_or_else(|| {
                     refuse(
@@ -1924,11 +2079,7 @@ impl PrismPool {
             // Checked again under the same lock that marks the roster, so two
             // dispatches arriving together cannot both claim one marble.
             for (marble, _) in &planned {
-                if state
-                    .prism
-                    .get(&marble.id)
-                    .is_some_and(|current| current.is_working())
-                {
+                if state.prism.busy_in(&marble.id, &marble.conversation_id) {
                     return Err(refuse(
                         409,
                         "marble_busy",
@@ -1948,6 +2099,7 @@ impl PrismPool {
                         &marble.conversation_id
                     },
                 );
+                state.prism.claim_turn(&marble.id, &marble.conversation_id);
                 ids.push(marble.id.clone());
                 names.push(marble.name.clone());
             }
@@ -1990,9 +2142,14 @@ impl PrismPool {
             let turn_identity = identity.clone();
             let attachments = attachments.to_vec();
             let device_time_zone = device_time_zone.map(str::to_owned);
+            let claim = marble.conversation_id.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("glass-marble-prism-{marble_id}"))
                 .spawn(move || {
+                    pool.dispatch_claims
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(std::thread::current().id(), claim);
                     pool.run_marble(
                         &target,
                         root,
@@ -2006,6 +2163,9 @@ impl PrismPool {
                 });
             if let Err(error) = spawned {
                 tracing::error!(%error, marble = %marble_name, "could not start a prism turn");
+                self.lock_state()
+                    .prism
+                    .release_turn(&marble.id, &marble.conversation_id);
                 self.fail_before_acceptance(
                     &marble,
                     text,
@@ -2027,33 +2187,85 @@ impl PrismPool {
         store::persist_optional(self.store.as_deref(), snapshot);
     }
 
-    /// Engine for one marble, started on first use.
+    /// Reserve the engine slot a chat's turn runs on and remember it on the
+    /// chat, so its later turns return to the store holding its session.
+    fn reserve_slot(self: &Arc<Self>, marble_id: &str, conversation_id: &str) -> SlotHold {
+        // One critical section, so two turns of a new chat cannot pick
+        // different slots. Lock order: product state, then slot counts.
+        let mut state = self.lock_state();
+        let record = state
+            .conversations
+            .iter_mut()
+            .find(|record| record.id == conversation_id);
+        let assigned = record
+            .as_ref()
+            .map(|record| record.lane)
+            .filter(|lane| *lane != crate::state::ConversationRecord::UNASSIGNED_LANE)
+            .map(usize::from);
+        let slot = {
+            let mut turns = self
+                .slot_turns
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let counts = turns
+                .entry(marble_id.to_string())
+                .or_insert_with(|| vec![0; MARBLE_ENGINES]);
+            let slot = pick_slot(assigned, counts);
+            counts[slot] += 1;
+            slot
+        };
+        if let Some(record) = record {
+            record.lane = slot as u8;
+        }
+        drop(state);
+        SlotHold {
+            pool: Arc::clone(self),
+            marble: marble_id.to_string(),
+            slot,
+        }
+    }
+
+    /// Engine in one of a marble's slots, started on first use. Slot zero keeps
+    /// the marble's original session store; later slots keep theirs under
+    /// `lanes/<n>` inside it.
     fn engine(
         self: &Arc<Self>,
         marble: &PrismMarble,
         root: &Path,
+        slot: usize,
     ) -> Result<Arc<Mutex<Conversation>>, String> {
         if let Some(engine) = self
             .engines
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(&marble.id)
+            .and_then(|slots| slots.get(slot))
+            .and_then(Option::as_ref)
             .map(|engine| Arc::clone(&engine.conversation))
         {
             return Ok(engine);
         }
         let router = ToolRouter::new(root)
             .map_err(|error| format!("cannot open {}'s workspace: {error}", marble.name))?
-            .with_ask({
+            .with_marble({
                 let pool = Arc::downgrade(self);
-                move |scope, arguments| {
+                let owner = marble.id.clone();
+                let root = root.to_path_buf();
+                move |scope, name, arguments| {
                     let Some(pool) = pool.upgrade() else {
                         return ToolOutcome::error("the marble pool is gone");
                     };
-                    pool.ask(scope, arguments)
+                    pool.marble_tool(&owner, &root, scope, name, arguments)
                 }
             });
-        let sessions = self.sessions.join(&marble.id);
+        let sessions = if slot == 0 {
+            self.sessions.join(&marble.id)
+        } else {
+            self.sessions
+                .join(&marble.id)
+                .join("lanes")
+                .join(slot.to_string())
+        };
         std::fs::create_dir_all(&sessions).map_err(|error| {
             format!("cannot create {}'s session directory: {error}", marble.name)
         })?;
@@ -2071,12 +2283,9 @@ impl PrismPool {
             self.events.clone(),
         )
         .map_err(|error| format!("{} could not start its engine: {error}", marble.name))?;
-        let roster = {
-            let state = self.lock_state();
-            state.prism.marbles.clone()
-        };
         let (steer, steer_rx) = mpsc::channel();
         let instructions_marble = marble.clone();
+        let instructions_state = Arc::downgrade(&self.state);
         let factory = Arc::clone(&self.factory);
         let conversation = conversation
             .with_steering(steer_rx)
@@ -2087,7 +2296,19 @@ impl PrismPool {
                 (!state.model.trim().is_empty()).then(|| state.model.trim().to_string())
             })
             .with_instructions_fn(move |cwd| {
-                crate::conversation::marble_session_instructions(&instructions_marble, &roster, cwd)
+                let (marble, roster) = instructions_state
+                    .upgrade()
+                    .map(|state| {
+                        let state = state.lock().unwrap_or_else(|error| error.into_inner());
+                        let marble = state
+                            .prism
+                            .get(&instructions_marble.id)
+                            .cloned()
+                            .unwrap_or_else(|| instructions_marble.clone());
+                        (marble, state.prism.marbles.clone())
+                    })
+                    .unwrap_or_else(|| (instructions_marble.clone(), Vec::new()));
+                crate::conversation::marble_session_instructions(&marble, &roster, cwd)
             })
             .with_respawn(move || factory());
         let engine = Arc::new(Mutex::new(conversation));
@@ -2104,235 +2325,49 @@ impl PrismPool {
                 }
             }
         });
-        self.engines
+        let mut engines = self
+            .engines
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(
-                marble.id.clone(),
-                PrismEngine {
-                    conversation: Arc::clone(&engine),
-                    steer,
-                },
-            );
-        tracing::info!(marble = %marble.name, workspace = %root.display(), "started a prism engine");
+            .unwrap_or_else(|error| error.into_inner());
+        let slots = engines
+            .entry(marble.id.clone())
+            .or_insert_with(|| (0..MARBLE_ENGINES).map(|_| None).collect());
+        if let Some(existing) = slots[slot].as_ref() {
+            // Another turn started this slot meanwhile; keep the first engine.
+            let existing = Arc::clone(&existing.conversation);
+            drop(engines);
+            let _ = engine
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .shutdown();
+            return Ok(existing);
+        }
+        slots[slot] = Some(PrismEngine {
+            conversation: Arc::clone(&engine),
+            steer,
+        });
+        tracing::info!(marble = %marble.name, slot, workspace = %root.display(), "started a prism engine");
         Ok(engine)
     }
 
     pub(crate) fn steer(&self, marble_id: &str, request: SteerRequest) -> bool {
+        let slot = {
+            let state = self.lock_state();
+            state
+                .conversations
+                .iter()
+                .find(|record| record.id == request.conversation_id)
+                .map(|record| usize::from(record.lane))
+                .filter(|slot| *slot < MARBLE_ENGINES)
+                .unwrap_or(0)
+        };
         self.engines
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .get(marble_id)
+            .and_then(|slots| slots.get(slot))
+            .and_then(Option::as_ref)
             .is_some_and(|engine| engine.steer.send(request).is_ok())
-    }
-
-    /// Seeds the ask depth for the next dispatch to this marble, then runs it.
-    fn run_marble_at_depth(
-        self: &Arc<Self>,
-        marble: &PrismMarble,
-        root: PathBuf,
-        text: &str,
-        depth: u8,
-        thread_id: Option<String>,
-        device_time_zone: Option<String>,
-    ) {
-        if depth > 0 {
-            self.pending_depths
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(marble.id.clone(), depth);
-        }
-        self.run_marble(
-            marble,
-            root,
-            text,
-            thread_id,
-            None,
-            device_time_zone,
-            None,
-            &[],
-        );
-    }
-
-    /// Runs an ask from the marble that owns `scope`.
-    pub fn ask(
-        self: &Arc<Self>,
-        scope: &crate::tools::ToolScope,
-        arguments: &Value,
-    ) -> ToolOutcome {
-        if crate::everyone::is_group_session(&scope.conversation_id) {
-            return ToolOutcome::error(
-                "Use an @mention in your reply to hand off this group round.",
-            );
-        }
-        const MAX_DEPTH: u8 = 2;
-        const MAX_ASKS: usize = 3;
-        const ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
-
-        let task_id = scope.task_id.clone();
-        let to = arguments.get("to").and_then(Value::as_str).unwrap_or("");
-        let instruction = arguments
-            .get("instruction")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let (asker_id, asker_name, depth) = {
-            let snapshot = self.lock_state();
-            let asker = snapshot
-                .prism
-                .marbles
-                .iter()
-                .find(|marble| marble.task_id == task_id)
-                .cloned();
-            let depth = *self
-                .task_depths
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&task_id)
-                .unwrap_or(&0);
-            match asker {
-                Some(asker) => (asker.id.clone(), asker.name.clone(), depth),
-                None => (String::new(), "Marble".to_string(), depth),
-            }
-        };
-        let mut entry = crate::state::HandoffEntry {
-            from: asker_id.clone(),
-            from_name: asker_name.clone(),
-            to: String::new(),
-            to_name: to.to_string(),
-            instruction: instruction.clone(),
-            status: "asked".into(),
-            summary: String::new(),
-        };
-        let fail = |pool: &Arc<Self>,
-                    reason: String,
-                    status: &str,
-                    entry: &crate::state::HandoffEntry|
-         -> ToolOutcome {
-            let mut entry = entry.clone();
-            entry.status = status.into();
-            entry.summary = reason.clone();
-            pool.record_ask(&asker_id, &task_id, &scope.conversation_id, entry);
-            ToolOutcome::error(reason)
-        };
-        if instruction.is_empty() {
-            return fail(
-                self,
-                "an ask needs an instruction".to_string(),
-                "failed",
-                &entry,
-            );
-        }
-        if depth >= MAX_DEPTH {
-            return fail(
-                self,
-                "the request has already been passed along twice; give the answer directly"
-                    .to_string(),
-                "refused",
-                &entry,
-            );
-        }
-        let target = {
-            let snapshot = self.lock_state();
-            snapshot
-                .prism
-                .marbles
-                .iter()
-                .find(|marble| marble.name.eq_ignore_ascii_case(to))
-                .cloned()
-        };
-        let Some(target) = target else {
-            return fail(
-                self,
-                format!("there is no Marble named {to}"),
-                "refused",
-                &entry,
-            );
-        };
-        entry.to = target.id.clone();
-        entry.to_name = target.name.clone();
-        if target.id == asker_id {
-            return fail(
-                self,
-                "a Marble cannot ask itself".to_string(),
-                "refused",
-                &entry,
-            );
-        }
-        let asks = {
-            let mut counts = self
-                .ask_counts
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let asks = counts.entry(task_id.clone()).or_insert(0);
-            *asks += 1;
-            *asks
-        };
-        if asks > MAX_ASKS {
-            return fail(
-                self,
-                "this turn already asked three Marbles".to_string(),
-                "refused",
-                &entry,
-            );
-        }
-        if target.state == "working" {
-            return fail(
-                self,
-                format!("{} is busy with another task", target.name),
-                "refused",
-                &entry,
-            );
-        }
-        let (sender, receiver) = mpsc::channel();
-        self.ask_waiters
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(target.id.clone())
-            .or_default()
-            .push(sender);
-        let thread = self.record_ask(&asker_id, &task_id, &scope.conversation_id, entry.clone());
-        let prompt = format!("{asker_name} asks: {instruction}");
-        let root = self.workspace_root(&target).unwrap_or_default();
-        let pool = Arc::clone(self);
-        let device_time_zone = scope.device_time_zone.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("glass-marble-ask-{}", target.id))
-            .spawn(move || {
-                pool.run_marble_at_depth(
-                    &target,
-                    root,
-                    &prompt,
-                    depth + 1,
-                    thread,
-                    device_time_zone,
-                )
-            });
-        if let Err(error) = spawned {
-            return fail(
-                self,
-                format!("could not start the turn: {error}"),
-                "failed",
-                &entry,
-            );
-        }
-        match receiver.recv_timeout(ASK_TIMEOUT) {
-            Ok(Ok(text)) => {
-                let mut done = entry.clone();
-                done.status = "finished".into();
-                done.summary = text.clone();
-                self.record_ask(&asker_id, &task_id, &scope.conversation_id, done);
-                ToolOutcome::ok(text)
-            }
-            Ok(Err(reason)) => fail(self, reason, "failed", &entry),
-            Err(_) => fail(
-                self,
-                format!("{} did not answer in ten minutes", entry.to),
-                "failed",
-                &entry,
-            ),
-        }
     }
 
     /// Writes a handoff line into the asker's transcript and into Everyone.
@@ -2405,7 +2440,32 @@ impl PrismPool {
         group: Option<GroupTurn<'_>>,
         attachments: &[AttachmentRecord],
     ) -> Option<crate::MarbleReply> {
-        let engine = match self.engine(marble, &root) {
+        let conversation_id = if group.is_some() {
+            let id = crate::everyone::session_id(&marble.id, thread_id.as_deref());
+            crate::everyone::ensure_session(&mut self.lock_state(), &id);
+            id
+        } else {
+            self.turn_conversation(marble, thread_id.as_deref())
+        };
+        let claimed = self
+            .dispatch_claims
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&std::thread::current().id());
+        {
+            let mut state = self.lock_state();
+            if let Some(chat) = &claimed {
+                state.prism.release_turn(&marble.id, chat);
+            }
+            state.prism.claim_turn(&marble.id, &conversation_id);
+        }
+        let turn_claim = TurnClaim {
+            pool: Arc::clone(self),
+            marble: marble.id.clone(),
+            chat: Mutex::new(conversation_id.clone()),
+        };
+        let hold = self.reserve_slot(&marble.id, &conversation_id);
+        let engine = match self.engine(marble, &root, hold.slot) {
             Ok(engine) => engine,
             Err(error) => {
                 self.fail_before_acceptance(
@@ -2421,6 +2481,11 @@ impl PrismPool {
             }
         };
         let mut guard = engine.lock().unwrap_or_else(|error| error.into_inner());
+        let ticket = self
+            .thread_tickets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&std::thread::current().id());
         let refreshed;
         let marble = if let Some(group) = &group {
             let state = self.lock_state();
@@ -2460,10 +2525,20 @@ impl PrismPool {
         };
         let conversation = &mut *guard;
         conversation.set_store(self.store.as_deref());
-        let (tool_limit, turn_timeout) = marble.turn_budget();
-        conversation.set_tool_limit(tool_limit);
         conversation.set_knowledge_owner(&marble.id);
         conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
+        {
+            let state = self.lock_state();
+            let roster = state
+                .prism
+                .marbles
+                .iter()
+                .filter(|other| other.id != marble.id)
+                .map(|other| other.name.clone())
+                .collect();
+            conversation.set_roster(roster, marble.id == "lead");
+            conversation.set_read_only_posture(!state.control.profile.allows_writes());
+        }
         if let Some(card) = marble.card.as_ref() {
             conversation.set_session_limits(
                 card.max_tokens,
@@ -2476,17 +2551,11 @@ impl PrismPool {
         let host_model = self.lock_state().model.trim().to_owned();
         conversation.set_model((!host_model.is_empty()).then_some(host_model));
         conversation.set_card_model(marble.model(""));
-        let conversation_id = if group.is_some() {
-            let id = crate::everyone::session_id(&marble.id, thread_id.as_deref());
-            let mut state = self.lock_state();
-            crate::everyone::ensure_session(&mut state, &id);
-            if let Some(retry) = group.as_ref().and_then(|group| group.retry_task_id) {
-                state.conversation_mut(&id).retry_task_id = retry.into();
-            }
-            id
-        } else {
-            self.turn_conversation(marble, thread_id.as_deref())
-        };
+        if let Some(retry) = group.as_ref().and_then(|group| group.retry_task_id) {
+            self.lock_state()
+                .conversation_mut(&conversation_id)
+                .retry_task_id = retry.into();
+        }
         let mut accepted: Option<(String, String)> = None;
         let request_id = crate::next_request_id();
         let mut live_turn = self
@@ -2551,6 +2620,16 @@ impl PrismPool {
             {
                 self.cancels.forget(&previous);
             }
+            if let Some(ticket) = &ticket {
+                self.task_chains
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(task_id.to_string(), ticket.chain.clone());
+                self.task_tickets
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(task_id.to_string(), ticket.clone());
+            }
             if let Some(depth) = self
                 .pending_depths
                 .lock()
@@ -2567,9 +2646,25 @@ impl PrismPool {
             self.cancels.register(task_id, Arc::clone(&cancel));
             let snapshot = {
                 let mut state = self.lock_state();
+                // A turn that started without a named chat now has one: claim
+                // it, and keep the chat on the engine slot holding its session.
+                {
+                    let mut chat = turn_claim
+                        .chat
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if *chat != conversation_id {
+                        state.prism.release_turn(&marble.id, &chat);
+                        state.prism.claim_turn(&marble.id, conversation_id);
+                        conversation_id.clone_into(&mut chat);
+                    }
+                }
                 let now = now_millis();
                 let title = truncate(text, 64);
                 let record = state.conversation_mut(conversation_id);
+                if record.lane == crate::state::ConversationRecord::UNASSIGNED_LANE {
+                    record.lane = hold.slot as u8;
+                }
                 if record.title.is_empty() {
                     record.title = format!("{} · {title}", marble.name);
                 }
@@ -2588,7 +2683,7 @@ impl PrismPool {
                     routine_id: String::new(),
                 });
                 state.bind_thread(task_id, thread_id.as_deref());
-                if group.is_none() {
+                if group.is_none() && ticket.is_none() {
                     state.push_transcript(TranscriptEntry {
                         id: client
                             .as_ref()
@@ -2620,6 +2715,14 @@ impl PrismPool {
                         task_id,
                         marble,
                         thread_id.as_deref(),
+                    );
+                } else if let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.everyone) {
+                    crate::everyone::reserve_routed_reply(
+                        &mut state,
+                        task_id,
+                        &marble.id,
+                        &marble.name,
+                        ticket.everyone_thread.as_deref(),
                     );
                 } else if group.is_none() {
                     crate::everyone::claim(&mut state, &format!("marble:{}", marble.id), task_id);
@@ -2657,7 +2760,6 @@ impl PrismPool {
                 group: group.is_some(),
                 cancel: Some(cancel.as_ref()),
                 round_cancel,
-                timeout: self.timeout.min(turn_timeout),
                 on_accepted: Some(&mut on_accepted),
                 live: live_turn.as_mut(),
             },
@@ -2669,19 +2771,23 @@ impl PrismPool {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .remove(&reply.task_id);
-                if group.is_none()
-                    && let Some(waiters) = self
-                        .ask_waiters
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .remove(&marble.id)
-                {
-                    for waiter in waiters {
-                        let _ = waiter.send(Ok(reply.text.clone()));
-                    }
-                }
+                let attachments = self
+                    .reply_attachments
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&reply.task_id)
+                    .unwrap_or_default();
+                let routed = self
+                    .task_tickets
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&reply.task_id);
+                let handed_off = routed
+                    .as_ref()
+                    .is_some_and(|ticket| ticket.mode == routing::RouteMode::Handoff);
                 let (snapshot, removed) = {
                     let mut state = self.lock_state();
+                    state.reply_attachments.remove(&reply.task_id);
                     if group.is_some() && cancel_requested() {
                         reply.cancelled = true;
                     }
@@ -2694,7 +2800,7 @@ impl PrismPool {
                     state.set_task_status(&reply.task_id, status);
                     state.conversation_mut(&reply.conversation_id).updated_at = now;
                     if (group.is_none() || !reply.cancelled) && !reply.reasoning.trim().is_empty() {
-                        state.push_transcript(TranscriptEntry {
+                        state.push_reasoning_in_order(TranscriptEntry {
                             conversation_id: reply.conversation_id.clone(),
                             kind: "reasoning".into(),
                             text: reply.reasoning.clone(),
@@ -2703,13 +2809,17 @@ impl PrismPool {
                             ..Default::default()
                         });
                     }
-                    if (group.is_none() || !reply.cancelled) && !reply.text.trim().is_empty() {
+                    if (group.is_none() || !reply.cancelled)
+                        && !handed_off
+                        && (!reply.text.trim().is_empty() || !attachments.is_empty())
+                    {
                         state.push_transcript(TranscriptEntry {
                             conversation_id: reply.conversation_id.clone(),
                             kind: "assistant".into(),
                             text: reply.text.clone(),
                             task_id: reply.task_id.clone(),
                             at: now,
+                            attachments: attachments.clone(),
                             ..Default::default()
                         });
                     }
@@ -2744,6 +2854,7 @@ impl PrismPool {
                             &reply.task_id,
                             &reply.text,
                             status,
+                            &attachments,
                         );
                     }
                     state.settle_knowledge(&reply, &marble.id, text);
@@ -2769,19 +2880,31 @@ impl PrismPool {
                         "marble": marble.id,
                     }),
                 );
+                if let Some(ticket) = &routed {
+                    self.deliver(
+                        ticket,
+                        marble,
+                        &reply.task_id,
+                        Ok((reply.text.clone(), attachments)),
+                    );
+                }
                 Some(reply)
             }
             Err(error) => {
-                if group.is_none()
-                    && let Some(waiters) = self
-                        .ask_waiters
+                let routed = accepted.as_ref().and_then(|(_, task)| {
+                    self.reply_attachments
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .remove(&marble.id)
-                {
-                    for waiter in waiters {
-                        let _ = waiter.send(Err(crate::failure::MESSAGE.to_string()));
-                    }
+                        .remove(task);
+                    self.task_tickets
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(task)
+                });
+                if let (Some(ticket), Some((_, task))) = (routed.as_ref(), accepted.as_ref()) {
+                    self.deliver(ticket, marble, task, Err(error.to_string()));
+                } else if let Some(ticket) = ticket.as_ref().filter(|_| accepted.is_none()) {
+                    self.deliver(ticket, marble, "", Err(error.to_string()));
                 }
                 if accepted.is_none() {
                     if conversation.transport_failed() {
@@ -2825,7 +2948,7 @@ impl PrismPool {
                             state.set_task_status(task_id, "failed");
                             state.record_failure(conversation_id, task_id, &error.to_string());
                         }
-                        crate::everyone::mirror_settlement(&mut state, task_id, "", "failed");
+                        crate::everyone::mirror_settlement(&mut state, task_id, "", "failed", &[]);
                         state.conversation_mut(conversation_id).updated_at = now;
                     }
                     state
@@ -2888,11 +3011,11 @@ impl PrismPool {
                                 && !task.id.starts_with("queued-")
                         })
                         .filter(|task| task.id == record.retry_task_id && task.prompt == text)
-                        .and_then(|task| record.checkpoints.get(&task.id).copied())
+                        .and_then(|task| record.checkpoint_at(&task.id))
                 });
             let conversation = state.conversation_mut(&conversation_id);
             if let Some(checkpoint) = checkpoint {
-                conversation.checkpoints.insert(task_id.clone(), checkpoint);
+                conversation.set_checkpoint(task_id.clone(), checkpoint);
             }
             if conversation.title.is_empty() {
                 conversation.title = format!("{} · {}", marble.name, truncate(text, 64));
@@ -2928,7 +3051,7 @@ impl PrismPool {
             } else if !crate::everyone::is_group_session(&conversation_id) {
                 crate::everyone::claim(&mut state, &format!("marble:{}", marble.id), &task_id);
             }
-            crate::everyone::mirror_settlement(&mut state, &task_id, "", "failed");
+            crate::everyone::mirror_settlement(&mut state, &task_id, "", "failed", &[]);
             state
                 .prism
                 .note_settled(&marble.id, "failed", crate::failure::MESSAGE);
@@ -2961,10 +3084,8 @@ impl PrismPool {
             crate::everyone::ensure_session(&mut state, &id);
             return id;
         }
-        if state
-            .conversation_agent(&marble.conversation_id)
-            .is_some_and(|agent| agent.id == marble.id)
-        {
+        if keeps_conversation(&state, marble) {
+            claim_conversation(&mut state, &marble.conversation_id, &marble.id);
             return marble.conversation_id.clone();
         }
         let id = state
@@ -2977,9 +3098,12 @@ impl PrismPool {
             if let Some(marble) = state.prism.find_mut(&marble.id) {
                 marble.conversation_id.clone_from(&id);
             }
-            state.conversation_mut(&id).needs_engine_session = true;
+            let record = state.conversation_mut(&id);
+            record.needs_engine_session = true;
+            record.marble_id = Some(marble.id.clone());
             return id;
         }
+        claim_conversation(&mut state, &id, &marble.id);
         id
     }
 
@@ -2990,7 +3114,7 @@ impl PrismPool {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(id);
-        if let Some(engine) = engine {
+        for engine in engine.into_iter().flatten().flatten() {
             let mut guard = engine
                 .conversation
                 .lock()
@@ -3008,7 +3132,10 @@ impl PrismPool {
                 .unwrap_or_else(|error| error.into_inner());
             map.drain().collect()
         };
-        for (id, engine) in engines {
+        for (id, engine) in engines
+            .into_iter()
+            .flat_map(|(id, slots)| slots.into_iter().flatten().map(move |e| (id.clone(), e)))
+        {
             let mut guard = engine
                 .conversation
                 .lock()
@@ -3038,8 +3165,107 @@ impl From<MarbleError> for DispatchRefusal {
     }
 }
 
+/// Whether a turn for `marble` stays in the chat it names, such as a
+/// follow-up returning to the default Marble's chat that asked.
+/// The chat a Marble's turn runs in belongs to that Marble, so the chat list
+/// and header name it rather than the default Marble.
+fn claim_conversation(state: &mut ProductState, id: &str, marble: &str) {
+    if let Some(record) = state
+        .conversations
+        .iter_mut()
+        .find(|record| record.id == id)
+        && record.marble_id.is_none()
+    {
+        record.marble_id = Some(marble.to_string());
+    }
+}
+
+fn keeps_conversation(state: &ProductState, marble: &PrismMarble) -> bool {
+    if marble.conversation_id.is_empty() {
+        return false;
+    }
+    match state.conversation_agent(&marble.conversation_id) {
+        Some(agent) => agent.id == marble.id,
+        None => {
+            marble.id == "marble"
+                && state.conversations.iter().any(|record| {
+                    record.id == marble.conversation_id
+                        && record.marble_id.as_deref().is_none_or(|id| id == "marble")
+                })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_marble_runs_other_chats_until_every_engine_is_busy() {
+        let mut state = roster();
+        let id = state.marbles[0].id.clone();
+        state.claim_turn(&id, "a");
+        assert!(state.busy_in(&id, "a"));
+        assert!(!state.busy_in(&id, "b"));
+        assert!(!state.busy_in(&id, ""));
+        for chat in ["b", "c", "d"] {
+            state.claim_turn(&id, chat);
+        }
+        assert!(state.busy_in(&id, "e"));
+        for chat in ["a", "b", "c", "d"] {
+            state.release_turn(&id, chat);
+        }
+        assert!(!state.busy_in(&id, "a"));
+        assert!(state.turns.is_empty());
+    }
+
+    #[test]
+    fn a_chat_keeps_its_slot_and_a_new_chat_takes_an_idle_one() {
+        assert_eq!(pick_slot(Some(2), &[0, 0, 1, 0]), 2);
+        assert_eq!(pick_slot(None, &[1, 0, 0, 0]), 1);
+        assert_eq!(pick_slot(None, &[1, 1, 0, 0]), 2);
+        assert_eq!(pick_slot(None, &[2, 1, 3, 1]), 1);
+        assert_eq!(pick_slot(Some(9), &[1, 0, 0, 0]), 1);
+    }
+
+    #[test]
+    fn a_marbles_turn_claims_an_unowned_chat_but_never_takes_one_over() {
+        let mut state = ProductState::default();
+        state.conversation_mut("chat-ask").marble_id = None;
+        state.conversation_mut("chat-lead").marble_id = Some("lead".into());
+        claim_conversation(&mut state, "chat-ask", "reviewer");
+        claim_conversation(&mut state, "chat-lead", "reviewer");
+        let owner = |id: &str| {
+            state
+                .conversations
+                .iter()
+                .find(|record| record.id == id)
+                .and_then(|record| record.marble_id.clone())
+        };
+        assert_eq!(owner("chat-ask").as_deref(), Some("reviewer"));
+        assert_eq!(owner("chat-lead").as_deref(), Some("lead"));
+    }
+
+    #[test]
+    fn a_follow_up_returns_to_the_default_marbles_chat_that_asked() {
+        let mut state = ProductState::default();
+        let finance = state
+            .prism
+            .add("Finance", "money", "circle", 20, "", "")
+            .unwrap()
+            .clone();
+        state.conversation_mut("chat-default").marble_id = Some("marble".into());
+        state.conversation_mut("chat-finance").marble_id = Some(finance.id.clone());
+        let mut asker = state.prism.default_marble();
+        asker.conversation_id = "chat-default".into();
+        assert!(keeps_conversation(&state, &asker));
+        asker.conversation_id = "chat-finance".into();
+        assert!(!keeps_conversation(&state, &asker));
+        asker.conversation_id = "chat-missing".into();
+        assert!(!keeps_conversation(&state, &asker));
+        let mut finance = finance;
+        finance.conversation_id = "chat-finance".into();
+        assert!(keeps_conversation(&state, &finance));
+    }
+
     use super::*;
     use crate::control::ControlState;
 
@@ -3354,7 +3580,14 @@ mod tests {
         };
         let id = product.prism.marbles[0].id.clone();
         product.prism.mark_dispatched(&id, "");
+        product.prism.claim_turn(&id, "");
+        assert!(plan_dispatch(&product, "sweep", None).is_ok());
+        let chat = product.prism.marbles[0].conversation_id.clone();
+        product.prism.marbles[0].conversation_id = "conv-1".into();
+        product.prism.release_turn(&id, "");
+        product.prism.claim_turn(&id, "conv-1");
         let refusal = plan_dispatch(&product, "sweep", None).unwrap_err();
+        product.prism.marbles[0].conversation_id = chat;
         assert_eq!(refusal.code, "marble_busy");
         assert!(refusal.message.contains("Scout"));
         assert_eq!(product.prism.summary()["working"], json!(1));

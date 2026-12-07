@@ -436,6 +436,9 @@ pub struct Extension {
     /// without the entries entering the model context.
     custom: std::collections::BTreeMap<String, Vec<String>>,
     custom_bytes: usize,
+    /// Set once the extension let a `tool_result` offer run out its timeout,
+    /// so a silent extension costs one wait per session, not one per call.
+    ignores_tool_results: bool,
     /// Appends queued by the extension, drained by the agent into
     /// the session log after the tool call or turn that queued them.
     pending_custom: Vec<(String, Option<String>)>,
@@ -505,6 +508,7 @@ impl Extension {
             subagent_events: None,
             custom: std::collections::BTreeMap::new(),
             custom_bytes: 64,
+            ignores_tool_results: false,
             pending_custom: Vec::new(),
             session_path: None,
             child,
@@ -1135,7 +1139,17 @@ impl Extension {
             name: name.to_string(),
             body: body.to_string(),
         };
-        let v = self.request(&req, REQUEST_TIMEOUT_MS * 10, Some(host_tools))?;
+        if self.ignores_tool_results {
+            return None;
+        }
+        let timeout = REQUEST_TIMEOUT_MS * 10;
+        let started = std::time::Instant::now();
+        let Some(v) = self.request(&req, timeout, Some(host_tools)) else {
+            if started.elapsed() >= std::time::Duration::from_millis(timeout) {
+                self.ignores_tool_results = true;
+            }
+            return None;
+        };
         let new = v.get("body")?.as_str()?;
         (!new.is_empty() && new != body).then(|| new.to_string())
     }

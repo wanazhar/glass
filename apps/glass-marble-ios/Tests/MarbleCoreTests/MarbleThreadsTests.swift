@@ -28,6 +28,8 @@ final class MarbleThreadsTests: XCTestCase {
         XCTAssertEqual(entry.id, "entry-1")
         XCTAssertNil(entry.threadId)
         XCTAssertEqual(entry.thread?.replyLabel, "2 replies")
+        let steps = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.replacingOccurrences(of: "\"reply_count\":2", with: "\"reply_count\":0").utf8))
+        XCTAssertEqual(steps.thread?.replyLabel, "Working steps")
         let restored = try JSONDecoder().decode(MarbleEntry.self, from: JSONEncoder().encode(entry))
         XCTAssertEqual(restored, entry)
     }

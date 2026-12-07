@@ -99,6 +99,8 @@ struct MarbleToolActivity: Identifiable, Equatable {
         case finished = "Finished"
         case failed = "Failed"
         case denied = "Denied"
+        case stopped = "Stopped"
+        case refused = "Not asked"
     }
 
     let id: String
@@ -119,6 +121,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
 
     var title: String {
         if status == .failed { return failureTitle }
+        if status == .refused { return "Didn’t \(MarbleDecisionWords.action(tool: name).lowercased())" }
         if isWebSearch { return "Searched the web" }
         if isShell {
             let command = details?.command.isEmpty == false ? details?.command : query
@@ -173,6 +176,8 @@ struct MarbleToolActivity: Identifiable, Equatable {
         case "running": status = .running
         case "failed": status = .failed
         case "denied": status = .denied
+        case "stopped": status = .stopped
+        case "refused": status = .refused
         case "finished": status = .finished
         default: return nil
         }
@@ -225,7 +230,10 @@ struct MarbleToolActivity: Identifiable, Equatable {
                 calls[row].details = MarbleToolDetails(command: title, output: "", elapsedMs: nil)
             }
         case "tool_end":
-            calls[row].status = event.data.approved == false ? .denied : event.data.isError == true ? .failed : .completed
+            calls[row].status = event.data.stopped == true ? .stopped
+                : event.data.refused == true ? .refused
+                : event.data.approved == false ? .denied
+                : event.data.isError == true ? .failed : .completed
             let elapsed = calls[row].started.map { UInt64(max(0, Date().timeIntervalSince($0) * 1000)) }
             calls[row].details = MarbleToolDetails(command: calls[row].details?.command ?? "",
                                                   output: event.data.text ?? "", elapsedMs: elapsed)
@@ -248,6 +256,8 @@ struct MarbleToolActivity: Identifiable, Equatable {
         case .finished: end = "finished"
         case .failed: end = "failed"
         case .denied: end = "denied"
+        case .stopped: end = "stopped"
+        case .refused: end = "refused"
         }
         return [name, query, end].compactMap { $0 }.joined(separator: " · ")
     }

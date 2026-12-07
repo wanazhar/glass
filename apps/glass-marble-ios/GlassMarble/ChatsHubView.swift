@@ -190,7 +190,7 @@ struct ChatsHubView: View {
                             }
                         }
                         if chats.count > 5 {
-                            NavigationLink(value: ChatRoute.agentChats(marble.id)) {
+                            NavigationLink(value: marble.id == "marble" ? ChatRoute.marbleChats : .agentChats(marble.id)) {
                                 Text("View all (\(chats.count))")
                                     .font(MarbleFont.footnoteMedium)
                                     .foregroundStyle(MarbleTheme.tint)
@@ -359,7 +359,7 @@ struct ChatsHubView: View {
             Spacer(minLength: 4)
 
             if count > 0 && count <= 5 {
-                NavigationLink(value: ChatRoute.agentChats(marble.id)) {
+                NavigationLink(value: marble.id == "marble" ? ChatRoute.marbleChats : .agentChats(marble.id)) {
                     Text("View all")
                         .font(MarbleFont.captionMedium)
                         .foregroundStyle(MarbleTheme.tint)
@@ -450,7 +450,7 @@ private struct ChatsThreadRow: View {
                         .foregroundStyle(MarbleTheme.muted)
                         .lineLimit(1)
                 } else {
-                    Text(thread.summary.replyCount == 1 ? "1 reply" : "\(thread.summary.replyCount) replies")
+                    Text(thread.summary.replyLabel)
                         .font(MarbleFont.caption)
                         .foregroundStyle(MarbleTheme.muted)
                 }

@@ -180,32 +180,34 @@ output, so a wide query cannot become a secret-read.
 ## Glass Core capability matrix (multi-agent)
 
 `glass-marble` is multiplayer chat built on top of `glass-core`'s runtime v2
-harness. The table below audits every capability `glass-core` exposes against
-the `glass-marble` host and `apps/glass-marble-ios`, and defines how each works
-when several agents share one thread.
+harness. Each row says which Core methods Marble actually calls and how the
+capability reaches the iOS app. `scripts/check-marble-core-matrix.py` runs in
+the Marble CI job and fails when the "Core methods Marble calls" column and the
+code disagree, so this table cannot drift.
 
-| Glass Core capability | Marble host | Marble iOS | Who can use it in a multi-agent thread | How results show | Per-agent permissions |
-| --- | --- | --- | --- | --- | --- |
-| Mixed tools v2 (`mixedTools`, native + `glass.*`) | Exposed | Exposed | Any agent in the thread whose card allows the tool | Inline attributed tool rows under that agent's turn and folded into Activity runs | Per-agent `tools.native` toggle + `tools.allowed` list, plus global posture (`observe`/`workspace`/`unattended`), denied paths, and revocable grants |
-| Durable turns & checkpoints (`durable/*`) | Exposed | Exposed | Every agent engine lane owns its durable conversation journal | Revisioned transcript entries, live-journal crash recovery, and retry | Inherited per agent; interrupted work never replays mutations automatically |
-| Inline image inputs (`imagePrompt`, `imageInput`, `TurnInput.images`) | Exposed (`POST /api/attachments`, `GET /api/attachments/{scope}/{id}`) | Exposed (`+` menu: Photos, Camera, Files, Paste) | Routed agents on the turn receive image attachments inline when vision-capable | Attachment chips in composer; rendered thumbnails/file pills on user message; deleted with chat | Shared thread attachment store; scoped to the thread workspace; size/MIME validated; purged on chat deletion |
-| Typed context blocks (`typedContext`, `TurnInput.context`) | Exposed (`resource` / `text` blocks for non-image files & host metadata) | Exposed (attached PDFs/text/code files) | Routed agents receive file path references + bounded inline previews | File attachment cards in transcript; agents read full file from thread workspace | Governed by workspace root boundary and agent's read permissions |
-| Rich reply components (`glass-ui` schema v1, `components.rs`) | Exposed (per-turn `client` render capability forwarded into turn context) | Exposed (renders structured blocks with Markdown fallback) | Any replying agent when the sending client advertises `glass-ui` support | Rendered inline inside the speaker's attributed bubble; Markdown fallback kept in durable transcript | Enabled per sending client; never promoted to system authority |
-| Live steering (`turn/steer`) | Exposed (`POST /api/turns/steer`) | Exposed | Targets the exact active agent's engine lane and running task | `steered` event and updated response in the thread | Requires matching `conversationId` / `taskId` so steering never hits another agent |
-| Follow-up queueing (`turn/followUp`) | Exposed (`POST /api/turns/follow-up`) | Exposed | Queues a follow-up turn for an active agent without dropping context | Queued indicator on the agent's turn; settles as the next attributed reply | Same admission & pause rules as normal turns |
-| Cancellation (`turn/cancel`, `durable/abort`) | Exposed (`POST /api/tasks/{id}/cancel`, `POST /api/control/stop`) | Exposed (composer stop, Activity, Live Activity) | Cancels one specific agent's running task or stops all active agents | Cancelled status on that agent's run; pending approvals resolved as cancelled | Human-only; never delegated to models |
-| Session configuration (`maxTokens`, `reasoningBudget`, `model`, `imageInput`) | Exposed (`AgentCard` + `POST /api/prism/marbles/{id}/update` + `POST /api/model`) | Exposed (Agent Profile → Turn settings, Settings → Models) | Applied per agent when its session starts or is reconfigured while idle | Reflected in Agent Profile and turn stats | Per-agent overrides fall back to host defaults |
-| Context compaction (`session/compact`) | Exposed (`POST /api/conversations/{id}/compact`) | Exposed (Chat options menu) | Runs on the selected conversation's owning agent engine (or each member session of a thread) while idle | System notice in transcript (`compacted`) + updated stats | Human-initiated only; refuses while a turn is running |
-| Session fork (`session/fork` / `durable/fork`) | Exposed (`POST /api/conversations/{id}/fork`, plus internal retry fork) | Exposed (Chat options menu) | Forks a 1:1 agent conversation into a new conversation owned by the same agent | Opens new conversation with copied lineage under the same agent | Preserves owning `marbleId` and agent tool policy |
-| Context rewind (`session/rewind`) | Exposed (`POST /api/conversations/{id}/rewind`) | Exposed (Chat options menu) | Rewinds model context to an earlier turn on the owning agent's session while idle | System notice noting context-only rewind (workspace files untouched) | Human-initiated only; never rolls back files or erases audit ledger |
-| Session statistics & usage (`session/stats`, `usage` events) | Exposed (`GET /api/conversations/{id}/stats`, usage recorded on tasks) | Exposed (Chat info / Activity run details) | Aggregated per conversation and per agent turn in multi-agent threads | Token/tool counts shown per run in Activity and Chat details | Read-only diagnostic surface |
-| Model discovery (`models/list`) | Exposed (`GET /api/models`) | Exposed (Settings → Models, Agent Profile → Model picker) | Shared host provider catalog queried without a model turn | Searchable model picker with host default option | Read-only; credentials stay inside Core |
-| Auth & session readiness (`auth/status`, `session/validate`) | Exposed (`GET /api/auth/status`) | Exposed (Settings → Host status) | Host-level provider credential readiness reported for all agents | Status row in Settings; no credential values exposed | Read-only; never transmits secrets |
-| Built-in command catalogue (`commands/list`, `commands/execute`) | Exposed (`GET /api/commands`, `POST /api/commands/execute`) | Exposed (Composer / Chat menu) | Dispatches runtime-safe Core commands on the owning agent's session | Command output returned inline; interactive-only commands report honestly | Human-initiated; interactive-only commands rejected cleanly |
-| Structured tool results & progress (`structuredResults`, `tool/progress`, `tool/cancelled`, `tool/reconcile`) | Exposed (progress forwarded as SSE `tool_progress`; cancel acked; interrupted tools tracked) | Exposed (live tool step progress in transcript & Activity) | Any agent invoking a governed `glass.*` tool | Live progress subtitle on running tool card; final result stored on run | Governed by Marble's control layer per agent |
-| Multi-agent routing & delegation (`everyone`, group threads, `glass.marble.ask`) | Exposed (intent-based Everyone router, custom group threads, inter-agent ask) | Exposed (Everyone, New Group Chat, `@mention`) | Everyone routes by intent or `@mention`; group chats route strictly among members; `glass.marble.ask` delegates to another specialist | Routing note (`Routed to …`) + attributed replies; group chats show stacked avatars | Per-agent `whenToSpeak` (`mentioned`/`relevant`/`always`), `inEveryone`, and `glass.marble.ask` allow-list |
-| Subagents (`subagentsReadOnly` / `teammate`) | Core-native in mixed sessions + `glass.marble.ask` for peer specialists | Exposed via attributed tool/handoff rows | Agents with `tools.native = true` may spawn Core read-only subagents; peer handoffs use `glass.marble.ask` | Tool rows attributed to the calling agent; peer handoffs attributed to the responder | Bounded by `tools.native` and `tools.allowed` (`glass.marble.ask`) |
-| Inline FIM completion (`completion/request`) | Not exposed (IDE-only lane) | Not applicable | — | — | Intentionally omitted from chat surfaces |
+| Capability | Core methods Marble calls | Marble host | Marble iOS |
+| --- | --- | --- | --- |
+| Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools` and `maskedSecretInput` | — |
+| Mixed tools: Core native tools plus `glass.*` host tools | `session/new` | Per-tool `tools.native` list and `tools.allowed` list per agent card; a read-only posture withholds Core write tools; posture, approvals and grants govern `glass.*` tools | Agent Profile shows the tools a Marble holds, by readable name |
+| Tool discovery and manuals | — | `glass.tools.list`, `glass.tools.describe` and `glass.tools.tip`; a manual generated from the agent's real tools is rebuilt every turn | Tool tips are listed and cleared in Agent Profile |
+| Durable turns and checkpoints | `durable/create`, `durable/configure`, `durable/submit`, `durable/run`, `durable/inspect` | Every chat owns a durable Core conversation; instructions are refreshed per turn | Transcript, crash recovery and retry |
+| Cancellation | `durable/abort`, `tool/cancelled` | Stop cancels the exact task; a stopped host tool is acknowledged as `executionStatus: unknown` | Composer stop, Activity |
+| Live steering | `turn/steer` | `POST /api/turns/steer` targets the running task | Correcting a running turn |
+| Native image and file results | — | Host tools return image blocks to Core and attach images, charts and files to the Marble's reply | Inline images and file cards |
+| Fork | `durable/fork` | `POST /api/conversations/{id}/fork` forks inside a copy of the chat's Core store; messages a rewind dropped stay out of the fork's context, and a fork from a message keeps only the memories saved before it | Chat options → Fork chat |
+| Rewind | `durable/fork` | Context-only: the next turn forks Core at the kept message's checkpoint, or seeds a fresh Core conversation from the kept rows; memories saved by the dropped turns are undone; history stays visible | Message menu → Rewind |
+| Compaction | — | Backend only: Core compacts in tiers (trim, summary, eviction of oversized tool output) when context fills, keeping state notes and the todo. `POST /api/conversations/{id}/compact` asks Core to compact before the chat's next turn without resetting it | Nothing is shown |
+| Long-running work | — | No tool-call or time limit; repeated identical calls and runs of failed calls pause the turn with the findings so far; a third identical web read is answered from earlier work; provider and web-search rate limits back off and resume the same task | Plain status line while paused |
+| Models, auth and validation | `models/list`, `auth/status`, `session/validate` | `GET /api/models`, `GET /api/auth/status`, chat stats use Core validation | Settings → Models, model picker, host status |
+| Commands | `commands/list`, `commands/execute` | `GET /api/commands`, `POST /api/commands/execute` | Chat options → Commands sheet, or type an offered command such as `/stats` in the composer |
+| Asking the person a question or for a secret | answers `human/input/request`, honours `human/input/cancel`; every Marble keeps Core's `ask_user_question` whatever its native tool list | Holds the request in memory, publishes `human_input` and `human_input_closed`, `GET`/`POST /api/human-input`; the secret is never saved or published; when served with `--tls-cert` it tells Core `secureTransport` and refuses a secret answer that arrives over plain HTTP | Native question sheet with the Marble's choices and a free-text answer, with Send and Skip; native masked prompt naming the purpose and destination host, with Send and Decline |
+| Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.handoff` and `glass.marble.delegate` for Lead only; depth, cycle and busy guards | Plain routing lines in the transcript |
+| Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
+| Inline FIM completion | — | Not used in chat | — |
+
+A rewind also forgets durable facts the Marble learned in the undone part of
+the chat, and a fork does not see facts the source chat learned after the fork
+point; facts from the Marble's other chats stay shared on purpose.
 
 ## Prism protocol: several marbles at once
 
@@ -234,12 +236,22 @@ the cancel table, and the control layer. Identity, conversation, workspace
 root, and the engine process belong to each marble. Core's runtime protocol
 serialises turns inside one process and tells hosts to use separate processes
 for concurrent agents. Prism therefore starts an engine for a marble on its
-first dispatch; a host that never swarms does not pay for extra engines.
+first dispatch; a host that never swarms does not pay for extra engines. A
+marble has up to four engine slots, each started on first use: slot zero keeps
+the store under `sessions/prism/<marble>/`, and later slots keep theirs under
+`lanes/<n>` inside it. A chat records the slot its first turn ran on and always
+returns to it, because its Core session lives in that slot's store.
 
 Discipline that keeps a swarm legible:
 
-- A marble takes one turn at a time. Asking a busy marble answers `409` with
-  its name instead of parking the work out of sight.
+- A marble takes one turn at a time in each chat, and works in up to four chats
+  at once. A message for a chat that already has a turn running, or for a
+  marble with all four engines busy, waits visibly as `Queued` and starts when
+  that turn ends; a dispatch that cannot queue answers `409` with its name
+  instead of parking the work out of sight.
+- A hand-off, ask or delegation to a marble that is already working in its own
+  chat starts at once in a new chat of that marble rather than waiting behind
+  the other turn.
 - A dispatch is refused while admission is paused, because a swarm would
   otherwise be the one kind of work that ignores the switch.
 - Every dispatched turn lands in the same durable task table and cancel table as
@@ -410,16 +422,18 @@ A conversation belongs to the engine that created its session, so Marble keeps a
 small pool of lanes instead of one serial worker. Each lane is its own runtime
 process with its own durable store, and the lane a conversation was admitted on
 is recorded on the conversation record, so a later turn or a correction returns
-to the same engine. Three lanes are available: a person working a question, a
-fix, and a review does not have to wait for the first answer to finish. Within
+to the same engine. Eight lanes are available, one per default Marble, and each
+starts on first use: turns have no time cap, so a long task holds its lane, and a
+hand-off or a second chat does not have to wait for it to finish. Within
 one conversation turns stay serial and in arrival order, and a busy lane keeps
 its queue, so two messages to the same chat never interleave.
 
 - Lane zero keeps the existing `sessions` directory, so conversations written
   before lanes existed still open. Later lanes keep their store under
   `sessions/lanes/<n>`.
-- A new chat goes to the lane with the fewest turns ahead, and ties rotate, so
-  two fresh chats do not land on the same engine.
+- A new chat, including one Marble opens itself for a hand-off or an ask, goes
+  to the lane with the fewest turns ahead when its first turn arrives, and ties
+  rotate, so two fresh chats do not land on the same engine.
 - Corrections are routed to the lane that admitted the conversation, never
   broadcast: a steer aimed at one chat cannot reach another chat's engine.
 - A poll that finds a running turn in a different conversation does not make the
@@ -889,7 +903,8 @@ on the phone or iPad.
 
 For private chats and Everyone’s scoped sessions on a macOS host, Marble uses
 `sandbox-exec`. Shells can read the current session, the current chat or shared
-group workspace, and designated system and toolchain files. They can write to
+group workspace, and designated system and toolchain files, including Homebrew
+and the host user's rustup and Cargo homes. They can write to
 that session and workspace, with a temporary directory inside the session.
 Reads of file contents elsewhere, including other chats and unrelated files
 in the host user’s home directory, are denied. File metadata and outbound
@@ -1010,8 +1025,9 @@ until the conversation ends; the alternative hides that trade-off rather than
 making it visible.
 
 The pool is now built, deliberately small and keyed rather than free-floating.
-Three lanes are enough for a personal host to work a question, a fix, and a
-review at once without letting one process spawn engines without bound. The
+Eight lanes, one per default Marble and each started on first use, let a
+long task, a hand-off and another chat run at once without letting one process
+spawn engines without bound. The
 mapping stays explicit: the conversation record names the lane that owns it, so
 history, corrections, and later turns never land on an engine that has not heard
 of the chat. Approvals, the cancel table, presence, and the ledger were already

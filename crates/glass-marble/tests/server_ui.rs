@@ -21,7 +21,6 @@ fn spawn_single_lane(
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 ) -> TurnSender {
     let conversation = Mutex::new(Some(conversation));
@@ -32,7 +31,7 @@ fn spawn_single_lane(
             .take()
             .ok_or_else(|| MarbleError::Protocol("this test lane was already started".into()))
     });
-    spawn_turn_pool(1, factory, state, store, live, events, timeout, cancels)
+    spawn_turn_pool(1, factory, state, store, live, events, cancels)
         .expect("a one lane pool")
         .sender
 }
@@ -72,6 +71,7 @@ fn test_state() -> ProductState {
         tool: "glass.workspace.list".into(),
         arguments: serde_json::json!({}),
         conflict: None,
+        conversation_id: None,
     });
     state.transcript.push(TranscriptEntry {
         conversation_id: "durable-fixture-1".into(),
@@ -787,7 +787,6 @@ fn think_blocks_are_split_in_sse_journal_and_persisted_reply() {
         Some(store.clone()),
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -929,7 +928,6 @@ fn server_turn_route_admits_a_durable_turn_and_tracks_it() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1032,7 +1030,6 @@ fn cancelled_turn_does_not_steal_the_next_turns_reply() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         cancels.clone(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2216,7 +2213,6 @@ fn idle_engine_exit_makes_health_unhealthy() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(10),
         CancelRegistry::default(),
     );
     let server = MarbleServer::new(MarbleServerParts {
@@ -2265,7 +2261,6 @@ fn idle_engine_exit_makes_health_unhealthy() {
         None,
         LiveStore::in_data_dir(&root),
         events,
-        Duration::from_secs(10),
         CancelRegistry::default(),
     );
     let healthy_server = MarbleServer::new(MarbleServerParts {
@@ -2417,6 +2412,160 @@ fn retry_repeats_the_last_turn_that_did_not_finish() {
     // Nothing failed in a fresh document, so there is nothing to repeat.
     let server = free_server(ProductState::default());
     assert_eq!(server.handle("POST", "/api/turns/retry", "{}").0, 409);
+}
+
+#[test]
+fn retry_after_stopping_turn_keeps_one_user_row_in_transcript() {
+    if !python3_available() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "glass-marble-retry-after-stop-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join("fake_glass_core_runtime.py");
+    std::fs::write(&script, include_str!("fixtures/fake_glass_core_runtime.py")).unwrap();
+    let storage_dir = root.join("sessions");
+    let events = EventBus::default();
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--late-abort-ack");
+    let conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        events.clone(),
+    )
+    .unwrap();
+    let cancels = CancelRegistry::default();
+    let turn_tx = spawn_single_lane(
+        conversation,
+        Arc::clone(&state),
+        None,
+        LiveStore::in_data_dir(&root),
+        events.clone(),
+        cancels.clone(),
+    );
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events,
+        turn_tx,
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels,
+    });
+    let prompt = "retry this stopped prompt";
+    let (status, body) = server.handle("POST", "/api/turns", &json!({"text": prompt}).to_string());
+    assert_eq!(status, 202, "{body}");
+    let accepted: Value = serde_json::from_str(&body).unwrap();
+    let original_task = accepted["taskId"].as_str().unwrap().to_owned();
+    let conversation_id = accepted["conversationId"].as_str().unwrap().to_owned();
+
+    let running_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let running = document["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["id"] == original_task && task["status"] == "running");
+        if running {
+            break;
+        }
+        assert!(
+            Instant::now() < running_deadline,
+            "the original turn did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (status, body) = server.handle("POST", &format!("/api/tasks/{original_task}/cancel"), "");
+    assert_eq!(status, 202, "{body}");
+    let cancelled_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let task = document["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == original_task)
+            .expect("the cancelled task remains in state");
+        if task["status"] != "running" {
+            assert_eq!(task["status"], "cancelled", "{body}");
+            break;
+        }
+        assert!(
+            Instant::now() < cancelled_deadline,
+            "the original turn did not settle after cancellation"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/turns/retry",
+        &json!({"taskId": original_task}).to_string(),
+    );
+    let retried: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status, 202, "{retried}");
+    let retry_task = retried["taskId"].as_str().unwrap().to_owned();
+
+    let reply_deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let (_, body) = server.handle("GET", "/api/state", "");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        if let Some(approvals) = document["approvals"].as_array() {
+            for approval in approvals {
+                let id = approval["requestId"].as_str().unwrap();
+                let encoded = id.replace(':', "%3A");
+                server.handle("POST", &format!("/api/approvals/{encoded}/allow"), "");
+            }
+        }
+        if document["transcript"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "assistant" && entry["taskId"] == retry_task)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < reply_deadline,
+            "the retried turn did not reply: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let (status, body) = server.handle(
+        "GET",
+        &format!("/api/export?conversationId={conversation_id}"),
+        "",
+    );
+    assert_eq!(status, 200, "{body}");
+    let document: Value = serde_json::from_str(&body).unwrap();
+    let transcript = document["transcript"].as_array().unwrap();
+    let users = transcript
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["kind"] == "user" && entry["text"] == prompt)
+        .collect::<Vec<_>>();
+    assert_eq!(users.len(), 1, "{transcript:?}");
+    assert_eq!(users[0].1["taskId"], retry_task);
+    let reply_index = transcript
+        .iter()
+        .position(|entry| entry["kind"] == "assistant" && entry["taskId"] == retry_task)
+        .expect("the retry has an assistant reply");
+    assert!(users[0].0 < reply_index, "{transcript:?}");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -3278,17 +3427,6 @@ fn template_installation_keeps_existing_agents_and_duplicate_copies_only_the_car
     assert!(!state.prism.install_template());
     assert_eq!(state.prism.marbles.len(), 9);
     assert_eq!(state.prism.marbles[0].persona, "My original prompt");
-    assert_eq!(
-        state
-            .prism
-            .get("engineer")
-            .unwrap()
-            .card
-            .as_ref()
-            .unwrap()
-            .tool_call_limit,
-        Some(25)
-    );
     let server = server_with(
         state,
         ApprovalInbox::default(),
@@ -3303,8 +3441,8 @@ fn template_installation_keeps_existing_agents_and_duplicate_copies_only_the_car
     assert_eq!(status, 202, "{body}");
     let added: Value = serde_json::from_str(&body).unwrap();
     let duplicate = &added["marble"];
-    assert_eq!(duplicate["card"]["toolCallLimit"], 25);
-    assert_eq!(duplicate["card"]["turnTimeoutSecs"], 600);
+    assert_eq!(duplicate["card"]["toolCallLimit"], Value::Null);
+    assert_eq!(duplicate["card"]["turnTimeoutSecs"], Value::Null);
     assert_eq!(duplicate["card"]["inEveryone"], false);
     assert_eq!(duplicate["conversationId"], "");
     assert_eq!(duplicate["runs"], 0);
@@ -3674,8 +3812,13 @@ fn blocked_group_admission(stop: bool) {
                 .root
                 .join("prism-sessions/lead/fixture-tool-policy.json");
             let configured: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(configured["toolMode"], "host");
-            assert_eq!(configured["tools"], json!([]));
+            assert_eq!(configured["toolMode"], "mixed");
+            assert!(
+                configured["tools"].as_array().unwrap().iter().all(|tool| {
+                    glass_marble::toolbook::always_held(tool["name"].as_str().unwrap_or_default())
+                }),
+                "{configured}"
+            );
         }
     }
 }
@@ -3744,7 +3887,7 @@ fn the_tool_inventory_reports_both_owners() {
     assert_eq!(tools["core"]["observed"][0]["runs"], json!(2));
     assert_eq!(tools["core"]["observed"][0]["errors"], json!(1));
     let governed = tools["governed"].as_array().unwrap();
-    assert_eq!(governed.len(), 6);
+    assert_eq!(governed.len(), 15);
     assert!(
         governed
             .iter()
@@ -3971,7 +4114,6 @@ fn a_paused_queue_resumes_and_the_turn_completes() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4087,7 +4229,6 @@ fn a_lane_that_cannot_start_fails_the_queued_placeholder() {
         None,
         LiveStore::in_data_dir(&root),
         events.clone(),
-        Duration::from_secs(60),
         CancelRegistry::default(),
     )
     .expect("a two lane pool");
@@ -4274,7 +4415,6 @@ impl NamedTurnFixture {
             self.store.clone(),
             LiveStore::in_data_dir(&self.root),
             events.clone(),
-            Duration::from_secs(30),
             CancelRegistry::default(),
         )
         .unwrap();
@@ -4921,6 +5061,30 @@ fn invalid_client_message_ids_are_rejected_without_side_effects() {
         assert!(server.state().client_sends.is_empty());
         assert!(server.state().transcript.is_empty());
     }
+}
+
+#[test]
+fn a_client_retry_of_a_send_still_being_accepted_waits_for_its_answer() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::with_persistence("client-send-pending-retry", vec![], true);
+    fixture.install_default_worker();
+    let request = json!({"text":"retry while pending", "clientMessageId":"pending-one"});
+    let (status, first) = fixture.post("/api/turns", request.clone());
+    assert_eq!(status, 202, "{first}");
+    let answer = fixture.state.lock().unwrap().client_sends[0]
+        .response
+        .take();
+    assert!(answer.is_some());
+    let retried = std::thread::scope(|scope| {
+        let retry = scope.spawn(|| fixture.post("/api/turns", request.clone()));
+        std::thread::sleep(Duration::from_millis(300));
+        fixture.state.lock().unwrap().client_sends[0].response = answer;
+        retry.join().unwrap()
+    });
+    assert_eq!(retried, (202, first));
+    assert_eq!(fixture.state.lock().unwrap().client_sends.len(), 1);
 }
 
 #[test]
@@ -5762,12 +5926,22 @@ fn everyone_handoff_reply_emits_the_visible_delegate_entry_once() {
     let entries: Vec<TranscriptEntry> = serde_json::from_value(detail["entries"].clone()).unwrap();
     let reply = entries
         .iter()
-        .find(|e| e.task_id == delegate.id && e.kind == "assistant")
+        .find(|e| {
+            e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+        })
         .expect("delegate reply is visible in thread detail");
-    assert_ne!(reply.conversation_id, "everyone");
-    assert!(!disk.transcript.iter().any(|e| e.task_id == delegate.id
+    assert!(disk.transcript.iter().any(|e| e.task_id == delegate.id
         && e.kind == "assistant"
-        && e.conversation_id == "everyone"));
+        && e.conversation_id != "everyone"));
+    assert_eq!(
+        disk.transcript
+            .iter()
+            .filter(|e| {
+                e.task_id == delegate.id && e.kind == "assistant" && e.conversation_id == "everyone"
+            })
+            .count(),
+        1
+    );
     let replies: Vec<_> = fixture
         .events
         .since(0)
@@ -6372,8 +6546,8 @@ fn cancelling_a_queued_everyone_lead_releases_buffered_replies() {
     ] {
         state.everyone_pending.insert(key.into(), speaker.into());
     }
-    glass_marble::everyone::mirror_settlement(&mut state, "last", "Last answer", "completed");
-    glass_marble::everyone::mirror_settlement(&mut state, "next", "Next answer", "completed");
+    glass_marble::everyone::mirror_settlement(&mut state, "last", "Last answer", "completed", &[]);
+    glass_marble::everyone::mirror_settlement(&mut state, "next", "Next answer", "completed", &[]);
     assert!(state.transcript.is_empty());
     let server = free_server(state);
     assert_eq!(
@@ -6985,7 +7159,6 @@ fn everyone_retries_transient_generation_once_with_stable_entries_and_tasks() {
             2,
             "completed",
         ),
-        ("always", vec!["--transient-error-always"], 2, "failed"),
         ("permanent", vec!["--permanent-error"], 1, "failed"),
         ("empty", vec!["--empty-reply"], 1, "failed"),
     ] {
@@ -7099,6 +7272,58 @@ fn everyone_retries_transient_generation_once_with_stable_entries_and_tasks() {
                 .contains("secret-token")
         );
     }
+}
+
+#[test]
+fn retried_everyone_thread_has_no_pending_rows_and_can_be_deleted() {
+    if !python3_available() {
+        return;
+    }
+    let args = vec![
+        "--fail-once".into(),
+        "--error-once".into(),
+        "--strict-conversations".into(),
+    ];
+    let mut fixture =
+        NamedTurnFixture::with_persistence("group-retry-delete-thread", args.clone(), true);
+    fixture.install_default_worker_with_args(args);
+    let (status, thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Retry"}),
+    );
+    assert_eq!(status, 201, "{thread}");
+    let thread_id = thread["thread"]["id"].as_str().unwrap();
+    let prompt = "@everyone retry this thread";
+    let (status, response) =
+        fixture.post("/api/everyone", json!({"threadId":thread_id,"text":prompt}));
+    assert_eq!(status, 202, "{response}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        let tasks: Vec<_> = state
+            .tasks
+            .iter()
+            .filter(|task| task.prompt == prompt)
+            .collect();
+        if tasks.len() == 2 && tasks.iter().all(|task| task.status == "completed") {
+            assert!(
+                !state.transcript.iter().any(|entry| {
+                    entry.kind == "pending" && entry.thread_id.as_deref() == Some(thread_id)
+                }),
+                "{:?}",
+                state.transcript
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thread tasks did not settle: {tasks:?}"
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (status, body) = fixture.post(&format!("/api/threads/{thread_id}/delete"), json!({}));
+    assert_eq!(status, 200, "{body}");
 }
 
 #[test]
@@ -7976,17 +8201,17 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
     if !python3_available() {
         return;
     }
-    for (label, count, everyone, expected) in [
-        ("tools", "8", false, "Stopped at my limit of 8 tools."),
-        ("time", "0", true, "Stopped at my time limit."),
-    ] {
+    {
+        let (label, count, everyone, expected) = (
+            "tools",
+            "8",
+            false,
+            "I paused here: the same tool call repeated without new results.",
+        );
         let fixture = NamedTurnFixture::with_args(
             &format!("budget-{label}"),
             vec!["--budget-tools".into(), count.into()],
         );
-        if everyone {
-            fixture.state.lock().unwrap().prism.marbles[0].turn_timeout_secs = Some(1);
-        }
         let prompt = if everyone {
             "@Ada Inspect the workspace"
         } else {
@@ -8019,7 +8244,7 @@ fn budget_stops_private_tools_and_everyone_time_with_an_agent_reply() {
             .unwrap();
         assert!(reply.text.starts_with(expected), "{}", reply.text);
         if !everyone {
-            assert!(reply.text.contains("Completed tools: read."));
+            assert!(reply.text.contains("So far I used Read."), "{}", reply.text);
         }
         let aborted = fixture
             .root
@@ -8318,8 +8543,14 @@ fn agent_card_limits_host_tool_registration_and_execution_in_both_modes() {
         fixture.completed(prompt);
         let policy = read_json("fixture-tool-policy.json");
         assert_eq!(policy["toolMode"], mode);
-        assert_eq!(policy["tools"].as_array().unwrap().len(), 1);
-        assert_eq!(policy["tools"][0]["name"], allowed[0]);
+        let names: Vec<&str> = policy["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|name| !glass_marble::toolbook::always_held(name))
+            .collect();
+        assert_eq!(names, vec![allowed[0]]);
         let outcome = read_json("fixture-tool-outcome.json");
         assert_eq!(outcome["isError"], denied);
         if denied {
@@ -8481,7 +8712,19 @@ fn everyone_routes_code_to_engineer_and_records_the_decision_in_both_timelines()
     }
     let mut fixture = NamedTurnFixture::new("everyone-expertise-routing");
     fixture.install_default_worker();
-    fixture.state.lock().unwrap().prism.install_template();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.prism.install_template();
+        // Lead routes with its model when it is in Everyone; this covers the
+        // keyword fallback for rosters without Lead.
+        if let Some(card) = state
+            .prism
+            .find_mut("lead")
+            .and_then(|lead| lead.card.as_mut())
+        {
+            card.in_everyone = false;
+        }
+    }
     let (status, created) = fixture.post(
         "/api/threads",
         json!({"conversation_id":"everyone","title":"Code review"}),
@@ -9208,6 +9451,186 @@ fn an_everyone_mention_routes_to_the_named_marble() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn assert_everyone_routed_reply(tool: &str, arguments: Value, label: &str, follow_up: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        label,
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--tool-arguments".into(),
+            arguments.to_string(),
+            "--tool-trigger".into(),
+            "ROUTE_RESEARCHER".into(),
+        ],
+    );
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, body) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Routed answer"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    let thread = body["thread"]["id"].as_str().unwrap();
+    let prompt = "@Lead ROUTE_RESEARCHER: Review this request";
+    let (status, body) = fixture.post("/api/everyone", json!({"text":prompt,"thread_id":thread}));
+    assert_eq!(status, 202, "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (target_id, follow_up_id) = loop {
+        let state = fixture.state.lock().unwrap();
+        let target_id = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "researcher" && task.status == "completed")
+            .map(|task| task.id.clone());
+        let follow_up_id = state
+            .tasks
+            .iter()
+            .find(|task| {
+                task.marble_id == "lead"
+                    && task.status == "completed"
+                    && task.prompt.starts_with("[Marble follow-up]")
+            })
+            .map(|task| task.id.clone());
+        let target_visible = target_id.as_ref().is_some_and(|id| {
+            state.transcript.iter().any(|entry| {
+                entry.conversation_id == "everyone"
+                    && entry.task_id == *id
+                    && entry.kind == "assistant"
+                    && entry.speaker == "researcher"
+            })
+        });
+        if target_visible && (!follow_up || follow_up_id.is_some()) {
+            break (target_id.unwrap(), follow_up_id);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "routed Everyone answer did not settle: {:?}",
+            state.tasks
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let (status, body) = fixture.server.handle("GET", "/api/everyone", "");
+    assert_eq!(status, 200, "{body}");
+    let timeline: Value = serde_json::from_str(&body).unwrap();
+    let entries = timeline["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| {
+        entry["taskId"] == target_id
+            && entry["kind"] == "assistant"
+            && entry["speaker"] == "researcher"
+    }));
+    if let Some(follow_up_id) = follow_up_id {
+        assert!(entries.iter().any(|entry| {
+            entry["taskId"] == follow_up_id
+                && entry["kind"] == "assistant"
+                && entry["speaker"] == "lead"
+        }));
+    }
+    assert!(fixture.events.since(0).iter().any(|event| {
+        event.conversation_id == "everyone"
+            && event.task_id == target_id
+            && event.kind == "reply"
+            && event.data["kind"] == "assistant"
+            && event.data["sender"] == "Researcher"
+    }));
+}
+
+#[test]
+fn everyone_lead_handoff_mirrors_researchers_answer_and_event() {
+    assert_everyone_routed_reply(
+        "glass.marble.handoff",
+        json!({"to":"Researcher","brief":"Review the request"}),
+        "everyone-lead-handoff",
+        false,
+    );
+}
+
+#[test]
+fn everyone_lead_delegation_mirrors_researchers_answer_and_combined_follow_up() {
+    assert_everyone_routed_reply(
+        "glass.marble.delegate",
+        json!({"tasks":[{"to":"Researcher","brief":"Review the request"}]}),
+        "everyone-lead-delegation",
+        true,
+    );
+}
+
+fn assert_retry_tool_gate(tool: &str, expected_status: &str, expect_retry: bool) {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
+        &format!("retry-tool-{tool}"),
+        vec![
+            "--tool".into(),
+            tool.into(),
+            "--transient-error-after-tool-once".into(),
+        ],
+    );
+    let prompt = format!("Run {tool} before the transient provider failure");
+    assert_eq!(
+        fixture
+            .post(
+                "/api/turns",
+                json!({"text":prompt.clone(),"marbleId":fixture.marble_id}),
+            )
+            .0,
+        202
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = fixture.state.lock().unwrap();
+        if let Some(task) = state.tasks.iter().find(|task| task.prompt == prompt) {
+            if task.status == expected_status {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "task did not settle after {tool}: {task:?}"
+            );
+        }
+        assert!(Instant::now() < deadline, "task was not accepted");
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = fixture.state.lock().unwrap();
+    let task = state
+        .tasks
+        .iter()
+        .find(|task| task.prompt == prompt)
+        .unwrap();
+    assert_eq!(task.status, expected_status);
+    assert!(
+        state.transcript.iter().any(|entry| {
+            entry.task_id == task.id && entry.kind == "tool" && entry.text.starts_with(tool)
+        }),
+        "the {tool} tool row was not recorded"
+    );
+    assert_eq!(
+        fixture
+            .events
+            .since(0)
+            .iter()
+            .filter(|event| event.kind == "task_retry" && event.task_id == task.id)
+            .count(),
+        if expect_retry { 1 } else { 0 }
+    );
+}
+
+#[test]
+fn automatic_retry_does_not_replay_after_bash() {
+    assert_retry_tool_gate("bash", "failed", false);
+}
+
+#[test]
+fn automatic_retry_replays_after_only_web_search() {
+    assert_retry_tool_gate("web_search", "completed", true);
+}
+
 #[test]
 fn everyone_thread_message_interrupts_the_active_round() {
     if !python3_available() {
@@ -9483,6 +9906,84 @@ fn a_marble_can_ask_another_and_the_ask_is_visible() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lead_ask_mirrors_researcher_chart_attachment_into_thread_history() {
+    if !python3_available() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("glass-marble-ask-chart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join("fake_glass_core_runtime.py");
+    std::fs::write(&script, include_str!("fixtures/fake_glass_core_runtime.py")).unwrap();
+    let events = EventBus::default();
+    let mut initial = ProductState::default();
+    initial.control.profile = glass_marble::ControlProfile::Unattended;
+    initial.prism.install_template();
+    let state = Arc::new(Mutex::new(initial));
+    let store = Arc::new(StateStore::in_data_dir(&root));
+    let pool = fixture_prism_pool_with_store(
+        &script,
+        &root,
+        &state,
+        &events,
+        Vec::new(),
+        Some(Arc::clone(&store)),
+        CancelRegistry::default(),
+    );
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::clone(&state),
+        store: Some(store),
+        approvals: ApprovalInbox::default(),
+        events,
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    })
+    .with_prism(Arc::clone(&pool));
+    let prompt = "@Lead ASK Researcher: CHART compare the results";
+    let (status, body) =
+        server.handle("POST", "/api/everyone", &json!({"text":prompt}).to_string());
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (task_id, thread_id) = loop {
+        let state = state.lock().unwrap();
+        if let Some(task) = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "researcher" && task.status == "completed")
+        {
+            let thread = state.task_threads.get(&task.id).cloned().unwrap();
+            break (task.id.clone(), thread);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Researcher chart task did not settle"
+        );
+        drop(state);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (status, body) = server.handle("GET", &format!("/api/threads/{thread_id}"), "");
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        body["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["taskId"] == task_id
+                && entry["kind"] == "assistant"
+                && entry["attachments"].as_array().is_some_and(|files| {
+                    files
+                        .iter()
+                        .any(|file| file["name"] == "Researcher_chart.glass-chart.json")
+                })
+        }),
+        "{body}"
+    );
+    pool.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -9916,7 +10417,7 @@ fn activity_and_core_capability_endpoints_respond_with_structured_state() {
         r#"{"entryId":"entry-6"}"#,
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["removed"], 2);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["rewound"], 2);
 
     let (status, body) = server.handle("POST", "/api/conversations/conv-b1/compact", "");
     assert_eq!(status, 200, "{body}");
@@ -10140,6 +10641,209 @@ fn shared_everyone_and_group_chats_persist_and_mirror_attachments_for_all_respon
 }
 
 #[test]
+fn rewind_forgets_facts_learned_after_the_kept_task_only_in_that_chat() {
+    let mut state = ProductState::default();
+    state.conversations.push(glass_marble::ConversationRecord {
+        id: "rewind-memory-chat".into(),
+        ..Default::default()
+    });
+    state.transcript.extend([
+        TranscriptEntry {
+            id: "kept-reply".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "assistant".into(),
+            task_id: "kept-task".into(),
+            at: 100,
+            ..Default::default()
+        },
+        TranscriptEntry {
+            id: "later-user".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "user".into(),
+            task_id: "later-task".into(),
+            at: 200,
+            ..Default::default()
+        },
+        TranscriptEntry {
+            id: "later-reply".into(),
+            conversation_id: "rewind-memory-chat".into(),
+            kind: "assistant".into(),
+            task_id: "later-task".into(),
+            at: 300,
+            ..Default::default()
+        },
+    ]);
+    let fact = |id: &str, conversation_id: &str, created_at| glass_marble::memory::MemoryFact {
+        id: id.into(),
+        text: id.into(),
+        kind: "fact".into(),
+        created_at,
+        updated_at: created_at,
+        uses: 0,
+        explicit: true,
+        conversation_id: conversation_id.into(),
+        owner: "marble".into(),
+        thread_id: None,
+        source_entry_id: None,
+        permitted_threads: Vec::new(),
+        shared: false,
+    };
+    state.memory.facts = vec![
+        fact("kept-fact", "rewind-memory-chat", 150),
+        fact("later-fact", "rewind-memory-chat", 250),
+        fact("other-chat-fact", "another-chat", 250),
+    ];
+    let server = server_with(
+        state,
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(None),
+    );
+    let (status, body) = server.handle(
+        "POST",
+        "/api/conversations/rewind-memory-chat/rewind",
+        &json!({"entryId": "kept-reply"}).to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    let facts = server.state().memory.facts;
+    let ids = facts
+        .iter()
+        .map(|fact| fact.id.as_str())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&"kept-fact"));
+    assert!(!ids.contains(&"later-fact"));
+    assert!(ids.contains(&"other-chat-fact"));
+}
+
+#[test]
+fn a_fork_hides_later_chat_facts_from_its_instructions() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence(
+        "fork-memory-boundary",
+        vec!["--knowledge".into()],
+        true,
+    );
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+    let first_prompt = "Before the fact was learned";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": first_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let first_task = fixture.completed(first_prompt);
+    let first_reply = fixture
+        .state
+        .lock()
+        .unwrap()
+        .transcript
+        .iter()
+        .find(|entry| {
+            entry.conversation_id == source_id
+                && entry.task_id == first_task.id
+                && entry.kind == "assistant"
+        })
+        .expect("the source chat has an earlier reply")
+        .id
+        .clone();
+
+    let later_prompt = "Record my lasting preference";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": later_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(later_prompt);
+    let fact = fixture
+        .state
+        .lock()
+        .unwrap()
+        .memory
+        .facts
+        .iter()
+        .find(|fact| fact.conversation_id == source_id)
+        .expect("the later task saved a durable fact")
+        .clone();
+
+    let (status, fork_body) = fixture.post(
+        &format!("/api/conversations/{source_id}/fork"),
+        json!({"entryId": first_reply}),
+    );
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        fork_body["conversation"]["hiddenFacts"]
+            .as_array()
+            .is_some_and(|facts| facts.iter().any(|id| id.as_str() == Some(&fact.id)))
+    );
+    let fork_prompt = "What do I remember in the fork?";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": fork_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(fork_prompt);
+    let fork_engine = fixture
+        .state
+        .lock()
+        .unwrap()
+        .conversations
+        .iter()
+        .find(|conversation| conversation.id == fork_id)
+        .unwrap()
+        .engine_conversation_id
+        .clone();
+    let fork_history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&fork_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let fork_instructions = fork_history["agents"][fork_engine.as_str()]["instructions"]
+        .as_str()
+        .unwrap();
+    assert!(!fork_instructions.contains(&fact.text));
+
+    let source_prompt = "What do I remember in the source?";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": source_prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    fixture.completed(source_prompt);
+    let source_engine = fixture
+        .state
+        .lock()
+        .unwrap()
+        .conversations
+        .iter()
+        .find(|conversation| conversation.id == source_id)
+        .unwrap()
+        .engine_conversation_id
+        .clone();
+    let source_history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&source_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let source_instructions = source_history["agents"][source_engine.as_str()]["instructions"]
+        .as_str()
+        .unwrap();
+    assert!(source_instructions.contains(&fact.text));
+    assert!(fixture.state.lock().unwrap().memory.facts.contains(&fact));
+}
+
+#[test]
 fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
     if !python3_available() {
         return;
@@ -10205,18 +10909,41 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
             .flat_map(|rows| rows.as_array().unwrap().iter())
             .filter_map(|row| row["text"].as_str())
             .collect();
-        let rewind_prompt = all_prompts
-            .iter()
-            .copied()
-            .find(|p| p.contains("What was the codeword?"))
+        let _ = all_prompts;
+        let rewound = history["conversations"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|rows| rows.as_array().unwrap())
+            .find(|rows| {
+                rows.iter().any(|row| {
+                    row["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("What was the codeword?"))
+                })
+            })
             .expect("post-rewind prompt recorded");
+        let context: Vec<&str> = rewound
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect();
         assert!(
-            rewind_prompt.contains("COBALT-914"),
-            "expected post-rewind turn to see retained context COBALT-914, got: {rewind_prompt}"
+            context.iter().any(|t| t.contains("COBALT-914")),
+            "Core's forked context keeps COBALT-914: {context:?}"
         );
         assert!(
-            !rewind_prompt.contains("DISCARD-555"),
-            "expected rewound entry DISCARD-555 to be excluded, got: {rewind_prompt}"
+            !context.iter().any(|t| t.contains("DISCARD-555")),
+            "Core's forked context drops DISCARD-555: {context:?}"
+        );
+    }
+    {
+        let state = fixture.state.lock().unwrap();
+        assert!(
+            state
+                .transcript
+                .iter()
+                .any(|e| e.conversation_id == conv_id && e.text.contains("DISCARD-555")),
+            "rewind keeps the later rows visible"
         );
     }
 
@@ -10252,20 +10979,127 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
             .flat_map(|rows| rows.as_array().unwrap().iter())
             .filter_map(|row| row["text"].as_str())
             .collect();
-        let compact_prompt = all_prompts
+        let _ = all_prompts;
+        let engine = fixture
+            .state
+            .lock()
+            .unwrap()
+            .conversations
             .iter()
-            .copied()
-            .find(|p| p.contains("Repeat the codeword after compact"))
-            .expect("post-compaction prompt recorded");
+            .find(|c| c.id == conv_id)
+            .unwrap()
+            .engine_conversation_id
+            .clone();
         assert!(
-            compact_prompt.contains("COBALT-914"),
-            "expected post-compaction turn to see compacted earlier context COBALT-914, got: {compact_prompt}"
+            history["compactFirst"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == engine.as_str())),
+            "the turn after compaction asks Core to compact first: {history}"
         );
-        assert!(
-            compact_prompt.contains("Extra turn 3"),
-            "expected post-compaction turn to see retained recent context, got: {compact_prompt}"
-        );
+        let rows: Vec<&str> = history["conversations"][engine.as_str()]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["text"].as_str())
+            .collect();
+        assert!(rows.iter().any(|t| t.contains("COBALT-914")), "{rows:?}");
+        assert!(rows.iter().any(|t| t.contains("Extra turn 3")), "{rows:?}");
     }
+}
+
+#[test]
+fn a_fork_made_after_a_rewind_leaves_the_rewound_messages_out_of_context() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence("rewind-then-fork", vec![], true);
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let source_id = body["conversation"]["id"].as_str().unwrap().to_owned();
+    let last_reply = |fixture: &NamedTurnFixture| {
+        let state = fixture.state.lock().unwrap();
+        state
+            .transcript
+            .iter()
+            .rev()
+            .find(|e| e.conversation_id == source_id && e.kind == "assistant")
+            .unwrap()
+            .id
+            .clone()
+    };
+    let mut target = String::new();
+    for text in [
+        "Remember codeword CONDOR-71",
+        "Replace the codeword with EGRET-72",
+    ] {
+        let (status, _) = fixture.post(
+            "/api/turns",
+            json!({"conversationId": source_id, "text": text}),
+        );
+        assert_eq!(status, 202);
+        fixture.completed(text);
+        if target.is_empty() {
+            target = last_reply(&fixture);
+        }
+    }
+    let (status, body) = fixture.post(
+        &format!("/api/conversations/{source_id}/rewind"),
+        json!({"entryId": target}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": source_id, "text": "What is the codeword?"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("What is the codeword?");
+
+    let (status, fork_body) = fixture.post(
+        &format!("/api/conversations/{source_id}/fork"),
+        json!({"entryId": last_reply(&fixture)}),
+    );
+    assert_eq!(status, 201, "{fork_body}");
+    let fork_id = fork_body["conversation"]["id"].as_str().unwrap().to_owned();
+    let (status, _) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": fork_id, "text": "What is the codeword in the fork?"}),
+    );
+    assert_eq!(status, 202);
+    fixture.completed("What is the codeword in the fork?");
+
+    let history: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            fixture
+                .session_root(&fork_id, &fixture.marble_id)
+                .join("fixture-history.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let context: Vec<&str> = history["conversations"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|rows| rows.as_array().unwrap())
+        .find(|rows| {
+            rows.iter().any(|row| {
+                row["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("in the fork?"))
+            })
+        })
+        .expect("fork prompt recorded")
+        .iter()
+        .filter_map(|row| row["text"].as_str())
+        .collect();
+    assert!(
+        context.iter().any(|t| t.contains("CONDOR-71")),
+        "fork keeps CONDOR-71: {context:?}"
+    );
+    assert!(
+        !context.iter().any(|t| t.contains("EGRET-72")),
+        "fork drops the rewound EGRET-72: {context:?}"
+    );
 }
 
 #[test]
@@ -10306,6 +11140,68 @@ fn forked_conversation_seeds_copied_transcript_into_first_turn() {
     assert!(
         fork_history.contains("LANTERN-408"),
         "expected fork's first turn to receive pre-fork context LANTERN-408, got: {fork_history}"
+    );
+}
+
+#[test]
+fn a_message_from_another_chat_starts_while_the_marble_is_busy() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args("busy-other-chat", vec!["--wait-for-steer".into()]);
+    let events = fixture.events.subscribe();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": "First long turn"}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let started = loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("first turn starts");
+        if event.kind == "turn_start" {
+            break event;
+        }
+    };
+    let (status, chat) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{chat}");
+    let other = chat["conversation"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(other, started.conversation_id);
+
+    let (status, accepted) = fixture.post(
+        "/api/turns",
+        json!({"conversationId": other, "marbleId": fixture.marble_id, "text": "From the other chat"}),
+    );
+    assert_eq!(status, 202, "{accepted}");
+    assert_ne!(accepted["queued"], true, "{accepted}");
+    // The other chat starts while the first turn is still running.
+    let next = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the other chat starts at once");
+        if event.kind == "turn_start" && event.task_id != started.task_id {
+            break event;
+        }
+    };
+    assert_eq!(next.conversation_id, other);
+    for (conversation, task) in [
+        (&started.conversation_id, &started.task_id),
+        (&next.conversation_id, &next.task_id),
+    ] {
+        let (status, _) = fixture.post(
+            "/api/turns/steer",
+            json!({"conversationId": conversation, "taskId": task, "text": "Finish"}),
+        );
+        assert_eq!(status, 202);
+    }
+    assert_eq!(
+        fixture.completed("From the other chat").conversation_id,
+        other
+    );
+    assert_eq!(
+        fixture.completed("First long turn").conversation_id,
+        started.conversation_id
     );
 }
 

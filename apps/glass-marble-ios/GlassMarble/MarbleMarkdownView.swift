@@ -17,7 +17,7 @@ struct MarbleMarkdownView: View, Equatable {
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        let readable = MarbleMath.inline(in: value)
+        let readable = MarbleMath.inline(in: MarbleMarkdown.flankingFixed(value))
         var text = (try? AttributedString(markdown: readable, options: options)) ?? AttributedString(readable)
         for run in Array(text.runs) {
             if var intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) {

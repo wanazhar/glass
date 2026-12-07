@@ -140,7 +140,11 @@ struct NewTask {
     owner: Option<String>,
     #[serde(default)]
     workspace_task: Option<u32>,
+    #[serde(default)]
+    status: Option<Status>,
 }
+/// Returned with every malformed checklist call so the model can retry correctly.
+pub(crate) const CHECKLIST_USAGE: &str = r#"Correct shape: {"todo":{"ops":[{"op":"init","items":[{"title":"Gather sources","phase":"Research"}]},{"op":"update","id":"T1","status":"completed"}]}}. init and add take only items, each with title and optional phase, owner or status (put phase on each item; Core assigns ids T1, T2, ... and items start pending unless given a status; mark an item blocked with update and a blocker); update takes id plus title, phase, status, blocker or owner; remove takes id."#;
 fn default_phase() -> String {
     "Tasks".into()
 }
@@ -257,8 +261,8 @@ impl Board {
     }
     fn apply_checked(&mut self, call: &ToolCall) -> Result<String, String> {
         let raw = call.arg_raw("todo").ok_or("Expected todo namespace")?;
-        let request: Request =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid checklist arguments: {e}"))?;
+        let request: Request = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid checklist arguments: {e}. {CHECKLIST_USAGE}"))?;
         if request.ops.len() > 256 {
             return Err("At most 256 checklist operations per batch".into());
         }
@@ -442,6 +446,12 @@ impl Board {
                 "Add/init needs at least one task; use clear to empty the checklist".into(),
             );
         }
+        if items
+            .iter()
+            .any(|item| item.status == Some(Status::Blocked))
+        {
+            return Err("Mark a task blocked with update, id and blocker".into());
+        }
         for item in items {
             let id = self.next_id;
             self.next_id = self.next_id.checked_add(1).ok_or("Task ID exhausted")?;
@@ -449,7 +459,7 @@ impl Board {
                 id: format!("T{id}"),
                 title: short(&item.title, 512)?,
                 phase: short(&item.phase, 128)?,
-                status: Status::Pending,
+                status: item.status.unwrap_or(Status::Pending),
                 blocker: None,
                 owner: item.owner.map(|s| short(&s, 128)).transpose()?,
                 workspace_task: item.workspace_task,
@@ -941,7 +951,7 @@ fn task_details(task: &Task) -> String {
 }
 
 pub fn schema() -> Value {
-    json!({"type":"object","additionalProperties":false,"properties":{"ops":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["init","add","update","remove","clear","configure"]},"items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"phase":{"type":"string"},"owner":{"type":"string"},"workspace_task":{"type":"integer"}},"required":["title"],"additionalProperties":false}},"id":{"type":"string"},"title":{"type":"string"},"phase":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed","blocked","abandoned"]},"blocker":{"type":"string"},"owner":{"type":"string"},"workspace_task":{"type":"integer","minimum":0},"auto_continue":{"type":"boolean"},"hidden":{"type":"boolean"}},"required":["op"],"additionalProperties":false}}}})
+    json!({"type":"object","additionalProperties":false,"properties":{"ops":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["init","add","update","remove","clear","configure"]},"items":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"phase":{"type":"string"},"owner":{"type":"string"},"workspace_task":{"type":"integer"},"status":{"type":"string","enum":["pending","in_progress","completed","abandoned"]}},"required":["title"],"additionalProperties":false}},"id":{"type":"string"},"title":{"type":"string"},"phase":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed","blocked","abandoned"]},"blocker":{"type":"string"},"owner":{"type":"string"},"workspace_task":{"type":"integer","minimum":0},"auto_continue":{"type":"boolean"},"hidden":{"type":"boolean"}},"required":["op"],"additionalProperties":false}}}})
 }
 
 fn legacy_board(records: &[Record]) -> Option<Board> {
@@ -973,6 +983,7 @@ fn legacy_board(records: &[Record]) -> Option<Board> {
                     phase: default_phase(),
                     owner: None,
                     workspace_task: None,
+                    status: None,
                 }])
                 .ok()?;
             board.tasks.last_mut()?.status = status;
@@ -1026,6 +1037,44 @@ mod tests {
             name: "state".into(),
             arguments: value.to_string(),
         }
+    }
+    #[test]
+    fn misplaced_fields_get_the_correct_shape_back() {
+        let mut board = Board::default();
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"init","phase":"Research","items":[{"title":"Look"}]}]}}),
+        ));
+        assert!(out.body.starts_with("error:"));
+        assert!(out.body.contains("unknown field `phase`"));
+        assert!(out.body.contains("put phase on each item"));
+    }
+    #[test]
+    fn init_then_update_in_one_call_sets_the_new_item() {
+        let mut board = Board::default();
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"init","items":[{"title":"Find sources","phase":"Research"},{"title":"Write the cited answer","phase":"Report"}]},{"op":"update","id":"T1","status":"in_progress"}]}}),
+        ));
+        assert!(!out.body.starts_with("error:"), "{}", out.body);
+        assert!(
+            out.body
+                .contains("`T1` [Research] Find sources — in_progress"),
+            "{}",
+            out.body
+        );
+    }
+    #[test]
+    fn init_items_may_carry_a_status_but_not_blocked() {
+        let mut board = Board::default();
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"init","items":[{"title":"Find sources","status":"in_progress"},{"title":"Report"}]}]}}),
+        ));
+        assert!(!out.body.starts_with("error:"), "{}", out.body);
+        assert_eq!(board.tasks[0].status, Status::InProgress);
+        assert_eq!(board.tasks[1].status, Status::Pending);
+        let out = board.apply(&call(
+            json!({"todo":{"ops":[{"op":"add","items":[{"title":"Wait","status":"blocked"}]}]}}),
+        ));
+        assert!(out.body.contains("blocked with update"), "{}", out.body);
     }
     #[test]
     fn atomic_batches_ids_receipts_and_guards() {
@@ -1335,12 +1384,14 @@ mod summary_tests {
                     phase: default_phase(),
                     owner: None,
                     workspace_task: None,
+                    status: None,
                 },
                 NewTask {
                     title: "Two".into(),
                     phase: default_phase(),
                     owner: None,
                     workspace_task: None,
+                    status: None,
                 },
             ])
             .unwrap();

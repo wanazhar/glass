@@ -294,9 +294,12 @@ containment, and redacted diagnostics. Network credentials, cookies, page
 secrets, evaluated source, and downloaded content must not enter ordinary
 logs.
 
-The current in-process implementation cannot satisfy the `runtime` or `network-origin` production gates by itself.
-Linux content workers now require Bubblewrap 0.8 or later and disable and
-assert against nested user-namespace creation; this is defense in depth, not
+The portions of the current implementation that still run in process cannot
+satisfy the `runtime` or `network-origin` production gates by themselves.
+Linux content workers require a Bubblewrap build exposing `--disable-userns`
+and `--assert-userns-disabled`; the launcher probes those capabilities and
+refuses to run unsandboxed when they are absent. The worker disables and
+asserts against nested user-namespace creation. This is defense in depth, not
 complete OS sandboxing or a production security certification.
 
 ## Revision policy

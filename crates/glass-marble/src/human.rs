@@ -77,6 +77,9 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     if params["kind"] == "question" {
         prompt["questions"] = params["questions"].clone();
     }
+    if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
+        prompt["threadId"] = json!(thread_id);
+    }
     pending_map().insert(
         ticket,
         Pending {
@@ -250,6 +253,7 @@ mod tests {
         let params = json!({
             "sessionId": "s-question", "turnId": "t", "kind": "question",
             "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
+            "threadId": "thread-question",
             "questions": [
                 {"question": "Which account?", "options": [{"label": "Work"}, {"label": "Personal"}]},
                 {"question": "Which days?", "multiSelect": true}
@@ -257,6 +261,7 @@ mod tests {
         });
         let prompt = open(json!("human-q"), &params, "chat-q");
         assert_eq!(prompt["questions"][0]["question"], "Which account?");
+        assert_eq!(prompt["threadId"], "thread-question");
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();
         assert_eq!(answer(&ticket, Some("x".into())), Err("answers_required"));
         assert_eq!(

@@ -409,6 +409,7 @@ impl PrismPool {
             ),
             _ => format!("{} asked {}.", asker.name, target_names[0]),
         };
+        let batch_id = format!("ticket-{}", crate::next_request_id());
         let mut upstream = chain.clone();
         upstream.push(asker.id.clone());
         if matches!(mode, RouteMode::Ask | RouteMode::Delegate) {
@@ -427,7 +428,10 @@ impl PrismPool {
             batch.everyone_thread = everyone_thread.clone();
         }
         for (target, text) in targets {
-            let entry = HandoffEntry {
+            let mut entry = HandoffEntry {
+                batch_id: batch_id.clone(),
+                worker_task_id: String::new(),
+                thread_id: String::new(),
                 from: asker.id.clone(),
                 from_name: asker.name.clone(),
                 to: target.id.clone(),
@@ -444,6 +448,7 @@ impl PrismPool {
                 &scope.conversation_id,
                 entry.clone(),
             );
+            entry.thread_id = thread.clone().unwrap_or_default();
             let prompt = match mode {
                 RouteMode::Handoff => format!(
                     "{} handed you this request from the person. Reply to them directly.\n\n{text}",
@@ -494,6 +499,9 @@ impl PrismPool {
         reason: String,
     ) -> ToolOutcome {
         let entry = HandoffEntry {
+            batch_id: format!("ticket-{}", crate::next_request_id()),
+            worker_task_id: String::new(),
+            thread_id: String::new(),
             from: asker.id.clone(),
             from_name: asker.name.clone(),
             to: String::new(),
@@ -602,11 +610,8 @@ impl PrismPool {
             }
         };
         if ticket.mode == RouteMode::Handoff {
+            entry.worker_task_id = task_id.to_string();
             entry.note = format!("{} handed this to {}.", entry.from_name, target.name);
-            if outcome.is_ok() {
-                // The reply itself lands in the chat; the card only says so.
-                entry.summary.clear();
-            }
         }
         self.record_ask(
             &ticket.asker_id,

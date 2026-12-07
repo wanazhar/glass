@@ -55,7 +55,7 @@ pub(super) fn decode_html_body(
         } else if bytes.starts_with(&[0xfe, 0xff]) {
             decode_utf16(&bytes[2..], false)
         } else {
-            String::from_utf8(bytes.to_vec()).map_err(|_| ())
+            Ok(String::from_utf8_lossy(bytes).into_owned())
         }
     } else {
         match label.as_str() {

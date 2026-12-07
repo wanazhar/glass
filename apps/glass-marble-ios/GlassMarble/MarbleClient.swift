@@ -485,15 +485,24 @@ final class MarbleClient: @unchecked Sendable {
         try await post("/api/routines/quiet", body: quiet)
     }
 
-    func decide(requestId: String, allow: Bool, remember: Bool = false) async throws {
+    func decide(
+        requestId: String,
+        allow: Bool,
+        remember: Bool = false,
+        credentials: [String: String]? = nil
+    ) async throws {
         let encoded = requestId.addingPercentEncoding(
             withAllowedCharacters: .urlPathAllowed
         ) ?? requestId
-        if allow, remember {
-            struct Body: Encodable { var remember: Bool }
-            try await post("/api/approvals/\(encoded)/allow", body: Body(remember: true))
+        if allow {
+            let body = MarbleApprovalDecisionBody(remember: remember, credentials: credentials)
+            if body.isEmpty {
+                try await post("/api/approvals/\(encoded)/allow")
+            } else {
+                try await post("/api/approvals/\(encoded)/allow", body: body)
+            }
         } else {
-            try await post("/api/approvals/\(encoded)/\(allow ? "allow" : "deny")")
+            try await post("/api/approvals/\(encoded)/deny")
         }
     }
 
@@ -671,6 +680,63 @@ final class MarbleClient: @unchecked Sendable {
 
     func prism() async throws -> MarblePrism {
         try await fetch(try makeRequest(route: .prism))
+    }
+
+    func settings() async throws -> MarbleHostSettings {
+        try await fetch(try makeRequest(path: "/api/settings"))
+    }
+
+    func updateAutonomy(_ autonomy: MarbleAutonomy) async throws {
+        struct Body: Encodable { var autonomy: MarbleAutonomy }
+        try await post("/api/settings", body: Body(autonomy: autonomy))
+    }
+
+    func desktopStatus() async throws -> MarbleDesktopStatus {
+        try await fetch(try makeRequest(path: "/api/desktop/status"))
+    }
+
+    func setDesktopControl(_ action: MarbleDesktopControlAction) async throws {
+        struct Body: Encodable { var action: MarbleDesktopControlAction }
+        try await post("/api/desktop/control", body: Body(action: action))
+    }
+
+    func desktopFrame() async throws -> MarbleDesktopFrame? {
+        let data = try await fetchData(makeRequest(path: "/api/desktop/frame"))
+        guard !data.isEmpty else { return nil }
+        return MarbleDesktopFrame(jpeg: data, sequence: 0)
+    }
+
+    func desktopStream() async throws -> AsyncThrowingStream<MarbleDesktopFrame, any Error> {
+        var request = try makeRequest(path: "/api/desktop/stream")
+        request.timeoutInterval = 6
+        return try await withRepin {
+            let pinningDelegate = endpoint.baseURL.scheme == "https"
+                ? MarblePinnedSessionDelegate() : nil
+            let reader = MarbleDesktopStreamReader(
+                configuration: session.configuration,
+                authenticationChallengeHandler: { session, challenge, completionHandler in
+                    guard let pinningDelegate else {
+                        completionHandler(.performDefaultHandling, nil)
+                        return
+                    }
+                    pinningDelegate.urlSession(
+                        session,
+                        didReceive: challenge,
+                        completionHandler: completionHandler
+                    )
+                }
+            )
+            return try await reader.open(request)
+        }
+    }
+
+    func sendDesktopInput(_ input: MarbleDesktopInput) async throws {
+        let request = try makeRequest(
+            path: "/api/desktop/input",
+            method: "POST",
+            body: input.encoded()
+        )
+        _ = try await fetchData(request)
     }
 
     struct MarbleDraft: Codable {

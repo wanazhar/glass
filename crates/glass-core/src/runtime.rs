@@ -649,7 +649,7 @@ struct PendingHumanInput {
 enum HumanSecretAnswer {
     Provided(Zeroizing<String>),
     Answers(Value),
-    Cancelled,
+    Cancelled(Option<String>),
 }
 
 fn scrub_human_input_secret_fields(message: &mut Value) {
@@ -721,7 +721,13 @@ impl Wire {
             Err("human input response does not match the active turn".to_owned())
         } else {
             match result.get("status").and_then(Value::as_str) {
-                Some("cancelled") => Ok(HumanSecretAnswer::Cancelled),
+                Some("cancelled") => Ok(HumanSecretAnswer::Cancelled(
+                    result
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .filter(|note| note.len() <= 1024 && !note.chars().any(char::is_control))
+                        .map(str::to_owned),
+                )),
                 Some("answered") if question => match result.get("answers") {
                     Some(answers @ Value::Array(_)) => {
                         Ok(HumanSecretAnswer::Answers(answers.clone()))
@@ -845,7 +851,13 @@ impl Wire {
                     Ok(HumanSecretAnswer::Answers(answers)) => {
                         Ok(json!({"status":"answered","answers":answers}))
                     }
-                    Ok(HumanSecretAnswer::Cancelled) => Ok(json!({"status":"cancelled"})),
+                    Ok(HumanSecretAnswer::Cancelled(note)) => {
+                        let mut cancelled = json!({"status":"cancelled"});
+                        if let Some(note) = note {
+                            cancelled["note"] = json!(note);
+                        }
+                        Ok(cancelled)
+                    }
                     Err(error) => {
                         self.cancel_human_input(session, &request_id);
                         Err(error)
@@ -3233,7 +3245,7 @@ mod tests {
             .unwrap();
         match response {
             HumanSecretAnswer::Provided(secret) => assert_eq!(secret.as_str(), sentinel),
-            HumanSecretAnswer::Cancelled => panic!("answered response became cancelled"),
+            HumanSecretAnswer::Cancelled(_) => panic!("answered response became cancelled"),
             HumanSecretAnswer::Answers(_) => panic!("a secret answer became question answers"),
         }
 
@@ -3256,7 +3268,11 @@ mod tests {
         let mut cancelled_wire = wire_for_human_input();
         let mut cancelled = json!({
             "id":"human-1",
-            "result":{"status":"cancelled","secret":sentinel}
+            "result":{
+                "status":"cancelled",
+                "secret":sentinel,
+                "note":"The person declined to share this. Don't ask for it again in this task; continue without it, or say exactly what is blocked."
+            }
         });
         assert!(cancelled_wire.consume_human_input_response(
             &mut cancelled,
@@ -3271,7 +3287,8 @@ mod tests {
                 .unwrap()
                 .response
                 .as_ref(),
-            Some(Ok(HumanSecretAnswer::Cancelled))
+            Some(Ok(HumanSecretAnswer::Cancelled(Some(note))))
+                if note == "The person declined to share this. Don't ask for it again in this task; continue without it, or say exactly what is blocked."
         ));
 
         let mut stale_id_wire = wire_for_human_input();

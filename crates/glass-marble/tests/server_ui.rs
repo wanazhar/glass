@@ -72,6 +72,12 @@ fn test_state() -> ProductState {
         arguments: serde_json::json!({}),
         conflict: None,
         conversation_id: None,
+        category: None,
+        detail: None,
+        rememberable: false,
+        sign_in: None,
+        scope_kind: None,
+        scope_value: None,
     });
     state.transcript.push(TranscriptEntry {
         conversation_id: "durable-fixture-1".into(),
@@ -292,6 +298,13 @@ fn allowing_an_approval_with_remember_leaves_a_revocable_grant() {
         "glass.workspace.read",
         serde_json::json!({"path": "docs/notes.md"}),
         None,
+        glass_marble::conversation::ApprovalContext {
+            risk: None,
+            rememberable: true,
+            sign_in: None,
+            scope_kind: glass_marble::control::GrantScopeKind::Path,
+            scope_value: "docs/notes.md".into(),
+        },
     );
     let (status, body) = server.handle(
         "POST",
@@ -342,6 +355,7 @@ fn server_approval_inbox_routes_allow_and_deny() {
         "glass.workspace.list",
         serde_json::json!({}),
         None,
+        glass_marble::conversation::ApprovalContext::default(),
     );
     approvals.register(
         "host:fixture-session:generation-fixture-1:call-2",
@@ -349,6 +363,7 @@ fn server_approval_inbox_routes_allow_and_deny() {
         "glass.workspace.list",
         serde_json::json!({}),
         None,
+        glass_marble::conversation::ApprovalContext::default(),
     );
     let (status, _) = server.handle(
         "POST",
@@ -387,6 +402,7 @@ fn server_state_route_serves_live_pending_approvals() {
         "glass.workspace.list",
         serde_json::json!({}),
         None,
+        glass_marble::conversation::ApprovalContext::default(),
     );
     let (status, body) = server.handle("GET", "/api/state", "");
     assert_eq!(status, 200);
@@ -3937,7 +3953,10 @@ fn the_tool_inventory_reports_both_owners() {
     assert_eq!(tools["core"]["observed"][0]["runs"], json!(2));
     assert_eq!(tools["core"]["observed"][0]["errors"], json!(1));
     let governed = tools["governed"].as_array().unwrap();
-    assert_eq!(governed.len(), 15);
+    assert_eq!(
+        governed.len(),
+        if cfg!(target_os = "linux") { 23 } else { 15 }
+    );
     assert!(
         governed
             .iter()

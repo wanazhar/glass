@@ -956,6 +956,10 @@ fn locators_parse_explicit_strategies_without_role_only_fallbacks() {
         Locator::Reference("r7:b42".to_string())
     );
     assert_eq!(
+        Locator::parse("ref=r7:ccontext-1:b42").unwrap(),
+        Locator::Reference("r7:ccontext-1:b42".to_string())
+    );
+    assert_eq!(
         Locator::parse("name=Save").unwrap(),
         Locator::AccessibleName("Save".to_string())
     );

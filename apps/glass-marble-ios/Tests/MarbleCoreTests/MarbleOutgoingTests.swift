@@ -13,6 +13,15 @@ final class MarbleOutgoingTests: XCTestCase {
         XCTAssertNil(MarbleCommand.typed("/stats", offered: []))
     }
 
+    func testComposerDispatchRoutesActionsButLeavesPromptsAsMessages() {
+        let offered = [MarbleCommand(name: "stats", source: "core")]
+        XCTAssertEqual(MarbleComposerDispatch.resolve("/compact", offered: []), .action("compact"))
+        XCTAssertEqual(MarbleComposerDispatch.resolve("/COMPACT", offered: []), .action("compact"))
+        XCTAssertEqual(MarbleComposerDispatch.resolve("/stats", offered: offered), .action("stats"))
+        XCTAssertEqual(MarbleComposerDispatch.resolve("/stats please", offered: offered), .prompt)
+        XCTAssertEqual(MarbleComposerDispatch.resolve("/unknown", offered: offered), .prompt)
+    }
+
     func testOnlyOneUnresolvedDraftSendCanStart() {
         let draft = MarbleSendTarget.conversation(nil)
         let resolved = MarbleSendTarget.conversation("created-chat")

@@ -342,7 +342,21 @@ impl StateStore {
             else {
                 return false;
             };
+            // Browser data lives outside the conversation tree on Linux
+            // (snap-safe non-hidden paths); resolve it before removal because
+            // the key derives from the workspace path, then delete it too.
+            let browser_home = if cfg!(target_os = "linux") {
+                root.join("workspace")
+                    .canonicalize()
+                    .ok()
+                    .map(|workspace| crate::browser::browser_home_for(&workspace))
+            } else {
+                None
+            };
             let workspace = remove_conversation_root(&root);
+            if let Some(browser_home) = browser_home.filter(|path| path.exists()) {
+                let _ = std::fs::remove_dir_all(&browser_home);
+            }
             let result = workspace.and(live.cleanup_conversation(id));
             if let Err(error) = result {
                 tracing::warn!(%error, conversation = %id, "could not remove deleted thread or session files");

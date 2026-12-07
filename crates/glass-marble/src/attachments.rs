@@ -570,6 +570,28 @@ mod tests {
     }
 
     #[test]
+    fn link_preview_scope_can_store_an_image() {
+        let data = temp_dir("link-preview");
+        let store = AttachmentStore::new(data.clone(), None);
+        let record = store
+            .save(
+                "link-preview",
+                "preview.png",
+                Some("image/png"),
+                TINY_PNG,
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(record.scope_id, "link-preview");
+        assert!(record.is_image);
+        assert_eq!(
+            store.read_bytes("link-preview", &record.id).unwrap(),
+            TINY_PNG
+        );
+        let _ = fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn validates_png_pdf_text_and_rejects_empty_oversize_and_binary() {
         assert_eq!(
             validate_attachment("photo.png", Some("image/png"), TINY_PNG).unwrap(),

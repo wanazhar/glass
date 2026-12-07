@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub enum Answer {
     Secret(String),
+    DeclinedSecret(String),
     /// One `{"answers": [...]}` per question, in order.
     Answers(Value),
     Cancelled,
@@ -20,6 +21,7 @@ pub enum Answer {
 struct Pending {
     request_id: Value,
     conversation_id: String,
+    turn_id: String,
     prompt: Value,
     answer: Option<Answer>,
 }
@@ -38,6 +40,8 @@ fn now_ms() -> u64 {
 }
 
 static SECURE_TRANSPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub const REPEATED_SECRET_DECLINE_NOTE: &str = "The person declined to share this. Don't ask for it again in this task; continue without it, or say exactly what is blocked.";
 
 /// Record that this host serves HTTPS, so secret answers can reach it safely.
 pub fn set_secure_transport(on: bool) {
@@ -62,6 +66,7 @@ fn id_text(id: &Value) -> String {
 /// Hold Core's request and return the prompt the app shows.
 pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+    let turn_id = params.get("turnId").map(id_text).unwrap_or_default();
     let ticket = ticket(&text("sessionId"), &id_text(&request_id));
     let mut prompt = json!({
         "ticket": ticket,
@@ -76,6 +81,9 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     });
     if params["kind"] == "question" {
         prompt["questions"] = params["questions"].clone();
+        if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
+            prompt["threadId"] = json!(thread_id);
+        }
     }
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
         prompt["threadId"] = json!(thread_id);
@@ -85,6 +93,7 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
         Pending {
             request_id,
             conversation_id: conversation_id.to_owned(),
+            turn_id,
             prompt: prompt.clone(),
             answer: None,
         },
@@ -131,6 +140,9 @@ pub fn answer(ticket: &str, secret: Option<String>) -> Result<(), &'static str> 
                 return Err("invalid_secret");
             }
             Answer::Secret(secret)
+        }
+        None if pending.prompt["kind"] == "secret" => {
+            Answer::DeclinedSecret(pending.turn_id.clone())
         }
         None => Answer::Cancelled,
     });
@@ -203,6 +215,10 @@ pub fn reply(request_id: Value, answer: Answer) -> (Value, &'static str) {
             json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","secret":secret}}),
             "answered",
         ),
+        Answer::DeclinedSecret(_) => (
+            json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"cancelled"}}),
+            "cancelled",
+        ),
         Answer::Answers(answers) => (
             json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","answers":answers}}),
             "answered",
@@ -232,6 +248,7 @@ mod tests {
         let prompt = open(json!("human-1"), &params("s-wait"), "chat-a");
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();
         assert!(prompt.get("secret").is_none());
+        assert!(prompt.get("threadId").is_none());
         assert!(pending().iter().any(|open| open["ticket"] == ticket));
         assert!(take_answered("chat-a").is_empty());
         assert_eq!(answer(&ticket, Some(" ".into())), Err("invalid_secret"));
@@ -252,6 +269,7 @@ mod tests {
     fn a_question_is_answered_with_one_choice_per_question() {
         let params = json!({
             "sessionId": "s-question", "turnId": "t", "kind": "question",
+            "threadId": "thread-question",
             "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
             "threadId": "thread-question",
             "questions": [
@@ -260,6 +278,7 @@ mod tests {
             ]
         });
         let prompt = open(json!("human-q"), &params, "chat-q");
+        assert_eq!(prompt["threadId"], "thread-question");
         assert_eq!(prompt["questions"][0]["question"], "Which account?");
         assert_eq!(prompt["threadId"], "thread-question");
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();

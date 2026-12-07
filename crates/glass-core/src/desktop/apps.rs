@@ -41,8 +41,8 @@ struct AppEntry {
     name: String,
 }
 
-pub(super) fn list(home: &Path) -> Value {
-    let entries = discover(home);
+pub(super) fn list(home: &Path, environment: process::Environment) -> Value {
+    let entries = discover(home, environment);
     let truncated = entries.len() > MAX_VISIBLE_APPS;
     let applications = entries
         .into_iter()
@@ -52,21 +52,33 @@ pub(super) fn list(home: &Path) -> Value {
     json!({"applications":applications,"truncated":truncated})
 }
 
+fn resolve_app_entry<'a>(entries: &'a [AppEntry], entry_id: &str) -> Option<&'a AppEntry> {
+    let id = entry_id.strip_suffix(".desktop").unwrap_or(entry_id);
+    if !valid_entry_id(id) {
+        return None;
+    }
+    entries.iter().find(|entry| entry.id == id)
+}
+
+fn invalid_entry_message(entries: &[AppEntry]) -> String {
+    let mut ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.truncate(5);
+    if ids.is_empty() {
+        "desktopEntryId must name an installed visible application; no visible application IDs were found."
+            .into()
+    } else {
+        format!(
+            "desktopEntryId must name an installed visible application. Available IDs: {} (.desktop suffix optional).",
+            ids.join(", ")
+        )
+    }
+}
+
 pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, String> {
-    if !valid_entry_id(entry_id) {
-        return Err(
-            "desktopEntryId must be an installed desktop entry ID from desktop_launch_app list"
-                .into(),
-        );
-    }
-    if !discover(&context.home)
-        .iter()
-        .any(|entry| entry.id == entry_id)
-    {
-        return Err(
-            "desktopEntryId is not an installed visible application in this managed desktop".into(),
-        );
-    }
+    let entries = discover(&context.home, context.environment);
+    let entry =
+        resolve_app_entry(&entries, entry_id).ok_or_else(|| invalid_entry_message(&entries))?;
     let gtk_launch = Path::new("/usr/bin/gtk-launch");
     let timeout = Path::new("/usr/bin/timeout");
     if !gtk_launch.is_file() || !timeout.is_file() {
@@ -113,7 +125,7 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
         .env("GTK_A11Y", "atspi")
         .args(["--signal=TERM", "8s"])
         .arg(gtk_launch)
-        .arg(entry_id)
+        .arg(&entry.id)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -199,7 +211,7 @@ fn valid_entry_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn discover(home: &Path) -> Vec<AppEntry> {
+fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
     let mut entries = BTreeMap::<String, AppEntry>::new();
     let mut scanned = 0usize;
     for root in application_roots(home) {
@@ -252,7 +264,7 @@ fn discover(home: &Path) -> Vec<AppEntry> {
             {
                 continue;
             }
-            if let Some(name) = parse_desktop_entry(&contents) {
+            if let Some(name) = parse_desktop_entry(&contents, desktop_identifiers(environment)) {
                 entries.insert(
                     id.to_owned(),
                     AppEntry {
@@ -278,7 +290,43 @@ fn application_roots(home: &Path) -> [PathBuf; 4] {
     ]
 }
 
-fn parse_desktop_entry(contents: &str) -> Option<String> {
+fn desktop_identifiers(environment: process::Environment) -> &'static [&'static str] {
+    match environment {
+        process::Environment::Xfce => &["XFCE"],
+        process::Environment::Gnome => &["ubuntu", "GNOME"],
+    }
+}
+
+fn desktop_entry_visible_in(contents: &str, desktops: &[&str]) -> bool {
+    let mut only_show_in = None;
+    let mut not_show_in = None;
+    let mut in_entry = false;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("OnlyShowIn=") {
+            only_show_in = Some(value);
+        } else if let Some(value) = line.strip_prefix("NotShowIn=") {
+            not_show_in = Some(value);
+        }
+    }
+    let includes_desktop = |value: &str| {
+        value
+            .split(';')
+            .map(str::trim)
+            .any(|desktop| desktops.contains(&desktop))
+    };
+    only_show_in.is_none_or(includes_desktop)
+        && not_show_in.is_none_or(|value| !includes_desktop(value))
+}
+
+fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<String> {
     if contents.len() > MAX_DESKTOP_FILE_BYTES as usize {
         return None;
     }
@@ -313,7 +361,11 @@ fn parse_desktop_entry(contents: &str) -> Option<String> {
             no_display = value.eq_ignore_ascii_case("true");
         }
     }
-    if entry_type != Some("Application") || hidden || no_display {
+    if entry_type != Some("Application")
+        || hidden
+        || no_display
+        || !desktop_entry_visible_in(contents, desktops)
+    {
         return None;
     }
     name.filter(|name: &String| !name.trim().is_empty())
@@ -962,7 +1014,7 @@ mod tests {
         )
         .unwrap();
 
-        let entries = list(&home);
+        let entries = list(&home, process::Environment::Xfce);
         assert!(
             entries["applications"]
                 .as_array()
@@ -985,6 +1037,38 @@ mod tests {
     }
 
     #[test]
+    fn desktop_entry_listing_honors_managed_desktop_visibility() {
+        let home = temp_home();
+        let apps = home.join(".local/share/applications");
+        fs::write(
+            apps.join("org.example.Xfce.desktop"),
+            "[Desktop Entry]\nType=Application\nName=XFCE App\nOnlyShowIn=XFCE;\n",
+        )
+        .unwrap();
+        fs::write(
+            apps.join("org.example.Gnome.desktop"),
+            "[Desktop Entry]\nType=Application\nName=GNOME App\nOnlyShowIn=GNOME;\n",
+        )
+        .unwrap();
+        fs::write(
+            apps.join("org.example.NotXfce.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Not XFCE\nNotShowIn=XFCE;\n",
+        )
+        .unwrap();
+
+        let xfce = discover(&home, process::Environment::Xfce);
+        assert!(xfce.iter().any(|entry| entry.id == "org.example.Xfce"));
+        assert!(!xfce.iter().any(|entry| entry.id == "org.example.Gnome"));
+        assert!(!xfce.iter().any(|entry| entry.id == "org.example.NotXfce"));
+
+        let gnome = discover(&home, process::Environment::Gnome);
+        assert!(!gnome.iter().any(|entry| entry.id == "org.example.Xfce"));
+        assert!(gnome.iter().any(|entry| entry.id == "org.example.Gnome"));
+        assert!(gnome.iter().any(|entry| entry.id == "org.example.NotXfce"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn desktop_entry_ids_cannot_encode_paths_or_arguments() {
         for invalid in [
             "",
@@ -999,6 +1083,37 @@ mod tests {
         }
         assert!(valid_entry_id("org.example.Editor"));
         assert!(valid_entry_id("xfce4-web-browser"));
+    }
+
+    #[test]
+    fn desktop_entry_suffix_is_accepted_and_invalid_ids_suggest_visible_entries() {
+        let home = temp_home();
+        let apps = home.join(".local/share/applications");
+        fs::write(
+            apps.join("org.example.Editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Editor\n",
+        )
+        .unwrap();
+        fs::write(
+            apps.join("org.example.Hidden.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n",
+        )
+        .unwrap();
+        let entries = discover(&home, process::Environment::Xfce);
+
+        assert_eq!(
+            resolve_app_entry(&entries, "org.example.Editor.desktop")
+                .map(|entry| entry.id.as_str()),
+            Some("org.example.Editor")
+        );
+        assert!(
+            invalid_entry_message(&entries).contains("org.example.Editor"),
+            "invalid-entry errors should include visible IDs"
+        );
+        assert!(!invalid_entry_message(&entries).contains("org.example.Hidden"));
+        assert!(resolve_app_entry(&entries, "../Editor.desktop").is_none());
+
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

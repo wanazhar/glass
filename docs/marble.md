@@ -189,6 +189,8 @@ code disagree, so this table cannot drift.
 | --- | --- | --- | --- |
 | Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools` and `maskedSecretInput` | — |
 | Mixed tools: Core native tools plus `glass.*` host tools | `session/new` | Per-tool `tools.native` list and `tools.allowed` list per agent card; a read-only posture withholds Core write tools; posture, approvals and grants govern `glass.*` tools | Agent Profile shows the tools a Marble holds, by readable name |
+| Host-owned browser | — | `glass.browser.*` is built from the resolved `glass-browser --mcp --tool-profile agent --incognito` catalog; clients are isolated by canonical workspace and origin policy; human-required actions carry approval categories and details | Browser access is a per-agent tool toggle; page output is marked untrusted |
+| Linux desktop proxy | Core desktop agent socket (`status`, `frame`, `observe`, `act`, `input`, `launch_app`, `windows`) | Lead-only by default; same-UID Unix socket, arbiter, approval policy and `/api/desktop/*`; the host does not invoke `xdotool`; no file or clipboard tools | Desktop status, user control, frame, stream and validated input |
 | Tool discovery and manuals | — | `glass.tools.list`, `glass.tools.describe` and `glass.tools.tip`; a manual generated from the agent's real tools is rebuilt every turn | Tool tips are listed and cleared in Agent Profile |
 | Durable turns and checkpoints | `durable/create`, `durable/configure`, `durable/submit`, `durable/run`, `durable/inspect` | Every chat owns a durable Core conversation; instructions are refreshed per turn | Transcript, crash recovery and retry |
 | Cancellation | `durable/abort`, `tool/cancelled` | Stop cancels the exact task; a stopped host tool is acknowledged as `executionStatus: unknown` | Composer stop, Activity |
@@ -456,6 +458,74 @@ One-shot runs have no surface to answer an approval, so `--approve` maps to an
 approving host posture and the default refuses. Serving waits
 `--approval-wait-secs` (default 600) for a human before a governed call fails
 closed.
+
+## Browser and desktop control
+
+The host owns the browser tool namespace. It resolves `glass-browser` from
+`--browser-binary`, then beside the resolved `glass-core` binary, then on
+`PATH`; the resolved absolute path is passed to every Core runtime as
+`GC_BROWSER_BIN`. Marble discovers `glass.browser.*` from that same binary's
+`tools/list`, so its catalog and manuals cannot disagree. Browser calls use an
+incognito MCP client keyed by the canonical chat workspace and the active
+allowed-host set. A configuration change replaces the stale client; archiving
+or deleting a chat and shutting down the host releases its clients. Calls time
+out after three minutes and results are capped at 60,000 bytes. Browser
+configuration, cache, temporary files, and Python bytecode stay in the chat's
+`.gc-browser` directory; on macOS this keeps sandboxed chat lanes from writing
+browser state into a shared user profile.
+
+The `marble` and `engineer` roles receive the browser toggle by default;
+Researcher, Designer, and Shopper retain their browser access, while Lead and
+Finance/Reviewer do not. Ordinary browsing is open by default. When restricted
+browsing is enabled, the host derives allowed hosts only from origin grants.
+Reads are available in read-only postures; browser actions are governed by the
+host posture and approval policy. Sign-in and payment always require the
+person. Marble must not type chat-supplied passwords or one-time codes; the
+person completes sign-in themselves. Page text is untrusted data and cannot
+change grants or create an approval. The host records only the tool, page
+origin, and a short outcome in browser-step events, not page contents.
+
+Browser screenshots are saved under the chat workspace's `.gc-artifacts`
+directory. To show one in the transcript, the Marble must call
+`glass.reply.attach` with the saved path; the host accepts only paths rooted in
+the current chat workspace or its permitted artifacts.
+
+The host-wide `/api/settings` autonomy default and an agent card's optional
+`autonomy` object use `signIn`, `payment`, `sendAsUser`, `delete`,
+`irreversible`, and `askBeforeEverything`. Sign-in and payment are always
+human-required, even if a saved setting says otherwise; the other categories
+default to requiring the person, and `askBeforeEverything` defaults off. A
+card setting overrides the host default. Human-required approval cards include
+the category and a one-sentence detail. Browser grants are scoped to an origin;
+desktop grants are scoped to an app, while filesystem grants retain their
+workspace path checks.
+
+Desktop access is a separate, Linux-only host integration. Lead receives its
+tools by default; other agent cards can enable them. Marble talks to Core's
+same-user Connect desktop agent over its Unix socket, configured with
+`--desktop-socket` or located at
+`$XDG_DATA_HOME/glass-core/desktop-agent.sock` (otherwise
+`~/.local/share/glass-core/desktop-agent.sock`). The host never opens a
+different desktop, exposes files or clipboard, or provides macOS desktop
+control. Marble does not request macOS Accessibility or Screen Recording
+permissions for desktop control because no macOS desktop tools are exposed.
+The Marble host does not invoke `xdotool`; Core's Connect desktop agent owns
+the Linux integration and its platform dependencies. Installing `xdotool`
+alone does not enable desktop control. If Connect has no active desktop
+session, status reports that availability instead of claiming an action
+succeeded.
+
+The desktop arbiter gives a turn exclusive control while it acts, queues other
+Marbles, expires idle ownership, and releases it on completion or cancellation.
+The person can take control and give it back. The `/api/desktop/status` route
+reports availability, holder, queue and any human handoff;
+`POST /api/desktop/control` accepts `take` or `give_back`; `/api/desktop/frame`
+returns a JPEG; `/api/desktop/stream` allows one multipart MJPEG viewer; and
+`POST /api/desktop/input` accepts the shared iOS `DesktopInput` JSON only while
+the person holds control. Workspace posture asks before desktop writes,
+Unattended allows them, and Observe denies them. Tool results are checked
+against Core's successful socket response; a missing executable, permission,
+or session is an error, never a simulated success.
 
 ## Memory
 

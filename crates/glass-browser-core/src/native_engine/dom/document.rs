@@ -3,6 +3,14 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+fn normalize_exact_label(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 impl NativeDocument {
     pub(crate) fn has_inline_event_handler(&self, event_type: &str) -> bool {
         let attribute_name = format!("on{}", event_type.to_ascii_lowercase());
@@ -1595,6 +1603,7 @@ impl NativeDocument {
             NativeLocator::Role { role, name } => self.unique_semantic_matches(|node| {
                 node.role == role && name.is_none_or(|expected| node.name == expected)
             }),
+            NativeLocator::ExactLabel(value) => self.unique_exact_label_match(value),
             NativeLocator::Name(value) => self.unique_semantic_matches(|node| node.name == value),
             NativeLocator::Text(value) => self.unique_semantic_matches(|node| {
                 self.element_text(node.node_id, MAX_LOCATOR_BYTES)
@@ -2300,6 +2309,71 @@ impl NativeDocument {
             .map(|node| node.node_id)
             .collect::<Vec<_>>();
         unique_match(matches)
+    }
+
+    fn visible_element_text(&self, id: NativeNodeId, max_bytes: usize) -> Option<(String, bool)> {
+        self.node(id)?;
+        let hidden_by_index = self.effective_hidden_by_index();
+        let mut text = String::new();
+        let mut truncated = false;
+        self.collect_visible(
+            id,
+            false,
+            &hidden_by_index,
+            &mut text,
+            &mut truncated,
+            max_bytes,
+        );
+        let (text, collapse_truncated) = collapse_text(&text, max_bytes);
+        Some((text, truncated || collapse_truncated))
+    }
+
+    fn unique_exact_label_match(&self, value: &str) -> Result<NativeNodeId, NativeEngineError> {
+        let expected = normalize_exact_label(value);
+        let matches = self
+            .semantic_nodes()
+            .into_iter()
+            .filter(|node| {
+                matches!(
+                    node.role.as_str(),
+                    "button"
+                        | "link"
+                        | "textbox"
+                        | "checkbox"
+                        | "radio"
+                        | "combobox"
+                        | "option"
+                        | "file"
+                )
+            })
+            .filter(|node| {
+                normalize_exact_label(&node.name) == expected
+                    || self
+                        .visible_element_text(node.node_id, MAX_LOCATOR_BYTES)
+                        .is_some_and(|(text, truncated)| {
+                            !truncated && normalize_exact_label(&text) == expected
+                        })
+            })
+            .collect::<Vec<_>>();
+        if matches.len() > 1 {
+            let references = matches
+                .iter()
+                .filter_map(|node| self.node_reference(node.node_id))
+                .take(8)
+                .collect::<Vec<_>>();
+            let example = references.first().map(String::as_str).unwrap_or("ref=");
+            let mut candidates = references.join(", ");
+            if matches.len() > references.len() {
+                candidates.push_str(", …");
+            }
+            return Err(NativeEngineError::invalid(
+                "action locator",
+                format!(
+                    "bare label is ambiguous; candidate refs: {candidates}; use target=\"{example}\""
+                ),
+            ));
+        }
+        unique_match(matches.into_iter().map(|node| node.node_id).collect())
     }
 
     pub(super) fn semantic_node(&self, id: NativeNodeId) -> Option<NativeSemanticNode> {

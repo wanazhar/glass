@@ -17,6 +17,7 @@ pub(super) enum NativeLocator<'a> {
         role: &'a str,
         name: Option<&'a str>,
     },
+    ExactLabel(&'a str),
     Name(&'a str),
     Text(&'a str),
     Css(&'a str),
@@ -152,6 +153,9 @@ pub(super) fn parse_locator(locator: &str) -> Result<NativeLocator<'_>, NativeEn
             .ok_or_else(|| {
                 NativeEngineError::invalid("action locator", "CSS selector must not be empty")
             });
+    }
+    if !locator.contains('=') && !locator.contains(';') {
+        return Ok(NativeLocator::ExactLabel(locator));
     }
     Err(NativeEngineError::invalid(
         "action locator",

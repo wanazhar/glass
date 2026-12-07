@@ -2289,28 +2289,79 @@ impl BrowserRuntimeSession {
                 (*value).to_owned(),
                 action.to_owned(),
                 (!node.name.is_empty()).then_some(node.name),
+                Self::parse_native_ref_index(target),
+                node.role.clone(),
+                node.node_id,
             ));
         }
 
         let mut results = Vec::with_capacity(plans.len());
         let mut filled = 0usize;
-        for (index, (target, value, action, label)) in plans.iter().enumerate() {
+        // Each accepted action bumps the document revision, so the
+        // revision-scoped `ref=r<revision>:n<index>` targets captured in the
+        // preflight go stale after the first field. Arena indexes stay stable
+        // within a document generation, so rewrite each later target to the
+        // latest revision before dispatching it.
+        let mut latest_revision = before.revision;
+        for (index, (target, value, action, label, ref_index, expected_role, expected_node)) in
+            plans.iter().enumerate()
+        {
+            let effective_target = if index == 0 {
+                target.clone()
+            } else if let Some(ref_index) = ref_index {
+                format!("ref=r{latest_revision}:n{ref_index}")
+            } else {
+                target.clone()
+            };
+            // A rewritten reference bypasses the engine's stale-revision
+            // check, so an earlier action that navigated would re-key this
+            // index into the replacement document. Re-resolve the node and
+            // confirm it is still the same control before dispatching.
+            if index > 0 && ref_index.is_some() {
+                let identity = self
+                    .native_preflight_target(&effective_target, NativePreflightAction::Click)
+                    .await;
+                // The node identity carries the document generation, so this
+                // comparison still holds when an earlier action relabels the
+                // control, but fails when a navigation replaced the document.
+                let same_node = identity
+                    .ok()
+                    .and_then(|preflight| preflight.node)
+                    .is_some_and(|node| {
+                        node.node_id == *expected_node && node.role == *expected_role
+                    });
+                if !same_node {
+                    for (target, _value, action, label, _, _, _) in plans.iter().skip(index) {
+                        results.push(FillFieldResult {
+                            target: target.clone(),
+                            action: action.clone(),
+                            label: label.clone(),
+                            success: false,
+                            error: Some(
+                                "the page navigated or changed during the fill; observe again and retry the remaining fields"
+                                    .to_owned(),
+                            ),
+                        });
+                    }
+                    break;
+                }
+            }
             let semantic_action = match action.as_str() {
                 "select" => SemanticAction::Select {
-                    target: target.clone(),
+                    target: effective_target.clone(),
                     value: value.clone(),
                 },
                 "check" => SemanticAction::Check {
-                    target: target.clone(),
+                    target: effective_target.clone(),
                 },
                 "uncheck" => SemanticAction::Uncheck {
-                    target: target.clone(),
+                    target: effective_target.clone(),
                 },
                 "click" => SemanticAction::Click {
-                    target: target.clone(),
+                    target: effective_target.clone(),
                 },
                 "type" => SemanticAction::Type {
-                    target: target.clone(),
+                    target: effective_target.clone(),
                     text: value.clone(),
                 },
                 _ => unreachable!("native fill plan action was validated"),
@@ -2329,6 +2380,7 @@ impl BrowserRuntimeSession {
             let (success, error) = match action_result {
                 Ok(result) if result.accepted => {
                     filled += 1;
+                    latest_revision = result.revision;
                     (true, None)
                 }
                 Ok(_) => (false, Some("native action was not accepted".to_owned())),
@@ -2363,6 +2415,15 @@ impl BrowserRuntimeSession {
                 ..ActionVerificationEvidence::default()
             },
         })
+    }
+
+    /// Extract the arena index from a revision-scoped native target reference of
+    /// the form `ref=r<revision>:n<index>`.
+    #[cfg(feature = "native-engine")]
+    fn parse_native_ref_index(target: &str) -> Option<u64> {
+        let rest = target.strip_prefix("ref=r")?;
+        let (_revision, index) = rest.split_once(":n")?;
+        index.parse().ok()
     }
 
     /// Read the native session clipboard broker, bounded to the same 8 KiB

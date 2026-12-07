@@ -64,6 +64,20 @@ public struct MarbleNavigation: Sendable, Equatable {
         }
     }
 
+    func visibleTranscriptConversation(
+        namedConversation: (String) -> String?,
+        threadConversation: (String) -> String?
+    ) -> String? {
+        switch activeChatRoute {
+        case .everyoneLive: return nil
+        case .marbleChat(let id): return namedConversation(id)
+        case .conversation(let id): return id == everyoneConversationId ? nil : id
+        case .searchHit(let id, nil, nil): return id == everyoneConversationId ? nil : id
+        case .thread(let id), .searchHit(_, let id?, _): return threadConversation(id)
+        default: return nil
+        }
+    }
+
     var visibleThreadId: String? {
         switch activeChatRoute {
         case .thread(let id), .searchHit(_, let id?, _): return id

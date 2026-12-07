@@ -22,6 +22,7 @@ pub mod everyone;
 pub mod failure;
 pub mod host;
 pub mod human;
+pub mod link_preview;
 pub mod live;
 pub mod lock;
 pub mod memory;

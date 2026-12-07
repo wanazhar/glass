@@ -796,13 +796,7 @@ pub fn record_handoff(
     entry: &HandoffEntry,
 ) {
     let text = handoff_line(entry);
-    // A finished hand-off's reply sits right under the hand-off line, so the
-    // chat needs no second card saying it replied.
-    let replied_in_chat = entry.mode == "handoff" && entry.status == "finished";
-    if !asker_conversation.is_empty()
-        && asker_conversation != EVERYONE_CONVERSATION
-        && !replied_in_chat
-    {
+    if !asker_conversation.is_empty() && asker_conversation != EVERYONE_CONVERSATION {
         state.push_transcript(TranscriptEntry {
             conversation_id: asker_conversation.to_string(),
             kind: "handoff".to_string(),
@@ -870,9 +864,12 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_hand_off_adds_no_second_card_to_the_askers_chat() {
+    fn a_finished_handoff_adds_a_settled_card_to_the_askers_chat() {
         let mut state = ProductState::default();
         let mut entry = HandoffEntry {
+            batch_id: "batch-1".into(),
+            worker_task_id: "worker-task-1".into(),
+            thread_id: "thread-1".into(),
             from: "lead".into(),
             from_name: "Lead".into(),
             to_name: "Researcher".into(),
@@ -883,13 +880,28 @@ mod tests {
         };
         record_handoff(&mut state, "chat-lead", "t-1", &entry);
         entry.status = "finished".into();
+        entry.summary = "Answer is ready.".into();
         record_handoff(&mut state, "chat-lead", "t-1", &entry);
         let cards = state
             .transcript
             .iter()
             .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
             .count();
-        assert_eq!(cards, 1);
+        assert_eq!(cards, 2);
+        let settled = state
+            .transcript
+            .iter()
+            .find(|e| {
+                e.conversation_id == "chat-lead"
+                    && e.kind == "handoff"
+                    && e.handoff.as_ref().is_some_and(|h| h.status == "finished")
+            })
+            .unwrap();
+        let handoff = settled.handoff.as_ref().unwrap();
+        assert_eq!(handoff.batch_id, "batch-1");
+        assert_eq!(handoff.worker_task_id, "worker-task-1");
+        assert_eq!(handoff.thread_id, "thread-1");
+        assert_eq!(handoff.summary, "Answer is ready.");
         entry.mode = "ask".into();
         record_handoff(&mut state, "chat-lead", "t-2", &entry);
         let cards = state
@@ -897,7 +909,7 @@ mod tests {
             .iter()
             .filter(|e| e.conversation_id == "chat-lead" && e.kind == "handoff")
             .count();
-        assert_eq!(cards, 2);
+        assert_eq!(cards, 3);
     }
 
     fn roster() -> ProductState {

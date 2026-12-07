@@ -105,6 +105,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var liveReasoning = ""
     @Published private var toolsByTurn: [String: [MarbleToolActivity]] = [:]
     @Published private var reasoningByTurn: [String: String] = [:]
+    @Published private var reasoningDurationByTurn: [String: TimeInterval] = [:]
     private var reasoningTurnIds: [String] = []
     @Published private var awaitingTranscript: [String: String] = [:]
     @Published private var publishedEveryoneWork: [String: [String]] = [:]
@@ -218,6 +219,22 @@ final class MarbleStore: ObservableObject {
     func transcript(for id: String?) -> [MarbleEntry] {
         guard let id else { return [] }
         return (marbleTranscripts[id] ?? state.transcript(for: id)).filter { $0.threadId == nil }
+    }
+
+    func loadChatSwitcherPreviews(for conversations: [MarbleConversation]) async {
+        guard client != nil else { return }
+        let revision = state.revision
+        let ids = conversations.map(\.id).filter {
+            $0 != selectedConversationId && (marbleHistoryRevisions[$0] ?? -1) != revision
+        }
+        for offset in stride(from: 0, to: ids.count, by: 4) {
+            let batch = ids[offset..<min(offset + 4, ids.count)]
+            await withTaskGroup(of: Void.self) { group in
+                for id in batch {
+                    group.addTask { await self.loadMarbleHistory(id, revision: revision) }
+                }
+            }
+        }
     }
 
     var isWorking: Bool { activeTaskId != nil }
@@ -800,6 +817,7 @@ final class MarbleStore: ObservableObject {
         toolsByTurn = [:]
         settledToolTasks = []
         reasoningByTurn = [:]
+        reasoningDurationByTurn = [:]
         reasoningTurnIds = []
         awaitingTranscript = [:]
         publishedEveryoneWork = [:]
@@ -1140,6 +1158,18 @@ final class MarbleStore: ObservableObject {
         return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
     }
 
+    func loadLinkPreview(url: String) async throws -> MarbleLinkPreview {
+        try await withChatClient { try await $0.linkPreview(url: url) }
+    }
+
+    func loadLinkPreviewImage(id: String) async throws -> UIImage? {
+        let attachment = MarbleAttachment(
+            id: id, scopeId: "link-preview", name: "preview.jpg",
+            mediaType: "image/jpeg", sizeBytes: 0, isImage: true
+        )
+        return try await loadAttachmentImage(attachment)
+    }
+
     func send(_ text: String, to target: MarbleSendTarget, entries: [MarbleEntry],
               attachments: [MarbleAttachment] = [],
               onConversation: ((String) -> Void)? = nil) -> Bool {
@@ -1411,12 +1441,28 @@ final class MarbleStore: ObservableObject {
 
     func tools(for taskID: String) -> [MarbleToolActivity] { toolsByTurn[taskID] ?? [] }
 
+    func collaborationTools(for conversationId: String?) -> [MarbleToolActivity] {
+        guard let conversationId else { return liveTools }
+        return toolsByTurn.flatMap { taskId, calls -> [MarbleToolActivity] in
+            let belongsToConversation = state.tasks.contains {
+                $0.id == taskId && $0.conversationId == conversationId
+            }
+            guard belongsToConversation || calls.contains(where: {
+                $0.entryIDs[conversationId] != nil
+            }) else { return [] }
+            return calls
+        }
+        .sorted { $0.sequence < $1.sequence }
+    }
+
     func toolActivity(for entry: MarbleEntry) -> MarbleToolActivity? {
         guard var tool = MarbleToolActivity.fromTranscript(entry) else { return nil }
         if let live = tools(for: entry.taskId).first(where: { $0.entryIDs[entry.conversationId] == entry.id }) {
             // Keep the durable label; a persisted start row can lag the SSE end.
             if live.status != .running { tool.status = live.status }
             tool.sender = live.sender
+            if tool.pebbleTasks.isEmpty { tool.pebbleTasks = live.pebbleTasks }
+            if tool.ended == nil { tool.ended = live.ended }
             if tool.details?.elapsedMs == nil { tool.details = live.details ?? tool.details }
         }
         if tool.status == .running && (settledToolTasks.contains(entry.taskId)
@@ -1456,6 +1502,10 @@ final class MarbleStore: ObservableObject {
         guard let task = state.tasks.first(where: { $0.id == taskId }),
               let entries = marbleTranscripts[task.conversationId] else { return "" }
         return entries.filter { $0.taskId == taskId && $0.kind == "reasoning" }.map(\.text).joined(separator: "\n\n")
+    }
+
+    func reasoningDuration(for taskId: String) -> TimeInterval? {
+        reasoningDurationByTurn[taskId]
     }
 
     func isTaskWorking(_ task: MarbleTask) -> Bool {
@@ -1617,6 +1667,33 @@ final class MarbleStore: ObservableObject {
         if let page = fixtureThreads?[id] { return page }
         #endif
         return threadPages[id]
+    }
+
+    func collaborationEntries(threadIDs: Set<String>, conversationIDs: Set<String> = []) -> [MarbleEntry] {
+        let threadEntries = threadIDs.sorted().flatMap { id in
+            (threadPage(id)?.entries ?? []).map { entry in
+                var scoped = entry
+                if scoped.threadId == nil { scoped.threadId = id }
+                return scoped
+            }
+        }
+        return threadEntries + conversationIDs.sorted().flatMap { transcript(for: $0) }
+    }
+
+    func loadCollaborationHistory(threadIDs: Set<String>, conversationIDs: Set<String>) async {
+        for id in conversationIDs where !Task.isCancelled {
+            await loadMarbleHistory(id, revision: state.revision)
+        }
+        for id in threadIDs where !Task.isCancelled {
+            try? await loadThreadHistory(id)
+        }
+    }
+
+    func collaborationWorkerTools(taskIDs: Set<String>, threadIDs: Set<String>) -> [MarbleToolActivity] {
+        toolsByTurn.values.flatMap { $0 }.filter { tool in
+            taskIDs.contains(tool.taskID ?? "") || tool.threadId.map(threadIDs.contains) == true
+        }
+        .sorted { $0.sequence < $1.sequence }
     }
 
     func loadThreadHistory(_ id: String, resetWindow: Bool = false) async throws {
@@ -1922,26 +1999,35 @@ final class MarbleStore: ObservableObject {
     }
 
     func cancelActiveTask() async {
-        guard let client, let taskId = activeTaskId else { return }
+        guard let taskId = activeTaskId else { return }
+        await cancel(taskID: taskId)
+    }
+
+    func cancel(taskID: String) async {
+        guard !taskID.isEmpty, let client else { return }
         do {
-            try await client.cancel(taskId: taskId)
+            try await client.cancel(taskId: taskID)
         } catch {
             presentError(error)
         }
     }
 
-    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async {
-        guard let client else { return }
+    @discardableResult
+    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async -> Bool {
+        guard let client else { return false }
+        var succeeded = false
         do {
             try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
                 remember: remember
             )
+            succeeded = true
         } catch {
             presentError(error)
         }
         await refresh()
+        return succeeded
     }
 
     // MARK: - Control layer
@@ -2290,6 +2376,7 @@ final class MarbleStore: ObservableObject {
         liveEntries.removeValue(forKey: id)
         for taskID in taskIDs {
             reasoningByTurn.removeValue(forKey: taskID)
+            reasoningDurationByTurn.removeValue(forKey: taskID)
             toolsByTurn.removeValue(forKey: taskID)
             replyRevealStarts.removeValue(forKey: taskID)
             cancelNarration(for: taskID)
@@ -2760,6 +2847,11 @@ final class MarbleStore: ObservableObject {
         reasoningByTurn[taskId, default: ""] += text
     }
 
+    private func recordReasoningDuration(_ milliseconds: UInt64, taskId: String) {
+        guard !taskId.isEmpty else { return }
+        reasoningDurationByTurn[taskId] = TimeInterval(milliseconds) / 1_000
+    }
+
     private func handle(_ event: MarbleEvent, liveAfter: UInt64? = nil) {
         guard event.sequence > sequence else { return }
         sequence = event.sequence
@@ -2775,7 +2867,7 @@ final class MarbleStore: ObservableObject {
         }
         if workProgress.apply(event) { syncWorkActivity() }
         if ["settled", "reply", "error"].contains(event.kind) { finishTools(for: event.taskId) }
-        if ["tool_start", "tool_end"].contains(event.kind) { recordTool(event) }
+        if ["tool_start", "tool_end", "tool_progress"].contains(event.kind) { recordTool(event) }
         if event.kind == "text_reset" || event.kind == "error" {
             cancelNarration(for: event.taskId)
         }
@@ -2793,6 +2885,9 @@ final class MarbleStore: ObservableObject {
             workingLines.removeValue(forKey: taskId)
         }
         if event.kind == "reasoning" { recordReasoning(event.data.text ?? "", taskId: event.taskId) }
+        if event.kind == "reasoning_end", let duration = event.data.durationMs {
+            recordReasoningDuration(duration, taskId: event.taskId)
+        }
         if event.kind == "entry_removed", let id = event.data.entryId {
             liveEntries[event.conversationId]?.removeAll { $0.id == id }
             workingLines.removeValue(forKey: taskId)

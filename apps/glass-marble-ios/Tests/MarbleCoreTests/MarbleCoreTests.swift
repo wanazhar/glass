@@ -1677,6 +1677,54 @@ final class MarbleDecisionWordsTests: XCTestCase {
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.write"), "Write to workspace")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.workspace.list"), "List workspace files")
         XCTAssertEqual(MarbleDecisionWords.action(tool: "glass.marble.ask"), "Ask another Marble")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "browser_read"), "Browse the web")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "browser_act"), "Act on websites")
+        XCTAssertEqual(MarbleDecisionWords.action(tool: "desktop_control"), "Use the computer")
+    }
+
+    func testComputerAndBrowserToolsHaveReadableNames() {
+        let names = [
+            "glass.desktop.status": "Check the computer",
+            "glass.desktop.screenshot": "Capture the computer screen",
+            "glass.desktop.observe": "Look at the computer",
+            "glass.desktop.act": "Control the computer",
+            "glass.desktop.input": "Type or click on the computer",
+            "glass.desktop.launch_app": "Open an app",
+            "glass.desktop.windows": "See open windows",
+            "glass.desktop.wait": "Wait for the computer",
+            "glass.browser.navigate": "Open a web page",
+            "glass.browser.key": "Press a key on a web page",
+            "glass.browser.snapshot": "Inspect the page",
+            "glass.browser.find": "Find something on the page",
+            "glass.browser.get_text": "Read page text",
+            "glass.browser.extract": "Extract page details",
+            "glass.browser.screenshot": "Capture a web page",
+            "glass.browser.tabs": "See browser tabs",
+            "glass.browser.history": "View browsing history",
+            "glass.browser.wait_for": "Wait for page content",
+            "glass.browser.verify": "Verify page content",
+            "glass.browser.frames": "Read page frames",
+            "glass.browser.check": "Check a web page",
+            "glass.browser.click": "Click on a web page",
+            "glass.browser.click_at": "Click a place on a web page",
+            "glass.browser.clipboard": "Use the page clipboard",
+            "glass.browser.dismiss_consent": "Dismiss a consent notice",
+            "glass.browser.download": "Download a file",
+            "glass.browser.drag": "Drag on a web page",
+            "glass.browser.fill_form": "Fill in a form",
+            "glass.browser.hover": "Move over a page item",
+            "glass.browser.logins": "Use saved logins",
+            "glass.browser.press_key": "Press a key on a web page",
+            "glass.browser.save_pdf": "Save a page as PDF",
+            "glass.browser.scroll": "Scroll a web page",
+            "glass.browser.select_option": "Choose a form option",
+            "glass.browser.type": "Type on a web page",
+            "glass.browser.upload_file": "Upload a file",
+            "glass.browser.workflow": "Run a web task",
+        ]
+        for (tool, expected) in names {
+            XCTAssertEqual(MarbleDecisionWords.action(tool: tool), expected)
+        }
     }
 
     func testUnknownToolsAreSpelledOut() {

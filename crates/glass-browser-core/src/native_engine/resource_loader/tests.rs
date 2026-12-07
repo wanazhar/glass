@@ -30,6 +30,7 @@ use reqwest::header::{
 };
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -129,6 +130,35 @@ async fn http_document_loader_accepts_exact_limit_and_rejects_limit_plus_one() {
             && limit == max_document_bytes
             && actual > max_document_bytes
     ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn http_document_loader_decodes_gzip_encoded_html() {
+    let body = b"<!doctype html><p>loaded</p>";
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(body).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 2048];
+        assert!(stream.read(&mut request).await.unwrap() > 0);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            compressed.len(),
+        );
+        stream.write_all(header.as_bytes()).await.unwrap();
+        stream.write_all(&compressed).await.unwrap();
+    });
+
+    let mut loader = NativeResourceLoader::new(&NativeEngineConfig::default()).unwrap();
+    let resource = loader
+        .load_async(&format!("http://{address}/gzip"))
+        .await
+        .expect("gzip-encoded HTML is decoded before charset handling");
+    assert_eq!(resource.body, "<!doctype html><p>loaded</p>");
     server.await.unwrap();
 }
 
@@ -299,6 +329,14 @@ fn malformed_bytes_under_declared_utf8_use_replacement_without_mislabeling_chars
     let error = decode_html_body(b"text", Some("x-unknown"), 32).unwrap_err();
     assert!(error.to_string().contains("x-unknown"));
     assert!(decode_html_body(b"before\xffafter", Some("utf-8"), 8).is_err());
+}
+
+#[test]
+fn malformed_unlabelled_utf8_html_uses_replacement_characters() {
+    assert_eq!(
+        decode_html_body(b"<p>before\xffafter</p>", None, 32).unwrap(),
+        "<p>before\u{fffd}after</p>"
+    );
 }
 
 #[test]

@@ -3939,14 +3939,14 @@ impl Locator {
                 name: decode(name)?,
             });
         }
-        if parse_revisioned_reference(value)?.is_some() {
-            return Ok(Self::Reference(value.to_string()));
-        }
         if let Some(reference) = value.strip_prefix("ref=") {
             if reference.is_empty() {
                 return Err("reference locator cannot be empty".into());
             }
             return Ok(Self::Reference(reference.to_string()));
+        }
+        if parse_revisioned_reference(value)?.is_some() {
+            return Ok(Self::Reference(value.to_string()));
         }
         if let Some(name) = value.strip_prefix("name=") {
             return nonempty_locator(name, "accessible name").map(Self::AccessibleName);

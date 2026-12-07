@@ -26,6 +26,8 @@ regex-syntax = { version = "0.8", default-features = false, features = ["std", "
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 url = "2.5"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 toml_edit = "0.25.15"

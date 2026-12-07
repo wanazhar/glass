@@ -2903,7 +2903,10 @@ fn dispatch_result(action: &ResultCommand) -> BrowserResult<()> {
 }
 
 fn default_result_store_path() -> std::path::PathBuf {
-    dirs::cache_dir()
+    std::env::var_os("GLASS_CACHE_HOME")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::cache_dir)
         .unwrap_or_else(std::env::temp_dir)
         .join("glass")
         .join("results")

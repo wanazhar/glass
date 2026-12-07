@@ -106,6 +106,9 @@ final class MarbleStore: ObservableObject {
     @Published private var toolsByTurn: [String: [MarbleToolActivity]] = [:]
     @Published private var reasoningByTurn: [String: String] = [:]
     @Published private var reasoningDurationByTurn: [String: TimeInterval] = [:]
+    @Published private(set) var desktopActivitiesByConversation: [String: [MarbleDesktopActivity]] = [:]
+    @Published private(set) var desktopControlsByConversation: [String: MarbleDesktopStatus] = [:]
+    @Published private(set) var hostAutonomy = MarbleAutonomy()
     private var reasoningTurnIds: [String] = []
     @Published private var awaitingTranscript: [String: String] = [:]
     @Published private var publishedEveryoneWork: [String: [String]] = [:]
@@ -492,7 +495,7 @@ final class MarbleStore: ObservableObject {
         guard let endpoint, !needsToken, !connectionPaused else { return }
         let running = state.tasks.filter { $0.isRunning && !workProgress.isFinished($0.id) }
         let now = Date.now
-        let content = running.sorted { ($0.at, $0.id) < ($1.at, $1.id) }.map { task -> MarbleWorkActivity.State in
+        var content = running.sorted { ($0.at, $0.id) < ($1.at, $1.id) }.map { task -> MarbleWorkActivity.State in
             let agent = prism.marbles.first { $0.id == task.marbleId || activeTaskIds(for: $0).contains(task.id) }
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))
@@ -506,6 +509,48 @@ final class MarbleStore: ObservableObject {
                 startedAt: task.at == 0 ? now : min(now, Date(timeIntervalSince1970: Double(task.at) / 1_000)),
                 toolLabel: workProgress.tool(for: task.id).map { MarbleDecisionWords.action(tool: $0) }
             )
+        }
+        if let approval = state.approvals.first(where: {
+            $0.category != nil && $0.conversationId?.isEmpty == false
+        }), let category = approval.category, let conversationId = approval.conversationId {
+            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+                ?? prism.marbles.first(where: \.isDefault)
+            let style = agent.map(rosterStyle(for:))
+            content.insert(.init(
+                taskID: "needs-you:\(approval.id)",
+                agentName: agent?.name ?? "Marble",
+                glyph: style?.glyph ?? "circle",
+                hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
+                isEveryone: conversationId == everyoneConversationId
+                    || conversationId.hasPrefix("everyone-session-"),
+                phase: .thinking,
+                startedAt: now,
+                needsYouReason: MarbleNeedsYouPresentation.liveActivityReason(
+                    category: category,
+                    detail: approval.detail,
+                    origin: approval.signIn?.origin
+                ),
+                conversationId: conversationId,
+                approvalId: approval.id
+            ), at: 0)
+        }
+        if let request = humanInput, let conversationId = request.conversationId {
+            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+                ?? prism.marbles.first(where: \.isDefault)
+            let style = agent.map(rosterStyle(for:))
+            content.insert(.init(
+                taskID: "needs-you:\(request.id)",
+                agentName: agent?.name ?? "Marble",
+                glyph: style?.glyph ?? "circle",
+                hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
+                isEveryone: conversationId == everyoneConversationId
+                    || conversationId.hasPrefix("everyone-session-"),
+                phase: .thinking,
+                startedAt: now,
+                needsYouReason: "answer a question",
+                conversationId: conversationId,
+                approvalId: request.id
+            ), at: 0)
         }
         workActivity.present(content, hostID: MarbleWorkActivity.hostID(endpoint.baseURL),
                              canStart: !appInBackground, streamIsLive: streamConnectedAt != nil)
@@ -786,6 +831,9 @@ final class MarbleStore: ObservableObject {
 
     private func resetChats() {
         resetChatActivity()
+        desktopActivitiesByConversation = [:]
+        desktopControlsByConversation = [:]
+        hostAutonomy = MarbleAutonomy()
         outgoing = []
         attachmentImages.removeAllObjects()
         draftResolutions = [:]
@@ -1981,6 +2029,82 @@ final class MarbleStore: ObservableObject {
         }
     }
 
+    func desktopActivities(for conversationId: String?) -> [MarbleDesktopActivity] {
+        guard let conversationId else { return [] }
+        return desktopActivitiesByConversation[conversationId] ?? []
+    }
+
+    func desktopControl(for conversationId: String?) -> MarbleDesktopStatus? {
+        guard let conversationId else { return nil }
+        return desktopControlsByConversation[conversationId]
+    }
+
+    func fetchDesktopStatus() async throws -> MarbleDesktopStatus {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        return try await client.desktopStatus()
+    }
+
+    func fetchDesktopFrame() async throws -> MarbleDesktopFrame? {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        return try await client.desktopFrame()
+    }
+
+    func desktopStream() async throws -> AsyncThrowingStream<MarbleDesktopFrame, any Error> {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        return try await client.desktopStream()
+    }
+
+    func setDesktopControl(_ action: MarbleDesktopControlAction) async throws {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        try await client.setDesktopControl(action)
+        await refreshDesktopStatus(for: selectedConversationId)
+    }
+
+    func sendDesktopInput(_ input: MarbleDesktopInput) async throws {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        try await client.sendDesktopInput(input)
+    }
+
+    func fetchAttachmentData(scopeId: String, id: String) async throws -> Data {
+        guard let client else { throw URLError(.notConnectedToInternet) }
+        return try await client.fetchAttachment(scopeId: scopeId, id: id)
+    }
+
+    func refreshDesktopStatus(for conversationId: String?) async {
+        guard let conversationId, let client else { return }
+        do {
+            desktopControlsByConversation[conversationId] = try await client.desktopStatus()
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func loadAutonomySettings() async {
+        guard let client else { return }
+        do {
+            hostAutonomy = try await client.settings().autonomySettings
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func setAutonomy(_ autonomy: MarbleAutonomy, marbleId: String? = nil) async {
+        guard let client else { return }
+        do {
+            if let marbleId {
+                var card = prism.marbles.first(where: { $0.id == marbleId })?.card ?? MarbleAgentCard()
+                card.autonomy = autonomy
+                state.prism = try await client.updateMarble(id: marbleId, .init(card: card))
+            } else {
+                try await client.updateAutonomy(autonomy)
+                hostAutonomy = autonomy
+            }
+            errorMessage = nil
+        } catch {
+            presentError(error)
+        }
+    }
+
     /// Read the workspace crate map. A host outside a workspace has none, which
     /// is a plain answer rather than a failure of the sheet.
     func loadCrates() async {
@@ -2013,14 +2137,20 @@ final class MarbleStore: ObservableObject {
     }
 
     @discardableResult
-    func decide(_ approval: MarbleApproval, allow: Bool, remember: Bool = false) async -> Bool {
+    func decide(
+        _ approval: MarbleApproval,
+        allow: Bool,
+        remember: Bool = false,
+        credentials: [String: String]? = nil
+    ) async -> Bool {
         guard let client else { return false }
         var succeeded = false
         do {
             try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
-                remember: remember
+                remember: remember && approval.rememberable,
+                credentials: credentials
             )
             succeeded = true
         } catch {
@@ -2954,6 +3084,23 @@ final class MarbleStore: ObservableObject {
         case "approval_pending":
             scheduleEventRefresh()
         case "approval_resolved", "state", "memory", "control":
+            scheduleEventRefresh()
+        case "browser.step", "desktop.step":
+            if let activity = MarbleDesktopActivity.from(event) {
+                var activities = desktopActivitiesByConversation[event.conversationId] ?? []
+                if !activities.contains(where: { $0.id == activity.id }) {
+                    activities.append(activity)
+                }
+                desktopActivitiesByConversation[event.conversationId] = Array(activities.suffix(200))
+            }
+        case "desktop.control":
+            desktopControlsByConversation[event.conversationId] = MarbleDesktopStatus(
+                available: true,
+                holder: MarbleDesktopHolder.normalized(event.data.holder),
+                queue: event.data.queue ?? [],
+                needsUser: event.data.needsUser
+            )
+            Task { await refreshDesktopStatus(for: event.conversationId) }
             scheduleEventRefresh()
         case "everyone":
             everyoneTimeline = MarbleEveryoneTimeline.applying(event, to: everyoneTimeline)

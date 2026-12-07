@@ -212,3 +212,30 @@ fn locators_reject_duplicates_stale_references_and_unknown_forms() {
     ));
     assert_eq!(document.resolve_target("css=#name"), Ok(name_node.node_id));
 }
+
+#[test]
+fn bare_labels_match_unique_controls_and_report_candidate_refs_when_ambiguous() {
+    let unique = NativeDocument::parse(
+        "<button aria-label='Action'>  Add   Element  </button><p>Add Element details</p>",
+        &NativeEngineLimits::default(),
+    )
+    .unwrap();
+    let button = unique
+        .semantic_nodes()
+        .into_iter()
+        .find(|node| node.role == "button")
+        .unwrap();
+    assert_eq!(unique.resolve_target("  add element "), Ok(button.node_id));
+
+    let ambiguous = NativeDocument::parse(
+        "<button>Add Element</button><a href='/add'>  add   element </a>",
+        &NativeEngineLimits::default(),
+    )
+    .unwrap();
+    let error = ambiguous
+        .resolve_target("Add Element")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("candidate refs: ref="));
+    assert!(error.contains("use target=\"ref="));
+}

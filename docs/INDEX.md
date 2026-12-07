@@ -154,6 +154,8 @@ page, section, anchor, and body-only changes against a base commit.
   leases, shutdown, and recovery.
 - [Browser operations and safety](#browser-operations-and-safety) — profiles,
   browser targets, actions, policies, observations, and live-site checks.
+- [Marble browser and desktop control](marble.md#browser-and-desktop-control) —
+  host-owned browser tools, Linux desktop proxy, approvals, and safe attachments.
 
 ## Orchestration, recovery, and review
 

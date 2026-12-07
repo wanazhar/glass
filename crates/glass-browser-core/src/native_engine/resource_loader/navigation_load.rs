@@ -191,6 +191,7 @@ impl NativeResourceLoader {
         let mut current_content_type = request_content_type;
         let mut redirects = 0;
         let mut pending_cookies = Vec::new();
+        let mut has_set_cookie = false;
         let response = loop {
             let mut request_url = current_url.clone();
             request_url.set_fragment(None);
@@ -246,6 +247,13 @@ impl NativeResourceLoader {
                     pending_cookies.push((current_url.clone(), cookie.to_owned()));
                 }
             }
+            // Store cookies as each response arrives so redirect follow-up
+            // requests in this chain already carry them, per RFC 6265.
+            for (cookie_url, cookie) in pending_cookies.drain(..) {
+                has_set_cookie = true;
+                self.cookie_changes
+                    .extend(self.network.store_cookie(&cookie_url, &cookie));
+            }
             if !is_http_redirect(response.status()) {
                 break response;
             }
@@ -299,7 +307,6 @@ impl NativeResourceLoader {
             redirects += 1;
         };
         let response_headers = response.headers().clone();
-        let has_set_cookie = !pending_cookies.is_empty();
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             let Some(cached) = stale_cached_document else {
                 return Err(NativeEngineError::Network {
@@ -314,10 +321,6 @@ impl NativeResourceLoader {
                     reason: "HTTP 304 was received after an unsupported navigation transition"
                         .into(),
                 });
-            }
-            for (cookie_url, cookie) in pending_cookies {
-                self.cookie_changes
-                    .extend(self.network.store_cookie(&cookie_url, &cookie));
             }
             let policy_header_updates = document_response_policy_headers(&response_headers)?;
             if !policy_header_updates.is_empty() {
@@ -408,10 +411,6 @@ impl NativeResourceLoader {
             origin: resource.origin.clone(),
             body: resource.body.clone(),
         };
-        for (cookie_url, cookie) in pending_cookies {
-            self.cookie_changes
-                .extend(self.network.store_cookie(&cookie_url, &cookie));
-        }
         self.network.store_document_policy(
             cache_key(&final_url),
             content_security_policy(&response_headers),

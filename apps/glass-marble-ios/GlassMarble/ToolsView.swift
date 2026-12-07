@@ -1,12 +1,20 @@
 import SwiftUI
 
 struct ConfiguredAgentToolsView: View {
-    var agentName: String
-    var tools: MarbleAgentCard.Tools?
+    let marble: MarblePrismMarble
+    @EnvironmentObject private var store: MarbleStore
+    @State private var card: MarbleAgentCard?
+    @State private var saving = false
+
+    init(marble: MarblePrismMarble) {
+        self.marble = marble
+        _card = State(initialValue: marble.card)
+    }
 
     var body: some View {
         List {
-            if let tools {
+            if let card {
+                let tools = card.tools
                 Section {
                     ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.native.contains(tool))
@@ -16,16 +24,26 @@ struct ConfiguredAgentToolsView: View {
                 } header: {
                     MarbleSectionHeader("Core tools")
                 } footer: {
-                    Text("Workspace posture applies here too: a read-only posture removes the Core tools that change files or the computer.")
+                    Text("Read-only access hides tools that change files or the computer.")
                 }
                 .marbleRowBackground()
                 Section {
+                    ForEach(MarbleAgentTools.accessGroups) { group in
+                        Toggle(LocalizedStringKey(group.title), isOn: Binding(
+                            get: { MarbleAgentTools.accessGroupEnabled(group, native: card.tools.native) },
+                            set: { enabled in setAccessGroup(group, enabled: enabled) }
+                        ))
+                        .disabled(saving)
+                        .accessibilityIdentifier("agent.allowed.\(group.id)")
+                    }
                     ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(label), isOn: tools.allowed.contains(tool))
                             .accessibilityIdentifier("agent.tool.\(tool)")
                     }
                     ForEach(tools.allowed.filter { allowed in
                         !(MarbleAgentTools.choices + MarbleAgentTools.alwaysHeld).contains { $0.1 == allowed }
+                            && !allowed.hasPrefix("glass.browser.")
+                            && !allowed.hasPrefix("glass.desktop.")
                     }, id: \.self) { tool in
                         ConfiguredToolStateRow(title: LocalizedStringKey(MarbleAgentTools.label(for: tool)), isOn: true)
                     }
@@ -43,8 +61,20 @@ struct ConfiguredAgentToolsView: View {
             }
         }
         .marbleFormBackground()
-        .navigationTitle("\(agentName)’s tools")
+        .navigationTitle("\(marble.name)’s tools")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func setAccessGroup(_ group: MarbleAgentTools.AccessGroup, enabled: Bool) {
+        guard let current = card else { return }
+        let updated = MarbleAgentTools.applyingAccessGroup(group, enabled: enabled, to: current)
+        card = updated
+        saving = true
+        Task {
+            await store.updateMarble(marble.id, update: .init(card: updated))
+            card = store.prism.marbles.first { $0.id == marble.id }?.card ?? updated
+            saving = false
+        }
     }
 }
 

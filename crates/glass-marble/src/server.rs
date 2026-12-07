@@ -8,6 +8,7 @@ use crate::Approval;
 use crate::control::{ControlProfile, QueuedTurn};
 use crate::conversation::{ApprovalInbox, SteerRequest};
 use crate::crates::CrateMap;
+use crate::desktop::DesktopProxy;
 use crate::events::{EventBus, TurnEvent};
 use crate::memory::{self, MemoryCommand};
 use crate::notify::{self, ApnsSettings, Notification};
@@ -49,13 +50,25 @@ const LOGIN_WINDOW: Duration = Duration::from_secs(300);
 const LOGIN_BLOCK: Duration = Duration::from_secs(60);
 
 /// One HTTP response returned by the router.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Response {
     pub status: u16,
     pub body: String,
     pub raw_body: Option<Vec<u8>>,
     pub headers: Vec<(String, String)>,
+    pub desktop_stream: Option<Arc<DesktopProxy>>,
 }
+
+impl PartialEq for Response {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.body == other.body
+            && self.raw_body == other.raw_body
+            && self.headers == other.headers
+    }
+}
+
+impl Eq for Response {}
 
 impl Response {
     pub fn json(status: u16, value: Value) -> Self {
@@ -63,6 +76,7 @@ impl Response {
             status,
             body: value.to_string(),
             raw_body: None,
+            desktop_stream: None,
             headers: vec![(
                 "Content-Type".into(),
                 "application/json; charset=utf-8".into(),
@@ -75,6 +89,7 @@ impl Response {
             status: 200,
             body: body.into(),
             raw_body: None,
+            desktop_stream: None,
             headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
         }
     }
@@ -84,6 +99,7 @@ impl Response {
             status,
             body: String::new(),
             raw_body: Some(bytes),
+            desktop_stream: None,
             headers: vec![
                 ("Content-Type".into(), content_type.into()),
                 ("Cache-Control".into(), "private, max-age=3600".into()),
@@ -100,12 +116,29 @@ impl Response {
         self
     }
 
+    pub fn desktop_stream(desktop: Arc<DesktopProxy>) -> Self {
+        Self {
+            status: 200,
+            body: String::new(),
+            raw_body: None,
+            headers: vec![
+                (
+                    "Content-Type".into(),
+                    "multipart/x-mixed-replace; boundary=glassframe".into(),
+                ),
+                ("Cache-Control".into(), "no-store".into()),
+            ],
+            desktop_stream: Some(desktop),
+        }
+    }
+
     /// A validated cache hit: no body, and the tag the client already has.
     pub fn not_modified(etag: &str) -> Self {
         Self {
             status: 304,
             body: String::new(),
             raw_body: None,
+            desktop_stream: None,
             headers: vec![
                 ("ETag".into(), etag.to_string()),
                 ("Cache-Control".into(), "no-cache".into()),
@@ -485,6 +518,7 @@ pub struct MarbleServer {
     login: LoginThrottle,
     /// The Prism roster and its engines, when the host serves one.
     prism: Option<Arc<PrismPool>>,
+    desktop: Option<Arc<DesktopProxy>>,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
     /// The Core binary, for requests that need no open conversation.
@@ -502,6 +536,7 @@ fn parse_agent_card(parsed: &Value) -> Result<Option<crate::prism::AgentCard>, R
     };
     let mut card: crate::prism::AgentCard =
         serde_json::from_value(value.clone()).map_err(|error| invalid(error.to_string()))?;
+    crate::prism::retire_core_desktop_tools(&mut card);
     card.validate().map_err(invalid)?;
     Ok(Some(card))
 }
@@ -549,6 +584,7 @@ impl MarbleServer {
             cancels: parts.cancels,
             login: LoginThrottle::default(),
             prism: None,
+            desktop: None,
             crates: None,
             core_binary: None,
             tls: None,
@@ -565,6 +601,11 @@ impl MarbleServer {
     /// Attach the Prism pool. Sessions that never swarm keep the roster read-only.
     pub fn with_prism(mut self, prism: Arc<PrismPool>) -> Self {
         self.prism = Some(prism);
+        self
+    }
+
+    pub fn with_desktop(mut self, desktop: Option<Arc<DesktopProxy>>) -> Self {
+        self.desktop = desktop;
         self
     }
 
@@ -667,6 +708,7 @@ impl MarbleServer {
                     body: body.into(),
                     raw_body: None,
                     headers: vec![("Content-Type".into(), content_type.into())],
+                    desktop_stream: None,
                 }
                 .with_header("Cache-Control", "no-cache")
                 .with_header("X-Content-Type-Options", "nosniff");
@@ -743,6 +785,156 @@ impl MarbleServer {
         }
         if head.method == "POST" && !head.same_origin() {
             return Response::error(403, "cross_origin_request");
+        }
+        if head.method == "GET" && path == "/api/desktop/status" {
+            let Some(desktop) = &self.desktop else {
+                return Response::json(
+                    200,
+                    json!({
+                        "available":false,
+                        "reason":"No desktop on this host",
+                        "holder":null,
+                        "queue":[],
+                    }),
+                );
+            };
+            let mut status = desktop
+                .request("status", json!({}))
+                .unwrap_or_else(|error| json!({"available":false,"reason":error}));
+            if !status.is_object() {
+                status = json!({"available":false,"reason":"Desktop status unavailable"});
+            }
+            let control = self.desktop_control_data(desktop);
+            let available = status["available"].as_bool().unwrap_or(false);
+            let reason = status
+                .get("reason")
+                .filter(|reason| !reason.is_null())
+                .cloned()
+                .or_else(|| {
+                    status
+                        .get("error")
+                        .filter(|error| !error.is_null())
+                        .cloned()
+                })
+                .or_else(|| (!available).then(|| json!("Desktop session is unavailable")));
+            if let Some(object) = status.as_object_mut() {
+                object.insert("available".into(), json!(available));
+                if let Some(reason) = reason {
+                    object.insert("reason".into(), reason);
+                }
+                object.insert("holder".into(), control["holder"].clone());
+                object.insert("queue".into(), control["queue"].clone());
+                if let Some(needs_user) = control.get("needsUser") {
+                    object.insert("needsUser".into(), needs_user.clone());
+                }
+            }
+            return Response::json(200, status);
+        }
+        if head.method == "POST" && path == "/api/desktop/control" {
+            let Some(desktop) = &self.desktop else {
+                return Response::json(
+                    200,
+                    json!({
+                        "available":false,
+                        "reason":"No desktop on this host",
+                        "holder":{"kind":null},
+                        "queue":[],
+                    }),
+                );
+            };
+            let action = match serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|value| value["action"].as_str().map(str::to_owned))
+                .as_deref()
+            {
+                Some("take") => {
+                    let status = match desktop.request("status", json!({})) {
+                        Ok(status) => status,
+                        Err(error) => return Response::json(502, json!({"error":error})),
+                    };
+                    if status["available"].as_bool() != Some(true) {
+                        return Response::json(
+                            503,
+                            json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
+                        );
+                    }
+                    desktop.arbiter.take_control();
+                    "take"
+                }
+                Some("give_back") => {
+                    desktop.arbiter.give_back();
+                    "give_back"
+                }
+                _ => return Response::error(400, "invalid_desktop_control_action"),
+            };
+            let control = self.desktop_control_data(desktop);
+            self.events
+                .publish("", "", "desktop.control", control.clone());
+            return Response::json(200, json!({"ok":true,"action":action,"control":control}));
+        }
+        if head.method == "GET" && matches!(path, "/api/desktop/frame" | "/api/desktop/stream") {
+            let Some(desktop) = &self.desktop else {
+                return Response::json(
+                    404,
+                    json!({"available":false,"reason":"No desktop on this host"}),
+                );
+            };
+            if path == "/api/desktop/frame" {
+                return match desktop.latest_frame_jpeg() {
+                    Ok(jpeg) => Response::bytes(200, "image/jpeg", jpeg),
+                    Err(error) => Response::json(503, json!({"error":error})),
+                };
+            }
+            if !desktop.claim_stream() {
+                return Response::error(409, "desktop_stream_in_use");
+            }
+            return Response::desktop_stream(Arc::clone(desktop));
+        }
+        if head.method == "POST" && path == "/api/desktop/input" {
+            let Some(desktop) = &self.desktop else {
+                return Response::json(
+                    404,
+                    json!({"available":false,"reason":"No desktop on this host"}),
+                );
+            };
+            if !desktop.arbiter.user_holds_control() {
+                return Response::error(409, "user_does_not_hold_desktop_control");
+            }
+            let value: Value = match serde_json::from_str(body) {
+                Ok(value) => value,
+                Err(_) => return Response::error(400, "invalid_json"),
+            };
+            if let Err(reason) = validate_desktop_input(&value) {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_desktop_input","message":reason}),
+                );
+            }
+            let status = match desktop.request("status", json!({})) {
+                Ok(status) => status,
+                Err(error) => return Response::json(502, json!({"error":error})),
+            };
+            if status["available"].as_bool() != Some(true) {
+                return Response::json(
+                    503,
+                    json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
+                );
+            }
+            let Some(session_id) = status["sessionId"].as_str().filter(|id| !id.is_empty()) else {
+                return Response::json(
+                    503,
+                    json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
+                );
+            };
+            let input = desktop_input_for_session(value, session_id);
+            let result = desktop
+                .arbiter
+                .while_user_holds_control(|| desktop.request("input", input));
+            return match result {
+                None => Response::error(409, "user_does_not_hold_desktop_control"),
+                Some(Ok(result)) => Response::json(200, result),
+                Some(Err(error)) => Response::json(502, json!({"error":error})),
+            };
         }
         let device_time_zone = head
             .header("x-marble-time-zone")
@@ -900,6 +1092,12 @@ impl MarbleServer {
         }
         if head.method == "GET" && path == "/api/control" {
             return Response::json(200, self.control_document());
+        }
+        if head.method == "GET" && path == "/api/settings" {
+            return Response::json(200, self.settings_document());
+        }
+        if head.method == "POST" && path == "/api/settings" {
+            return self.set_settings(body);
         }
         if head.method == "POST" && path == "/api/control/profile" {
             return self.set_profile(body);
@@ -3268,10 +3466,28 @@ impl MarbleServer {
             record.archived = archived;
             state.bump();
         }
+        if archived {
+            self.release_browser_chat(id);
+        }
         self.save_state();
         self.events
             .publish(id, "", "conversation", json!({"archived": archived}));
         Response::json(200, json!({"ok":true,"archived":archived}))
+    }
+
+    fn release_browser_chat(&self, id: &str) {
+        let workspace_id = crate::everyone::group_session_thread(id).unwrap_or(id);
+        let Some(workspace) = self
+            .store
+            .as_ref()
+            .and_then(|store| store.conversation_root(workspace_id))
+            .map(|root| root.join("workspace"))
+        else {
+            return;
+        };
+        if let Some(prism) = &self.prism {
+            prism.release_browser_workspace(&workspace);
+        }
     }
 
     fn delete_conversation(&self, id: &str) -> Response {
@@ -3311,6 +3527,7 @@ impl MarbleServer {
                         .save(&updated)
                         .map_err(|error| format!("could not save removed conversation: {error}"))?;
                 }
+                self.release_browser_chat(id);
                 self.commit_removed_chat(&mut guard, updated);
                 Ok(())
             })
@@ -3384,6 +3601,7 @@ impl MarbleServer {
     }
 
     fn remove_conversation_files(&self, state: &ProductState, id: &str) -> Result<(), String> {
+        self.release_browser_chat(id);
         if let Some(root) = self
             .store
             .as_ref()
@@ -3605,6 +3823,7 @@ impl MarbleServer {
         deleted.thread_events = Default::default();
         deleted.retain_deleted_chat(id, records, Some(id));
         for record in records {
+            self.release_browser_chat(record);
             if deleted.delete_conversation(record).is_err() {
                 return Response::error(409, "conversation_busy");
             }
@@ -4660,6 +4879,81 @@ impl MarbleServer {
         self.lock_state().control.document()
     }
 
+    fn desktop_control_data(&self, desktop: &DesktopProxy) -> Value {
+        let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
+        let state = self.lock_state();
+        let marble_name = |id: &str| {
+            if id == "marble" {
+                state.prism.default_marble().name
+            } else {
+                state
+                    .prism
+                    .get(id)
+                    .map(|marble| marble.name.clone())
+                    .unwrap_or_else(|| id.to_owned())
+            }
+        };
+        let holder = if user_holds_control {
+            json!({"kind":"user"})
+        } else if let Some((marble, _task)) = owner {
+            json!({"kind":"marble","marble":marble,"name":marble_name(&marble)})
+        } else {
+            json!({"kind":null})
+        };
+        let queue = queue
+            .iter()
+            .map(|marble| json!({"marble":marble,"name":marble_name(marble)}))
+            .collect::<Vec<_>>();
+        let mut result = json!({"holder":holder,"queue":queue});
+        if let Some((marble, reason)) = needs_user {
+            result["needsUser"] = json!({"reason":reason,"marble":marble});
+        }
+        result
+    }
+
+    fn settings_document(&self) -> Value {
+        let state = self.lock_state();
+        let mut autonomy = state.control.autonomy.clone();
+        autonomy.normalize();
+        json!({
+            "autonomy": autonomy,
+            "browserRestricted": state.control.browser_restricted,
+        })
+    }
+
+    fn set_settings(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let autonomy = parsed
+            .get("autonomy")
+            .cloned()
+            .map(serde_json::from_value::<crate::control::AutonomySettings>)
+            .transpose();
+        let Ok(autonomy) = autonomy else {
+            return Response::error(400, "invalid_autonomy");
+        };
+        {
+            let mut state = self.lock_state();
+            if let Some(mut autonomy) = autonomy {
+                autonomy.normalize();
+                state.control.autonomy = autonomy;
+            }
+            if let Some(restricted) = parsed.get("browserRestricted").and_then(Value::as_bool) {
+                state.control.browser_restricted = restricted;
+            }
+            state.bump();
+        }
+        self.save_state();
+        self.events
+            .publish("", "", "settings", self.settings_document());
+        Response::json(
+            200,
+            json!({"ok": true, "settings": self.settings_document()}),
+        )
+    }
+
     fn set_profile(&self, body: &str) -> Response {
         let parsed: Value = match serde_json::from_str(body) {
             Ok(value) => value,
@@ -4943,9 +5237,23 @@ impl MarbleServer {
             .get("pathPrefix")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let scope_value = parsed
+            .get("scopeValue")
+            .and_then(Value::as_str)
+            .unwrap_or(prefix);
+        let scope_kind = match parsed
+            .get("scopeKind")
+            .and_then(Value::as_str)
+            .unwrap_or("path")
+        {
+            "path" => crate::control::GrantScopeKind::Path,
+            "origin" => crate::control::GrantScopeKind::Origin,
+            "app" => crate::control::GrantScopeKind::App,
+            _ => return Response::error(400, "invalid_grant_scope"),
+        };
         let outcome = {
             let mut guard = self.lock_state();
-            let outcome = guard.control.grant(tool, prefix);
+            let outcome = guard.control.grant_scoped(tool, scope_kind, scope_value);
             if outcome.is_ok() {
                 guard.bump();
             }
@@ -5862,6 +6170,9 @@ impl MarbleServer {
     /// dispatched all answer here. A task that already settled is reported as
     /// such rather than as unknown.
     fn cancel_task(&self, task_id: &str) -> Response {
+        if let Some(desktop) = &self.desktop {
+            desktop.release_task(task_id);
+        }
         let queued = {
             let mut guard = self.lock_state();
             if let Some(index) = guard
@@ -5973,11 +6284,32 @@ impl MarbleServer {
                 return Response::json(400, json!({"error": "unknown_action", "action": other}));
             }
         };
+        let parsed_body = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+        if approval == Approval::Approve
+            && let Some(credentials) = parsed_body.get("credentials").and_then(Value::as_object)
+        {
+            let credentials = credentials
+                .iter()
+                .map(|(field, value)| Some((field.clone(), value.as_str()?.to_owned())))
+                .collect::<Option<std::collections::BTreeMap<_, _>>>();
+            let Some(credentials) = credentials.filter(|credentials| {
+                !credentials.is_empty()
+                    && credentials.len() <= 16
+                    && credentials.iter().all(|(field, value)| {
+                        !field.is_empty() && field.len() <= 256 && value.len() <= 4096
+                    })
+            }) else {
+                return Response::error(400, "invalid_sign_in_credentials");
+            };
+            if !self.approvals.provide_credentials(request_id, credentials) {
+                return Response::error(400, "credentials_not_expected");
+            }
+        }
         // "Allow and remember" widens one decision into a standing grant for the
         // directory it was approved in, which the human can revoke later.
-        let remember = serde_json::from_str::<Value>(body)
-            .ok()
-            .and_then(|value| value.get("remember").and_then(Value::as_bool))
+        let remember = parsed_body
+            .get("remember")
+            .and_then(Value::as_bool)
             .unwrap_or(false);
         let mut granted = None;
         if approval == Approval::Approve
@@ -5988,15 +6320,30 @@ impl MarbleServer {
                 .into_iter()
                 .find(|pending| pending.request_id == request_id)
         {
-            let path = pending
-                .arguments
-                .get("path")
-                .and_then(Value::as_str)
+            let scope_kind = pending
+                .scope_kind
+                .unwrap_or(crate::control::GrantScopeKind::Path);
+            let scope_value = pending
+                .scope_value
+                .as_deref()
+                .or_else(|| pending.arguments.get("path").and_then(Value::as_str))
                 .unwrap_or_default();
-            let scope = crate::control::directory_scope(path);
+            let scope = if scope_kind == crate::control::GrantScopeKind::Path {
+                crate::control::directory_scope(scope_value)
+            } else {
+                scope_value.to_owned()
+            };
             let outcome = {
                 let mut guard = self.lock_state();
-                let outcome = guard.control.grant(&pending.tool, &scope);
+                let outcome = if scope_kind == crate::control::GrantScopeKind::App
+                    && scope.trim().is_empty()
+                {
+                    Err("an app grant requires a resolved focused application".into())
+                } else {
+                    guard
+                        .control
+                        .grant_scoped(&pending.tool, scope_kind, &scope)
+                };
                 if outcome.is_ok() {
                     guard.bump();
                 }
@@ -6423,6 +6770,213 @@ fn valid_conversation_id(id: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
+fn validate_desktop_input(value: &Value) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "input must be an object".to_string())?;
+    let action = value["action"]
+        .as_str()
+        .ok_or_else(|| "action must be a string".to_string())?;
+    let allowed_fields: &[&str] = match action {
+        "pointer-move" => &["action", "x", "y"],
+        "pointer-click" => &["action", "x", "y", "button"],
+        "pointer-button" => &["action", "x", "y", "button", "pressed"],
+        "scroll" => &["action", "x", "y", "deltaX", "deltaY"],
+        "key" => &["action", "key", "pressed"],
+        "key-tap" => &["action", "key"],
+        "key-chord" => &["action", "keys"],
+        "text" => &["action", "text"],
+        _ => return Err("unsupported desktop input action".into()),
+    };
+    if object
+        .keys()
+        .any(|field| !allowed_fields.contains(&field.as_str()))
+    {
+        return Err("input contains a field not used by its action".into());
+    }
+    let coordinate = |key: &str, optional: bool| -> Result<(), String> {
+        match value.get(key).and_then(Value::as_f64) {
+            Some(number) if number.is_finite() && (0.0..=1.0).contains(&number) => Ok(()),
+            None if optional => Ok(()),
+            _ => Err(format!("{key} must be between 0 and 1")),
+        }
+    };
+    let button = || -> Result<(), String> {
+        if matches!(value["button"].as_str(), Some("left" | "middle" | "right")) {
+            Ok(())
+        } else {
+            Err("button must be left, middle or right".into())
+        }
+    };
+    let key_valid = |key: &str| {
+        matches!(
+            key,
+            "Enter"
+                | "Escape"
+                | "Tab"
+                | "BackSpace"
+                | "Delete"
+                | "Home"
+                | "End"
+                | "PageUp"
+                | "PageDown"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "Shift"
+                | "Control"
+                | "Alt"
+                | "Meta"
+                | "Space"
+                | "F1"
+                | "F2"
+                | "F3"
+                | "F4"
+                | "F5"
+                | "F6"
+                | "F7"
+                | "F8"
+                | "F9"
+                | "F10"
+                | "F11"
+                | "F12"
+        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+    };
+    match action {
+        "pointer-move" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+        }
+        "pointer-click" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+            button()?;
+        }
+        "pointer-button" => {
+            coordinate("x", true)?;
+            coordinate("y", true)?;
+            if value.get("x").is_some() != value.get("y").is_some() {
+                return Err("x and y must be supplied together".into());
+            }
+            button()?;
+            if value["pressed"].as_bool().is_none() {
+                return Err("pressed must be a boolean".into());
+            }
+        }
+        "scroll" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+            for key in ["deltaX", "deltaY"] {
+                if value
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .is_none_or(|delta| !delta.is_finite() || !(-800.0..=800.0).contains(&delta))
+                {
+                    return Err(format!("{key} must be between -800 and 800"));
+                }
+            }
+        }
+        "key" => {
+            if value["key"].as_str().is_none_or(|key| !key_valid(key))
+                || value["pressed"].as_bool().is_none()
+            {
+                return Err("key and pressed are required".into());
+            }
+        }
+        "key-tap" => {
+            if value["key"].as_str().is_none_or(|key| !key_valid(key)) {
+                return Err("key is invalid".into());
+            }
+        }
+        "key-chord" => {
+            let Some(keys) = value["keys"].as_array() else {
+                return Err("keys must contain two to four valid keys".into());
+            };
+            if !(2..=4).contains(&keys.len()) {
+                return Err("keys must contain two to four valid keys".into());
+            }
+            let mut seen = Vec::with_capacity(keys.len());
+            for (index, value) in keys.iter().enumerate() {
+                let Some(key) = value.as_str().filter(|key| key_valid(key)) else {
+                    return Err("keys must contain two to four valid keys".into());
+                };
+                let modifier = matches!(key, "Control" | "Alt" | "Shift" | "Meta");
+                if modifier != (index + 1 < keys.len()) {
+                    return Err("key chord must list modifiers first and one key last".into());
+                }
+                if seen.contains(&key) {
+                    return Err("key chord cannot repeat a key".into());
+                }
+                seen.push(key);
+            }
+        }
+        "text" => {
+            if value["text"].as_str().is_none_or(|text| {
+                text.len() > 512
+                    || text.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\t')
+                    })
+            }) {
+                return Err("text must be at most 512 bytes with no control characters".into());
+            }
+        }
+        _ => return Err("unsupported desktop input action".into()),
+    }
+    Ok(())
+}
+
+fn desktop_input_for_session(mut input: Value, session_id: &str) -> Value {
+    if let Some(object) = input.as_object_mut() {
+        object.insert("sessionId".into(), json!(session_id));
+    }
+    input
+}
+
+#[cfg(test)]
+mod desktop_input_tests {
+    use super::{desktop_input_for_session, validate_desktop_input};
+    use serde_json::json;
+
+    #[test]
+    fn desktop_input_matches_the_shared_client_shape() {
+        for value in [
+            json!({"action":"pointer-move","x":0.1,"y":0.9}),
+            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left"}),
+            json!({"action":"pointer-button","button":"right","pressed":true}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":-40}),
+            json!({"action":"key","key":"Enter","pressed":true}),
+            json!({"action":"key-tap","key":"F4"}),
+            json!({"action":"key-chord","keys":["Control","L"]}),
+            json!({"action":"text","text":"hello\nworld"}),
+        ] {
+            assert!(validate_desktop_input(&value).is_ok(), "{value}");
+        }
+        for value in [
+            json!({"action":"pointer-click","x":2,"y":0.5,"button":"left"}),
+            json!({"action":"pointer-button","x":0.5,"button":"middle","pressed":true}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":900}),
+            json!({"action":"key-chord","keys":["Ctrl","L"]}),
+            json!({"action":"key-chord","keys":["L","A"]}),
+            json!({"action":"key-chord","keys":["Control","Control","L"]}),
+            json!({"action":"text","text":"x".repeat(513)}),
+            json!({"action":"text","text":"secret","path":"outside"}),
+            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left","pressed":true}),
+        ] {
+            assert!(validate_desktop_input(&value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn host_adds_the_current_session_to_the_shared_input_shape() {
+        let input = json!({"action":"key-tap","key":"Enter"});
+        assert_eq!(
+            desktop_input_for_session(input, "session-7"),
+            json!({"action":"key-tap","key":"Enter","sessionId":"session-7"})
+        );
+    }
+}
+
 fn write_event(stream: &mut impl Write, event: &TurnEvent) -> std::io::Result<()> {
     let data = serde_json::to_string(&EventBus::encode(event)).unwrap_or_default();
     stream.write_all(
@@ -6440,29 +6994,58 @@ fn write_response(
     response: Response,
     keep_alive: bool,
 ) -> std::io::Result<()> {
-    let payload: &[u8] = match &response.raw_body {
-        Some(bytes) => bytes.as_slice(),
-        None => response.body.as_bytes(),
-    };
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nConnection: {}\r\n",
-        response.status,
-        response.reason(),
-        if keep_alive { "keep-alive" } else { "close" }
-    );
-    // A 304 carries no body, so it must not claim a length for one.
-    if response.status != 304 {
-        head.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    let desktop_stream = response.desktop_stream.clone();
+    let result = (|| {
+        let payload: &[u8] = match &response.raw_body {
+            Some(bytes) => bytes.as_slice(),
+            None => response.body.as_bytes(),
+        };
+        let mut head = format!(
+            "HTTP/1.1 {} {}\r\nConnection: {}\r\n",
+            response.status,
+            response.reason(),
+            if keep_alive && desktop_stream.is_none() {
+                "keep-alive"
+            } else {
+                "close"
+            }
+        );
+        // A 304 carries no body, so it must not claim a length for one.
+        if desktop_stream.is_some() {
+            head.push_str("Transfer-Encoding: chunked\r\n");
+        } else if response.status != 304 {
+            head.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        for (name, value) in &response.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+        if let Some(desktop) = &desktop_stream {
+            let mut sequence = 0;
+            while let Ok(Some(jpeg)) = desktop.next_stream_frame(&mut sequence) {
+                let mut frame = format!(
+                    "--glassframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    jpeg.len()
+                )
+                .into_bytes();
+                frame.extend_from_slice(jpeg.as_slice());
+                frame.extend_from_slice(b"\r\n");
+                stream.write_all(format!("{:X}\r\n", frame.len()).as_bytes())?;
+                stream.write_all(&frame)?;
+                stream.write_all(b"\r\n")?;
+                stream.flush()?;
+            }
+            stream.write_all(b"0\r\n\r\n")?;
+        } else if response.status != 304 {
+            stream.write_all(payload)?;
+        }
+        stream.flush()
+    })();
+    if let Some(desktop) = desktop_stream {
+        desktop.release_stream();
     }
-    for (name, value) in &response.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    if response.status != 304 {
-        stream.write_all(payload)?;
-    }
-    stream.flush()
+    result
 }
 
 /// A request body read from the wire, or the fact that it is larger than this
@@ -6749,6 +7332,292 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_server(desktop: Option<Arc<crate::desktop::DesktopProxy>>) -> MarbleServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (steer_tx, _steer_rx) = mpsc::channel();
+        MarbleServer::new(MarbleServerParts {
+            listener,
+            state: Arc::new(Mutex::new(ProductState::default())),
+            store: None,
+            approvals: ApprovalInbox::default(),
+            events: EventBus::default(),
+            turn_tx: crate::worker::TurnSender::detached(),
+            steer_tx,
+            policy: AccessPolicy::new(None),
+            cancels: crate::worker::CancelRegistry::default(),
+        })
+        .with_desktop(desktop)
+    }
+
+    #[test]
+    fn browser_sign_in_state_matches_approval_event_metadata() {
+        let server = test_server(None);
+        let sign_in = crate::state::ApprovalSignIn::Browser {
+            origin: "https://login.example".into(),
+            mode: crate::control::BrowserSignInMode::Credentials,
+            fields: vec![
+                crate::state::ApprovalSignInField {
+                    id: "email".into(),
+                    label: "Email".into(),
+                    secret: false,
+                },
+                crate::state::ApprovalSignInField {
+                    id: "password".into(),
+                    label: "Password".into(),
+                    secret: true,
+                },
+            ],
+        };
+        let receiver = server.approvals.register(
+            "host:sign-in",
+            "call-sign-in",
+            "glass.browser.click",
+            Value::Null,
+            None,
+            crate::conversation::ApprovalContext {
+                risk: Some(crate::control::BrowserActionRisk {
+                    category: "sign_in".into(),
+                    detail: "Sign in to the site.".into(),
+                    sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
+                }),
+                rememberable: false,
+                sign_in: Some(sign_in.clone()),
+                scope_kind: crate::control::GrantScopeKind::Origin,
+                scope_value: "https://login.example".into(),
+            },
+        );
+        let event = server.events.publish(
+            "chat-1",
+            "task-1",
+            "approval_pending",
+            json!({
+                "signIn": sign_in,
+                "rememberable": false,
+            }),
+        );
+
+        let (status, body) = server.handle("GET", "/api/state", "");
+        assert_eq!(status, 200);
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["approvals"][0]["signIn"], event.data["signIn"]);
+        assert_eq!(
+            state["approvals"][0]["rememberable"],
+            event.data["rememberable"]
+        );
+        drop(receiver);
+    }
+
+    #[test]
+    fn phone_sign_in_approval_posts_credentials_by_field_id() {
+        let server = test_server(None);
+        let request_id = "phone-sign-in";
+        let field_id = "ref=r4:n42";
+        let receiver = server.approvals.register(
+            request_id,
+            "call-sign-in",
+            "glass.browser.click",
+            Value::Null,
+            None,
+            crate::conversation::ApprovalContext {
+                risk: Some(crate::control::BrowserActionRisk {
+                    category: "sign_in".into(),
+                    detail: "Sign in to login.example".into(),
+                    sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
+                }),
+                rememberable: false,
+                sign_in: Some(crate::state::ApprovalSignIn::Browser {
+                    origin: "https://login.example".into(),
+                    mode: crate::control::BrowserSignInMode::Credentials,
+                    fields: vec![crate::state::ApprovalSignInField {
+                        id: field_id.into(),
+                        label: "Password".into(),
+                        secret: true,
+                    }],
+                }),
+                scope_kind: crate::control::GrantScopeKind::Origin,
+                scope_value: "https://login.example".into(),
+            },
+        );
+
+        let (status, body) = server.handle(
+            "POST",
+            "/api/approvals/phone-sign-in/allow",
+            r#"{"credentials":{"ref=r4:n42":"human-entered-fixture"}}"#,
+        );
+        assert_eq!(status, 200);
+        assert!(!body.contains("human-entered-fixture"));
+        assert_eq!(receiver.recv().unwrap(), Approval::Approve);
+        drop(receiver);
+    }
+
+    #[test]
+    fn always_allow_for_launch_app_grants_that_entry_and_avoids_the_next_prompt() {
+        let server = test_server(None);
+        let desktop_entry_id = "org.example.Editor.desktop";
+        let tool = crate::desktop::DESKTOP_LAUNCH_APP;
+        {
+            let mut state = server.lock_state();
+            state.control.profile = crate::control::ControlProfile::Workspace;
+        }
+        assert!(matches!(
+            server.lock_state().control.classify(tool, desktop_entry_id),
+            crate::control::Verdict::Ask
+        ));
+        let receiver = server.approvals.register(
+            "launch-app",
+            "call-launch-app",
+            tool,
+            json!({"desktopEntryId":desktop_entry_id}),
+            None,
+            crate::conversation::ApprovalContext {
+                rememberable: true,
+                scope_kind: crate::control::GrantScopeKind::App,
+                scope_value: desktop_entry_id.into(),
+                ..crate::conversation::ApprovalContext::default()
+            },
+        );
+        let response = server.decide_approval("launch-app", "allow", r#"{"remember":true}"#);
+        assert_eq!(response.status, 200);
+        let state = server.state();
+        assert_eq!(state.control.grants.len(), 1);
+        assert_eq!(
+            state.control.grants[0].scope_kind,
+            crate::control::GrantScopeKind::App
+        );
+        assert_eq!(state.control.grants[0].scope_value, desktop_entry_id);
+        assert!(matches!(
+            state.control.classify(tool, desktop_entry_id),
+            crate::control::Verdict::Allow { .. }
+        ));
+        drop(receiver);
+    }
+
+    #[test]
+    fn imported_agent_cards_drop_retired_core_desktop_tools_but_keep_host_access() {
+        let parsed = json!({
+            "card": {
+                "tools": {
+                    "native": ["web_search", "desktop_status", "desktop_control"],
+                    "allowed": []
+                }
+            }
+        });
+        let card = parse_agent_card(&parsed).unwrap().unwrap();
+        assert!(card.tools.native.contains(&"web_search".into()));
+        assert!(
+            card.tools
+                .native
+                .contains(&crate::tools::DESKTOP_CONTROL.into())
+        );
+        assert!(
+            !card
+                .tools
+                .native
+                .iter()
+                .any(|tool| tool == "desktop_status")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_input_requires_user_control_and_forwards_active_session() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-desktop-route-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let agent = std::thread::spawn(move || {
+            for index in 0..3 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                if index < 2 {
+                    assert_eq!(request["action"], "status");
+                    stream
+                        .try_clone()
+                        .unwrap()
+                        .write_all(b"{\"available\":true,\"sessionId\":\"session-7\"}\n")
+                        .unwrap();
+                } else {
+                    assert_eq!(request["action"], "input");
+                    assert_eq!(request["value"]["sessionId"], "session-7");
+                    assert_eq!(request["value"]["key"], "Enter");
+                    stream
+                        .try_clone()
+                        .unwrap()
+                        .write_all(b"{\"ok\":true}\n")
+                        .unwrap();
+                }
+            }
+        });
+        let desktop = Arc::new(crate::desktop::DesktopProxy::new(socket));
+        let server = test_server(Some(desktop));
+        let first_viewer = server.events.subscribe();
+        let second_viewer = server.events.subscribe();
+        let body = r#"{"action":"key-tap","key":"Enter"}"#;
+        assert_eq!(server.handle("POST", "/api/desktop/input", body).0, 409);
+        assert_eq!(
+            server
+                .handle("POST", "/api/desktop/control", r#"{"action":"take"}"#)
+                .0,
+            200
+        );
+        assert_eq!(server.handle("POST", "/api/desktop/input", body).0, 200);
+        let take_first = first_viewer
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        let take_second = second_viewer
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(take_first.kind, "desktop.control");
+        assert_eq!(take_first.data, take_second.data);
+        assert_eq!(take_first.data["holder"]["kind"], "user");
+        assert!(take_first.data["queue"].is_array());
+
+        assert_eq!(
+            server
+                .handle("POST", "/api/desktop/control", r#"{"action":"give_back"}"#)
+                .0,
+            200
+        );
+        let give_back_first = first_viewer
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        let give_back_second = second_viewer
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(give_back_first.kind, "desktop.control");
+        assert_eq!(give_back_first.data, give_back_second.data);
+        assert_ne!(give_back_first.data["holder"], take_first.data["holder"]);
+        assert!(give_back_first.data["queue"].is_array());
+
+        agent.join().unwrap();
+        let events = server.events.since(0);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, "desktop.control");
+        assert_eq!(events[0].data["holder"]["kind"], "user");
+        assert_eq!(events[1].kind, "desktop.control");
+        assert_eq!(events[1].data, give_back_first.data);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_status_without_desktop_returns_null_holder() {
+        let server = test_server(None);
+        let (status, body) = server.handle("GET", "/api/desktop/status", "");
+        assert_eq!(status, 200);
+        let document: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["available"], false);
+        assert_eq!(document["reason"], "No desktop on this host");
+        assert!(document["holder"].is_null());
+    }
 
     #[test]
     fn path_segments_decode_percent_escapes() {

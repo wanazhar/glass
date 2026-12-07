@@ -1390,7 +1390,7 @@ impl Desktop {
         };
         match action {
             "list" => {
-                let listed = apps::list(&context.home);
+                let listed = apps::list(&context.home, context.environment);
                 Ok(json!({
                     "sessionId": session_id,
                     "applications": listed["applications"],

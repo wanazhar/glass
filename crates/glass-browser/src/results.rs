@@ -446,7 +446,10 @@ impl ResultStore {
 
 /// Default local diagnostic artifact directory.
 pub fn default_result_store_path() -> PathBuf {
-    dirs::cache_dir()
+    std::env::var_os("GLASS_CACHE_HOME")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .or_else(dirs::cache_dir)
         .unwrap_or_else(std::env::temp_dir)
         .join("glass")
         .join("results")

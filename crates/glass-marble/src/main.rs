@@ -45,6 +45,9 @@ struct Cli {
     approve: bool,
     #[arg(long, value_name = "PATH")]
     core_binary: Option<PathBuf>,
+    /// glass-browser binary used for host-owned browser tools.
+    #[arg(long, global = true, value_name = "PATH")]
+    browser_binary: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -70,6 +73,9 @@ enum Commands {
         /// How long a governed tool waits for a human decision before failing closed.
         #[arg(long, default_value_t = 600)]
         approval_wait_secs: u64,
+        /// Core desktop agent socket. Defaults to the host user's Glass Core socket.
+        #[arg(long, value_name = "PATH")]
+        desktop_socket: Option<PathBuf>,
         /// PEM certificate chain; with --tls-key the port also serves HTTPS.
         #[arg(long, value_name = "PATH", requires = "tls_key")]
         tls_cert: Option<PathBuf>,
@@ -143,18 +149,29 @@ fn core_binary(cli: &Cli) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("glass-core"))
 }
 
+fn browser_binary(cli: &Cli) -> Option<PathBuf> {
+    glass_marble::browser::resolve_binary(
+        cli.browser_binary.as_deref(),
+        &core_binary(cli),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
 fn runtime_command(cli: &Cli) -> Command {
     let mut command = Command::new(core_binary(cli));
     command.arg("runtime");
+    glass_marble::browser::set_runtime_browser(&mut command, browser_binary(cli).as_deref());
     command
 }
 
 /// The recipe the served product uses to replace a dead engine.
 fn runtime_factory(cli: &Cli) -> impl Fn() -> Command + Send + 'static {
     let binary = core_binary(cli);
+    let browser = browser_binary(cli);
     move || {
         let mut command = Command::new(&binary);
         command.arg("runtime");
+        glass_marble::browser::set_runtime_browser(&mut command, browser.as_deref());
         command
     }
 }
@@ -173,6 +190,7 @@ fn run() -> Result<(), MarbleError> {
                 timeout_secs,
                 profile,
                 approval_wait_secs,
+                desktop_socket,
                 tls_cert,
                 tls_key,
             } => serve(
@@ -185,6 +203,7 @@ fn run() -> Result<(), MarbleError> {
                     token_file,
                     timeout_secs,
                     approval_wait_secs,
+                    desktop_socket,
                     tls_cert,
                     tls_key,
                     profile: ControlProfile::parse(&profile).ok_or_else(|| {
@@ -303,12 +322,29 @@ struct ServeOptions<'a> {
     token_file: Option<PathBuf>,
     timeout_secs: u64,
     approval_wait_secs: u64,
+    desktop_socket: Option<PathBuf>,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     profile: ControlProfile,
 }
 
 fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
+    let browser_path = browser_binary(cli);
+    if cli.browser_binary.is_some() && browser_path.is_none() {
+        return Err(MarbleError::Protocol(
+            "the --browser-binary path is not an executable file".into(),
+        ));
+    }
+    let browser =
+        browser_path
+            .clone()
+            .and_then(|path| match glass_marble::browser::BrowserPool::new(path) {
+                Ok(pool) => Some(Arc::new(pool)),
+                Err(error) => {
+                    tracing::warn!(%error, "browser tools are unavailable");
+                    None
+                }
+            });
     let ServeOptions {
         cwd,
         data_dir,
@@ -317,11 +353,18 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         token_file,
         timeout_secs,
         approval_wait_secs,
+        desktop_socket,
         tls_cert,
         tls_key,
         profile,
     } = options;
     let token = read_token(token_file.as_deref())?;
+    #[cfg(target_os = "linux")]
+    let desktop = Some(Arc::new(glass_marble::desktop::DesktopProxy::new(
+        desktop_socket.unwrap_or_else(glass_marble::desktop::default_socket),
+    )));
+    #[cfg(not(target_os = "linux"))]
+    let desktop: Option<Arc<glass_marble::desktop::DesktopProxy>> = None;
     if !is_loopback(host) && token.is_none() {
         return Err(MarbleError::Protocol(
             "refusing to serve off loopback without a token: pass --token-file or set \
@@ -412,12 +455,15 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let lane_approvals = approvals.clone();
     let lane_events = events.clone();
     let lane_state = Arc::clone(&state);
+    let lane_browser = browser.clone();
+    let lane_desktop = desktop.clone();
+    let browser_env = browser_path.clone();
     let approval_wait = approval_wait_secs.max(30);
     // The Prism roster gets its own engine per marble, started on first use: a
     // host that never swarms pays nothing for it, and each marble keeps a
     // workspace and session of its own.
     let prism_factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(runtime_factory(cli));
-    let prism = Arc::new(PrismPool::new(glass_marble::prism::PrismPoolParts {
+    let mut prism_pool = PrismPool::new(glass_marble::prism::PrismPoolParts {
         factory: prism_factory,
         cwd: cwd.to_path_buf(),
         sessions: sessions_dir(data_dir).join("prism"),
@@ -428,7 +474,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         cancels: cancels.clone(),
         approvals: approvals.clone(),
         timeout,
-    }));
+    });
+    if let Some(browser) = browser.clone() {
+        prism_pool = prism_pool.with_browser_pool(browser);
+    }
+    prism_pool = prism_pool.with_desktop_proxy(desktop.clone());
+    let prism = Arc::new(prism_pool);
     let lane_prism = Arc::downgrade(&prism);
     let lane_factory: LaneFactory = Arc::new(move |index| {
         let sessions = if index == 0 {
@@ -441,9 +492,11 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         // system temp dir is off limits; give each lane a writable one.
         let scratch = sessions.join(".tmp");
         std::fs::create_dir_all(&scratch).map_err(MarbleError::Io)?;
+        let browser_env = browser_env.clone();
         let lane_command = move |binary: &PathBuf| {
             let mut command = Command::new(binary);
             command.arg("runtime");
+            glass_marble::browser::set_runtime_browser(&mut command, browser_env.as_deref());
             for key in ["TMPDIR", "TMP", "TEMP"] {
                 command.env(key, &scratch);
             }
@@ -451,13 +504,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         };
         let command = lane_command(&binary);
         let respawn_binary = binary.clone();
-        let conversation = Conversation::spawn_with_router(
-            command,
-            &lane_cwd,
-            &sessions,
-            HostPolicy::asking(),
-            lane_approvals.clone(),
-            ToolRouter::new(&lane_cwd)?.with_marble({
+        let router = ToolRouter::new(&lane_cwd)?
+            .with_desktop(lane_desktop.clone())
+            .with_marble({
                 let pool = lane_prism.clone();
                 let root = lane_cwd.clone();
                 move |scope, name, arguments| {
@@ -466,7 +515,18 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
                     };
                     pool.marble_tool("marble", &root, scope, name, arguments)
                 }
-            }),
+            });
+        let router = match lane_browser.clone() {
+            Some(browser) => router.with_browser(browser),
+            None => router,
+        };
+        let conversation = Conversation::spawn_with_router(
+            command,
+            &lane_cwd,
+            &sessions,
+            HostPolicy::asking(),
+            lane_approvals.clone(),
+            router,
             lane_events.clone(),
         )?;
         let instructions_state = Arc::clone(&lane_state);
@@ -503,6 +563,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         events.clone(),
         turn_tx.clone(),
         TICK,
+        browser.clone(),
     );
     notify::spawn_event_watcher(events.clone(), Arc::clone(&state));
     // The workspace's own crates, read once at startup: which crate owns a
@@ -522,6 +583,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     })
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
+    .with_desktop(desktop)
     .with_crates(crate_map)
     .with_core_binary(core_binary(cli));
     prism.resume_held();

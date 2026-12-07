@@ -74,8 +74,7 @@ It is never an implicit fallback for a native request.
 ### Implementation evidence
 
 Task-level implementation evidence lives in the internal task records. This public
-profile states required behavior, ownership, limits, and promotion boundaries. It is
-not a slice-by-slice implementation journal.
+profile states required behavior, ownership, limits, and promotion boundaries. It does not record task execution history.
 
 ### Parent-owned network, cookie, and storage authority
 

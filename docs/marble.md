@@ -134,11 +134,11 @@ iOS app read the same document, page the same transcript, and post to the same
 `POST /api/turns`, so opening either one lands on the conversation list the other
 already has, with the same titles, tasks, and history.
 
-A marble's conversation is answered by the engine that created it. Posting a
-message into one from a chat surface routes it to that marble's engine rather
-than to the chat engine, which cannot see that session: the same conversation
-continues, from the roster, the phone, or the browser, and it runs beside the
-chat engine instead of waiting behind it.
+A marble's conversation is answered by the engine that created it. When a
+chat surface posts into that conversation, the host routes the message to the
+marble's engine rather than to the chat engine, which cannot see that session.
+The same conversation can continue from the roster, the phone, or the browser.
+It runs beside the chat engine instead of waiting behind it.
 
 ### Retention
 
@@ -230,11 +230,11 @@ coming back to the same marble rather than to a new thread. The roster holds at
 most eight, because a roster is meant to be read at a glance rather than paged.
 
 What stays shared is the product document, the event bus, the approval inbox,
-the cancel table, and the control layer. What is per marble is identity,
-conversation, workspace root, and the engine process: Core's runtime protocol
+the cancel table, and the control layer. Identity, conversation, workspace
+root, and the engine process belong to each marble. Core's runtime protocol
 serialises turns inside one process and tells hosts to use separate processes
-for concurrent agents, so Prism starts an engine per marble on the first
-dispatch and leaves a host that never swarms paying nothing.
+for concurrent agents. Prism therefore starts an engine for a marble on its
+first dispatch; a host that never swarms does not pay for extra engines.
 
 Discipline that keeps a swarm legible:
 
@@ -656,11 +656,11 @@ routine that was bumped waits without looking stuck, because presence explains
 it. A message that arrives while a turn is running is not answered with a
 gateway timeout: the route waits a short bound, then answers `202` with
 `"queued": true`, its `position` in its lane, and the `requestId` it will carry.
-The message is a durable `queued` task in the document while it waits — counted
-as `waitingTurns` in presence, with a `waiting` block that splits `human` from
-`routine`, names the `nextLane`, and says why a firing is held — so a restart
-does not forget it, and it is replaced by the real task when the engine admits
-it. A turn posted while admission is paused is queued the same way, with
+The message is a durable `queued` task in the document while it waits.
+Presence counts it in `waitingTurns`; its `waiting` block splits `human` from
+`routine`, names the `nextLane`, and says why a firing is held. A restart does
+not forget the queued message, and the real task replaces it when the engine
+admits it. A turn posted while admission is paused is queued the same way, with
 `"paused": true`. Approvals fail closed when nobody answers within the
 configured wait.
 
@@ -961,8 +961,8 @@ the wait. HTTP and state tests cover grants, token authentication,
 cross-origin rejection, body limits, event replay, the turn route, presence,
 memory commands, suggestion decisions, routines, notification and voice
 settings, local webhook delivery, lean state, paged and searched history,
-conversation rename/delete, model selection, export, backup recovery,
-and restore from a backup or an export file.
+conversation rename/delete, and model selection. Persistence tests cover
+export, backup recovery, and restore from a backup or an export file.
 
 `.github/workflows/glass-marble.yml` runs the same checks on Linux and adds the
 part a Rust-only loop cannot: a signing-free simulator build of the iOS target by

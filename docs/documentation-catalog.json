@@ -2495,7 +2495,10 @@
         "docs/architecture/browser-core.md",
         "docs/architecture/browser.md",
         "docs/browser-host-rfc.md",
-        "docs/plan/native-engine-browser-profile.md"
+        "docs/experimental-capabilities.md",
+        "docs/features.md",
+        "docs/plan/native-engine-browser-profile.md",
+        "docs/rust-sdk.md"
       ],
       "dependencies": [
         "docs/plan/native-engine-browser-profile.md"
@@ -2514,99 +2517,9 @@
           "anchor": "browser-complete-expansion-target"
         },
         {
-          "level": "3",
-          "title": "Modifier-aware hyperlink clicks",
-          "anchor": "modifier-aware-hyperlink-clicks"
-        },
-        {
-          "level": "3",
-          "title": "Image-map hit testing and activation (slice 771)",
-          "anchor": "image-map-hit-testing-and-activation-slice-771"
-        },
-        {
-          "level": "3",
-          "title": "Image-map keyboard focus and activation (slice 772)",
-          "anchor": "image-map-keyboard-focus-and-activation-slice-772"
-        },
-        {
-          "level": "3",
-          "title": "Explicit `tabindex` focus (slice 773)",
-          "anchor": "explicit-tabindex-focus-slice-773"
-        },
-        {
-          "level": "3",
-          "title": "`tabIndex` reflection (slice 774)",
-          "anchor": "tabindex-reflection-slice-774"
-        },
-        {
-          "level": "3",
-          "title": "Form-associated custom-element disabled focus state (slice 775)",
-          "anchor": "form-associated-custom-element-disabled-focus-state-slice-775"
-        },
-        {
-          "level": "3",
-          "title": "Light-DOM inert focus (slice 776)",
-          "anchor": "light-dom-inert-focus-slice-776"
-        },
-        {
-          "level": "3",
-          "title": "Bubbling focus transition events (slice 777)",
-          "anchor": "bubbling-focus-transition-events-slice-777"
-        },
-        {
-          "level": "3",
-          "title": "Focus event-handler IDL properties (slice 778)",
-          "anchor": "focus-event-handler-idl-properties-slice-778"
-        },
-        {
-          "level": "3",
-          "title": "Window, Document, and element event-handler IDL properties (slice 780)",
-          "anchor": "window-document-and-element-event-handler-idl-properties-slice-780"
-        },
-        {
-          "level": "3",
-          "title": "Body and frameset inline event-handler targets (slice 781)",
-          "anchor": "body-and-frameset-inline-event-handler-targets-slice-781"
-        },
-        {
-          "level": "3",
-          "title": "Script-error `Window.onerror` cancellation (slice 782)",
-          "anchor": "script-error-windowonerror-cancellation-slice-782"
-        },
-        {
-          "level": "3",
-          "title": "Ordinary event-handler `false` cancellation (slice 783)",
-          "anchor": "ordinary-event-handler-false-cancellation-slice-783"
-        },
-        {
-          "level": "3",
-          "title": "Typed `onbeforeunload` return handling (slice 784)",
-          "anchor": "typed-onbeforeunload-return-handling-slice-784"
-        },
-        {
-          "level": "3",
-          "title": "Worker-global message handler cancellation (slice 785)",
-          "anchor": "worker-global-message-handler-cancellation-slice-785"
-        },
-        {
-          "level": "3",
-          "title": "Shared-worker connect `MessageEvent` (slice 786)",
-          "anchor": "shared-worker-connect-messageevent-slice-786"
-        },
-        {
-          "level": "3",
-          "title": "Classic dedicated-worker startup runtime errors (slice 787, completed)",
-          "anchor": "classic-dedicated-worker-startup-runtime-errors-slice-787-completed"
-        },
-        {
-          "level": "3",
-          "title": "Dedicated module-worker startup runtime errors (slice 788, completed)",
-          "anchor": "dedicated-module-worker-startup-runtime-errors-slice-788-completed"
-        },
-        {
-          "level": "3",
-          "title": "Dedicated-worker message callback exceptions (slice 789, completed locally)",
-          "anchor": "dedicated-worker-message-callback-exceptions-slice-789-completed-locally"
+          "level": "2",
+          "title": "Current interaction and scripting status",
+          "anchor": "current-interaction-and-scripting-status"
         },
         {
           "level": "2",
@@ -2645,8 +2558,8 @@
         },
         {
           "level": "2",
-          "title": "Phase 2 semantic DOM/interaction, initial Phase 3 presentation/layout, and runtime slice",
-          "anchor": "phase-2-semantic-dominteraction-initial-phase-3-presentationlayout-and-runtime-slice"
+          "title": "Semantic DOM, interaction, presentation, and runtime",
+          "anchor": "semantic-dom-interaction-presentation-and-runtime"
         },
         {
           "level": "2",
@@ -3002,7 +2915,8 @@
         "docs/architecture/browser.md"
       ],
       "dependencies": [
-        "docs/architecture/native-engine.md"
+        "docs/architecture/native-engine.md",
+        "docs/plan/native-engine-browser-profile.md"
       ],
       "topicRoute": "docs/INDEX.md#workspace-operations",
       "route": "docs/browser-host-rfc.md#glass-browser-host-rfc",
@@ -3954,10 +3868,11 @@
       "canonicalSuccessor": null,
       "consumers": [
         "docs/INDEX.md",
-        "docs/extensions.md",
-        "docs/rust-sdk.md"
+        "docs/extensions.md"
       ],
-      "dependencies": [],
+      "dependencies": [
+        "docs/architecture/native-engine.md"
+      ],
       "topicRoute": "docs/INDEX.md#glass-documentation",
       "route": "docs/experimental-capabilities.md#experimental-capabilities",
       "sections": [
@@ -4124,6 +4039,7 @@
         "docs/action-contract.md",
         "docs/actions.md",
         "docs/architecture/README.md",
+        "docs/architecture/native-engine.md",
         "docs/cli.md",
         "docs/daemon.md",
         "docs/development-runtime.md",
@@ -5968,6 +5884,7 @@
       "consumers": [
         "docs/INDEX.md",
         "docs/architecture/native-engine.md",
+        "docs/browser-host-rfc.md",
         "docs/cli.md"
       ],
       "dependencies": [
@@ -7194,8 +7111,8 @@
         "docs/getting-started.md"
       ],
       "dependencies": [
-        "docs/examples.md",
-        "docs/experimental-capabilities.md"
+        "docs/architecture/native-engine.md",
+        "docs/examples.md"
       ],
       "topicRoute": "docs/INDEX.md#interface-references",
       "route": "docs/rust-sdk.md#rust-sdk",

@@ -1,3 +1,12 @@
+## def20 — definitive line-20 retest (576441da4442) — PASS
+
+| evidence | what it shows |
+|---|---|
+| [def20 Place Order card — both phones](d612/stills/def20-payment-card-both.png) | `Ready to pay 360 for Samsung galaxy s6 — confirm?` — exact target shape |
+| [def20 Purchase card — both phones](d612/stills/def20-purchase-card-both.png) | decisive purchase click, identical exact copy |
+
+PASS on both phones: all four payment approvals carried the exact target detail `pay 360 for Samsung galaxy s6` — item named, no tabs, no contamination. Collapse `You paid 360 for Samsung galaxy s6` (source-deterministic). Wrinkle recurred: both Place Order and Purchase each needed two approval cycles.
+
 ## final — combined verification (host 5e8f3f6731c2, app cb9e37a57) — line-16 FIXED, line-20 item named but contaminated
 
 | evidence | what it shows |

@@ -1,3 +1,38 @@
+## final — combined verification (host 5e8f3f6731c2, app cb9e37a57) — line-16 FIXED, line-20 item named but contaminated
+
+| evidence | what it shows |
+|---|---|
+| [vol sheet open fast](d612/stills/vol-sheet-open-fast.png) | sheet fully open ~2.5-3.5s after tap (was 25-37s) |
+| [vol truncation + Show full text](d612/stills/vol-truncated-show-full-text.png) | filing row truncated at 1200 chars with `…` + toggle |
+| [vol expanded row — no Show less](d612/stills/vol-expanded-no-show-less.png) | anomaly: expanded row end shows no `Show less` button |
+| [final20 payment card on 16](d612/stills/final20-payment-card-16.png) | `Ready to pay 360 for Samsung galaxy s6 360Delete — confirm?` — item named but contaminated |
+
+Line 16: PASS — open ~2.5-5s both opens vs 25-37s before; truncation/expand verified; collapse-toggle unverified (button not found at expanded row end — possible bug). Line 20: FAIL vs target shape — item IS now named but the extracted row keeps the sibling amount and Delete control: exact detail `pay 360 for Samsung galaxy s6\t360\tDelete` (literal tabs, fusing to `360Delete` on-device). Purchase completed: Id 4036075, Amount 360 USD.
+
+## cap — line-16 row-cap perf verification (1873ba356, FAIL — no material improvement)
+
+| evidence | what it shows |
+|---|---|
+| [cap sheet open](d612/stills/cap-sheet-open.png) | sheet finally open, correct content |
+| [cap huge filing row](d612/stills/cap-huge-filing-row.png) | the actual cost driver: single rows carrying whole 8-K filing bodies |
+| [cap scrolled deep](d612/stills/cap-scrolled-deep-responsive.png) | responsive scrolling once open |
+| [sample during open 1](d612/sessions/cap-perf-sample-during-open.txt) | main thread 169/169 on-CPU in recursive `sizeThatFits` at tap+31-33s |
+| [sample during open 2](d612/sessions/cap-perf-sample-open2.txt) | layout + CoreText typesetting (`CTLineCreate`/`TTypesetter`) at tap+24-27s |
+
+Verdict: tap-to-sheet ~25-37s across two opens (vs 16-36s pre-cap) — FAIL vs the ~5s bar. The cap bounds row *count* but the cost is text *volume per row*: single citation rows carry entire SEC filing bodies, so even 40 visible rows saturate the main thread in the same layout+typeset signature as before. No `Show N earlier rows` button was observed at any item top — expansion affordance untested (possibly no item here exceeds 40 rows). Once open: fully responsive, content correct.
+
+## dab0 — line-20 final-head retest (dab044eaf4c8, fresh host)
+
+| evidence | what it shows |
+|---|---|
+| [dab0 payment card #1 — both phones](d612/stills/dab0-20-payment-card-both.png) | `Ready to pay 360 — confirm?` / `Pay 360` — amount present, item missing |
+| [dab0 payment card #2 — both phones](d612/stills/dab0-20-payment-card2-both.png) | decisive Purchase click approval, identical copy |
+| [dab0 purchase click detail](d612/stills/dab0-20-purchase-click-detail.png) | target `button Purchase` → `Thank you for your purchase! Id: 6712734, Amount: 360 USD` |
+| [dab0 confirmation transcript](d612/stills/dab0-20-confirmation-transcript.png) | verbatim confirmation + attached screenshot in Researcher chat |
+| [dab0 tool timings](d612/stills/dab0-20-tool-timings.png) | Place-Order approval waited 135s, Purchase 152s |
+
+Verdict: amount extraction FIXED (`pay 360` vs previous `confirm payment for Place Order`/`Purchase`); item naming FAILS — target shape `pay 360 for Samsung galaxy s6` never appeared. Root cause pinned in `control.rs@dab044eaf`: the item matcher needs one scan line ending in the amount, but the unfolded DemoBlaze JSON snapshot splits the cart row into separate lines (`Samsung galaxy s6` / `360` / `(Delete)`), so no line qualifies. Collapse copy `You paid 360` (source-deterministic, MarbleDesktop.swift). Cart unpolluted this run — 360 was the true charge.
+
 # Glass Marble iOS build 20 — runtime evidence
 
 Current: **`f02b` host-fix retest** (top section). Earlier: `d612` final full sweep, `e8e1` line-1 fix verification, plus older focused retests. All runs used real agent output and no fixtures.

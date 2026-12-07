@@ -1,0 +1,23 @@
+cookie copy at non-hidden path: /tmp/glass-snap-smoke-cookie-e7xm225n/Xauthority
+installed snaps: {'amazon-ssm-agent': 'classic', 'bare': 'strict', 'chromium': 'strict', 'core22': 'strict', 'core26': 'strict', 'cups': 'strict', 'ghostty': 'classic', 'gnome-core26': 'strict', 'lxd': 'strict', 'mesa-2604': 'strict', 'snapd': 'strict'}
+PASS: strict snap chromium — window(s) mapped: ['0xa00003']
+PASS: classic snap ghostty — window(s) mapped: ['0xa00005']
+PASS: all 2 snap(s) mapped a window within 10.0s
+
+== 2026-12-07 06:00Z addendum: end-to-end through the real desktop agent ==
+Root cause of the production snap failure found and fixed in d6123425d:
+snapd tracks the application process through systemd on the session bus; the
+managed session's private bus has no systemd user instance, so snap run refused
+with "cmd_run.go:1861: The user ubuntu cannot run snap applications".
+Fix: snap entries launch without DBUS_SESSION_BUS_ADDRESS.
+
+Reproduction of the original failure with exact daemon env:
+  cmd_run.go:1861: The user ubuntu cannot run snap applications on this system.
+  error: cannot track application process
+Proof of fix path (same env minus the bus): chromium window mapped in 8s.
+
+Through the real desktop-agent socket after redeploy on d6123425d:
+  chromium_chromium: verified=True in 0.7s (window "New Tab - Chromium")
+  ghostty_ghostty:   verified=True in 0.8s
+  windows list carries real geometry (fill_geometry fix), e.g.
+  {"app":"chromium.Chromium","title":"New Tab - Chromium","x":0.0039,"y":0.0,"width":0.828,"height":1.0}

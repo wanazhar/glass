@@ -497,7 +497,6 @@ struct LaneParts {
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 }
 
@@ -516,7 +515,6 @@ pub fn spawn_turn_pool(
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
 ) -> Result<TurnPool, MarbleError> {
     events.attach_replies(&mut lock(&state));
@@ -530,7 +528,6 @@ pub fn spawn_turn_pool(
         store,
         live,
         events,
-        timeout,
         cancels,
         steer: steer.clone(),
     };
@@ -609,7 +606,6 @@ struct LaneWiring {
     store: Option<Arc<StateStore>>,
     live: LiveStore,
     events: EventBus,
-    timeout: Duration,
     cancels: CancelRegistry,
     steer: SteerSink,
 }
@@ -640,7 +636,6 @@ impl LaneWiring {
             store: self.store.clone(),
             live: self.live.clone(),
             events: self.events.clone(),
-            timeout: self.timeout,
             cancels: self.cancels.clone(),
         }
     }
@@ -796,7 +791,7 @@ fn undelivered(
         }
         guard.record_failure(&conversation_id, &queued_id, &message);
         crate::everyone::claim(&mut guard, &queued_id, &queued_id);
-        crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed");
+        crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
         guard.bump();
         guard.clone()
     };
@@ -836,7 +831,6 @@ fn drain(
             parts.store.as_deref(),
             &parts.live,
             &parts.events,
-            parts.timeout,
             &parts.cancels,
         );
         in_flight.fetch_sub(1, Ordering::Relaxed);
@@ -918,7 +912,6 @@ fn run_command(
     store: Option<&StateStore>,
     live: &LiveStore,
     events: &EventBus,
-    timeout: Duration,
     cancels: &CancelRegistry,
 ) {
     let TurnCommand { request, accepted } = command;
@@ -1029,16 +1022,24 @@ fn run_command(
         conversation
             .set_model((!guard.model.trim().is_empty()).then(|| guard.model.trim().to_owned()));
         conversation.set_card_model(agent.model(""));
+        let roster = guard
+            .prism
+            .marbles
+            .iter()
+            .filter(|other| other.id != agent.id)
+            .map(|other| other.name.clone())
+            .collect();
+        conversation.set_roster(roster, agent.id == "lead");
+        conversation.set_read_only_posture(!guard.control.profile.allows_writes());
         agent
     };
+    conversation.set_knowledge_owner(&agent.id);
     conversation.set_agent_tools(agent.card.as_ref().map(|card| card.tools.clone()));
     if let Some(card) = agent.card.as_ref() {
         conversation.set_session_limits(card.max_tokens, card.reasoning_budget, card.image_input);
     } else {
         conversation.set_session_limits(None, None, Some(true));
     }
-    let (tool_limit, turn_timeout) = agent.turn_budget();
-    conversation.set_tool_limit(tool_limit);
     let conversation_id = request.conversation_id.clone();
     let mut turn = MarbleTurn {
         conversation_id: conversation_id.clone(),
@@ -1209,11 +1210,6 @@ fn run_command(
             group: false,
             cancel: Some(request.cancel.as_ref()),
             round_cancel: None,
-            timeout: if request.routine_id.is_none() && agent.card.is_some() {
-                turn_timeout
-            } else {
-                request.timeout_for_turn(timeout)
-            },
             on_accepted: Some(&mut on_accepted),
             live: live_turn.as_mut(),
         },
@@ -1244,18 +1240,29 @@ fn run_command(
                         ..Default::default()
                     });
                 }
-                if !reply.text.trim().is_empty() {
+                let attachments = guard
+                    .reply_attachments
+                    .remove(&reply.task_id)
+                    .unwrap_or_default();
+                if !reply.text.trim().is_empty() || !attachments.is_empty() {
                     guard.push_transcript(TranscriptEntry {
                         conversation_id: reply.conversation_id.clone(),
                         kind: "assistant".into(),
                         text: reply.text.clone(),
                         task_id: reply.task_id.clone(),
                         at: now,
+                        attachments: attachments.clone(),
                         ..Default::default()
                     });
                 }
                 guard.routines.note_settled(&reply.task_id, status);
-                crate::everyone::mirror_settlement(&mut guard, &reply.task_id, &reply.text, status);
+                crate::everyone::mirror_settlement(
+                    &mut guard,
+                    &reply.task_id,
+                    &reply.text,
+                    status,
+                    &attachments,
+                );
                 guard.settle_knowledge(&reply, "marble", &prompt);
                 // A durable detail is offered, never memorized silently.
                 let suggestion = memory::detect(&prompt).and_then(|(text, kind, reason)| {
@@ -1352,7 +1359,7 @@ fn run_command(
                     guard.bind_thread(&queued_id, request.thread_id.as_deref());
                     guard.record_failure(&conversation_id, &queued_id, &error.to_string());
                     crate::everyone::claim(&mut guard, &queued_id, &queued_id);
-                    crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed");
+                    crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
                     guard.bump();
                     guard.clone()
                 };
@@ -1373,7 +1380,13 @@ fn run_command(
                         &identity.task_id,
                         &error.to_string(),
                     );
-                    crate::everyone::mirror_settlement(&mut guard, &identity.task_id, "", "failed");
+                    crate::everyone::mirror_settlement(
+                        &mut guard,
+                        &identity.task_id,
+                        "",
+                        "failed",
+                        &[],
+                    );
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);
@@ -1415,13 +1428,6 @@ fn turn_input(state: &Arc<Mutex<ProductState>>, text: &str) -> TurnInput {
 
 /// Convenience constructor for one inbound message.
 impl TurnRequest {
-    fn timeout_for_turn(&self, host_timeout: Duration) -> Duration {
-        if self.routine_id.is_some() {
-            host_timeout
-        } else {
-            host_timeout.min(crate::DEFAULT_TURN_TIMEOUT)
-        }
-    }
     pub fn new(conversation_id: Option<String>, text: impl Into<String>) -> Self {
         Self {
             device_time_zone: None,
@@ -1460,20 +1466,6 @@ impl TurnRequest {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn chat_cap_does_not_shorten_routine_deadlines() {
-        let host_timeout = std::time::Duration::from_secs(300);
-        let chat = super::TurnRequest::new(None, "Do the work");
-        assert_eq!(
-            chat.timeout_for_turn(host_timeout),
-            crate::DEFAULT_TURN_TIMEOUT
-        );
-        assert_eq!(
-            chat.counted_routine("routine-1")
-                .timeout_for_turn(host_timeout),
-            host_timeout
-        );
-    }
     use super::*;
 
     fn lane_with(load: usize) -> Option<LaneRuntime> {

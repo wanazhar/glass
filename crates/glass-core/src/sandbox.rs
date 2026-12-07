@@ -257,6 +257,33 @@ fn own_test_ruleset_fd(fd: std::os::fd::RawFd) -> std::os::fd::OwnedFd {
     unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
 }
 
+/// macOS keeps each user's compiler and module caches in a private cache
+/// directory (`/var/folders/../C`); swift and clang write there even when
+/// `TMPDIR` points elsewhere.
+#[cfg(target_os = "macos")]
+fn user_cache_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: confstr writes at most `buf.len()` bytes into the buffer it is given.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len == 0 || len > buf.len() {
+        return None;
+    }
+    buf.truncate(len - 1);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn user_cache_dir() -> Option<PathBuf> {
+    None
+}
+
 /// Paths a confined command may write beneath.
 fn writable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
     let mut out = vec![
@@ -266,22 +293,26 @@ fn writable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
         config::data_dir(),
         config::config_dir(),
     ];
+    out.extend(user_cache_dir());
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
         // Build tools write caches here; jailing these away would make the
         // sandbox useless for the work it exists to make safe.
         out.push(home.join(".cache"));
         out.push(home.join(".cargo"));
+        out.push(home.join(".rustup"));
     }
     out
 }
 
 fn workspace_edit_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
-    vec![
+    let mut out = vec![
         workspace.to_path_buf(),
         std::env::temp_dir(),
         PathBuf::from("/var/tmp"),
-    ]
+    ];
+    out.extend(user_cache_dir());
+    out
 }
 
 /// Paths a `strict` command may read and execute beneath.

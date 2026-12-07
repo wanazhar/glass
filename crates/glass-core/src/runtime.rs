@@ -201,6 +201,61 @@ fn validate_tool_mode(protocol_version: Option<u64>, mode: ToolMode) -> Result<(
         Ok(())
     }
 }
+/// Host-selected subset of Core's native tools, when the session names one.
+fn native_allow(manifest: &Value) -> Option<std::collections::HashSet<String>> {
+    manifest["nativeTools"].as_array().map(|names| {
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn validate_native_selection(p: &Value, mode: ToolMode) -> Result<(), String> {
+    if let Some(names) = p.get("nativeTools") {
+        if mode != ToolMode::Mixed {
+            return Err("nativeTools requires mixed tool mode".into());
+        }
+        let names = names.as_array().ok_or("nativeTools must be an array")?;
+        if names.len() > 256
+            || names.iter().any(|name| {
+                !name
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty() && name.len() <= 128)
+            })
+        {
+            return Err("nativeTools must list up to 256 nonempty tool names".into());
+        }
+    }
+    if let Some(browser) = p.get("browserTools") {
+        browser.as_bool().ok_or("browserTools must be boolean")?;
+        if mode != ToolMode::Mixed {
+            return Err("browserTools requires mixed tool mode".into());
+        }
+    }
+    if let Some(limit) = p.get("subagentLimit") {
+        limit
+            .as_u64()
+            .filter(|limit| *limit <= crate::subagent::MAX_CONCURRENT as u64)
+            .ok_or("subagentLimit must be 0..4")?;
+        if mode != ToolMode::Mixed {
+            return Err("subagentLimit requires mixed tool mode".into());
+        }
+    }
+    Ok(())
+}
+
+/// How many subagents one session may run at once; a host-set limit of zero
+/// turns them off for the session.
+pub(crate) fn subagent_limit(manifest: &Value) -> usize {
+    manifest["subagentLimit"]
+        .as_u64()
+        .map_or(crate::subagent::MAX_CONCURRENT, |limit| {
+            (limit as usize).min(crate::subagent::MAX_CONCURRENT)
+        })
+}
+
 fn tool_owners(mode: ToolMode, tools: Option<&Schemas>) -> Value {
     json!({
         "core": {"nativeTools": mode != ToolMode::Host},
@@ -574,6 +629,8 @@ struct Wire {
     durable_task: Option<String>,
     protocol_version: Option<u64>,
     human_secret_input_supported: bool,
+    /// The host vouched that its own secret prompt travels over HTTPS.
+    host_secure_transport: bool,
     human_input_counter: u64,
     pending_human_input: Option<PendingHumanInput>,
     subagent_query: Option<std::sync::Arc<SubagentQuery>>,
@@ -582,6 +639,7 @@ struct Wire {
 type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send + Sync;
 
 struct PendingHumanInput {
+    question: bool,
     request_id: String,
     session_id: String,
     turn_id: Value,
@@ -590,6 +648,7 @@ struct PendingHumanInput {
 
 enum HumanSecretAnswer {
     Provided(Zeroizing<String>),
+    Answers(Value),
     Cancelled,
 }
 
@@ -649,6 +708,7 @@ impl Wire {
         }
         let pending_session = pending.session_id.clone();
         let pending_turn = pending.turn_id.clone();
+        let question = pending.question;
         let mut result = std::mem::replace(&mut message["result"], Value::Null);
         let secret_value = std::mem::replace(&mut result["secret"], Value::Null);
         let secret = match secret_value {
@@ -662,6 +722,12 @@ impl Wire {
         } else {
             match result.get("status").and_then(Value::as_str) {
                 Some("cancelled") => Ok(HumanSecretAnswer::Cancelled),
+                Some("answered") if question => match result.get("answers") {
+                    Some(answers @ Value::Array(_)) => {
+                        Ok(HumanSecretAnswer::Answers(answers.clone()))
+                    }
+                    _ => Err("human input answer had no answers".into()),
+                },
                 Some("answered") => match secret {
                     Some(secret)
                         if !secret.trim().is_empty()
@@ -687,11 +753,27 @@ impl Wire {
         session: &str,
         turn: &Value,
     ) -> Result<Value, String> {
-        if request.get("kind").and_then(Value::as_str) != Some("secret") {
-            return Err("unsupported human input request".into());
+        let question = match request.get("kind").and_then(Value::as_str) {
+            Some("secret") => false,
+            Some("question") => true,
+            _ => return Err("unsupported human input request".into()),
+        };
+        let questions = request["request"]["questions"].clone();
+        if question && !questions.is_array() {
+            return Err("question request had no questions".into());
         }
-        let request =
-            crate::secrets::SecretRequest::parse(request.get("request").unwrap_or(&Value::Null))?;
+        let secret = if question {
+            None
+        } else {
+            Some(crate::secrets::SecretRequest::parse(
+                request.get("request").unwrap_or(&Value::Null),
+            )?)
+        };
+        let what = if question {
+            "question"
+        } else {
+            "secret request"
+        };
         if self.pending_human_input.is_some() {
             return Err("another human input request is already active".into());
         }
@@ -706,16 +788,14 @@ impl Wire {
             .saturating_add(110_000);
         let turn_id = turn.clone();
         self.pending_human_input = Some(PendingHumanInput {
+            question,
             request_id: request_id.clone(),
             session_id: session.to_owned(),
             turn_id: turn.clone(),
             response: None,
         });
-        if !send(json!({
-            "jsonrpc":"2.0",
-            "id":request_id,
-            "method":"human/input/request",
-            "params":{
+        let params = match &secret {
+            Some(request) => json!({
                 "sessionId":session,
                 "turnId":turn_id,
                 "kind":"secret",
@@ -725,10 +805,26 @@ impl Wire {
                 "operation":request.operation,
                 "expiresAtMs":expires_at_ms,
                 "maxBytes":crate::secrets::MAX_SECRET_BYTES
-            }
+            }),
+            None => json!({
+                "sessionId":session,
+                "turnId":turn_id,
+                "kind":"question",
+                "tool":"ask_user_question",
+                "questions":questions,
+                "expiresAtMs":expires_at_ms
+            }),
+        };
+        if !send(json!({
+            "jsonrpc":"2.0",
+            "id":request_id,
+            "method":"human/input/request",
+            "params":params
         })) {
             self.pending_human_input = None;
-            return Err("Glass host disconnected before the secret request was delivered".into());
+            return Err(format!(
+                "Glass host disconnected before the {what} was delivered"
+            ));
         }
         let deadline = Instant::now() + Duration::from_millis(120_000);
         loop {
@@ -736,7 +832,7 @@ impl Wire {
             self.pump(&mut interrupted, session, turn);
             if self.disconnected || interrupted.is_some() {
                 self.cancel_human_input(session, &request_id);
-                return Err("Human cancelled or interrupted the secret request".into());
+                return Err(format!("Human cancelled or interrupted the {what}"));
             }
             if let Some(pending) = self.pending_human_input.as_mut()
                 && let Some(response) = pending.response.take()
@@ -745,6 +841,9 @@ impl Wire {
                 return match response {
                     Ok(HumanSecretAnswer::Provided(mut secret)) => {
                         Ok(json!({"status":"answered","secret":std::mem::take(&mut *secret)}))
+                    }
+                    Ok(HumanSecretAnswer::Answers(answers)) => {
+                        Ok(json!({"status":"answered","answers":answers}))
                     }
                     Ok(HumanSecretAnswer::Cancelled) => Ok(json!({"status":"cancelled"})),
                     Err(error) => {
@@ -755,7 +854,7 @@ impl Wire {
             }
             if Instant::now() >= deadline {
                 self.cancel_human_input(session, &request_id);
-                return Err("Human secret request expired".into());
+                return Err(format!("Human {what} expired"));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1184,6 +1283,9 @@ struct Conversation {
     extensions: ext::Registry,
     tools: Option<Schemas>,
     tool_mode: ToolMode,
+    native_allow: Option<std::collections::HashSet<String>>,
+    browser_tools: bool,
+    subagent_limit: usize,
     instructions: String,
     stats_cache: Option<(u64, Value)>,
     durable: Option<durable_host::Context>,
@@ -1247,6 +1349,15 @@ fn metadata(
         "mixed" => ToolMode::Mixed,
         _ => return Err("toolMode must be host, local, or mixed".into()),
     };
+    validate_native_selection(p, mode)?;
+    if p["subagentLimit"].as_u64().is_some_and(|limit| limit > 0)
+        && native_allow(p).is_none_or(|allow| allow.contains("subagent"))
+    {
+        let command = crate::addons::bundled_command("subagent")?;
+        if !cfg.extensions.contains(&command) {
+            cfg.extensions.push(command);
+        }
+    }
     let empty_catalog = json!([]);
     let catalog = p.get("tools").unwrap_or(&empty_catalog);
     let host_tools = if mode == ToolMode::Local {
@@ -1339,6 +1450,46 @@ fn runtime_command_catalogue() -> Value {
     json!({"source":"glass-core","scope":"built-in actions","completeBuiltinCatalogue":true,"commandPresentationVersion":1,"commands":commands})
 }
 
+/// Commands a host can run without an open session: help and status
+/// answer from the configuration; the rest need a session or Core's own UI.
+fn global_command(cfg: &config::Config, p: &Value) -> Result<Value, String> {
+    let requested = p["name"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/');
+    let command = crate::actions::catalogue()
+        .into_iter()
+        .find(|command| {
+            command.name == requested || command.aliases.iter().any(|alias| alias == requested)
+        })
+        .ok_or_else(|| format!("unknown Glass Core command: /{requested}"))?;
+    match command.name.as_str() {
+        "help" => {
+            let text = runtime_command_help();
+            Ok(
+                json!({"name":"help","text":text,"presentation":command_presentation("help","catalogue","Glass Core commands",&text)}),
+            )
+        }
+        "status" => {
+            let text = format!("Glass Core · {} · {}", cfg.provider, cfg.model);
+            Ok(
+                json!({"name":"status","text":text,"provider":cfg.provider,"model":cfg.model,"presentation":command_presentation("status","status","Glass Core status",&text)}),
+            )
+        }
+        name => {
+            let text = if name == "compact" {
+                "Compaction runs on a chat; open the chat and compact it there.".to_string()
+            } else {
+                format!("/{name} is available in the standalone Glass Core interface.")
+            };
+            Ok(
+                json!({"name":name,"requiresInteractive":true,"message":text,"presentation":command_presentation(name,"unsupported","Not available here",&text)}),
+            )
+        }
+    }
+}
+
 fn command_presentation(name: &str, kind: &str, title: &str, content: &str) -> Value {
     json!({"version":1,"surface":"panel","kind":kind,"title":title,"command":name,"content":{"type":"text","text":content},"actions":["close","search","scroll"]})
 }
@@ -1409,6 +1560,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
         durable_task: None,
         protocol_version: None,
         human_secret_input_supported: false,
+        host_secure_transport: false,
         text_block_boundaries: false,
         human_input_counter: 0,
         pending_human_input: None,
@@ -1534,10 +1686,13 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
             }
             root = Some(dir.canonicalize().map_err(|e| e.to_string())?);
             wire.borrow_mut().protocol_version = Some(requested_protocol);
-            wire.borrow_mut().human_secret_input_supported = host_supports_masked_secret_input(
+            let masked = host_supports_masked_secret_input(
                 requested_protocol,
                 p["requiredCapabilities"].as_array().map(Vec::as_slice),
             );
+            wire.borrow_mut().human_secret_input_supported = masked;
+            wire.borrow_mut().host_secure_transport =
+                masked && p["secureTransport"].as_bool() == Some(true);
             let text_blocks = requested_protocol == 2
                 && p["optionalCapabilities"]
                     .as_array()
@@ -1860,6 +2015,9 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                         extensions,
                         tools: host_tools,
                         tool_mode,
+                        native_allow: native_allow(&manifest),
+                        browser_tools: manifest["browserTools"].as_bool() == Some(true),
+                        subagent_limit: subagent_limit(&manifest),
                         instructions,
                         stats_cache: None,
                         durable: None,
@@ -1880,6 +2038,8 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                     model_list(selected, p)
                 }
             }
+            "commands/list" if p.get("sessionId").is_none() => Ok(runtime_command_catalogue()),
+            "commands/execute" if p.get("sessionId").is_none() => global_command(&cfg, p),
             "session/close" => {
                 let sid = string(p, "sessionId")?;
                 conversations.remove(sid).ok_or("unknown open session")?;
@@ -2301,6 +2461,7 @@ fn run(
             c.tools.clone().unwrap_or_default(),
             c.tool_mode == ToolMode::Host,
         );
+        hub.configure_native(c.native_allow.clone(), c.browser_tools);
     }
     // Parent and every child provider in this runtime turn must share one
     // synchronized ledger and persistence path. Loading the same file twice
@@ -2361,9 +2522,15 @@ fn run(
     let event_parent_secrets = parent_secrets.clone();
     let child_workspace = c.cfg.workspace.clone();
     let child_budget = budget.clone();
+    let subagent_cap = c.subagent_limit;
     let child_parent_factory = factory.clone();
     let child_model_factory = child_factory.clone();
+    let child_native = c
+        .native_allow
+        .as_ref()
+        .map(|allow| (crate::subagent::child_allowlist(allow), c.browser_tools));
     c.extensions.set_subagent_with_events(move || {
+        let child_native = child_native.clone();
         let scratch = event_scratch.clone();
         let workspace = child_workspace.clone();
         let prompt = parent_prompt.clone();
@@ -2395,56 +2562,65 @@ fn run(
                 Some(model) => model_factory(model)(),
                 None => parent_factory(),
             };
-            crate::subagent::run_batch_with_index(
-                tasks,
-                crate::subagent::MAX_CONCURRENT,
-                |task_index, task| {
-                    let link = crate::subagent::ChildLink {
-                        task_id: crate::subagent::new_task_id(),
-                        parent_session_id: parent_session.clone(),
-                        parent_turn_id: parent_turn.clone(),
-                        parent_call_id: call_id.clone(),
-                        task_index,
-                        task_count: tasks.len(),
-                        read_only: task.read_only,
-                    };
-                    if let Err(error) = crate::budget::reserve_child(
-                        &budget.ledger(),
-                        &budget.path(),
-                        &link.task_id,
-                    ) {
-                        return format!("subagent not admitted: {error}");
+            if subagent_cap == 0 {
+                return tasks
+                    .iter()
+                    .map(|_| "subagent not admitted: this session runs no subagents".to_string())
+                    .collect();
+            }
+            if tasks.len() > subagent_cap {
+                return tasks
+                    .iter()
+                    .map(|_| {
+                        format!("subagent not admitted: send at most {subagent_cap} tasks per call")
+                    })
+                    .collect();
+            }
+            crate::subagent::run_batch_with_index(tasks, subagent_cap, |task_index, task| {
+                let link = crate::subagent::ChildLink {
+                    task_id: crate::subagent::new_task_id(),
+                    parent_session_id: parent_session.clone(),
+                    parent_turn_id: parent_turn.clone(),
+                    parent_call_id: call_id.clone(),
+                    task_index,
+                    task_count: tasks.len(),
+                    read_only: task.read_only,
+                };
+                if let Err(error) =
+                    crate::budget::reserve_child(&budget.ledger(), &budget.path(), &link.task_id)
+                {
+                    return format!("subagent not admitted: {error}");
+                }
+                let _active = ActiveSubagentGuard::new(
+                    std::sync::Arc::clone(&active_children),
+                    link.task_id.clone(),
+                );
+                let sink_session = parent_session.clone();
+                let sink_turn = parent_turn.clone();
+                let sink_active = std::sync::Arc::clone(&active_children);
+                let sink = |child: crate::subagent::ChildEvent| {
+                    if let (Some(task_id), Some(seq)) =
+                        (child.data["taskId"].as_str(), child.data["seq"].as_u64())
+                        && let Ok(mut active) = sink_active.lock()
+                    {
+                        active.insert(task_id.to_string(), seq);
                     }
-                    let _active = ActiveSubagentGuard::new(
-                        std::sync::Arc::clone(&active_children),
-                        link.task_id.clone(),
-                    );
-                    let sink_session = parent_session.clone();
-                    let sink_turn = parent_turn.clone();
-                    let sink_active = std::sync::Arc::clone(&active_children);
-                    let sink = |child: crate::subagent::ChildEvent| {
-                        if let (Some(task_id), Some(seq)) =
-                            (child.data["taskId"].as_str(), child.data["seq"].as_u64())
-                            && let Ok(mut active) = sink_active.lock()
-                        {
-                            active.insert(task_id.to_string(), seq);
-                        }
-                        event(&sink_session, &sink_turn, "subagent", child.data);
-                    };
-                    crate::subagent::run_task_observed(
-                        task,
-                        &workspace,
-                        &scratch,
-                        &make,
-                        crate::subagent::ParentContext {
-                            prompt: Some(&prompt),
-                            secrets: &parent_secrets,
-                        },
-                        link,
-                        &sink,
-                    )
-                },
-            )
+                    event(&sink_session, &sink_turn, "subagent", child.data);
+                };
+                crate::subagent::run_task_observed(
+                    task,
+                    &workspace,
+                    &scratch,
+                    &make,
+                    crate::subagent::ParentContext {
+                        prompt: Some(&prompt),
+                        secrets: &parent_secrets,
+                        native: child_native.clone(),
+                    },
+                    link,
+                    &sink,
+                )
+            })
         })
     });
     let statuses = Rc::new(RefCell::new(BTreeMap::<String, bool>::new()));
@@ -2455,6 +2631,7 @@ fn run(
         .map(|context| context.task_id().to_string());
     let mut agent=Agent::new(provider.as_ref(),&mut c.session,&mut c.state,&[],&mut c.extensions,&c.cfg.workspace)
         .with_image_input(c.cfg.image_input)
+        .with_native_tools(c.native_allow.clone(),c.browser_tools)
         .with_prompt(c.instructions.clone(),None,None)
         .with_stream_factory(factory)
         .with_runtime_turn(turn)
@@ -2501,7 +2678,8 @@ fn run(
                 io.borrow_mut()
                     .request_secret_input(request, &session, &turn)
             })
-            .with_masked_secret_input(true);
+            .with_masked_secret_input(true)
+            .with_host_secure_transport(wire.borrow().host_secure_transport);
     }
     if let Some(tools) = &c.tools {
         let io = wire.clone();
@@ -3018,9 +3196,11 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: true,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 1,
             pending_human_input: Some(PendingHumanInput {
+                question: false,
                 request_id: "human-1".into(),
                 session_id: "session-1".into(),
                 turn_id: json!("turn-1"),
@@ -3054,7 +3234,24 @@ mod tests {
         match response {
             HumanSecretAnswer::Provided(secret) => assert_eq!(secret.as_str(), sentinel),
             HumanSecretAnswer::Cancelled => panic!("answered response became cancelled"),
+            HumanSecretAnswer::Answers(_) => panic!("a secret answer became question answers"),
         }
+
+        let mut question_wire = wire_for_human_input();
+        question_wire.pending_human_input.as_mut().unwrap().question = true;
+        let mut answered = json!({
+            "id":"human-1",
+            "result":{"status":"answered","answers":[{"answers":["Work"]}]}
+        });
+        assert!(question_wire.consume_human_input_response(
+            &mut answered,
+            "session-1",
+            &json!("turn-1")
+        ));
+        assert!(matches!(
+            question_wire.pending_human_input.as_ref().unwrap().response.as_ref(),
+            Some(Ok(HumanSecretAnswer::Answers(answers))) if answers[0]["answers"][0] == "Work"
+        ));
 
         let mut cancelled_wire = wire_for_human_input();
         let mut cancelled = json!({
@@ -3795,6 +3992,7 @@ mod tests {
             durable_task: None,
             protocol_version: None,
             human_secret_input_supported: false,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,
             pending_human_input: None,
@@ -3841,6 +4039,7 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: false,
+            host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,
             pending_human_input: None,

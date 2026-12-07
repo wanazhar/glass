@@ -20,6 +20,8 @@ if argument("--path") is not None:
     TOOL_ARGUMENTS["path"] = argument("--path")
 if argument("--content") is not None:
     TOOL_ARGUMENTS["content"] = argument("--content")
+if argument("--tool-arguments") is not None:
+    TOOL_ARGUMENTS.update(json.loads(argument("--tool-arguments")))
 
 # Tests can slow one turn so two lanes can be observed running together.
 DELAY_MS = int(argument("--delay-ms", "0") or "0")
@@ -33,6 +35,7 @@ DIE_ON_RUN = "--die-on-run" in sys.argv
 # abort so the abort acknowledgement is stranded for whatever turn comes next.
 LATE_ABORT_ACK = "--late-abort-ack" in sys.argv
 PARKED_RUN = {}
+STALE_TASK = {}
 WAIT_FOR_STEER = "--wait-for-steer" in sys.argv or os.environ.get("MARBLE_FIXTURE_WAIT_FOR_STEER") == "1"
 
 SESSION_ID = "fixture-session"
@@ -350,13 +353,31 @@ def run_turn(identifier, task, text, conversation, request):
     tool_name = TOOL_NAME
     tool_args = TOOL_ARGUMENTS
     stripped = str(text).strip()
+    trigger = argument("--tool-trigger")
+    if trigger and trigger not in stripped:
+        tool_name = "glass.workspace.list"
+        tool_args = {}
     ask_at = stripped.find("ASK ")
     if ask_at >= 0:
         ask_text = stripped[ask_at + 4:]
         target, _, instruction = ask_text.partition(":")
         tool_name = "glass.marble.ask"
         tool_args = {"to": target.strip(), "instruction": instruction.strip() or "help"}
+    elif "CHART" in stripped.upper():
+        tool_name = "glass.chart.create"
+        tool_args = {
+            "kind": "bar",
+            "title": "Researcher chart",
+            "series": [{"name": "Results", "points": [{"x": "A", "y": 2}, {"x": "B", "y": 3}]}],
+        }
     attempt_tool(turn, task, tool_name, tool_args)
+    if "--transient-error-after-tool-once" in sys.argv and STORAGE_DIR:
+        marker = os.path.join(STORAGE_DIR, "fixture-transient-error-after-tool")
+        if not os.path.exists(marker):
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write("failed")
+            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset"}})
+            return
     chunks = argument("--text-chunks")
     for chunk in json.loads(chunks) if chunks else ["handled " + str(text).strip()]:
         event(turn, "text", {"text": chunk})
@@ -508,6 +529,12 @@ def main():
                 save_history()
                 reply(identifier, {"conversationId": conversation_id, "sequence": CONVERSATION_SEQ})
         elif method == "durable/configure":
+            forgotten = os.path.join(STORAGE_DIR or ".", "fixture-forgot-conversation")
+            if "--forget-once" in sys.argv and not os.path.exists(forgotten):
+                with open(forgotten, "w", encoding="utf-8") as handle:
+                    handle.write(params["conversationId"])
+                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "unknown conversation"}})
+                continue
             HISTORY.setdefault("agents", {}).setdefault(params["conversationId"], {}).update(params["agent"])
             save_history()
             if STORAGE_DIR:
@@ -517,16 +544,21 @@ def main():
         elif method == "durable/inspect":
             agent = HISTORY.get("agents", {}).get(params.get("conversationId"))
             items = [{"type": "conversation", "value": {"agent": agent}}] if agent else []
+            if "--stale-pending" in sys.argv and not STALE_TASK.get("aborted"):
+                items.append({"type": "task", "value": {"id": "stale-generation", "kind": "gc.generation", "status": "pending", "owner": None}})
             reply(identifier, {"sequence": HISTORY["sequence"], "items": items, "hasMore": False})
         elif method == "durable/fork":
             HISTORY["sequence"] += 1
             conversation_id = ID_PREFIX + "fork-" + str(HISTORY["sequence"])
             KNOWN_CONVERSATIONS.add(conversation_id)
-            HISTORY["conversations"][conversation_id] = [entry for entry in HISTORY["conversations"].get(params["conversationId"], []) if entry["sequence"] <= params["asOf"]]
-            HISTORY.setdefault("agents", {})[conversation_id] = dict(HISTORY["agents"].get(params["conversationId"], {}))
+            HISTORY["conversations"][conversation_id] = [entry for entry in HISTORY["conversations"].get(params["conversationId"], []) if entry["sequence"] <= params.get("asOf", float("inf"))]
+            HISTORY.setdefault("agents", {})[conversation_id] = dict(HISTORY.get("agents", {}).get(params["conversationId"], {}))
             save_history()
             reply(identifier, {"conversationId": conversation_id})
         elif method == "durable/submit":
+            if params.get("input", {}).get("compactFirst"):
+                HISTORY.setdefault("compactFirst", []).append(params["conversationId"])
+                save_history()
             marker = os.path.join(STORAGE_DIR, "fixture-submit-rejected")
             reject = "--reject-submit-once" in sys.argv or ("--reject-retry-submit-once" in sys.argv and os.path.exists(os.path.join(STORAGE_DIR, "fixture-failed-once")))
             if reject and not os.path.exists(marker):
@@ -557,6 +589,9 @@ def main():
                 {"submission": {"id": task_id, "status": "pending"}, "duplicate": duplicate},
             )
         elif method == "durable/run":
+            if "--stale-pending" in sys.argv and not STALE_TASK.get("aborted"):
+                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "task is not ready; inspect ownership, version, due time and earlier submissions"}})
+                continue
             if DIE_ON_RUN:
                 # The engine dies with this turn in flight; another lane must
                 # keep working.
@@ -571,7 +606,7 @@ def main():
                 event("turn-1", "turn_start", {})
                 for index in range(int(count)):
                     call = "budget-" + str(index)
-                    event("turn-1", "tool_start", {"callId": call, "name": "read"})
+                    event("turn-1", "tool_start", {"callId": call, "name": "read", "title": "Read README.md"})
                     event("turn-1", "tool_end", {"callId": call, "isError": False})
                 continue
             if WAIT_FOR_STEER:
@@ -582,6 +617,10 @@ def main():
                 continue
             run_turn(identifier, task_id, INPUT_TEXT.get("value", ""), INPUT_TEXT.get("conversation") or SESSION_ID, params.get("requestId") or "")
         elif method == "durable/abort":
+            if params.get("taskId") == "stale-generation":
+                STALE_TASK["aborted"] = True
+                reply(identifier, {"accepted": True})
+                continue
             if STORAGE_DIR and argument("--budget-tools"):
                 with open(os.path.join(STORAGE_DIR, "fixture-aborted-task"), "w", encoding="utf-8") as handle:
                     handle.write(params["taskId"])

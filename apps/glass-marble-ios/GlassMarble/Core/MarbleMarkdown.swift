@@ -31,6 +31,56 @@ enum MarbleMarkdownAlignment: Equatable {
 }
 
 enum MarbleMarkdown {
+    /// CommonMark won't close `**` between punctuation and a CJK letter, as
+    /// in `（GOGAF）**也`, nor open one the other way round, so the stars show
+    /// as text. A hair space on the CJK side lets the emphasis parse.
+    static func flankingFixed(_ text: String) -> String {
+        guard text.contains("*") || text.contains("_") else { return text }
+        let chars = Array(text)
+        var out = ""
+        var index = 0
+        var inCode = false
+        while index < chars.count {
+            let mark = chars[index]
+            if mark == "`" { inCode.toggle() }
+            guard !inCode, mark == "*" || mark == "_" else {
+                out.append(mark)
+                index += 1
+                continue
+            }
+            var end = index
+            while end < chars.count, chars[end] == mark { end += 1 }
+            let before = index > 0 ? chars[index - 1] : nil
+            let after = end < chars.count ? chars[end] : nil
+            let run = String(chars[index..<end])
+            if let before, let after, isPunctuation(before), isCJK(after) {
+                out += run + "\u{200A}"
+            } else if let before, let after, isCJK(before), isPunctuation(after) {
+                out += "\u{200A}" + run
+            } else {
+                out += run
+            }
+            index = end
+        }
+        return out
+    }
+
+    private static func isPunctuation(_ character: Character) -> Bool {
+        character.unicodeScalars.allSatisfy {
+            CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0)
+        } && character != "*" && character != "_"
+    }
+
+    private static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0x20000...0x2FA1F:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func parse(_ text: String) -> [MarbleMarkdownBlock] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         return parse(lines: lines[...])

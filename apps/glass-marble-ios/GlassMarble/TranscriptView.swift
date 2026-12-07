@@ -1,4 +1,5 @@
 import PhotosUI
+import Charts
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -66,7 +67,8 @@ struct TranscriptView: View {
                         $0.kind == "assistant" && $0.taskId == store.activeTaskId
                     }
                     let hasReservedReply = entries.contains { $0.kind == "pending" }
-                    if !hasReservedReply && store.liveText.isEmpty && (!presentation.responders.isEmpty || working
+                    if !hasReservedReply && !store.isHeldByPause(in: conversationId) && store.liveText.isEmpty
+                        && (!presentation.responders.isEmpty || working
                         || store.isAwaitingReply(in: conversationId, entries: entries)) {
                         MarbleThinkingBubble(name: workingAgent, status: store.activeTaskId.flatMap { store.workingLines[$0] })
                     }
@@ -84,7 +86,9 @@ struct TranscriptView: View {
                         MarbleQueuedFollowUpRow(item: item)
                     }
                     ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
-                    ForEach(store.state.approvals) { approval in
+                    ForEach(store.state.approvals.filter {
+                        $0.conversationId == nil || $0.conversationId == conversationId
+                    }) { approval in
                         ApprovalCard(approval: approval) { allow, remember in
                             Task { await store.decide(approval, allow: allow, remember: remember) }
                         }
@@ -213,6 +217,23 @@ struct MarbleEntryView: View {
     var usesThreadActionsDialog = false
     var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
 
+    /// Rewind and fork from one message; Core keeps the context.
+    @ViewBuilder private var historyActions: some View {
+        if let id = entry.serverID, entry.kind == "user" || entry.kind == "assistant",
+           store.state.conversation(entry.conversationId) != nil {
+            Button("Rewind to here", systemImage: "arrow.uturn.backward") {
+                Task { await store.rewind(conversationId: entry.conversationId, to: id) }
+            }
+            Button("Fork from here", systemImage: "arrow.triangle.branch") {
+                Task {
+                    if let created = await store.fork(conversationId: entry.conversationId, from: id) {
+                        navigation.openConversation(created)
+                    }
+                }
+            }
+        }
+    }
+
     private var isUser: Bool { entry.kind == "user" }
     private var exactTime: String {
         guard let date = MarbleMessageTime.date(entry.at) else { return "" }
@@ -329,6 +350,7 @@ struct MarbleEntryView: View {
                     message.contextMenu {
                         Text(exactTime)
                         replyInThread
+                        historyActions
                     }
                 }
                 if let thread = store.threadSummary(for: entry) {
@@ -346,7 +368,10 @@ struct MarbleEntryView: View {
                 Text("Try again in a moment.")
             }
         } else if entry.at > 0 && (isUser || entry.kind == "assistant") {
-            message.contextMenu { Text(exactTime) }
+            message.contextMenu {
+                Text(exactTime)
+                historyActions
+            }
         } else {
             message
         }
@@ -470,6 +495,10 @@ struct MarbleEntryView: View {
                 MarbleRevealingReply(text: text, streaming: isStreaming, freshReveal: freshReveal)
             } else {
                 MarbleMarkdownView(text: text).equatable().textSelection(.enabled)
+            }
+            if !entry.attachments.isEmpty {
+                MarbleEntryAttachmentsStrip(attachments: entry.attachments, leading: true)
+                    .accessibilityIdentifier("transcript.reply-attachments")
             }
         }
         .padding(.horizontal, 12)
@@ -1461,7 +1490,11 @@ private struct MarbleFollowLatest: ViewModifier {
             .environment(\.marbleEndVisibility, $endMarkerIsVisible)
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
-            .defaultScrollAnchor(follow.following ? .bottom : .top, for: .sizeChanges)
+            // Pin to the end only while the transcript rests there. A row realized
+            // mid-drag or mid-jump grows or shrinks history; bottom-anchoring that
+            // shifts the offset onto rows with other estimates, which can loop
+            // the lazy layout or settle in blank space past the last message.
+            .defaultScrollAnchor(follow.following && phase == .idle ? .bottom : .top, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
             .onScrollPhaseChange { oldPhase, newPhase, context in
                 phase = newPhase
@@ -1590,7 +1623,7 @@ private struct MarbleFollowLatest: ViewModifier {
             .overlay(alignment: .bottomTrailing) {
                 if hasMessages && follow.showJumpButton && canScrollToBottom && !transcriptEndIsVisible {
                     Button {
-                        jumpToLatest()
+                        jumpToLatest(using: proxy)
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             .labelStyle(.iconOnly)
@@ -1610,15 +1643,16 @@ private struct MarbleFollowLatest: ViewModifier {
         }
     }
 
-    private func jumpToLatest() {
+    private func jumpToLatest(using proxy: ScrollViewProxy) {
         follow.jumpToLatest()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            if let layout = measurement.layout {
-                position.scrollTo(y: layout.bottomY)
-            } else {
-                position.scrollTo(edge: .bottom)
-            }
+        // Animating across estimated lazy rows makes SwiftUI size each row on
+        // the way, so only a short jump animates. Target the end edge rather
+        // than a y measured against estimates, then check the landing.
+        let short = measurement.layout.map { $0.distanceFromBottom < Double($0.viewport) * 2 } ?? false
+        withAnimation(reduceMotion || !short ? nil : .easeOut(duration: 0.22)) {
+            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
         }
+        correctBottomAfterSettling(using: proxy, after: .milliseconds(short ? 260 : 60))
     }
 
     private func updateFollow(distance: Double, userMoved: Bool) {
@@ -1636,7 +1670,7 @@ private struct MarbleFollowLatest: ViewModifier {
         position.scrollTo(edge: .bottom)
     }
 
-    private func correctBottomAfterSettling(using proxy: ScrollViewProxy) {
+    private func correctBottomAfterSettling(using proxy: ScrollViewProxy, after delay: Duration = .zero) {
         // A growing lazy row (reply, attachment thumbnail, or keyboard resize) can report
         // its new height before SwiftUI's bottom anchor updates. Pin immediately and verify once settled.
         measurement.settledCorrection?.cancel()
@@ -1644,6 +1678,7 @@ private struct MarbleFollowLatest: ViewModifier {
             defer {
                 if !Task.isCancelled { measurement.settledCorrection = nil }
             }
+            if delay > .zero { try? await Task.sleep(for: delay) }
             await Task.yield()
             guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
             if let layout = measurement.layout, layout.viewport > 0, abs(layout.distanceFromBottom) > 1 {
@@ -1658,15 +1693,21 @@ private struct MarbleFollowLatest: ViewModifier {
                 proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
             }
 
-            // SwiftUI can clamp the first position write against a previous
-            // lazy layout. Check the landing once and target the actual end
-            // if the transcript is still short of it.
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, follow.following, phase == .idle,
-                  let landed = measurement.layout,
-                  (landed.distanceFromBottom > 1 || !transcriptEndIsVisible) else { return }
-            scrollToEnd()
-            proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+            // After a long jump the scroll view can sit at its estimated end
+            // while the lazy stack still places the realized last rows above
+            // the viewport, leaving blank space. Scroll to the end row itself
+            // until it is on screen; that lays out from the row, not estimates.
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, follow.following, phase == .idle,
+                      let landed = measurement.layout else { return }
+                if transcriptEndIsVisible && abs(landed.distanceFromBottom) <= 1 { return }
+                if transcriptEndIsVisible {
+                    position.scrollTo(y: landed.bottomY)
+                } else {
+                    proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+                }
+            }
         }
     }
 
@@ -1779,19 +1820,24 @@ struct ApprovalCard: View {
 struct MarbleEntryAttachmentsStrip: View {
     @EnvironmentObject private var store: MarbleStore
     let attachments: [MarbleAttachment]
+    /// Marble replies sit on the leading edge; the user's sends trail.
+    var leading = false
 
     var body: some View {
         HStack {
-            Spacer(minLength: 32)
-            VStack(alignment: .trailing, spacing: 6) {
+            if !leading { Spacer(minLength: 32) }
+            VStack(alignment: leading ? .leading : .trailing, spacing: 6) {
                 ForEach(attachments, id: \.id) { item in
-                    if item.isImage {
+                    if item.isChart {
+                        MarbleChartAttachment(attachment: item) { fileChip(item) }
+                    } else if item.isImage {
                         MarbleAttachmentThumbnail(attachment: item) { fileChip(item) }
                     } else {
                         fileChip(item)
                     }
                 }
             }
+            if leading { Spacer(minLength: 32) }
         }
     }
 
@@ -1905,3 +1951,106 @@ private struct MarbleCameraPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+extension MarbleAttachment {
+    /// A chart a Marble made with `glass.chart.create`.
+    var isChart: Bool { name.hasSuffix(".glass-chart.json") }
+}
+
+/// The validated chart spec the host stores for `glass.chart.create`.
+struct MarbleChartSpec: Decodable, Equatable {
+    struct Point: Decodable, Equatable {
+        var x: String
+        var y: Double
+    }
+    struct Series: Decodable, Equatable {
+        var name: String
+        var points: [Point]
+    }
+    var kind: String
+    var title: String
+    var series: [Series]
+}
+
+/// Renders a Marble's chart natively with Swift Charts.
+private struct MarbleChartAttachment<Fallback: View>: View {
+    @EnvironmentObject private var store: MarbleStore
+    let attachment: MarbleAttachment
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var spec: MarbleChartSpec?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let spec = spec ?? MarbleChartSpecCache.specs[attachment.id] {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !spec.title.isEmpty {
+                        Text(spec.title)
+                            .font(MarbleFont.footnoteSemibold)
+                            .foregroundStyle(MarbleTheme.ink)
+                    }
+                    chart(spec)
+                        .frame(height: 180)
+                }
+                .padding(12)
+                .frame(maxWidth: 320, alignment: .leading)
+                .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(spec.title.isEmpty ? "Chart" : "Chart: \(spec.title)")
+                .accessibilityIdentifier("transcript.attachment-chart")
+            } else if failed {
+                fallback()
+            } else {
+                ProgressView()
+                    .frame(width: 160, height: 120)
+            }
+        }
+        .task(id: attachment.id) {
+            guard MarbleChartSpecCache.specs[attachment.id] == nil else { return }
+            do {
+                let data = try await store.loadAttachmentData(attachment)
+                let decoded = try JSONDecoder().decode(MarbleChartSpec.self, from: data)
+                MarbleChartSpecCache.specs[attachment.id] = decoded
+                spec = decoded
+            } catch {
+                failed = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chart(_ spec: MarbleChartSpec) -> some View {
+        let rows = spec.series.flatMap { series in series.points.map { (series.name, $0) } }
+        let indexed = Array(rows.enumerated())
+        Chart(indexed, id: \.offset) { item in
+            let (name, point) = item.element
+            switch spec.kind {
+            case "line":
+                LineMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+                PointMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+            case "pie":
+                SectorMark(angle: .value("Y", point.y), innerRadius: .ratio(0.5))
+                    .foregroundStyle(by: .value("X", point.x))
+            default:
+                BarMark(x: .value("X", point.x), y: .value("Y", point.y))
+                    .foregroundStyle(by: .value("Series", name))
+            }
+        }
+        .chartForegroundStyleScale(range: MarbleChartPalette.colors)
+    }
+}
+
+/// A lazy transcript row is rebuilt each time it scrolls back into view. Keep
+/// decoded charts so the row returns at its settled height, not the loader's.
+@MainActor private enum MarbleChartSpecCache {
+    static var specs: [String: MarbleChartSpec] = [:]
+}
+
+private enum MarbleChartPalette {
+    static let colors: [Color] = [0, 1, 2, 3, 4, 5].map { index in
+        MarbleTheme.marble(hue: MarbleSpeakerStyle.defaultHue + index * 47, brightness: 0.55)
+    }
+}
+

@@ -5,6 +5,8 @@ pub(super) struct Features {
     pub config: Option<crate::config::Config>,
     pub hosted: Vec<(String, String, String)>,
     pub exclusive: bool,
+    pub native_allow: Option<std::collections::HashSet<String>>,
+    pub browser: bool,
 }
 pub(crate) struct HostedCall {
     pub call: glass_mod_api::ToolCall,
@@ -42,6 +44,25 @@ impl Hub {
         let mut features = self.features.lock().unwrap();
         features.hosted = tools;
         features.exclusive = exclusive;
+    }
+    /// Record the parent's Core tool allowlist so its children never get more.
+    pub(crate) fn configure_native(
+        &self,
+        allow: Option<std::collections::HashSet<String>>,
+        browser: bool,
+    ) {
+        let mut features = self.features.lock().unwrap();
+        features.native_allow = allow;
+        features.browser = browser;
+    }
+    /// The Core tools a child of this parent may use: the parent's own
+    /// allowlist without the subagent tool, so children cannot spawn children.
+    pub(crate) fn child_native_tools(&self) -> Option<(std::collections::HashSet<String>, bool)> {
+        let features = self.features.lock().unwrap();
+        features
+            .native_allow
+            .as_ref()
+            .map(|allow| (crate::subagent::child_allowlist(allow), features.browser))
     }
     pub(crate) fn pop_hosted(&self) -> Option<HostedCall> {
         let mut queue = self.hosted_calls.lock().unwrap();

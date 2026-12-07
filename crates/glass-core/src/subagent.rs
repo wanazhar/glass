@@ -102,8 +102,14 @@ pub struct ChildEvent {
 pub(crate) struct ParentContext<'a> {
     pub prompt: Option<&'a str>,
     pub secrets: &'a crate::secrets::SecretVault,
+    /// The parent's Core tool allowlist and browser flag, already narrowed
+    /// for a child; the child never gets more than this.
+    pub native: Option<(std::collections::HashSet<String>, bool)>,
 }
 
+/// Keeps a helper on its own brief: the parent asked for one part of the
+/// work and combines the parts itself.
+const CHILD_SCOPE: &str = "\n\n[GC delegated task] You are a helper working one part of your parent's request; the message below is your whole brief. Answer only that brief, then reply with your findings and the full URL of each source. Stop as soon as the brief is answered and checked; your parent combines the parts and covers the rest.";
 const CHILD_LINK_DIR: &str = "subagent-links";
 const MAX_CHILD_EVENT_TEXT_BYTES: usize = 4 * 1024;
 
@@ -429,6 +435,7 @@ pub fn run_task_observed(
     task.task = parent.secrets.redact(&task.task);
     task.prompt = task.prompt.map(|prompt| parent.secrets.redact(&prompt));
     let parent_prompt = parent.prompt.map(|prompt| parent.secrets.redact(prompt));
+    let native = parent.native.clone();
     let mut session = match Session::create(scratch) {
         Ok(session) => session,
         Err(error) => return format!("subagent failed: {error}"),
@@ -511,7 +518,8 @@ pub fn run_task_observed(
             let mods=crate::mods::load(&cfg.mods)?;
             let mut registry=ext::Registry::load(&cfg.extensions,&run_workspace,&cfg.model);
             if let Some(hub)=parent_hub.clone(){registry.set_subagent(move ||hub.extension_runner("main"));}
-            let base = task_prompt(&task, parent_prompt.as_deref());
+            let mut base = task_prompt(&task, parent_prompt.as_deref());
+            base.push_str(CHILD_SCOPE);
             let text_buffer = std::cell::RefCell::new(String::new());
             let tool_call_ids = std::cell::RefCell::new(ChildToolCallIds::default());
             let mut agent = Agent::new(
@@ -560,6 +568,9 @@ pub fn run_task_observed(
                 }
                 _ => {}
             });
+            if let Some((allow, browser)) = native.or_else(|| parent_hub.as_ref().and_then(|hub| hub.child_native_tools())) {
+                agent = agent.with_native_tools(Some(allow), browser);
+            }
             if let Some(hub)=&parent_hub {agent=hub.inherit_hosted(agent,child_session_id.clone(),task.read_only);}
             let turn_result = agent.run_turn(|_| {});
             drop(agent);
@@ -748,6 +759,17 @@ pub fn run_task(
         }
     })();
     result.unwrap_or_else(|e| format!("subagent failed: {e}"))
+}
+
+/// A child's Core tools: its parent's allowlist minus the subagent tool.
+pub(crate) fn child_allowlist(
+    parent: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    parent
+        .iter()
+        .filter(|name| name.as_str() != "subagent")
+        .cloned()
+        .collect()
 }
 
 /// The prompt a delegated task runs with.
@@ -1109,6 +1131,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &crate::secrets::SecretVault::default(),
+                native: None,
             },
             link,
             &observer,
@@ -1222,6 +1245,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &parent_secrets,
+                native: None,
             },
             ChildLink {
                 task_id: "task-parent-secret".into(),
@@ -1329,6 +1353,7 @@ mod tests {
             ParentContext {
                 prompt: None,
                 secrets: &crate::secrets::SecretVault::default(),
+                native: None,
             },
             ChildLink {
                 task_id: "task-failed".into(),
@@ -1386,6 +1411,92 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["state"], "running");
         assert_eq!(listed[0]["lastSeq"], 1);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_child_keeps_its_parents_tools_but_cannot_spawn_children() {
+        let parent: std::collections::HashSet<String> = ["web_search", "read", "subagent"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let child = child_allowlist(&parent);
+        assert!(child.contains("web_search") && child.contains("read"));
+        assert!(!child.contains("subagent") && !child.contains("bash"));
+    }
+
+    #[test]
+    fn a_child_is_offered_only_its_parents_core_tools() {
+        struct ToolSpy(std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+        impl Provider for ToolSpy {
+            fn id(&self) -> &str {
+                "tool-spy"
+            }
+            fn stream(
+                &self,
+                req: &crate::provider::Request<'_>,
+            ) -> Result<Box<dyn Iterator<Item = crate::provider::Event> + '_>, crate::provider::Error>
+            {
+                assert!(req.system.contains("[GC delegated task]"));
+                let names = req.tools.iter().map(|(name, _, _)| name.clone()).collect();
+                self.0.lock().unwrap().push(names);
+                Ok(Box::new(
+                    [
+                        crate::provider::Event::Text("done".into()),
+                        crate::provider::Event::Done,
+                    ]
+                    .into_iter(),
+                ))
+            }
+            fn context_window(&self) -> u32 {
+                100_000
+            }
+        }
+        let scratch = std::env::temp_dir().join(format!("gc-child-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spy = std::sync::Arc::clone(&seen);
+        let make = move |_: Option<&str>| -> Result<Box<dyn Provider>, String> {
+            Ok(Box::new(ToolSpy(std::sync::Arc::clone(&spy))))
+        };
+        let parent: std::collections::HashSet<String> = ["web_search", "web_fetch", "subagent"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let report = run_task_observed(
+            &task("look something up"),
+            &scratch,
+            &scratch,
+            &make,
+            ParentContext {
+                prompt: None,
+                secrets: &crate::secrets::SecretVault::default(),
+                native: Some((child_allowlist(&parent), false)),
+            },
+            ChildLink {
+                task_id: "task-tools".into(),
+                parent_session_id: "no-hub-parent".into(),
+                parent_turn_id: serde_json::json!("turn-1"),
+                parent_call_id: "call-1".into(),
+                task_index: 0,
+                task_count: 1,
+                read_only: false,
+            },
+            &|_| {},
+        );
+        assert!(report.contains("done"), "{report}");
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty());
+        for tools in seen.iter() {
+            assert!(tools.iter().any(|name| name == "web_search"), "{tools:?}");
+            assert!(
+                !tools
+                    .iter()
+                    .any(|name| ["bash", "edit", "write", "subagent"].contains(&name.as_str())),
+                "{tools:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

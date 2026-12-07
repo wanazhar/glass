@@ -133,6 +133,14 @@ pub fn plan(records: &[Record], state: &State, pressure: f32) -> Action {
         };
     }
 
+    if state.items().is_empty() && state.todo == crate::todo::Board::default() {
+        // Dropping the middle is only safe when the model kept notes of it;
+        // without any, summarize so the findings so far survive.
+        return Action::NeedsSummary {
+            prompt: summary_prompt(records, state),
+        };
+    }
+
     let kept: Vec<Record> = rebuild(records, state);
     let dropped = context_len.saturating_sub(kept.len());
     if dropped == 0 {
@@ -153,8 +161,17 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
     let mut out: Vec<Record> = Vec::new();
 
     // The first user message anchors the task.
-    if let Some(first) = records.iter().find(|r| matches!(r, Record::User(_))) {
-        out.push(first.clone());
+    let first = records.iter().position(|r| matches!(r, Record::User(_)));
+    let tail_start = records.len().saturating_sub(KEEP_RECENT);
+    if let Some(first) = first {
+        out.push(records[first].clone());
+        // A finished opening request keeps its final reply, so it never
+        // reads as still open once the work between is dropped.
+        if let Some(answer) = final_reply(records, first)
+            && answer < tail_start
+        {
+            out.push(records[answer].clone());
+        }
     }
 
     // The model's own state, injected as a system message so it reads as
@@ -172,7 +189,14 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
 
     // Recent tail, skipping a leading orphan tool result whose requesting
     // assistant turn was dropped. Providers reject that pairing.
-    let tail_start = records.len().saturating_sub(KEEP_RECENT);
+    // The latest request is the one being worked on; a later turn that the
+    // tail no longer reaches must not lose it to the opening task.
+    if let Some(latest) = records.iter().rposition(|r| matches!(r, Record::User(_)))
+        && Some(latest) != first
+        && latest < tail_start
+    {
+        out.push(records[latest].clone());
+    }
     let mut tail: Vec<Record> = records[tail_start..].to_vec();
     let mut dropped_lead = false;
     while matches!(tail.first(), Some(Record::ToolResult { .. })) {
@@ -197,6 +221,31 @@ pub fn rebuild(records: &[Record], state: &State) -> Vec<Record> {
         out.remove(0);
     }
     crate::reasoning::retain(records, out)
+}
+
+/// The reply that settled the request at `request`, when a later request
+/// followed it: the last assistant message before that next request, with no
+/// tool work after it.
+fn final_reply(records: &[Record], request: usize) -> Option<usize> {
+    let next = request
+        + 1
+        + records[request + 1..]
+            .iter()
+            .position(|r| matches!(r, Record::User(_)))?;
+    let answer = request
+        + 1
+        + records[request + 1..next]
+            .iter()
+            .rposition(|r| matches!(r, Record::Assistant(_) | Record::AssistantTail { .. }))?;
+    records[answer + 1..next]
+        .iter()
+        .all(|r| {
+            !matches!(
+                r,
+                Record::ToolCall { .. } | Record::ToolResult { .. } | Record::Bash { .. }
+            )
+        })
+        .then_some(answer)
 }
 
 /// Replace oversized tool results with a placeholder.
@@ -892,12 +941,31 @@ mod tests {
         assert_eq!(plan(&recs, &State::new(), 0.10), Action::None);
     }
 
+    fn noted(note: &str) -> State {
+        let mut st = State::new();
+        st.apply(&glass_mod_api::ToolCall {
+            id: "t".into(),
+            name: "state".into(),
+            arguments: format!(r#"{{"items":["{note}"]}}"#),
+        });
+        st
+    }
+
     #[test]
     fn action_triggers_above_threshold() {
         let recs = user(60);
         assert!(matches!(
-            plan(&recs, &State::new(), 0.9),
+            plan(&recs, &noted("found it"), 0.9),
             Action::Dropped { .. }
+        ));
+    }
+
+    #[test]
+    fn work_without_notes_is_summarized_not_dropped() {
+        let recs = user(60);
+        assert!(matches!(
+            plan(&recs, &State::new(), 0.9),
+            Action::NeedsSummary { .. }
         ));
     }
 
@@ -919,6 +987,73 @@ mod tests {
         );
         assert!(matches!(out.last().unwrap(), Record::User(t) if t == "msg 49"));
         assert!(out.len() < recs.len(), "compaction must actually shrink");
+    }
+
+    #[test]
+    fn rebuild_keeps_the_latest_request_when_the_tail_is_all_tool_work() {
+        let mut recs = vec![
+            Record::User("compare Apple and Microsoft".into()),
+            Record::Assistant("done".into()),
+            Record::User("find today's reverse split ex-dates".into()),
+        ];
+        for i in 0..20 {
+            recs.push(Record::Assistant(format!("searching {i}")));
+            recs.push(Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: format!("c{i}"),
+                body: "page".into(),
+                is_error: None,
+            });
+        }
+        let mut st = State::new();
+        st.apply(&glass_mod_api::ToolCall {
+            id: "t".into(),
+            name: "state".into(),
+            arguments: r#"{"items":["CHSN ex-date 3 Dec"]}"#.into(),
+        });
+        let out = rebuild(&recs, &st);
+        let messages: Vec<_> = out
+            .iter()
+            .filter_map(|r| match r {
+                Record::User(t) | Record::Assistant(t) if !t.starts_with("searching") => {
+                    Some(t.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "compare Apple and Microsoft",
+                "done",
+                "find today's reverse split ex-dates"
+            ]
+        );
+    }
+
+    #[test]
+    fn rebuild_keeps_no_reply_for_an_opening_request_still_in_progress() {
+        let mut recs = vec![
+            Record::User("find today's reverse split ex-dates".into()),
+            Record::Assistant("searching".into()),
+            Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: "c".into(),
+                body: "page".into(),
+                is_error: None,
+            },
+            Record::User("also include OTC".into()),
+        ];
+        for i in 0..20 {
+            recs.push(Record::ToolResult {
+                name: "web_fetch".into(),
+                call_id: format!("c{i}"),
+                body: "page".into(),
+                is_error: None,
+            });
+        }
+        let out = rebuild(&recs, &noted("CHSN ex-date 3 Dec"));
+        assert!(!out.iter().any(|r| matches!(r, Record::Assistant(_))));
     }
 
     #[test]
@@ -973,7 +1108,7 @@ mod tests {
     #[test]
     fn drop_count_matches_records_removed() {
         let recs = user(40);
-        match plan(&recs, &State::new(), 0.9) {
+        match plan(&recs, &noted("found it"), 0.9) {
             Action::Dropped { kept, dropped } => assert_eq!(kept + dropped, recs.len()),
             other => panic!("expected drop, got {other:?}"),
         }

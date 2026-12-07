@@ -22,6 +22,7 @@ pub struct Anthropic {
     pub api_key: String,
     pub model: String,
     session_identity: Option<String>,
+    context_override: Option<u32>,
 }
 
 /// Anthropic's cache lookback window, in content blocks.
@@ -107,6 +108,7 @@ impl Anthropic {
             api_key: api_key.into(),
             model: model.into(),
             session_identity: None,
+            context_override: None,
         }
     }
 
@@ -261,6 +263,9 @@ impl Provider for Anthropic {
     fn set_session_identity(&mut self, identity: Option<&str>) {
         self.session_identity = identity.map(str::to_owned);
     }
+    fn set_context_window(&mut self, tokens: Option<u32>) {
+        self.context_override = tokens.filter(|tokens| *tokens > 0);
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -272,7 +277,8 @@ impl Provider for Anthropic {
         super::default_estimate_for(messages, false)
     }
     fn context_window(&self) -> u32 {
-        Self::window_for(&self.model)
+        self.context_override
+            .unwrap_or_else(|| Self::window_for(&self.model))
     }
 
     fn stream(&self, req: &Request<'_>) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {

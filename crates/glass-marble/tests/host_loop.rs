@@ -295,7 +295,6 @@ fn lanes(
         None,
         LiveStore::in_data_dir(root),
         EventBus::default(),
-        Duration::from_secs(30),
         cancels,
     )
     .expect("two lanes")
@@ -436,7 +435,6 @@ fn two_chats_run_at_the_same_time_on_separate_lanes() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -531,7 +529,6 @@ fn everyone_waiting_for_its_first_conversation_stays_on_one_engine() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .unwrap();
@@ -652,7 +649,6 @@ fn a_conversation_returns_to_its_lane_after_a_restart() {
         Some(Arc::clone(&store)),
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -690,7 +686,6 @@ fn a_conversation_returns_to_its_lane_after_a_restart() {
         Some(Arc::clone(&store)),
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -846,7 +841,6 @@ fn a_slow_lane_start_does_not_hold_up_another_chat() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .expect("two lanes");
@@ -1111,7 +1105,6 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
         None,
         LiveStore::in_data_dir(&root),
         EventBus::default(),
-        Duration::from_secs(30),
         CancelRegistry::default(),
     )
     .unwrap();
@@ -1638,6 +1631,84 @@ fn a_restarted_engine_keeps_the_durable_conversation() {
 }
 
 #[test]
+fn a_generation_left_open_in_core_is_aborted_before_the_next_turn() {
+    if !python3_available() {
+        return;
+    }
+    let root = workspace("stale-pending");
+    let script = write_fake_runtime(&root);
+    let storage_dir = root.join("sessions");
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--stale-pending");
+    let mut conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        EventBus::default(),
+    )
+    .unwrap();
+
+    let reply = run_turn(
+        &turn("after a restart", None),
+        &mut conversation,
+        TurnOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reply.text, "handled after a restart");
+
+    let _ = conversation.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_chat_whose_core_session_is_gone_gets_a_fresh_one() {
+    if !python3_available() {
+        return;
+    }
+    let root = workspace("forgotten-session");
+    let script = write_fake_runtime(&root);
+    let storage_dir = root.join("sessions");
+    let mut python = Command::new("python3");
+    python.arg(&script).arg("runtime").arg("--forget-once");
+    let mut conversation = Conversation::spawn_with_router(
+        python,
+        &root,
+        &storage_dir,
+        HostPolicy::approving(),
+        ApprovalInbox::default(),
+        ToolRouter::new(&root).unwrap(),
+        EventBus::default(),
+    )
+    .unwrap();
+
+    let reply = run_turn(
+        &turn("after the data was reset", None),
+        &mut conversation,
+        TurnOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reply.text, "handled after the data was reset");
+    fn contains(dir: &std::path::Path, name: &str) -> bool {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let path = entry.path();
+                path.file_name().is_some_and(|file| file == name)
+                    || (path.is_dir() && contains(&path, name))
+            })
+    }
+    assert!(contains(&root, "fixture-forgot-conversation"));
+
+    let _ = conversation.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_cancelled_turn_leaves_no_stale_reply_for_the_next_turn() {
     if !python3_available() {
         return;
@@ -1746,7 +1817,6 @@ fn a_stop_request_interrupts_a_governed_tool_that_is_already_running() {
             &mut conversation,
             TurnOptions {
                 cancel: Some(&cancelled),
-                timeout: std::time::Duration::from_secs(20),
                 ..TurnOptions::default()
             },
         )

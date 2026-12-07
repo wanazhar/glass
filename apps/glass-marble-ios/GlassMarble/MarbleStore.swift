@@ -116,6 +116,7 @@ final class MarbleStore: ObservableObject {
     }
     @Published private(set) var activeTaskId: String?
     @Published var errorMessage: String?
+    @Published var humanInput: MarbleHumanInputRequest?
     /// Last accepted Prism change, shown inside the Prism sheet.
     @Published var prismNotice: String?
     @Published var needsToken = false
@@ -220,6 +221,10 @@ final class MarbleStore: ObservableObject {
     }
 
     var isWorking: Bool { activeTaskId != nil }
+
+    func isHeldByPause(in conversationId: String?) -> Bool {
+        state.tasks.heldByPause(control.paused, in: conversationId)
+    }
 
     var everyoneHistoryLoading: Bool {
         #if DEBUG
@@ -1121,6 +1126,12 @@ final class MarbleStore: ObservableObject {
         return image
     }
 
+    func loadAttachmentData(_ attachment: MarbleAttachment) async throws -> Data {
+        try await withChatClient {
+            try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+        }
+    }
+
     func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
         if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
         let data = try await withChatClient {
@@ -1346,14 +1357,9 @@ final class MarbleStore: ObservableObject {
         }
         var presentation = MarbleFollowUpPresentation(entries: entries, queue: queue, conversationId: conversationId)
         if let conversationId, !conversationId.isEmpty {
-            let transcriptTexts = Set(transcript(for: conversationId).filter { $0.kind == "user" }.map(\.text))
-            for task in state.tasks where task.status == "queued" && task.conversationId == conversationId {
-                guard !task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                guard !transcriptTexts.contains(task.prompt) else { continue }
-                if seen.insert(task.id).inserted {
-                    presentation.unmatched.append(MarbleQueuedFollowUp(id: task.id, text: task.prompt, position: nil))
-                }
-            }
+            presentation.markQueued(state.tasks.filter {
+                $0.status == "queued" && $0.conversationId == conversationId && !seen.contains($0.id)
+            })
         }
         return presentation
     }
@@ -1789,6 +1795,18 @@ final class MarbleStore: ObservableObject {
         await refresh()
     }
 
+    /// Forget the tool tips one agent saved; later chats start without them.
+    func clearToolTips(_ id: String) async {
+        guard let client else { return }
+        do {
+            try await client.clearToolTips(id: id)
+            errorMessage = nil
+        } catch {
+            presentError(error)
+        }
+        await refresh()
+    }
+
     /// Default-Marble turns this iPhone started from Everyone.
     @Published private(set) var everyoneTaskIds: Set<String> = []
 
@@ -1975,6 +1993,93 @@ final class MarbleStore: ObservableObject {
     }
 
     /// Choose the model new conversations use; `nil` means the engine default.
+    @Published var availableModels: [MarbleModelList.Model] = []
+    @Published var providerStatus: MarbleAuthStatus?
+
+    func loadModels() async {
+        guard let client else { return }
+        if let list = try? await client.models() { availableModels = list.models }
+    }
+
+
+    func commands() async -> [MarbleCommand] {
+        guard let client else { return [] }
+        return (try? await client.commands()) ?? []
+    }
+
+    func refreshHumanInput() async {
+        guard let client else { humanInput = nil; return }
+        let open = (try? await client.humanInputRequests()) ?? []
+        if let current = humanInput, open.contains(current) { return }
+        humanInput = open.first
+    }
+
+    /// Answer the open request; returns a problem to show, or nil once sent.
+    func answerHumanInput(
+        _ request: MarbleHumanInputRequest, secret: String?, answers: [[String]]? = nil
+    ) async -> String? {
+        guard let client else { return "Marble isn't connected to your host." }
+        do {
+            try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
+            humanInput = nil
+            await refreshHumanInput()
+            return nil
+        } catch {
+            if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
+                humanInput = nil
+                await refreshHumanInput()
+                return nil
+            }
+            return error.localizedDescription
+        }
+    }
+
+    func runCommand(_ name: String, conversationId: String) async -> String {
+        guard let client else { return "Marble isn't connected to your host." }
+        do {
+            return try await client.runCommand(name: name, conversationId: conversationId)
+        } catch {
+            return error.localizedDescription
+        }
+    }
+    func loadProviderStatus() async {
+        guard let client else { return }
+        providerStatus = try? await client.authStatus()
+    }
+
+    func conversationStats(_ id: String) async -> MarbleConversationStats? {
+        guard let client else { return nil }
+        do {
+            return try await client.conversationStats(id: id)
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    /// Returns the new chat's id.
+    func fork(conversationId id: String, from entryId: String?) async -> String? {
+        guard let client else { return nil }
+        do {
+            let created = try await client.forkConversation(id: id, entryId: entryId)
+            await refresh()
+            return created.id
+        } catch {
+            presentError(error)
+            return nil
+        }
+    }
+
+    func rewind(conversationId id: String, to entryId: String) async {
+        guard let client else { return }
+        do {
+            try await client.rewindConversation(id: id, entryId: entryId)
+        } catch {
+            presentError(error)
+        }
+        await refresh()
+    }
+
     func setModel(_ model: String?) async {
         guard let client else { return }
         do {
@@ -2793,6 +2898,8 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
         case "cancel_requested":
             errorMessage = nil
+        case "human_input", "human_input_closed":
+            Task { await refreshHumanInput() }
         case "turn_start":
             if !event.taskId.isEmpty && buffers.taskId != event.taskId {
                 buffers = LiveBuffers(taskId: event.taskId)
@@ -3058,7 +3165,8 @@ extension MarbleStore {
         )
         state.prism?.marbles[1].card = .init(
             voice: "Warm", model: "Fixture model",
-            tools: .init(native: true, allowed: ["glass.workspace.read", "glass.workspace.search"])
+            tools: .init(native: ["web_search", "web_fetch"], allowed: ["glass.workspace.read", "glass.workspace.search"]),
+            inEveryone: true
         )
         state.tasks.append(MarbleTask(
             id: "task-ben-1", conversationId: "fixture-ben", status: "running",

@@ -28,19 +28,21 @@ const MAX_AUXILIARY_RESPONSES: usize = 8;
 /// Bound on request ids remembered until their response arrives, so a runtime
 /// that never answers a steer cannot grow this table without limit.
 const MAX_OUTSTANDING_RESPONSES: usize = 64;
+/// How long Core may take to load a conversation before its first reply.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(600);
 /// Refusal recorded for a governed call whose approval wait a stop request
 /// ended, so the model learns the call never ran.
 const CANCELLED_APPROVAL: &str = "cancelled before this tool call ran";
 
 /// Product instructions for a marble conversation.
 pub const SESSION_INSTRUCTIONS: &str = "You are a durable collaborator working inside the \
-     user's workspace. Core executes your file and shell tools; the `glass.workspace.*` tools are \
-     governed integrations that Marble's own control layer classifies before they run, and the human \
-     answers anything that layer leaves open. A refusal names the rule behind it, so adapt instead of \
-     retrying the same call. Keep changes legible and reversible, say what you changed, and surface \
-     attribution when you act on the human's behalf.";
+     user's workspace. Your tools are exactly the ones in the generated tool list below; Marble's \
+     own control layer classifies the `glass.*` ones before they run, and the human answers anything \
+     that layer leaves open. A refusal names the rule behind it, so adapt instead of retrying the same \
+     call. Keep changes legible and reversible, say what you changed, and surface attribution when you \
+     act on the human's behalf.";
 
-const TOOL_GUIDANCE: &str = "Use your tools (web_search/web_fetch) whenever the user asks for current or factual information you cannot be sure of. Never say you searched or checked without actually calling the tool.";
+const TOOL_GUIDANCE: &str = "Use a tool whenever the request needs current or factual information you cannot be sure of, and only the tools listed for you. Never say you searched, checked, captured or made something without actually calling the tool.";
 const CONVERSATIONAL_GUIDANCE: &str = "Match the length of the message: greetings and small talk get one or two sentences, with no unsolicited speeches or monologues. Expand only when asked or when the task needs it.";
 pub(crate) const REPLY_PRIVACY_GUIDANCE: &str =
     "Keep reasoning and planning private; put only the final answer in your reply.";
@@ -137,6 +139,9 @@ struct ToolRows {
     details: HashMap<String, (Instant, crate::state::ToolDetails)>,
 }
 
+/// How Core's answer to a call from a rejected, unexecuted batch begins.
+const REJECTED_BEFORE_RUNNING: &str = "error: tool call validation failed:";
+
 impl ToolRows {
     fn normalize(&self, event: &mut RuntimeEvent) {
         if !matches!(event.kind.as_str(), "tool_start" | "tool_end") {
@@ -166,6 +171,19 @@ impl ToolRows {
         if id.is_empty() {
             return false;
         }
+        // Core rejects a malformed batch before running any of it and asks the
+        // model again; the corrected calls get their own rows. A call that
+        // never ran is not a tool failure the person should see.
+        if event.kind == "tool_end"
+            && data["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(REJECTED_BEFORE_RUNNING))
+        {
+            self.details.remove(id);
+            let before = self.rows.len();
+            self.rows.retain(|row| row.0 != id);
+            return self.rows.len() != before;
+        }
         if event.kind == "tool_start" {
             self.details.entry(id.to_string()).or_insert_with(|| {
                 let command = data["arguments"]["command"]
@@ -188,11 +206,14 @@ impl ToolRows {
             });
         } else if let Some((start, detail)) = self.details.get_mut(id) {
             detail.elapsed_ms = Some(start.elapsed().as_millis() as u64);
-            detail.output = data["text"].as_str().unwrap_or_default().into();
+            detail.output =
+                crate::memory::strip_controls(data["text"].as_str().unwrap_or_default());
         }
         let existing = self.rows.iter().position(|row| row.0 == id);
         let status = if event.kind == "tool_start" {
             "running"
+        } else if data["refused"].as_bool().unwrap_or(false) {
+            "refused"
         } else if data["isError"].as_bool().unwrap_or(false) {
             "failed"
         } else {
@@ -263,47 +284,153 @@ impl CancelToken<'_> {
 }
 
 pub(crate) struct RunBudget {
-    limit: usize,
     tools: HashSet<String>,
+    signed: HashSet<String>,
     completed: Vec<String>,
     stop: Option<(String, Instant)>,
+    /// Last call signature and how many times in a row it repeated.
+    last_call: Option<(String, usize)>,
+    /// Failed calls in a row since the last success.
+    failures: usize,
+    /// Calls started and not yet ended; a parallel batch is judged whole.
+    running: HashSet<String>,
+    /// Whether a call in the running batch has succeeded.
+    batch_worked: bool,
+    /// Finished batches in a row in which every call failed.
+    failed_batches: usize,
+    /// Distinct errors of the current failure run, so a pause names its cause.
+    errors: Vec<String>,
+    /// Text the turn streamed before it stopped, so a capped reply keeps it.
+    findings: String,
+    /// The turn handed off or delegated, so it ends without a reply.
+    routed: bool,
 }
 
 impl RunBudget {
-    pub(crate) fn new(limit: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            limit,
             tools: HashSet::new(),
+            signed: HashSet::new(),
             completed: Vec::new(),
             stop: None,
+            last_call: None,
+            failures: 0,
+            running: HashSet::new(),
+            batch_worked: false,
+            failed_batches: 0,
+            errors: Vec::new(),
+            findings: String::new(),
+            routed: false,
         }
     }
 
     fn observe(&mut self, event: &RuntimeEvent) {
+        if event.kind == "text"
+            && let Some(text) = event.data["text"].as_str()
+            && self.findings.len() < 16 * 1024
+        {
+            self.findings.push_str(text);
+        }
         if let Some(id) = event.data["callId"].as_str() {
+            let tool = event.data["tool"]
+                .as_str()
+                .or_else(|| event.data["name"].as_str())
+                .unwrap_or_default();
             if event.kind == "tool_start" {
                 self.tools.insert(id.to_owned());
-            } else if event.kind == "tool_end"
-                && self.tools.contains(id)
-                && event.data["isError"].as_bool() != Some(true)
-                && let Some(label) = event.data["tool"].as_str()
-                && !self.completed.iter().any(|known| known == label)
-            {
-                self.completed.push(label.to_owned());
+                if self.running.is_empty() {
+                    self.batch_worked = false;
+                }
+                self.running.insert(id.to_owned());
+                // Core reports native calls with a `title` instead of raw
+                // arguments, and a host call can be announced before its
+                // arguments arrive; each call is compared once it has either.
+                let arguments = &event.data["arguments"];
+                let arguments = if arguments.is_null() {
+                    &event.data["title"]
+                } else {
+                    arguments
+                };
+                if !arguments.is_null() && self.signed.insert(id.to_owned()) {
+                    let signature = format!("{tool}:{arguments}");
+                    self.last_call = Some(match self.last_call.take() {
+                        Some((last, count)) if last == signature => (last, count + 1),
+                        _ => (signature, 1),
+                    });
+                }
+            } else if event.kind == "tool_end" && self.tools.contains(id) {
+                self.running.remove(id);
+                if event.data["isError"].as_bool() == Some(true) {
+                    self.failures += 1;
+                    let cause = event.data["text"]
+                        .as_str()
+                        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                        .unwrap_or("it failed without a message");
+                    let cause: String = cause.chars().take(160).collect();
+                    let error = format!("{} ({cause})", crate::toolbook::label(tool));
+                    if !self.errors.contains(&error) && self.errors.len() < 3 {
+                        self.errors.push(error);
+                    }
+                } else {
+                    self.failures = 0;
+                    self.failed_batches = 0;
+                    self.errors.clear();
+                    self.batch_worked = true;
+                    let label = crate::toolbook::label(tool);
+                    if !tool.is_empty() && !self.completed.contains(&label) {
+                        self.completed.push(label);
+                    }
+                }
+                if self.running.is_empty() && !self.batch_worked {
+                    self.failed_batches += 1;
+                }
             }
         }
     }
 
+    /// Why the turn should stop now, if it should: a loop or no progress.
+    /// Counters never end a turn; only the work itself does.
+    fn exceeded(&self) -> Option<String> {
+        if self
+            .last_call
+            .as_ref()
+            .is_some_and(|(_, count)| *count >= crate::turn::REPEAT_LIMIT)
+        {
+            return Some("the same tool call repeated without new results".into());
+        }
+        // A call still running in the same batch may be the one that works,
+        // and the model gets rounds to react to errors before the turn pauses.
+        (self.running.is_empty()
+            && self.failures >= crate::turn::NO_PROGRESS_LIMIT
+            && self.failed_batches >= crate::turn::NO_PROGRESS_ROUNDS)
+            .then(|| {
+                format!(
+                    "{} tool calls in a row failed without progress",
+                    crate::turn::NO_PROGRESS_LIMIT
+                )
+            })
+    }
+
     pub(crate) fn reply(&self) -> Option<String> {
+        if self.routed {
+            return None;
+        }
         let (reason, _) = self.stop.as_ref()?;
-        Some(if self.completed.is_empty() {
-            format!("Stopped at my {reason}. No tool calls completed successfully.")
-        } else {
-            format!(
-                "Stopped at my {reason}. Completed tools: {}.",
-                self.completed.join(", ")
-            )
-        })
+        let mut reply = String::new();
+        let findings = self.findings.trim();
+        if !findings.is_empty() {
+            reply.push_str(findings);
+            reply.push_str("\n\n");
+        }
+        reply.push_str(&format!("I paused here: {reason}."));
+        if !self.errors.is_empty() {
+            reply.push_str(&format!(" What blocked me: {}.", self.errors.join("; ")));
+        }
+        if !self.completed.is_empty() {
+            reply.push_str(&format!(" So far I used {}.", self.completed.join(", ")));
+        }
+        reply.push_str(" Say \"continue\" and I'll pick up from what I found.");
+        Some(reply)
     }
 }
 
@@ -359,6 +486,7 @@ impl ApprovalInbox {
                 tool: tool.to_string(),
                 arguments,
                 conflict,
+                conversation_id: None,
             },
         );
         self.senders_map().insert(request_id.to_string(), sender);
@@ -380,6 +508,16 @@ impl ApprovalInbox {
     }
 
     /// Snapshot of tool requests still awaiting an explicit decision.
+    /// Name the chat a pending request belongs to, so only that chat shows
+    /// its card.
+    pub fn place(&self, request_id: &str, conversation_id: &str) {
+        if let Some(pending) = self.pending_map().get_mut(request_id)
+            && !conversation_id.is_empty()
+        {
+            pending.conversation_id = Some(conversation_id.to_owned());
+        }
+    }
+
     pub fn pending(&self) -> Vec<PendingApproval> {
         self.pending_map().values().cloned().collect()
     }
@@ -454,7 +592,15 @@ pub struct Conversation {
     router: ToolRouter,
     suppress_tools: bool,
     agent_tools: Option<AgentTools>,
-    tool_limit: usize,
+    /// A budget stop left the engine busy; replace it before the next turn.
+    stale_runtime: bool,
+    /// The current turn handed off or delegated and ends without a reply.
+    routed: bool,
+    /// Marble names this conversation's owner may ask, for the ask enum.
+    roster: Vec<String>,
+    is_lead: bool,
+    /// The posture is read-only, so Core's write-capable tools are withheld.
+    read_only_posture: bool,
     events: EventBus,
     model: Option<String>,
     card_model: Option<String>,
@@ -711,13 +857,37 @@ fn sandbox_conversation_runtime(
         parameter.push(path);
         sandbox.arg("-D").arg(parameter);
     }
-    let mut executable = std::ffi::OsString::from("EXECUTABLE=");
-    executable.push(&program);
-    sandbox.arg("-D").arg(executable);
-    sandbox
-        .args([
-            "-p",
-            r#"(version 1)
+    let gitconfig = std::env::var_os("HOME")
+        .map(|home| Path::new(&home).join(".gitconfig"))
+        .unwrap_or_else(|| PathBuf::from("/dev/null"));
+    let toolchain = |variable: &str, folder: &str| {
+        std::env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(folder)))
+            .unwrap_or_else(|| PathBuf::from("/dev/null"))
+    };
+    let rustup = toolchain("RUSTUP_HOME", ".rustup");
+    let cargo = toolchain("CARGO_HOME", ".cargo");
+    let cargo_credentials = cargo.join("credentials.toml");
+    let cargo_credentials_legacy = cargo.join("credentials");
+    for (key, path) in [
+        ("EXECUTABLE", program.as_path()),
+        ("GITCONFIG", gitconfig.as_path()),
+        ("RUSTUP_HOME", rustup.as_path()),
+        ("CARGO_HOME", cargo.as_path()),
+        ("CARGO_CREDENTIALS", cargo_credentials.as_path()),
+        (
+            "CARGO_CREDENTIALS_LEGACY",
+            cargo_credentials_legacy.as_path(),
+        ),
+    ] {
+        let mut parameter = std::ffi::OsString::from(format!("{key}="));
+        parameter.push(path);
+        sandbox.arg("-D").arg(parameter);
+    }
+    let profile = sandbox_profile_with_credential_denies(
+        r#"(version 1)
 (allow default)
 (deny file-read*)
 (allow file-read-metadata)
@@ -738,16 +908,34 @@ fn sandbox_conversation_runtime(
     (subpath "/usr/share")
     (subpath "/usr/local/bin")
     (subpath "/usr/local/lib")
+    (regex #"^/Applications/Xcode[^/]*\.app/Contents/")
+    (subpath "/Library/Developer/CommandLineTools")
+    (subpath "/Library/Developer/PrivateFrameworks")
+    (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
     (subpath "/usr/local/Cellar")
     (subpath "/opt/homebrew/bin")
     (subpath "/opt/homebrew/lib")
     (subpath "/opt/homebrew/Cellar")
+    (subpath "/opt/homebrew/opt")
+    (subpath "/opt/homebrew/etc")
+    (subpath "/opt/homebrew/share")
+    (subpath (param "RUSTUP_HOME"))
+    (subpath (param "CARGO_HOME"))
     (subpath "/private/etc/ssl")
     (literal "/private/etc/hosts")
     (literal "/private/etc/resolv.conf")
     (literal "/private/etc/services")
+    (literal "/private/etc/passwd")
     (subpath "/private/var/db/dyld")
     (subpath "/private/var/db/timezone")
+    (subpath "/private/tmp")
+    (subpath "/private/var/tmp")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/T/tmp\.[A-Za-z0-9]+(/|$)")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/T/TemporaryItems/NSIRD_xcodebuild_")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang(/|$)")
+    (literal (param "GITCONFIG"))
     (literal "/dev/null")
     (literal "/dev/random")
     (literal "/dev/urandom"))
@@ -755,6 +943,13 @@ fn sandbox_conversation_runtime(
     (require-all
         (require-not (subpath (param "SESSION")))
         (require-not (subpath (param "WORKSPACE")))
+        (require-not (subpath "/private/tmp"))
+        (require-not (subpath "/private/var/tmp"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/tmp\.[A-Za-z0-9]+(/|$)"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/TemporaryItems/NSIRD_xcodebuild_"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/"))
+        (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang(/|$)"))
         (require-not (literal "/dev/null"))))
 (deny file-read-data
     (require-all
@@ -762,7 +957,10 @@ fn sandbox_conversation_runtime(
         (require-not (subpath (param "SESSION")))
         (require-not (subpath (param "WORKSPACE")))))
 (deny file-read-data file-write* (subpath (param "CORE_CONFIG")))"#,
-        ])
+    );
+    sandbox
+        .arg("-p")
+        .arg(profile)
         .arg(program)
         .args(command.get_args());
     for (key, value) in command.get_envs() {
@@ -779,10 +977,115 @@ fn sandbox_conversation_runtime(
         sandbox.env(key, session.join(".tmp"));
     }
     sandbox.env("XDG_DATA_HOME", session.join(".core-data"));
+    // Apple's Python writes bytecode under ~/Library/Caches, outside the chat.
+    sandbox.env("PYTHONPYCACHEPREFIX", session.join(".tmp").join("pycache"));
     sandbox
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn sandbox_profile_with_credential_denies(profile: &str) -> String {
+    format!(
+        "{profile}\n\
+         (deny file-read-data (literal (param \"CARGO_CREDENTIALS\")))\n\
+         (deny file-read-data (literal (param \"CARGO_CREDENTIALS_LEGACY\")))"
+    )
+}
+
+/// The file where Core keeps a private chat's saved memories (neuralnets):
+/// Core's data home, keyed by the chat workspace's path.
+pub(crate) fn chat_memory_file(conversation_root: &Path, cwd: &Path) -> Option<PathBuf> {
+    let home = if cfg!(target_os = "macos") {
+        Some(conversation_root.join(".core-data"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    }?;
+    let cwd = cwd.canonicalize().ok()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, cwd.as_os_str().as_encoded_bytes());
+    let name: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(
+        home.join("glass-core/neuralnets")
+            .join(format!("{name}.json")),
+    )
+}
+
+/// Keep the chat's memories as they were before the turn at `checkpoint`, so
+/// a rewind or fork to that point does not bring back what later turns saved.
+pub(crate) fn keep_memory_at(conversation_root: &Path, cwd: &Path, checkpoint: &str) {
+    if let Some(file) = chat_memory_file(conversation_root, cwd) {
+        keep_file_at(&file, &conversation_root.join(".memory-at"), checkpoint);
+    }
+}
+
+/// Put the chat's memories back as they were before the turn at `checkpoint`.
+pub(crate) fn restore_memory_at(
+    snapshots: &Path,
+    conversation_root: &Path,
+    cwd: &Path,
+    checkpoint: &str,
+) -> bool {
+    chat_memory_file(conversation_root, cwd)
+        .is_some_and(|file| restore_file_at(&file, &snapshots.join(".memory-at"), checkpoint))
+}
+
+fn keep_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) {
+    let kept = dir.join(format!("{checkpoint}.json"));
+    let absent = dir.join(format!("{checkpoint}.none"));
+    if kept.exists() || absent.exists() || std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let saved = match std::fs::read(file) {
+        Ok(bytes) => std::fs::write(&kept, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::write(&absent, b""),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not keep this chat's memories for rewind");
+    }
+}
+
+fn restore_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) -> bool {
+    let kept = dir.join(format!("{checkpoint}.json"));
+    let restored = if kept.is_file() {
+        file.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(&kept, file).map(drop))
+    } else if dir.join(format!("{checkpoint}.none")).exists() {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    } else {
+        return false;
+    };
+    restored
+        .inspect_err(|error| tracing::warn!(%error, "could not rewind this chat's memories"))
+        .is_ok()
+}
+
 impl Conversation {
+    /// Add a settled turn's token usage to its task, for chat stats.
+    pub(crate) fn record_usage(&self, task_id: &str, usage: Option<&serde_json::Value>) {
+        let (Some(product), Some(usage)) = (&self.product, usage) else {
+            return;
+        };
+        let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = state.task_usage.entry(task_id.to_owned()).or_default();
+        entry.input_tokens += usage["input"].as_u64().unwrap_or(0);
+        entry.output_tokens += usage["output"].as_u64().unwrap_or(0);
+        entry.cache_read_tokens += usage["cacheRead"].as_u64().unwrap_or(0);
+    }
+
     pub fn spawn(
         command: Command,
         cwd: &Path,
@@ -835,7 +1138,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &router, &events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -851,7 +1154,11 @@ impl Conversation {
             router,
             suppress_tools: false,
             agent_tools: None,
-            tool_limit: crate::turn::DEFAULT_TOOL_LIMIT,
+            stale_runtime: false,
+            routed: false,
+            roster: Vec::new(),
+            is_lead: false,
+            read_only_posture: false,
             events,
             model: None,
             card_model: None,
@@ -966,6 +1273,7 @@ impl Conversation {
             record.needs_engine_session = true;
             record.engine_conversation_id.clear();
             record.checkpoints.clear();
+            record.checkpoint_engines.clear();
             record.retry_task_id.clear();
         }
         drop(state);
@@ -1025,8 +1333,10 @@ impl Conversation {
         scoped.card_model.clone_from(&self.card_model);
         scoped.speaker.clone_from(&self.speaker);
         scoped.knowledge_owner.clone_from(&self.knowledge_owner);
-        scoped.tool_limit = self.tool_limit;
         scoped.agent_tools.clone_from(&self.agent_tools);
+        scoped.roster.clone_from(&self.roster);
+        scoped.is_lead = self.is_lead;
+        scoped.read_only_posture = self.read_only_posture;
         scoped.steering = self.steering.take();
         #[cfg(target_os = "macos")]
         {
@@ -1052,16 +1362,27 @@ impl Conversation {
         self.steering = scoped.steering.take();
     }
 
-    pub(crate) fn set_tool_limit(&mut self, limit: usize) {
-        self.tool_limit = limit;
-    }
-
     pub(crate) fn cwd(&self) -> &Path {
         &self.cwd
     }
 
     pub(crate) fn set_agent_tools(&mut self, tools: Option<AgentTools>) {
         self.agent_tools = tools;
+    }
+
+    /// Who this Marble can ask and whether it leads; both shape its catalog.
+    pub(crate) fn set_roster(&mut self, roster: Vec<String>, is_lead: bool) {
+        self.roster = roster;
+        self.is_lead = is_lead;
+    }
+
+    /// Whether the turn that just ran handed off or delegated; clears it.
+    pub(crate) fn take_routed(&mut self) -> bool {
+        std::mem::take(&mut self.routed)
+    }
+
+    pub(crate) fn set_read_only_posture(&mut self, read_only: bool) {
+        self.read_only_posture = read_only;
     }
 
     pub(crate) fn set_session_limits(
@@ -1076,29 +1397,55 @@ impl Conversation {
     }
 
     fn tool_options(&self, suppress: bool) -> SessionOptions {
-        let mut options = if suppress {
+        let options = if suppress {
             SessionOptions::host(self.cwd.clone(), Vec::new())
         } else {
-            let mut catalog = ToolRouter::catalog();
+            let mut catalog = ToolRouter::catalog_for(&self.roster);
             if let Some(policy) = &self.agent_tools {
-                catalog.retain(|tool| policy.allows(&tool.name));
-                if !policy.native {
-                    SessionOptions::host(self.cwd.clone(), catalog)
-                } else {
-                    SessionOptions::mixed(self.cwd.clone(), catalog)
+                let lead = self.is_lead;
+                catalog.retain(|tool| {
+                    let name = tool.name.as_str();
+                    let lead_only = crate::tools::LEAD_TOOLS.contains(&name);
+                    (policy.allows(name) || crate::toolbook::always_held(name))
+                        && (!lead_only || lead)
+                        && (!matches!(
+                            name,
+                            crate::tools::MARBLE_ASK
+                                | crate::tools::MARBLE_HANDOFF
+                                | crate::tools::MARBLE_DELEGATE
+                        ) || !self.roster.is_empty())
+                });
+                let mut native: Vec<String> = policy
+                    .native
+                    .iter()
+                    .filter(|name| name.as_str() != crate::tools::BROWSER_TOOLS)
+                    .filter(|name| name.as_str() != "subagent" || policy.pebble_limit() > 0)
+                    .cloned()
+                    .collect();
+                if self.read_only_posture {
+                    native.retain(|name| !crate::tools::CORE_WRITE_TOOLS.contains(&name.as_str()));
                 }
+                let browser = policy.browser() && !self.read_only_posture;
+                if native.is_empty() && !browser {
+                    return self.finish_options(SessionOptions::host(self.cwd.clone(), catalog));
+                }
+                let mut options = SessionOptions::mixed(self.cwd.clone(), catalog);
+                options.native_tools = Some(native);
+                options.browser_tools = Some(browser);
+                options.subagent_limit = Some(policy.pebble_limit());
+                options
             } else {
                 SessionOptions::mixed(self.cwd.clone(), catalog)
             }
         };
+        self.finish_options(options)
+    }
+
+    fn finish_options(&self, mut options: SessionOptions) -> SessionOptions {
         options.image_input = Some(self.image_input);
         options.max_tokens = self.max_tokens;
         options.reasoning_budget = self.reasoning_budget;
         options
-    }
-
-    pub(crate) fn tool_limit(&self) -> usize {
-        self.tool_limit
     }
 
     /// Whether the engine transport has failed since the last restart.
@@ -1117,9 +1464,10 @@ impl Conversation {
     /// turn that lost its transport is already unanswerable, and pretending
     /// otherwise would hand a person a reply that was never delivered.
     pub fn ensure_runtime(&mut self) -> Result<bool, MarbleError> {
-        if !self.transport_failed {
+        if !self.transport_failed && !self.stale_runtime {
             return Ok(false);
         }
+        self.stale_runtime = false;
         self.restart()?;
         Ok(true)
     }
@@ -1154,7 +1502,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools"],"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
+            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &self.router, &self.events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -1251,6 +1599,69 @@ impl Conversation {
         self.knowledge_owner = owner.into();
     }
 
+    /// The manual generated from this Marble's real tools, rebuilt every turn
+    /// so a roster or settings edit reaches an existing chat.
+    fn tool_manual(
+        &self,
+        state: &crate::state::ProductState,
+        card: Option<&crate::prism::AgentCard>,
+        conversation_id: &str,
+    ) -> String {
+        let all = AgentTools {
+            native: crate::tools::all_native_tools(),
+            allowed: ToolRouter::catalog()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect(),
+            pebbles: None,
+        };
+        let policy = card.map(|card| &card.tools).unwrap_or(&all);
+        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &[]);
+        let group_round = crate::everyone::is_group_session(conversation_id);
+        if self.roster.is_empty() {
+            tools.retain(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    crate::tools::MARBLE_ASK
+                        | crate::tools::MARBLE_HANDOFF
+                        | crate::tools::MARBLE_DELEGATE
+                )
+            });
+        }
+        if self.read_only_posture {
+            tools.retain(|tool| {
+                !crate::tools::CORE_WRITE_TOOLS.contains(&tool.name.as_str())
+                    && !crate::tools::is_write_tool(&tool.name)
+            });
+        }
+        let others: Vec<(String, String)> = state
+            .prism
+            .marbles
+            .iter()
+            .filter(|marble| self.roster.contains(&marble.name))
+            .map(|marble| (marble.name.clone(), marble.role.clone()))
+            .collect();
+        let tips: Vec<String> = state
+            .tool_tips
+            .get(&self.knowledge_owner)
+            .map(|tips| {
+                tips.iter()
+                    .map(|tip| format!("{}: {}", tip.tool, tip.tip))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::toolbook::manual(&crate::toolbook::ManualInput {
+            name: &self.speaker,
+            is_lead: self.is_lead,
+            tools: &tools,
+            others: &others,
+            tips: &tips,
+            budget: &crate::turn::budget_note(),
+            group_round,
+            pebbles: policy.pebble_limit(),
+        })
+    }
+
     fn base_instructions(&self) -> String {
         self.instructions_fn
             .as_ref()
@@ -1339,6 +1750,60 @@ impl Conversation {
         )
     }
 
+    /// Abort generations Core still holds open in this conversation. A turn
+    /// only starts once the previous one settled for Marble, so anything left
+    /// pending or running here is a leftover from a host restart or a lost
+    /// reply, and Core would refuse to run the new task behind it.
+    fn abort_stale_generations(&mut self, engine_id: &str) -> Result<(), MarbleError> {
+        let mut cursor = String::new();
+        let mut stale = Vec::new();
+        loop {
+            let inspect = self.client.request(
+                "durable/inspect",
+                value!({"conversationId":engine_id,"cursor":cursor,"limit":128}),
+            );
+            let inspect_id = self.issue(inspect)?;
+            let page = self.pump(
+                &inspect_id,
+                Instant::now() + STARTUP_TIMEOUT,
+                None,
+                &mut |_| {},
+            )?;
+            for item in page["items"].as_array().into_iter().flatten() {
+                let task = &item["value"];
+                if item["type"] == "task"
+                    && task["owner"].is_null()
+                    && task["kind"]
+                        .as_str()
+                        .is_none_or(|kind| kind == "gc.generation")
+                    && matches!(
+                        task["status"].as_str(),
+                        Some("pending" | "running" | "waiting" | "completing")
+                    )
+                    && let Some(id) = task["id"].as_str()
+                {
+                    stale.push(id.to_owned());
+                }
+            }
+            match page["cursor"].as_str() {
+                Some(next) if page["hasMore"] == true && next != cursor => cursor = next.to_owned(),
+                _ => break,
+            }
+        }
+        for task in stale {
+            tracing::warn!(task = %task, "aborting a generation left open in Core");
+            let aborted = self.client.durable_abort(&task, false);
+            let abort_id = self.issue(aborted)?;
+            self.pump(
+                &abort_id,
+                Instant::now() + STARTUP_TIMEOUT,
+                None,
+                &mut |_| {},
+            )?;
+        }
+        Ok(())
+    }
+
     /// Admit one durable request and return its task id.
     pub fn submit(
         &mut self,
@@ -1377,7 +1842,40 @@ impl Conversation {
             }
             None => self.model.clone(),
         };
+        let forked = match record
+            .as_ref()
+            .and_then(|record| record.engine_fork.clone())
+        {
+            Some(fork) => {
+                let mut params = value!({"conversationId": fork.conversation});
+                if let Some(as_of) = fork.as_of {
+                    params["asOf"] = value!(as_of);
+                }
+                let request = self.client.request("durable/fork", params);
+                let id = self.issue(request)?;
+                let result = self.pump(&id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
+                let engine_id = result["conversationId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        MarbleError::Protocol("durable/fork returned no conversation id".into())
+                    })?
+                    .to_string();
+                if let Some(product) = &self.product {
+                    let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                    let record = state.conversation_mut(conversation_id);
+                    record.engine_fork = None;
+                    record.engine_conversation_id.clone_from(&engine_id);
+                    record.needs_engine_session = false;
+                    record.seed_context.clear();
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+                Some(engine_id)
+            }
+            None => None,
+        };
         let (mut engine_id, seed_context) = match &record {
+            _ if forked.is_some() => (forked.clone().unwrap_or_default(), String::new()),
             Some(record) if record.needs_engine_session => {
                 let engine_id = self.create_for_turn_using_model(chat_model.clone())?;
                 let mut seed = record.seed_context.clone();
@@ -1399,6 +1897,13 @@ impl Conversation {
             ),
             _ => (conversation_id.to_string(), String::new()),
         };
+        if forked.is_none()
+            && !record
+                .as_ref()
+                .is_some_and(|record| record.needs_engine_session)
+        {
+            self.abort_stale_generations(&engine_id)?;
+        }
         self.set_active(conversation_id, "");
         let mut input = input.clone();
         if !seed_context.is_empty() {
@@ -1434,14 +1939,13 @@ impl Conversation {
                     })
                     .is_some_and(|t| t.id == record.retry_task_id)
             });
-            if let Some(sequence) = record
-                .checkpoints
-                .get(&record.retry_task_id)
+            if let Some(at) = record
+                .checkpoint_at(&record.retry_task_id)
                 .filter(|_| latest)
             {
                 let request = self.client.request(
                     "durable/fork",
-                    value!({"conversationId":engine_id,"asOf":sequence}),
+                    value!({"conversationId":at.conversation,"asOf":at.as_of}),
                 );
                 let id = self.issue(request)?;
                 let result = self.pump(&id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
@@ -1459,6 +1963,15 @@ impl Conversation {
         self.suppress_tools = suppress_tools;
         let options = self.tool_options(suppress_tools);
         let mut agent = value!({"toolMode":options.tool_mode, "tools":options.tools});
+        if let Some(native) = &options.native_tools {
+            agent["nativeTools"] = value!(native);
+        }
+        if let Some(browser) = options.browser_tools {
+            agent["browserTools"] = value!(browser);
+        }
+        if let Some(limit) = options.subagent_limit {
+            agent["subagentLimit"] = value!(limit);
+        }
         if self.can_scope_runtime() && crate::everyone::is_group_session(conversation_id) {
             agent["cwd"] = value!(self.cwd);
         }
@@ -1515,6 +2028,8 @@ impl Conversation {
             instructions.push_str(&format!(
                 "\nCasual voice: {voice}. Stay professional for serious work.\n"
             ));
+            instructions.push_str(&self.tool_manual(&state, card.as_ref(), conversation_id));
+            instructions.push('\n');
             let shared_chat = crate::everyone::is_session(conversation_id);
             let thread = state
                 .threads
@@ -1536,30 +2051,91 @@ impl Conversation {
                         .teaching_instructions(&self.knowledge_owner, prompt),
                 );
             } else {
-                instructions.push_str(&state.memory.turn_instructions(
-                    &self.knowledge_owner,
-                    thread,
-                    shared_chat,
-                    prompt,
-                ));
+                let hidden_facts = state
+                    .conversations
+                    .iter()
+                    .find(|record| record.id == conversation_id)
+                    .map(|record| record.hidden_facts.clone())
+                    .unwrap_or_default();
+                if hidden_facts.is_empty() {
+                    instructions.push_str(&state.memory.turn_instructions(
+                        &self.knowledge_owner,
+                        thread,
+                        shared_chat,
+                        prompt,
+                    ));
+                } else {
+                    let mut memory = state.memory.clone();
+                    memory.facts.retain(|fact| !hidden_facts.contains(&fact.id));
+                    instructions.push_str(&memory.turn_instructions(
+                        &self.knowledge_owner,
+                        thread,
+                        shared_chat,
+                        prompt,
+                    ));
+                }
             }
             agent["instructions"] = value!(instructions);
         }
         let configure = self.client.request(
             "durable/configure",
-            value!({"conversationId":engine_id, "agent":agent}),
+            value!({"conversationId":engine_id, "agent":agent.clone()}),
         );
         let configure_id = self.issue(configure)?;
-        self.pump(
+        match self.pump(
             &configure_id,
             Instant::now() + TURN_TIMEOUT,
             None,
             &mut |_| {},
-        )?;
+        ) {
+            Err(error)
+                if forked.is_none() && error.to_string().contains("unknown conversation") =>
+            {
+                // Core lost this chat's session (its data was removed or
+                // reset); start a fresh one rather than failing every turn.
+                tracing::warn!(conversation = %engine_id, "Core has no session for this chat; starting a new one");
+                engine_id = self.create_for_turn_using_model(chat_model.clone())?;
+                if let Some(product) = &self.product {
+                    let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                    state
+                        .conversation_mut(conversation_id)
+                        .engine_conversation_id
+                        .clone_from(&engine_id);
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+                let configure = self.client.request(
+                    "durable/configure",
+                    value!({"conversationId":engine_id, "agent":agent}),
+                );
+                let configure_id = self.issue(configure)?;
+                self.pump(
+                    &configure_id,
+                    Instant::now() + TURN_TIMEOUT,
+                    None,
+                    &mut |_| {},
+                )?;
+            }
+            result => {
+                result?;
+            }
+        }
         let snapshot = self.inspect_conversation(&engine_id)?;
         let checkpoint = snapshot["sequence"]
             .as_u64()
             .ok_or_else(|| MarbleError::Protocol("durable/inspect returned no sequence".into()))?;
+        if record.as_ref().is_some_and(|record| record.private_storage)
+            && let Some(root) = self
+                .store
+                .as_ref()
+                .and_then(|store| store.conversation_root(conversation_id))
+        {
+            let at = crate::state::EngineFork {
+                conversation: engine_id.clone(),
+                as_of: Some(checkpoint),
+            };
+            keep_memory_at(&root, &self.cwd, &at.memory_key());
+        }
+        input.compact_first = record.as_ref().is_some_and(|record| record.compact_next);
         let submitted = self.client.durable_submit(&engine_id, request_id, &input);
         let submit_id = self.issue(submitted)?;
         let result = self.pump(&submit_id, Instant::now() + TURN_TIMEOUT, None, &mut |_| {})?;
@@ -1575,13 +2151,24 @@ impl Conversation {
         if let Some(product) = &self.product {
             let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
             let record = state.conversation_mut(conversation_id);
+            record.set_checkpoint(
+                task_id.clone(),
+                crate::state::EngineFork {
+                    conversation: engine_id.clone(),
+                    as_of: Some(checkpoint),
+                },
+            );
             record.engine_conversation_id = engine_id;
-            record.checkpoints.insert(task_id.clone(), checkpoint);
+            if input.compact_first {
+                record.compact_next = false;
+            }
             if retrying {
                 record.retry_task_id.clear();
             }
             if !seed_context.is_empty() {
                 record.seed_context.clear();
+            }
+            if input.compact_first || !seed_context.is_empty() {
                 crate::store::persist_optional(self.store.as_ref(), &state);
             }
         }
@@ -1760,25 +2347,25 @@ impl Conversation {
             if let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel) {
                 if let Some((_, grace)) = budget.stop {
                     if now >= grace {
-                        self.transport_failed = true;
+                        // The engine did not settle the stopped task in time.
+                        // The reply is still the budget's honest one; the
+                        // engine is replaced before the next turn without
+                        // calling this a transport failure.
+                        self.stale_runtime = true;
                         return Ok(Value::Null);
                     }
                 } else if !cancelled
                     && !token.is_requested()
-                    && (now >= deadline || budget.tools.len() >= budget.limit)
+                    && let Some(reason) = budget.exceeded()
                 {
-                    let reason = if now >= deadline {
-                        "time limit".into()
-                    } else {
-                        format!("limit of {} tools", budget.limit)
-                    };
-                    budget.stop = Some((reason, now + Duration::from_secs(2)));
+                    budget.stop = Some((reason, now + Duration::from_secs(15)));
                     if let Ok(id) = self.abort(token.task_id) {
                         auxiliary.push(id);
                     }
                 }
             }
             self.drain_steering(&mut auxiliary);
+            self.answer_human_input();
             if let Some(token) = cancel
                 && token.is_requested()
                 && !cancelled
@@ -1853,6 +2440,12 @@ impl Conversation {
                         continue;
                     }
                     tools.normalize(&mut event);
+                    if event.kind == "tool_end"
+                        && let Some(text) = event.data["text"].as_str()
+                        && text.contains("[[KNOWLEDGE ")
+                    {
+                        event.data["text"] = value!(crate::memory::strip_controls(text));
+                    }
                     if matches!(event.kind.as_str(), "tool_start" | "tool_end")
                         && ToolRouter::catalog()
                             .iter()
@@ -1869,7 +2462,7 @@ impl Conversation {
                     self.note_engine_tool(&event);
                     if !matches!(
                         event.kind.as_str(),
-                        "text" | "reasoning" | "text_block_start"
+                        "text" | "reasoning" | "text_block_start" | "compacted"
                     ) {
                         self.publish(&event.kind, event.data.clone());
                     }
@@ -1878,10 +2471,9 @@ impl Conversation {
                 Incoming::Tool { request_id, call } => {
                     if self.suppress_tools
                         || budget.as_ref().is_some_and(|budget| budget.stop.is_some())
-                        || self
-                            .agent_tools
-                            .as_ref()
-                            .is_some_and(|policy| !policy.allows(&call.name))
+                        || self.agent_tools.as_ref().is_some_and(|policy| {
+                            !policy.allows(&call.name) && !crate::toolbook::always_held(&call.name)
+                        })
                     {
                         self.client
                             .tool_result(
@@ -1892,7 +2484,7 @@ impl Conversation {
                                     .as_ref()
                                     .is_some_and(|budget| budget.stop.is_some())
                                 {
-                                    "This turn reached its limit."
+                                    "This turn paused at its budget; stop calling tools and summarise what you found."
                                 } else {
                                     "This tool is not on the agent's allowed tools list."
                                 },
@@ -1915,6 +2507,22 @@ impl Conversation {
                     self.publish(&start.kind, start.data.clone());
                     sink(&start);
                     let data = self.handle_tool(request_id, &call, cancel)?;
+                    if matches!(
+                        call.name.as_str(),
+                        crate::tools::MARBLE_HANDOFF | crate::tools::MARBLE_DELEGATE
+                    ) && data["isError"].as_bool() != Some(true)
+                        && let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel)
+                        && budget.stop.is_none()
+                    {
+                        // The routed Marbles answer from here; Lead stops at once.
+                        self.routed = true;
+                        budget.routed = true;
+                        budget.stop =
+                            Some((String::new(), Instant::now() + Duration::from_secs(15)));
+                        if let Ok(id) = self.abort(token.task_id) {
+                            auxiliary.push(id);
+                        }
+                    }
                     let end = RuntimeEvent {
                         kind: "tool_end".into(),
                         data,
@@ -1928,7 +2536,7 @@ impl Conversation {
                     self.publish(&end.kind, end.data.clone());
                     sink(&end);
                 }
-                Incoming::Unknown(_) => {}
+                Incoming::Unknown(frame) => self.receive_human_frame(&frame),
             }
         }
     }
@@ -2028,6 +2636,44 @@ impl Conversation {
     /// Apply every queued correction to the turn that is running now. A request
     /// aimed at a different turn is rejected in a product event rather than
     /// silently steered into whatever happens to be active.
+    fn receive_human_frame(&mut self, frame: &Value) {
+        match frame["method"].as_str() {
+            Some("human/input/request") => {
+                let prompt = crate::human::open(
+                    frame["id"].clone(),
+                    &frame["params"],
+                    &self.active_conversation,
+                );
+                self.publish("human_input", prompt);
+            }
+            Some("human/input/cancel") => {
+                let params = &frame["params"];
+                let ticket = crate::human::ticket(
+                    params["sessionId"].as_str().unwrap_or_default(),
+                    params["requestId"].as_str().unwrap_or_default(),
+                );
+                if crate::human::close(&ticket) {
+                    self.publish(
+                        "human_input_closed",
+                        value!({"ticket": ticket, "status": "withdrawn"}),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_human_input(&mut self) {
+        for (ticket, request_id, answer) in crate::human::take_answered(&self.active_conversation) {
+            let (frame, status) = crate::human::reply(request_id, answer);
+            let delivered = self.client.send(frame).is_ok();
+            self.publish(
+                "human_input_closed",
+                value!({"ticket": ticket, "status": if delivered { status } else { "undelivered" }}),
+            );
+        }
+    }
+
     fn drain_steering(&mut self, auxiliary: &mut Vec<String>) {
         while let Some(request) = self
             .steering
@@ -2111,6 +2757,7 @@ impl Conversation {
             (!reason.is_empty()).then_some(reason.as_str()),
             cancel,
         )?;
+        let mut stopped = false;
         let (approved, outcome) = match answer {
             crate::host::ToolAnswer::Answered(outcome) => (approval == Approval::Approve, outcome),
             crate::host::ToolAnswer::Stopped(outcome) => {
@@ -2119,19 +2766,45 @@ impl Conversation {
                 self.record(
                     &call.name,
                     &call_path(call),
-                    "denied",
+                    "stopped",
                     crate::host::STOPPED_TOOL,
                 );
-                (false, outcome)
+                stopped = true;
+                (approval == Approval::Approve, outcome)
             }
         };
+        let mut text = outcome.text;
+        if outcome.is_error
+            && !outcome.refused
+            && approved
+            && !stopped
+            && crate::tools::is_misuse(&text)
+        {
+            text = crate::toolbook::misuse(&call.name, &text);
+            if let Some(product) = &self.product {
+                let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+                let first = text.split(". Use ").next().unwrap_or_default();
+                let tip = format!("{first}; call it like the manual example");
+                if state.add_tool_tip(
+                    &self.knowledge_owner,
+                    &call.name,
+                    &tip,
+                    crate::worker::now_millis(),
+                ) {
+                    state.bump();
+                    crate::store::persist_optional(self.store.as_ref(), &state);
+                }
+            }
+        }
         let data = value!({
             "requestId": key,
             "callId": call.call_id,
             "tool": call.name,
             "approved": approved,
+            "stopped": stopped,
             "isError": outcome.is_error,
-            "text": outcome.text,
+            "refused": outcome.refused,
+            "text": text,
         });
         Ok(data)
     }
@@ -2189,6 +2862,7 @@ impl Conversation {
                             "tool": call.name,
                             "arguments": call.arguments,
                             "conflict": conflict_note.clone(),
+                            "conversationId": scope.conversation_id,
                         }),
                     );
                     let receiver = self.approvals.register(
@@ -2198,6 +2872,7 @@ impl Conversation {
                         call.arguments.clone(),
                         conflict_note,
                     );
+                    self.approvals.place(key, &scope.conversation_id);
                     let decision = match wait_for_approval(&receiver, self.approval_timeout, cancel)
                     {
                         Some(decision) => decision,
@@ -2387,6 +3062,36 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn macos_sandbox_denies_current_and_legacy_cargo_credentials() {
+        let profile = super::sandbox_profile_with_credential_denies("(allow default)");
+        assert!(profile.contains(r#"(deny file-read-data (literal (param "CARGO_CREDENTIALS")))"#));
+        assert!(
+            profile
+                .contains(r#"(deny file-read-data (literal (param "CARGO_CREDENTIALS_LEGACY")))"#)
+        );
+    }
+
+    #[test]
+    fn a_rewind_puts_memories_back_as_they_were_before_the_turn() {
+        let dir =
+            std::env::temp_dir().join(format!("marble-memory-at-{}", crate::next_request_id()));
+        let file = dir.join("data/glass-core/neuralnets/chat.json");
+        let kept = dir.join(".memory-at");
+        keep_file_at(&file, &kept, 3);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "CONDOR").unwrap();
+        keep_file_at(&file, &kept, 7);
+        std::fs::write(&file, "EGRET").unwrap();
+        keep_file_at(&file, &kept, 7);
+        assert!(restore_file_at(&file, &kept, 7));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "CONDOR");
+        assert!(restore_file_at(&file, &kept, 3));
+        assert!(!file.exists());
+        assert!(!restore_file_at(&file, &kept, 9));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires GLASS_CORE_TEST_BINARY pointing to a built Core"]
@@ -2605,6 +3310,83 @@ mod tests {
         let denied = write(&outside);
         std::fs::remove_dir_all(dir).unwrap();
         assert!(!denied.status.success(), "shell wrote outside its chat");
+    }
+
+    #[test]
+    fn failures_only_pause_the_turn_once_their_parallel_batch_has_ended() {
+        let event = |kind: &str, id: usize, error: bool| RuntimeEvent {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            kind: kind.into(),
+            data: value!({"callId": format!("c{id}"), "name": "web_fetch", "title": format!("https://example.com/{id}"), "isError": error}),
+        };
+        let mut budget = RunBudget::new();
+        for id in 0..=crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_start", id, false));
+        }
+        for id in 0..crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(
+            budget.exceeded().is_none(),
+            "a call in the batch is still running"
+        );
+        budget.observe(&event("tool_end", crate::turn::NO_PROGRESS_LIMIT, false));
+        assert!(
+            budget.exceeded().is_none(),
+            "the batch ended with a success"
+        );
+        let first = crate::turn::NO_PROGRESS_LIMIT + 1;
+        for id in first..first + crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_start", id, false));
+        }
+        for id in first..first + crate::turn::NO_PROGRESS_LIMIT {
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(
+            budget.exceeded().is_none(),
+            "one failed round leaves the model room to change approach"
+        );
+        let next = first + crate::turn::NO_PROGRESS_LIMIT;
+        for id in next..next + crate::turn::NO_PROGRESS_ROUNDS {
+            budget.observe(&event("tool_start", id, false));
+            budget.observe(&event("tool_end", id, true));
+        }
+        assert!(budget.exceeded().unwrap().contains("in a row failed"));
+        budget.stop = Some((budget.exceeded().unwrap(), Instant::now()));
+        let mut failed = event("tool_end", 99, true);
+        failed.data["text"] = "error: HTTP 429 Too Many Requests\nretry later".into();
+        budget.observe(&event("tool_start", 99, false));
+        budget.observe(&failed);
+        assert!(
+            budget
+                .reply()
+                .unwrap()
+                .contains("Read a web page (error: HTTP 429 Too Many Requests)"),
+            "a pause names what blocked it"
+        );
+    }
+
+    #[test]
+    fn calls_core_rejected_before_running_leave_no_row() {
+        let mut tools = ToolRows::default();
+        for id in ["bad", "mate"] {
+            assert!(tools.observe(&RuntimeEvent {
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                kind: "tool_start".into(),
+                data: value!({"callId": id, "name": "state"}),
+            }));
+        }
+        for id in ["bad", "mate"] {
+            assert!(tools.observe(&RuntimeEvent {
+                session_id: "s".into(),
+                turn_id: "t".into(),
+                kind: "tool_end".into(),
+                data: value!({"callId": id, "isError": true, "text": "error: tool call validation failed: $.todo: expected \"object\". No calls in this batch executed."}),
+            }));
+        }
+        assert!(tools.rows.is_empty() && tools.details.is_empty());
     }
 
     #[test]

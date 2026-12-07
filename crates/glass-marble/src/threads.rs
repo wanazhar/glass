@@ -227,11 +227,38 @@ impl ProductState {
         self.threads.iter().find(|t| t.id == thread.id).cloned()
     }
 
+    /// Whether a row in `conversation` belongs to a plain chat thread that
+    /// lives in another chat, as a routed Marble's rows do for its asker.
+    pub(crate) fn thread_elsewhere(&self, id: &str, conversation: &str) -> bool {
+        conversation != crate::everyone::EVERYONE_CONVERSATION
+            && !crate::everyone::is_session(conversation)
+            && self.threads.iter().any(|thread| {
+                thread.id == id
+                    && thread.group.is_none()
+                    && thread.conversation_id != crate::everyone::EVERYONE_CONVERSATION
+                    && thread.conversation_id != conversation
+            })
+    }
+
+    /// The chat whose own rows alone join this thread live: a plain chat
+    /// thread's. Everyone and group threads gather rows from many chats.
+    pub(crate) fn thread_chat(&self, id: &str) -> Option<String> {
+        self.threads
+            .iter()
+            .find(|t| t.id == id)
+            .filter(|t| {
+                t.group.is_none() && t.conversation_id != crate::everyone::EVERYONE_CONVERSATION
+            })
+            .map(|t| t.conversation_id.clone())
+    }
+
     pub fn bind_thread(&mut self, task: &str, thread: Option<&str>) {
-        if let Some(id) = thread.filter(|id| self.threads.iter().any(|t| t.id == *id)) {
-            self.task_threads.insert(task.into(), id.into());
+        if let Some(found) = thread.and_then(|id| self.threads.iter().find(|t| t.id == id)) {
+            let id = found.id.clone();
+            let local = self.thread_chat(&id);
+            self.task_threads.insert(task.into(), id.clone());
             if let Some(events) = &self.thread_events.0 {
-                events.bind_thread(task, id);
+                events.bind_thread(task, &id, local.as_deref());
             }
         } else {
             self.task_threads.remove(task);
@@ -264,7 +291,12 @@ impl ProductState {
         if entry.id == thread.parent_entry_id {
             return true;
         }
-        if entry.thread_id.as_deref() != Some(&thread.id) {
+        if entry
+            .thread_id
+            .as_deref()
+            .or(entry.routed_thread.as_deref())
+            != Some(&thread.id)
+        {
             return false;
         }
         if thread.group.is_some() && entry.kind == "user" {
@@ -436,6 +468,13 @@ impl ProductState {
                 entry.thread_id = None;
             }
             if entry
+                .routed_thread
+                .as_ref()
+                .is_some_and(|id| !valid.contains(id))
+            {
+                entry.routed_thread = None;
+            }
+            if entry
                 .thread
                 .as_ref()
                 .is_some_and(|thread| !valid.contains(&thread.id))
@@ -476,6 +515,56 @@ impl ProductState {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_routed_marbles_rows_stay_in_its_own_chat_and_still_show_in_the_askers_thread() {
+        let mut state = crate::state::ProductState::default();
+        state.push_transcript(crate::state::TranscriptEntry {
+            id: "ask".into(),
+            conversation_id: "chat-shopper".into(),
+            kind: "handoff".into(),
+            ..Default::default()
+        });
+        let thread_id = state
+            .create_thread("chat-shopper", "ask")
+            .map(|t| t.id.clone())
+            .unwrap();
+        state.bind_thread("t-r", Some(&thread_id));
+        state.push_transcript(crate::state::TranscriptEntry {
+            conversation_id: "chat-reviewer".into(),
+            kind: "assistant".into(),
+            text: "2 + 2 = 4".into(),
+            task_id: "t-r".into(),
+            ..Default::default()
+        });
+        let row = state.transcript.last().unwrap();
+        assert_eq!(row.thread_id, None);
+        assert_eq!(row.routed_thread.as_deref(), Some(thread_id.as_str()));
+        let thread = state
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            state
+                .thread_entries(&thread)
+                .iter()
+                .any(|e| e.text == "2 + 2 = 4")
+        );
+        state.push_transcript(crate::state::TranscriptEntry {
+            conversation_id: "chat-shopper".into(),
+            kind: "assistant".into(),
+            text: "in the thread".into(),
+            task_id: "t-r".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            state.transcript.last().unwrap().thread_id.as_deref(),
+            Some(thread_id.as_str())
+        );
+    }
+
     use super::*;
 
     fn threaded_reply(parent_conversation: &str) -> (ProductState, String, String) {

@@ -77,6 +77,13 @@ struct MarbleRootView: View {
         }
         .marbleSurface()
         .tint(MarbleTheme.tint)
+        .sheet(item: $store.humanInput) { request in
+            if request.isQuestion {
+                MarbleHumanQuestionSheet(request: request)
+            } else {
+                MarbleHumanInputSheet(request: request)
+            }
+        }
         .alert("Couldn’t change host pause", isPresented: Binding(
             get: { store.hostPauseError != nil },
             set: { if !$0 { store.hostPauseError = nil } }
@@ -340,6 +347,10 @@ struct MarbleChatView: View {
     @State private var renameDraft = ""
     @State private var confirmDelete = false
     @State private var exportURL: ExportFile?
+    @State private var showsInfo = false
+    @State private var showsCommands = false
+    @State private var offeredCommands: [MarbleCommand] = []
+    @State private var commandResult: MarbleCommandResult?
 
     private var currentTitle: String {
         conversationId.flatMap { store.state.conversation($0) }?.title ?? ""
@@ -347,6 +358,9 @@ struct MarbleChatView: View {
 
     private var agent: MarblePrismMarble? {
         let id = conversationId.flatMap { store.state.conversation($0)?.marbleId }
+            ?? conversationId.flatMap { chat in
+                store.prism.marbles.first { !$0.isDefault && $0.conversationId == chat }?.id
+            }
         return store.prism.marbles.first { id == nil ? $0.isDefault : $0.id == id }
     }
 
@@ -392,6 +406,17 @@ struct MarbleChatView: View {
                                 Label("Find in chat", systemImage: "magnifyingglass")
                             }
                         }
+                        if let conversationId {
+                            Button("Chat info", systemImage: "info.circle") { showsInfo = true }
+                            Button("Commands", systemImage: "command") { showsCommands = true }
+                            Button("Fork chat", systemImage: "arrow.triangle.branch") {
+                                Task {
+                                    if let id = await store.fork(conversationId: conversationId, from: nil) {
+                                        navigation.openConversation(id)
+                                    }
+                                }
+                            }
+                        }
                         Button("Rename", systemImage: "pencil") { renameDraft = currentTitle; renaming = true }
                         if let conversationId {
                             let archived = store.state.conversation(conversationId)?.archived == true
@@ -435,6 +460,18 @@ struct MarbleChatView: View {
                 }
             }
         }
+        .sheet(isPresented: $showsInfo) {
+            if let conversationId { MarbleChatInfoView(conversationId: conversationId) }
+        }
+        .sheet(isPresented: $showsCommands) {
+            if let conversationId { MarbleCommandsView(conversationId: conversationId) }
+        }
+        .sheet(item: $commandResult) { result in
+            MarbleCommandResultView(result: result)
+        }
+        .task {
+            offeredCommands = await store.commands()
+        }
         .sheet(item: $exportURL) { file in
             ShareLink(item: file.url) { Label("Share \(file.url.lastPathComponent)", systemImage: "square.and.arrow.up") }
                 .padding()
@@ -447,6 +484,14 @@ struct MarbleChatView: View {
     }
 
     private func sendWithAttachments(_ text: String, _ attachments: [MarbleAttachment]) -> Bool {
+        if attachments.isEmpty, let conversationId,
+           let command = MarbleCommand.typed(text, offered: offeredCommands) {
+            Task {
+                let outcome = await store.runCommand(command.name, conversationId: conversationId)
+                commandResult = MarbleCommandResult(name: command.name, outcome: outcome)
+            }
+            return true
+        }
         return store.send(
             text,
             to: .conversation(conversationId),
@@ -472,8 +517,312 @@ struct MarbleChatView: View {
     }
 }
 
+/// A command typed in the composer, answered like the Commands sheet.
+struct MarbleCommandResult: Identifiable {
+    let id = UUID()
+    var name: String
+    var outcome: String
+}
+
+struct MarbleCommandResultView: View {
+    let result: MarbleCommandResult
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Result") { Text(result.outcome).textSelection(.enabled) }
+            }
+            .navigationTitle("/\(result.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .accessibilityIdentifier("command.result")
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 /// The share sheet needs an Identifiable payload.
 private struct ExportFile: Identifiable {
     var url: URL
     var id: String { url.absoluteString }
+}
+
+/// Chat info: model and usage for one chat, read from the host.
+struct MarbleChatInfoView: View {
+    let conversationId: String
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var stats: MarbleConversationStats?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(header: MarbleSectionHeader("Chat")) {
+                    MarbleValueRow("Model", value: stats?.model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
+                    MarbleValueRow("Turns", value: count(stats?.turns))
+                    MarbleValueRow("Messages", value: count(stats?.messages))
+                    MarbleValueRow("Tool calls", value: count(stats?.toolCalls))
+                    MarbleValueRow("Attachments", value: count(stats?.attachments))
+                }
+                .marbleRowBackground()
+                Section(header: MarbleSectionHeader("Tokens")) {
+                    MarbleValueRow("Input", value: count(stats?.inputTokens))
+                    MarbleValueRow("Output", value: count(stats?.outputTokens))
+                    MarbleValueRow("Cached", value: count(stats?.cacheReadTokens))
+                }
+                .marbleRowBackground()
+            }
+            .marbleFormBackground()
+            .navigationTitle("Chat info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .accessibilityIdentifier("chat.info")
+        }
+        .task { stats = await store.conversationStats(conversationId) }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func count(_ value: Int?) -> String {
+        value.map { $0.formatted() } ?? "–"
+    }
+}
+
+/// The host's chat commands, from Core's catalogue and Marble's own, run on
+/// this chat with the outcome shown in plain words.
+struct MarbleCommandsView: View {
+    let conversationId: String
+    @EnvironmentObject private var store: MarbleStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var commands: [MarbleCommand] = []
+    @State private var loading = true
+    @State private var running: String?
+    @State private var outcome: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let outcome {
+                    Section("Result") { Text(outcome).textSelection(.enabled) }
+                }
+                Section {
+                    ForEach(commands) { command in
+                        Button {
+                            Task {
+                                running = command.name
+                                outcome = await store.runCommand(command.name, conversationId: conversationId)
+                                running = nil
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("/\(command.name)").font(.body.monospaced())
+                                    if let description = command.description, !description.isEmpty {
+                                        Text(description).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if running == command.name { ProgressView() }
+                            }
+                        }
+                        .disabled(running != nil)
+                    }
+                } footer: {
+                    if !loading && commands.isEmpty { Text("Your host has no commands for this chat.") }
+                }
+            }
+            .overlay { if loading { ProgressView() } }
+            .navigationTitle("Commands")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task {
+                commands = await store.commands()
+                loading = false
+            }
+        }
+    }
+}
+
+/// Core asked for a secret mid-task. It goes only to the named destination
+/// and is never saved or shown in the chat.
+struct MarbleHumanQuestionSheet: View {
+    let request: MarbleHumanInputRequest
+    @EnvironmentObject private var store: MarbleStore
+    @State private var chosen: [Int: Set<String>] = [:]
+    @State private var typed: [Int: String] = [:]
+    @State private var sending = false
+    @State private var problem: String?
+
+    private var questions: [MarbleHumanQuestion] { request.questions ?? [] }
+
+    private var answers: [[String]] {
+        questions.enumerated().map { index, question in
+            question.answers(chosen: chosen[index] ?? [], typed: typed[index] ?? "")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                    Section {
+                        Text(question.question)
+                            .foregroundStyle(MarbleTheme.ink)
+                        ForEach(question.options ?? [], id: \.label) { option in
+                            Button {
+                                toggle(option.label, in: index, multiple: question.multiSelect == true)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(option.label).foregroundStyle(MarbleTheme.ink)
+                                        if let detail = option.description, !detail.isEmpty {
+                                            Text(detail)
+                                                .font(.footnote)
+                                                .foregroundStyle(MarbleTheme.muted)
+                                        }
+                                    }
+                                    Spacer()
+                                    if chosen[index]?.contains(option.label) == true {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(MarbleTheme.tint)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(
+                                chosen[index]?.contains(option.label) == true ? .isSelected : []
+                            )
+                        }
+                        TextField(
+                            (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                            text: Binding(
+                                get: { typed[index] ?? "" },
+                                set: { value in
+                                    typed[index] = value
+                                    if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
+                                }
+                            ),
+                            axis: .vertical
+                        )
+                    } header: {
+                        if let header = question.header, !header.isEmpty { Text(header) }
+                    } footer: {
+                        if index == questions.count - 1, let problem {
+                            Text(problem).foregroundStyle(MarbleTheme.problem)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(
+                store.agentName(forConversation: request.conversationId).map { "\($0) asks" } ?? "Question"
+            )
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Skip") { answer(nil) }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Send") { answer(answers) }
+                            .disabled(answers.isEmpty || answers.contains { $0.isEmpty })
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled()
+    }
+
+    private func toggle(_ label: String, in index: Int, multiple: Bool) {
+        var set = chosen[index] ?? []
+        if set.contains(label) {
+            set.remove(label)
+        } else {
+            if !multiple { set = []; typed[index] = "" }
+            set.insert(label)
+        }
+        chosen[index] = set
+    }
+
+    private func answer(_ value: [[String]]?) {
+        sending = true
+        Task {
+            problem = await store.answerHumanInput(request, secret: nil, answers: value)
+            sending = false
+        }
+    }
+}
+
+struct MarbleHumanInputSheet: View {
+    let request: MarbleHumanInputRequest
+    @EnvironmentObject private var store: MarbleStore
+    @State private var secret = ""
+    @State private var sending = false
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(request.purpose)
+                        .foregroundStyle(MarbleTheme.ink)
+                    LabeledContent("Sent only to", value: request.host)
+                    if let operation = request.operation, !operation.isEmpty {
+                        LabeledContent("For", value: operation)
+                    }
+                }
+                Section {
+                    SecureField("Secret", text: $secret)
+                        .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused)
+                        .submitLabel(.send)
+                        .onSubmit(send)
+                } footer: {
+                    Text(problem ?? "\(store.agentName(forConversation: request.conversationId) ?? "Marble") passes it straight to this request. It isn't saved or shown in the chat.")
+                        .foregroundStyle(problem == nil ? MarbleTheme.muted : MarbleTheme.problem)
+                }
+            }
+            .navigationTitle(
+                store.agentName(forConversation: request.conversationId).map { "\($0) needs a secret" }
+                    ?? "Secret needed"
+            )
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Decline") { answer(nil) }.disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if sending {
+                        ProgressView()
+                    } else {
+                        Button("Send", action: send)
+                            .disabled(secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled()
+    }
+
+    private func send() {
+        guard !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        answer(secret)
+    }
+
+    private func answer(_ value: String?) {
+        sending = true
+        Task {
+            problem = await store.answerHumanInput(request, secret: value)
+            sending = false
+            if problem == nil { secret = "" }
+        }
+    }
 }

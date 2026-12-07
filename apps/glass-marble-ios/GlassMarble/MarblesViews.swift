@@ -25,9 +25,10 @@ struct HandoffLine: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                         if !expanded && !detail.isEmpty {
-                            Text(detail)
+                            Text(MarbleHandoffLine.preview(detail))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(2)
                         }
                     }
                     Spacer(minLength: 4)
@@ -304,11 +305,8 @@ struct MarblesView: View {
     private func person(_ marble: MarblePrismMarble) -> some View {
         let working = store.isAgentWorking(marble)
         let modelLabel = (marble.card?.model.isEmpty == false ? marble.card?.model : nil) ?? "Host default"
-        let toolCount = marble.card?.tools.allowed.count ?? 0
-        let nativeTools = marble.card?.tools.native ?? true
-        let toolSummary = nativeTools
-            ? (toolCount > 0 ? "Native + \(toolCount) tools" : "Native tools")
-            : (toolCount > 0 ? "\(toolCount) tools" : "No tools")
+        let toolCount = marble.card.map { $0.tools.native.count + $0.tools.allowed.count }
+        let toolSummary = toolCount.map { $0 == 1 ? "1 tool" : "\($0) tools" } ?? "Host tools"
         return HStack(spacing: 11) {
             MarbleAvatar(
                 agent: store.avatarAgent(for: marble),
@@ -614,37 +612,32 @@ private struct MarbleAgentCardFields: View {
                 .accessibilityLabel("When to speak")
                 .accessibilityValue(card.whenToSpeak.label)
             }
-            MarbleAdaptiveRow {
-                Text("Tool call limit")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Tool call limit", value: $card.toolCallLimit, format: .number,
-                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
-                    .marbleTrailingValue()
-                    .accessibilityLabel("Tool call limit")
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 88, maxWidth: 120)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            MarbleAdaptiveRow {
-                Text("Time limit (seconds)")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                TextField("Time limit in seconds", value: $card.turnTimeoutSecs, format: .number,
-                          prompt: Text("Default").foregroundStyle(MarbleTheme.muted))
-                    .marbleTrailingValue()
-                    .accessibilityLabel("Time limit in seconds")
-                    .keyboardType(.numberPad)
-                    .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 88, maxWidth: 120)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
             .id("turn-settings-end")
         }
     }
 
     private var tools: some View {
         Group {
-            Toggle("Native tools", isOn: $card.tools.native)
+            ForEach(MarbleAgentTools.nativeChoices, id: \.1) { label, tool in
+                Toggle(label, isOn: Binding(
+                    get: { card.tools.native.contains(tool) },
+                    set: { held in
+                        if held {
+                            card.tools.native.append(tool)
+                        } else {
+                            card.tools.native.removeAll { $0 == tool }
+                        }
+                    }
+                ))
+            }
+            if card.tools.native.contains("subagent") {
+                Stepper(value: Binding(
+                    get: { card.tools.pebbles ?? MarbleAgentCard.Tools.defaultPebbles },
+                    set: { card.tools.pebbles = $0 }
+                ), in: 1...MarbleAgentCard.Tools.maxPebbles) {
+                    Text("Pebbles at once: \(card.tools.pebbles ?? MarbleAgentCard.Tools.defaultPebbles)")
+                }
+            }
             ForEach(MarbleAgentTools.choices, id: \.1) { label, tool in
                 Toggle(label, isOn: Binding(
                     get: { card.tools.allowed.contains(tool) },
@@ -657,7 +650,7 @@ private struct MarbleAgentCardFields: View {
                     }
                 ))
             }
-            Text("Native tools are enabled or disabled as a group.")
+            Text("Every agent can also list and describe its tools, see the other agents and attach results to its reply.")
                 .font(.footnote)
                 .foregroundStyle(MarbleTheme.muted)
                 .id("allowed-tools-end")
@@ -787,8 +780,8 @@ struct MarbleChatScreen: View {
         let followUps = store.followUpPresentation(entries, conversationId: marble.conversationId, marbleId: marble.id)
         let working = store.isAgentWorking(marble)
         let active = store.latestTurn(in: marble.conversationId)
-        let thinking = !presentation.responders.isEmpty || working
-            || store.isAwaitingReply(in: marble.conversationId, entries: entries)
+        let thinking = !store.isHeldByPause(in: marble.conversationId) && (!presentation.responders.isEmpty || working
+            || store.isAwaitingReply(in: marble.conversationId, entries: entries))
         ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
                     if entries.isEmpty && store.marbleHistoryLoading(marble) {
@@ -936,6 +929,15 @@ struct MarbleInfoView: View {
                     .disclosureGroupStyle(MarbleDisclosureStyle(revealAnchor: "workspace-abilities-end"))
                     NavigationLink("Memory") {
                         MemoryView(marbleId: marble.id)
+                    }
+                    NavigationLink {
+                        MarbleToolTipsView(marbleId: marble.id)
+                    } label: {
+                        MarbleAdaptiveRow {
+                            Text("Tool tips")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            MarbleTrailingValue("\(store.prism.toolTips?[marble.id]?.count ?? 0)", showChevron: false)
+                        }
                     }
                 }
                 .marbleRowBackground()

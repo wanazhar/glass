@@ -259,10 +259,11 @@ final class GlassMarbleUITests: XCTestCase {
 
     func testColdOpenShowsLatestNamedAndDefaultHistoryWithoutScrolling() {
         app.tabBars.buttons["Agents"].tap()
-        app.staticTexts["Ada"].tap()
+        app.staticTexts["Ada"].press(forDuration: 1)
+        app.buttons["Open chat"].tap()
         assertHittable("Hello! Lovely to meet you — what shall we work on?")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.staticTexts["Marble"].tap()
+        openDefaultChats()
         app.staticTexts["Fixture conversation 0"].tap()
         assertHittable("Fixture message 299")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -422,10 +423,11 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["chats.everyone.live"].tap()
         let field = app.textFields["composer.field"]
         field.tap()
+        // Typing brings the software keyboard on screen even when the Simulator has a hardware keyboard connected.
+        field.typeText("x" + XCUIKeyboardKey.delete.rawValue)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         shot("motion-keyboard-open")
-        let transcript = app.scrollViews.firstMatch
-        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         app.buttons["Dictate"].tap()
@@ -459,6 +461,8 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["Tools"].tap()
         XCTAssertTrue(app.navigationBars["Ada’s tools"].exists)
         let read = app.descendants(matching: .any)["agent.tool.glass.workspace.read"].firstMatch
+        let lastRow = app.descendants(matching: .any)["agent.tool.glass.workspace.write"].firstMatch
+        for _ in 0..<6 where !(read.exists && lastRow.exists) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(read.waitForExistence(timeout: 5))
         XCTAssertTrue(read.label.contains("Read files"))
         XCTAssertTrue(read.label.contains("On"))
@@ -474,10 +478,10 @@ final class GlassMarbleUITests: XCTestCase {
         for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
         XCTAssertTrue(turnSettings.isHittable)
         turnSettings.tap()
-        let limit = app.textFields["Time limit in seconds"]
-        for _ in 0..<3 where !limit.isHittable { app.swipeUp() }
-        XCTAssertTrue(limit.isHittable)
-        XCTAssertTrue(app.textFields["Tool call limit"].isHittable)
+        let model = app.textFields["Model"]
+        for _ in 0..<3 where !model.isHittable { app.swipeUp() }
+        XCTAssertTrue(model.isHittable)
+        XCTAssertTrue(app.buttons["When to speak"].isHittable)
         shot("ada-turn-settings")
     }
 
@@ -499,8 +503,8 @@ final class GlassMarbleUITests: XCTestCase {
         }
         XCTAssertTrue(header.isHittable)
         header.tap()
-        let limit = app.textFields["Time limit in seconds"]
-        XCTAssertTrue(limit.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let model = app.textFields["Model"]
+        XCTAssertTrue(model.wait(for: \.isHittable, toEqual: true, timeout: 5))
         shot("profile-auto-reveal")
     }
 
@@ -669,9 +673,16 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
         shot("long-thread-header")
         XCTAssertFalse(app.searchFields["Search this thread"].exists)
-        app.buttons["Thread options"].tap()
-        app.buttons["Search thread"].tap()
-        XCTAssertTrue(app.searchFields["Search this thread"].waitForExistence(timeout: 5))
+        let field = app.searchFields["Search this thread"]
+        let search = app.buttons["Search thread"]
+        // iOS 26's endless nav-bar glass animations keep the app from ever
+        // reporting idle, and a menu tap made during that wait can be dropped.
+        for _ in 0..<3 where !field.exists {
+            if !search.exists { app.buttons["Thread options"].tap() }
+            if search.waitForExistence(timeout: 5) { search.tap() }
+            _ = field.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(field.exists)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.searchFields["Search this thread"].exists)
@@ -730,7 +741,7 @@ final class GlassMarbleUITests: XCTestCase {
         hit.tap()
         let title = app.descendants(matching: .any)["chat.title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        XCTAssertTrue(title.label.hasPrefix("Fixture conversation 150,"))
+        XCTAssertTrue(title.label.contains("Fixture conversation 150,"), title.label)
     }
 
     func testConversationListSearchFindsSavedEmptyChatByDisplayedTitle() {

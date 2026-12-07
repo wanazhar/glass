@@ -166,7 +166,8 @@ struct ConversationListView: View {
         // is the default assistant's conversations.
         store.state.conversations
             .filter { conversation in
-                !conversation.isEveryoneSession && conversation.archived != true && conversation.marbleId == nil
+                !conversation.isEveryoneSession && conversation.archived != true
+                    && (conversation.marbleId == nil || conversation.marbleId == "marble")
                     && !store.prism.marbles.contains {
                         !$0.isDefault && $0.conversationId == conversation.id
                     }

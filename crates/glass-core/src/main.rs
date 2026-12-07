@@ -1950,6 +1950,7 @@ fn make_metered(
     )
     .map_err(|e| e.to_string())?;
     inner.set_session_identity(cfg.provider_session.as_deref());
+    inner.set_context_window(cfg.context_window);
     let context = budget::Context::from_parts(ledger, path);
     Ok(Box::new(context.metered(inner, cfg.rate_card(model))) as Box<dyn provider::Provider>)
 }

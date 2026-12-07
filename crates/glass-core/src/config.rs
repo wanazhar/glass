@@ -118,6 +118,9 @@ pub struct Config {
     /// CONNECT is checked against `egress_allow`). No TLS interception:
     /// a granted CONNECT is relayed blind.
     pub sandbox_egress: String,
+    /// Context window in tokens, overriding the model's known size. Core
+    /// compacts the conversation as it nears this.
+    pub context_window: Option<u32>,
     /// Hosts the egress proxy may connect to. Wildcard `*.suffix` patterns
     /// match at a dot boundary. Only consulted when `sandbox_egress =
     /// "policy"`.
@@ -173,6 +176,7 @@ impl Default for Config {
             sandbox_ports: vec![443, 80],
             sandbox_env: String::new(),
             sandbox_egress: "off".into(),
+            context_window: None,
             egress_allow: Vec::new(),
             log_fsync: "off".into(),
             provider_session: None,
@@ -306,6 +310,7 @@ struct Raw {
     log_fsync: Option<String>,
     live_flush_ms: Option<u32>,
     sandbox_egress: Option<String>,
+    context_window: Option<u32>,
     egress_allow: Option<Vec<String>>,
     program_status: Option<String>,
     checkpoint_tools: Option<bool>,
@@ -495,6 +500,14 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
             )));
         }
         cfg.sandbox_env = v;
+    }
+    if let Some(v) = raw.context_window {
+        if v < 4_096 {
+            return Err(LoadError::Invalid(format!(
+                "context_window must be at least 4096 tokens (got {v})"
+            )));
+        }
+        cfg.context_window = Some(v);
     }
     if let Some(v) = raw.sandbox_egress {
         let v = v.trim().to_ascii_lowercase();

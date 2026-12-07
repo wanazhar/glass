@@ -376,6 +376,7 @@ mod tests {
             tool: "glass.workspace.read".into(),
             arguments: Value::Null,
             conflict: None,
+            conversation_id: None,
         });
         assert_eq!(presence.status(&state), "waiting");
     }

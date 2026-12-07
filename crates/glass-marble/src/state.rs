@@ -111,6 +111,10 @@ pub struct ConversationRecord {
     pub private_storage: bool,
     #[serde(default)]
     pub checkpoints: std::collections::BTreeMap<String, u64>,
+    /// The Core conversation each checkpoint's sequence belongs to: a rewind
+    /// or fork moves the chat to a new Core conversation with its own sequences.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub checkpoint_engines: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub retry_task_id: String,
     /// Retained or compacted transcript context to seed into the next fresh
@@ -121,6 +125,55 @@ pub struct ConversationRecord {
     /// never lose facts preserved by earlier compactions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub compaction_summary: String,
+    /// A Core fork to take before the next turn: rewind and fork keep the
+    /// engine's own context up to a checkpoint instead of replaying text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_fork: Option<EngineFork>,
+    /// Core compacts this chat's context at the start of its next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_next: bool,
+    /// Rewinds made in this chat: the rows between each one's target and its
+    /// notice stay visible but are out of context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewinds: Vec<Rewind>,
+    /// Durable facts this chat must not see: they were learned after the point
+    /// it was forked from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_facts: Vec<String>,
+}
+
+/// One rewind: the entry the chat went back to and the notice it left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rewind {
+    pub to: String,
+    pub marker: String,
+}
+
+/// The entries still in context once every rewind whose notice is among
+/// them has dropped the rows it rewound past.
+pub(crate) fn in_context(entries: &[TranscriptEntry], rewinds: &[Rewind]) -> Vec<TranscriptEntry> {
+    let at = |id: &str| entries.iter().position(|e| e.id == id);
+    let ranges: Vec<(usize, usize)> = rewinds
+        .iter()
+        .filter_map(|r| Some((at(&r.to)?, at(&r.marker)?)))
+        .collect();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !ranges.iter().any(|(to, marker)| to < i && i < marker))
+        .map(|(_, e)| e.clone())
+        .collect()
+}
+
+/// Where a chat's next Core conversation forks from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineFork {
+    pub conversation: String,
+    /// Durable sequence to fork at; `None` forks at the latest state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<u64>,
 }
 
 /// Format retained/copied transcript entries (plus an optional compaction
@@ -178,6 +231,39 @@ pub(crate) fn format_seed_context(
 
 impl ConversationRecord {
     pub(crate) const UNASSIGNED_LANE: u8 = u8::MAX;
+
+    /// The Core conversation and sequence to fork at to undo `task`.
+    pub(crate) fn checkpoint_at(&self, task: &str) -> Option<EngineFork> {
+        let as_of = *self.checkpoints.get(task)?;
+        let conversation = self
+            .checkpoint_engines
+            .get(task)
+            .unwrap_or(&self.engine_conversation_id)
+            .clone();
+        (!conversation.is_empty()).then_some(EngineFork {
+            conversation,
+            as_of: Some(as_of),
+        })
+    }
+
+    pub(crate) fn set_checkpoint(&mut self, task: String, at: EngineFork) {
+        if let Some(as_of) = at.as_of {
+            self.checkpoints.insert(task.clone(), as_of);
+            self.checkpoint_engines.insert(task, at.conversation);
+        }
+    }
+
+    pub(crate) fn remove_checkpoint(&mut self, task: &str) {
+        self.checkpoints.remove(task);
+        self.checkpoint_engines.remove(task);
+    }
+}
+
+impl EngineFork {
+    /// Names this checkpoint's memory snapshot; sequences repeat across Core conversations.
+    pub(crate) fn memory_key(&self) -> String {
+        format!("{}@{}", self.conversation, self.as_of.unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +332,9 @@ pub struct PendingApproval {
     /// say what approving would do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<String>,
+    /// The chat whose turn is waiting on this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 /// One Core-native tool the engine has actually reached for.
@@ -288,6 +377,10 @@ pub struct TranscriptEntry {
         skip_serializing_if = "Option::is_none"
     )]
     pub thread_id: Option<String>,
+    /// The asker's thread a routed Marble's row also shows in, while the
+    /// row itself stays in that Marble's own chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed_thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<crate::threads::ThreadSummary>,
     pub conversation_id: String,
@@ -314,6 +407,47 @@ pub struct TranscriptEntry {
     pub tool_details: Option<ToolDetails>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
+}
+
+/// Most tips kept per Marble; the oldest go first.
+pub const TOOL_TIP_LIMIT: usize = 20;
+
+/// One lesson a Marble learned about using a tool, shown in its profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolTip {
+    pub tool: String,
+    pub tip: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
+impl ProductState {
+    /// Keep a tool tip for one Marble, dropping a duplicate and the oldest.
+    pub fn add_tool_tip(&mut self, marble: &str, tool: &str, tip: &str, at: u64) -> bool {
+        let tip = tip.trim();
+        if tip.is_empty() || marble.is_empty() {
+            return false;
+        }
+        let tip: String = tip.chars().take(200).collect();
+        let tips = self.tool_tips.entry(marble.to_string()).or_default();
+        if tips
+            .iter()
+            .any(|known| known.tool == tool && known.tip == tip)
+        {
+            return false;
+        }
+        tips.push(ToolTip {
+            tool: tool.to_string(),
+            tip,
+            at,
+        });
+        if tips.len() > TOOL_TIP_LIMIT {
+            let extra = tips.len() - TOOL_TIP_LIMIT;
+            tips.drain(..extra);
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +479,12 @@ pub struct HandoffEntry {
     /// The reply the ask brought back, once it has one.
     #[serde(default)]
     pub summary: String,
+    /// `ask`, `handoff` or `delegate`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    /// What happened, in plain words for the transcript.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +505,14 @@ pub struct ClientSend {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductState {
+    /// Images and files tools attached to a running task's reply, until the
+    /// reply row is written.
+    #[serde(skip)]
+    pub reply_attachments:
+        std::collections::BTreeMap<String, Vec<crate::attachments::AttachmentRecord>>,
+    /// Lessons each Marble learned about its tools, by Marble id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_tips: std::collections::BTreeMap<String, Vec<ToolTip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub client_sends: Vec<ClientSend>,
     #[serde(default)]
@@ -667,6 +815,7 @@ impl ProductState {
         self.conversations.push(ConversationRecord {
             id: id.to_string(),
             chat_model: Some(self.model.trim().to_owned()),
+            lane: ConversationRecord::UNASSIGNED_LANE,
             ..ConversationRecord::default()
         });
         self.conversations
@@ -971,6 +1120,23 @@ impl ProductState {
     }
 
     /// Append one transcript entry.
+    /// Keep a settled turn's reasoning where it happened: before the tool
+    /// rows, asks and replies that came after it, not below them.
+    pub fn push_reasoning_in_order(&mut self, entry: TranscriptEntry) {
+        let first_later = self.transcript.iter().position(|previous| {
+            previous.conversation_id == entry.conversation_id
+                && previous.task_id == entry.task_id
+                && previous.kind != "user"
+        });
+        self.push_transcript(entry);
+        if let Some(index) = first_later
+            && index + 1 < self.transcript.len()
+        {
+            let entry = self.transcript.pop().expect("just pushed");
+            self.transcript.insert(index, entry);
+        }
+    }
+
     pub fn push_transcript(&mut self, mut entry: TranscriptEntry) {
         let pending = matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
             .then(|| {
@@ -997,6 +1163,38 @@ impl ProductState {
         {
             entry.id = previous.id.clone();
             entry.at = previous.at;
+        } else if entry.kind == "user"
+            && !entry.task_id.is_empty()
+            && entry.conversation_id != crate::everyone::EVERYONE_CONVERSATION
+            && entry.conversation_id != crate::threads::GROUP_CONVERSATION
+            && !crate::everyone::is_session(&entry.conversation_id)
+            && !crate::everyone::is_group_session(&entry.conversation_id)
+            && let Some(previous) = self
+                .transcript
+                .iter()
+                .rev()
+                .find(|previous| {
+                    previous.kind == "user"
+                        && previous.conversation_id == entry.conversation_id
+                        && previous.thread_id == entry.thread_id
+                })
+                .cloned()
+            && !previous.task_id.is_empty()
+            && previous.task_id != entry.task_id
+            && previous.text.trim() == entry.text.trim()
+            && self.tasks.iter().any(|task| {
+                task.id == previous.task_id
+                    && matches!(task.status.as_str(), "cancelled" | "failed" | "interrupted")
+            })
+        {
+            entry.id = previous.id.clone();
+            entry.at = previous.at;
+            if entry.client_message_id.is_none() {
+                entry.client_message_id = previous.client_message_id.clone();
+            }
+            if entry.attachments.is_empty() {
+                entry.attachments = previous.attachments.clone();
+            }
         }
         if entry.kind == "user"
             && entry.client_message_id.is_none()
@@ -1018,8 +1216,14 @@ impl ProductState {
         if entry.kind != "user" && entry.speaker_name.is_empty() {
             entry.speaker_name = self.entry_sender(&entry);
         }
-        if entry.thread_id.is_none() {
-            entry.thread_id = self.task_threads.get(&entry.task_id).cloned();
+        if entry.thread_id.is_none()
+            && let Some(thread) = self.task_threads.get(&entry.task_id).cloned()
+        {
+            if self.thread_elsewhere(&thread, &entry.conversation_id) {
+                entry.routed_thread = Some(thread);
+            } else {
+                entry.thread_id = Some(thread);
+            }
         }
         let key = format!("task:{}", entry.task_id);
         if entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
@@ -1043,6 +1247,16 @@ impl ProductState {
             && !send.scopes.contains(&entry.conversation_id)
         {
             send.scopes.push(entry.conversation_id.clone());
+        }
+        if entry.kind == "user"
+            && !entry.task_id.is_empty()
+            && let Some(queued) = self.transcript.iter().position(|existing| {
+                existing.id == entry.id && existing.kind == "user" && existing.task_id.is_empty()
+            })
+        {
+            // A follow-up recorded while queued moves down to sit directly
+            // before its own answer once its turn starts.
+            self.transcript.remove(queued);
         }
         if let Some(index) = self
             .transcript
@@ -1178,6 +1392,9 @@ impl ProductState {
                     .retain(|id| known.contains(id.as_str()));
                 conversation
                     .checkpoints
+                    .retain(|id, _| known.contains(id.as_str()));
+                conversation
+                    .checkpoint_engines
                     .retain(|id, _| known.contains(id.as_str()));
             }
         }
@@ -1430,7 +1647,7 @@ impl ProductState {
                     .iter()
                     .find(|task| task.id == entry.task_id && settled(&task.status))
                     .map(|task| {
-                        let reply = self
+                        let (reply, attachments) = self
                             .transcript
                             .iter()
                             .rev()
@@ -1439,13 +1656,13 @@ impl ProductState {
                                     && e.kind == "assistant"
                                     && e.conversation_id != crate::everyone::EVERYONE_CONVERSATION
                             })
-                            .map(|e| e.text.clone())
+                            .map(|e| (e.text.clone(), e.attachments.clone()))
                             .unwrap_or_default();
-                        (task.id.clone(), task.status.clone(), reply)
+                        (task.id.clone(), task.status.clone(), reply, attachments)
                     })
             })
             .collect();
-        for (task, status, reply) in settled_slots {
+        for (task, status, reply, attachments) in settled_slots {
             crate::everyone::claim(self, &task, &task);
             crate::everyone::mirror_settlement(
                 self,
@@ -1456,6 +1673,7 @@ impl ProductState {
                 } else {
                     "failed"
                 },
+                &attachments,
             );
         }
         self.presence.recovered_tasks = recovered.len() as u64;
@@ -1475,6 +1693,207 @@ impl ProductState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_checkpoint_keeps_the_core_conversation_it_was_taken_in() {
+        let mut record = ConversationRecord {
+            engine_conversation_id: "first".into(),
+            ..Default::default()
+        };
+        record.set_checkpoint(
+            "condor".into(),
+            EngineFork {
+                conversation: "first".into(),
+                as_of: Some(12),
+            },
+        );
+        // A rewind moved the chat to a fresh Core conversation.
+        record.engine_conversation_id = "second".into();
+        let at = record.checkpoint_at("condor").unwrap();
+        assert_eq!((at.conversation.as_str(), at.as_of), ("first", Some(12)));
+        assert_eq!(at.memory_key(), "first@12");
+        record.remove_checkpoint("condor");
+        assert!(record.checkpoint_at("condor").is_none());
+        assert!(record.checkpoint_engines.is_empty());
+    }
+
+    #[test]
+    fn tool_tips_belong_to_the_marble_and_survive_a_restart() {
+        let mut state = super::ProductState::default();
+        assert!(state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 1));
+        assert!(!state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 2));
+        let saved = serde_json::to_string(&state).unwrap();
+        let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
+        assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
+    fn row(id: &str, kind: &str, task: &str) -> super::TranscriptEntry {
+        super::TranscriptEntry {
+            id: id.into(),
+            conversation_id: "c".into(),
+            kind: kind.into(),
+            text: id.into(),
+            task_id: task.into(),
+            ..Default::default()
+        }
+    }
+
+    fn retry_user_row(id: &str, task: &str, text: &str, at: u64) -> super::TranscriptEntry {
+        super::TranscriptEntry {
+            id: id.into(),
+            conversation_id: "c".into(),
+            kind: "user".into(),
+            text: text.into(),
+            task_id: task.into(),
+            at,
+            ..Default::default()
+        }
+    }
+
+    fn retry_task(state: &mut super::ProductState, id: &str, status: &str) {
+        state.tasks.push(super::TaskRecord {
+            id: id.into(),
+            conversation_id: "c".into(),
+            status: status.into(),
+            owner: "agent".into(),
+            ..Default::default()
+        });
+    }
+
+    fn order(state: &super::ProductState) -> Vec<String> {
+        state
+            .transcript
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn retry_after_cancelled_turn_reuses_its_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "cancelled", "cancelled");
+        let mut previous = retry_user_row("original-entry", "cancelled", "  try again  ", 10);
+        previous.thread_id = Some("thread-1".into());
+        previous.client_message_id = Some("client-1".into());
+        previous.attachments = vec![crate::attachments::AttachmentRecord {
+            id: "attachment-1".into(),
+            ..Default::default()
+        }];
+        let mut retry = retry_user_row("retry-entry", "retry", "try again", 20);
+        retry.thread_id = Some("thread-1".into());
+
+        state.push_transcript(previous.clone());
+        state.push_transcript(retry);
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].task_id, "retry");
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[0].at, 10);
+        assert_eq!(users[0].client_message_id.as_deref(), Some("client-1"));
+        assert_eq!(users[0].attachments, previous.attachments);
+    }
+
+    #[test]
+    fn repeating_a_completed_prompt_keeps_a_new_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "completed", "completed");
+        state.push_transcript(retry_user_row(
+            "original-entry",
+            "completed",
+            "try again",
+            10,
+        ));
+        state.push_transcript(retry_user_row("repeat-entry", "retry", "try again", 20));
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[1].id, "repeat-entry");
+    }
+
+    #[test]
+    fn retry_after_cancelled_turn_with_different_text_keeps_a_new_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "cancelled", "cancelled");
+        state.push_transcript(retry_user_row(
+            "original-entry",
+            "cancelled",
+            "try again",
+            10,
+        ));
+        state.push_transcript(retry_user_row(
+            "new-entry",
+            "retry",
+            "try something else",
+            20,
+        ));
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, "original-entry");
+        assert_eq!(users[1].id, "new-entry");
+    }
+
+    #[test]
+    fn retry_does_not_reuse_a_cancelled_row_that_is_not_the_last_user_row() {
+        let mut state = super::ProductState::default();
+        retry_task(&mut state, "failed", "failed");
+        retry_task(&mut state, "middle", "completed");
+        state.push_transcript(retry_user_row("original-entry", "failed", "try again", 10));
+        state.push_transcript(retry_user_row(
+            "middle-entry",
+            "middle",
+            "another prompt",
+            15,
+        ));
+        state.push_transcript(retry_user_row("retry-entry", "retry", "try again", 20));
+
+        let matching = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user" && entry.text == "try again")
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 2);
+        assert_eq!(matching[0].id, "original-entry");
+        assert_eq!(matching[1].id, "retry-entry");
+    }
+
+    #[test]
+    fn queued_follow_up_moves_before_its_own_answer_when_it_starts() {
+        let mut state = super::ProductState::default();
+        state.push_transcript(row("q1", "user", "t1"));
+        state.push_transcript(row("p1", "pending", "t1"));
+        state.push_transcript(row("q2", "user", ""));
+        state.push_transcript(row("a1", "assistant", "t1"));
+        state.push_transcript(row("q2", "user", "t2"));
+        state.push_transcript(row("a2", "assistant", "t2"));
+        assert_eq!(order(&state), ["q1", "a1", "q2", "a2"]);
+    }
+
+    #[test]
+    fn settled_reasoning_stays_above_the_rows_that_followed_it() {
+        let mut state = super::ProductState::default();
+        state.push_transcript(row("q", "user", "t"));
+        state.push_transcript(row("p", "pending", "t"));
+        state.push_transcript(row("ask", "tool", "t"));
+        state.push_reasoning_in_order(row("thought", "reasoning", "t"));
+        state.push_transcript(row("answer", "assistant", "t"));
+        assert_eq!(order(&state), ["q", "thought", "ask", "answer"]);
+    }
+
     #[test]
     fn review_teaching_matches_roster_before_parsing_the_request() {
         let mut state = super::ProductState::default();
@@ -1956,12 +2375,14 @@ mod tests {
                     "task-after-restart",
                     "one reply",
                     "completed",
+                    &[],
                 );
                 crate::everyone::mirror_settlement(
                     &mut reloaded,
                     "task-after-restart",
                     "duplicate",
                     "completed",
+                    &[],
                 );
                 assert_eq!(
                     reloaded
@@ -2139,6 +2560,15 @@ mod everyone_tests {
             handoff: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_conversation_record_has_no_lane_until_its_first_turn() {
+        let mut state = ProductState::default();
+        assert_eq!(
+            state.conversation_mut("handoff").lane,
+            ConversationRecord::UNASSIGNED_LANE
+        );
     }
 
     #[test]

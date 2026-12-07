@@ -790,10 +790,24 @@ impl Host {
             extensions,
             tools: host_tools,
             tool_mode,
+            native_allow: super::native_allow(&cv.agent),
+            browser_tools: cv.agent["browserTools"].as_bool() == Some(true),
+            subagent_limit: super::subagent_limit(&cv.agent),
             instructions,
             stats_cache: None,
             durable: Some(context),
         };
+        if task.input["compactFirst"].as_bool() == Some(true)
+            && task.checkpoint["phase"] == "admitted"
+        {
+            let provider = super::provider(&conversation.cfg, &conversation.budget)?;
+            crate::compact::run_manual(
+                provider.as_ref(),
+                &mut conversation.session,
+                &conversation.state,
+                None,
+            )?;
+        }
         wire.borrow_mut().durable = Some(self.store.clone());
         wire.borrow_mut().durable_task = Some(task.id.clone());
         let result = run(&mut conversation, wire, request, Vec::new());
@@ -810,6 +824,16 @@ impl Host {
         result
     }
 }
+const LIVE_SAVE_INTERVAL: Duration = Duration::from_secs(2);
+/// Reasoning kept in each live save; the full tail is kept for interruptions.
+const LIVE_REASONING_TAIL: usize = 2 * 1024;
+fn live_tail(text: &str) -> &str {
+    let mut at = text.len().saturating_sub(LIVE_REASONING_TAIL);
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    &text[at..]
+}
 fn trim_tail(text: &mut String) {
     if text.len() > 64 * 1024 {
         let mut at = text.len() - 64 * 1024;
@@ -821,6 +845,7 @@ fn trim_tail(text: &mut String) {
 }
 struct Partial {
     at: Instant,
+    saved: Instant,
     text: String,
     reasoning: String,
     pending_text: String,
@@ -846,6 +871,7 @@ impl Context {
             buffer: Rc::new(RefCell::new(Vec::new())),
             partial: Rc::new(RefCell::new(Partial {
                 at: Instant::now() - Duration::from_secs(1),
+                saved: Instant::now() - LIVE_SAVE_INTERVAL,
                 text: String::new(),
                 reasoning: String::new(),
                 pending_text: String::new(),
@@ -1024,6 +1050,28 @@ impl Context {
             if partial.at.elapsed() < Duration::from_millis(100) {
                 return false;
             }
+            // Stream every 100 ms, but journal at most every two seconds: each
+            // save holds the whole tail and each commit line carries its own
+            // hash chain, so saving per delta grows a long turn's journal by
+            // gigabytes. Buffered reasoning waits for the next save, the next
+            // non-reasoning record, or the turn's settlement.
+            if partial.saved.elapsed() < LIVE_SAVE_INTERVAL {
+                partial.at = Instant::now();
+                let text = std::mem::take(&mut partial.pending_text);
+                let reasoning = std::mem::take(&mut partial.pending_reasoning);
+                if !text.is_empty() {
+                    event(&self.conversation, turn, "text", json!({"text":text}));
+                }
+                if !reasoning.is_empty() {
+                    event(
+                        &self.conversation,
+                        turn,
+                        "reasoning",
+                        json!({"text":reasoning}),
+                    );
+                }
+                return false;
+            }
         }
         let current = self
             .store
@@ -1035,6 +1083,7 @@ impl Context {
         let text = std::mem::take(&mut partial.pending_text);
         let reasoning = std::mem::take(&mut partial.pending_reasoning);
         partial.at = Instant::now();
+        partial.saved = partial.at;
         let mut ops: Vec<_> = std::mem::take(&mut *self.buffer.borrow_mut())
             .iter()
             .map(|record| Op::Entry {
@@ -1042,7 +1091,7 @@ impl Context {
                 record: record.to_json(),
             })
             .collect();
-        ops.push(Op::Document{conversation:self.conversation.clone(),kind:"gc.live".into(),version:1,expected_revision:current,value:json!({"taskId":self.task,"kind":kind,"data":data,"text":partial.text,"reasoning":partial.reasoning}),history:false,fork:"initial".into(),initial:Value::Null});
+        ops.push(Op::Document{conversation:self.conversation.clone(),kind:"gc.live".into(),version:1,expected_revision:current,value:json!({"taskId":self.task,"kind":kind,"data":data,"text":partial.text,"reasoning":live_tail(&partial.reasoning)}),history:false,fork:"initial".into(),initial:Value::Null});
         let result = commit(&self.store, ops);
         if result.is_err() {
             self.store.borrow_mut().poison();
@@ -1817,6 +1866,42 @@ mod tests {
         assert_eq!(
             store.records("root").unwrap(),
             vec![Record::Reasoning("buffered reasoning".into())]
+        );
+        drop(store);
+        drop(context);
+        drop(host);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn streamed_reasoning_saves_its_recovery_tail_about_once_a_second() {
+        let (dir, host) = setup();
+        running_task(&host, "generation");
+        let context = Context::new(host.store.clone(), "generation".into(), "root".into());
+        let before = host.store.borrow().state.sequence;
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(110));
+            context
+                .buffer
+                .borrow_mut()
+                .push(Record::Reasoning("thinking ".into()));
+            context.publish("reasoning", json!({"text":"thinking "}), &json!("turn-1"));
+        }
+        let saves = host
+            .store
+            .borrow()
+            .state
+            .documents
+            .get("root:gc.live")
+            .map_or(0, |doc| doc.revision);
+        assert!((1..=4).contains(&saves), "{saves} live saves for 20 deltas");
+        context.finish("completed", None, &json!("turn-1")).unwrap();
+        let store = host.store.borrow();
+        assert_eq!(store.records("root").unwrap().len(), 20);
+        let commits = store.state.sequence - before;
+        assert!(
+            commits <= saves + 1,
+            "{commits} journal commits for 20 deltas"
         );
         drop(store);
         drop(context);

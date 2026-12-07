@@ -177,6 +177,31 @@ pub fn execute(call: &glass_mod_api::ToolCall) -> crate::tools::Outcome {
     }
 }
 
+/// Read at most `MAX_FETCH_BYTES` of a body, gunzipping it when the server
+/// compressed it, and say whether the page was cut short instead of failing.
+fn read_capped(reader: impl std::io::Read, gzip_header: bool) -> Result<(Vec<u8>, bool), String> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    reader
+        .take(MAX_FETCH_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("web_fetch could not read response body: {error}"))?;
+    let mut truncated = raw.len() as u64 > MAX_FETCH_BYTES;
+    raw.truncate(MAX_FETCH_BYTES as usize);
+    if gzip_header || raw.starts_with(&[0x1f, 0x8b]) {
+        let mut plain = Vec::new();
+        let read = flate2::read::MultiGzDecoder::new(raw.as_slice())
+            .take(MAX_FETCH_BYTES + 1)
+            .read_to_end(&mut plain);
+        if read.is_ok() || !plain.is_empty() {
+            truncated |= plain.len() as u64 > MAX_FETCH_BYTES;
+            plain.truncate(MAX_FETCH_BYTES as usize);
+            return Ok((plain, truncated));
+        }
+    }
+    Ok((raw, truncated))
+}
+
 pub fn fetch(arguments: &Value) -> Result<String, String> {
     let raw_url = required_string(arguments, "url")?;
     let url = validate_http_url(raw_url)?;
@@ -199,8 +224,15 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
                 "Accept",
                 "text/html,application/xhtml+xml,text/plain,application/json,application/xml,text/xml;q=0.9,*/*;q=0.1",
             )
-            .call()
-            .map_err(|error| format!("web_fetch request failed: {error}"))?;
+            .call();
+        let current = match current {
+            Ok(current) => current,
+            Err(error) => {
+                return Ok(format!(
+                    "URL: {final_url}\nThe site could not be reached ({error}). Use another source rather than retrying this URL."
+                ));
+            }
+        };
         let status = current.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let location = current
@@ -227,7 +259,9 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
         .unwrap_or("unknown")
         .to_owned();
     if !(200..300).contains(&status) {
-        return Err(format!("web_fetch returned HTTP {status} from {final_url}"));
+        return Ok(format!(
+            "URL: {final_url}\nHTTP: {status}\nThe site answered HTTP {status} and returned no readable page. Use another source rather than retrying this URL."
+        ));
     }
     let media_type = content_type
         .split(';')
@@ -241,18 +275,28 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
             "application/json" | "application/xml" | "application/xhtml+xml"
         ))
     {
-        return Err(format!(
-            "web_fetch does not extract {content_type}; use browser tools for visual or interactive pages"
+        return Ok(format!(
+            "URL: {final_url}\nHTTP: {status}\nContent-Type: {content_type}\nweb_fetch does not extract {content_type}; use browser tools for visual or interactive pages, or another source."
         ));
     }
 
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_FETCH_BYTES)
-        .read_to_vec()
-        .map_err(|error| format!("web_fetch could not read response body: {error}"))?;
-    let (source, decode_warning) = decode_response(&bytes, &content_type);
+    let gzip = response
+        .headers()
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("gzip"));
+    let (bytes, truncated) = read_capped(response.body_mut().as_reader(), gzip)?;
+    let (source, mut decode_warning) = decode_response(&bytes, &content_type);
+    if truncated {
+        let note = format!(
+            "page is larger than {} KiB; read the first part only",
+            MAX_FETCH_BYTES / 1024
+        );
+        decode_warning = Some(match decode_warning {
+            Some(warning) => format!("{warning}; {note}"),
+            None => note,
+        });
+    }
     let text = if media_type == "text/html" || media_type == "application/xhtml+xml" {
         html_to_text(&source)
     } else {
@@ -286,7 +330,38 @@ pub fn search(arguments: &Value) -> Result<String, String> {
         .and_then(Value::as_u64)
         .unwrap_or(8)
         .clamp(1, MAX_SEARCH_RESULTS);
-    exa_search(query, count)
+    retry_rate_limited(&SEARCH_BACKOFF, std::thread::sleep, || {
+        exa_search(query, count)
+    })
+}
+
+/// Waits before each retry of a rate-limited search; the search service's
+/// limit is a short burst window, so a brief backoff lets the call through.
+const SEARCH_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(8),
+    Duration::from_secs(20),
+];
+
+fn retry_rate_limited(
+    backoff: &[Duration],
+    mut sleep: impl FnMut(Duration),
+    mut call: impl FnMut() -> Result<String, String>,
+) -> Result<String, String> {
+    let mut waits = backoff.iter();
+    loop {
+        match call() {
+            Err(error) if error.contains("HTTP 429") => match waits.next() {
+                Some(wait) => sleep(*wait),
+                None => {
+                    return Err(format!(
+                        "{error}\nWeb search is still rate-limited after backing off. Read pages you already know with web_fetch, or search again later."
+                    ));
+                }
+            },
+            other => return other,
+        }
+    }
 }
 
 fn exa_search(query: &str, count: u64) -> Result<String, String> {
@@ -734,6 +809,21 @@ fn html_to_text(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fetch_bodies_are_gunzipped_and_cut_at_the_limit_instead_of_failing() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"<p>Swift 6.2 released</p>").unwrap();
+        let packed = gz.finish().unwrap();
+        let (plain, cut) = super::read_capped(packed.as_slice(), false).unwrap();
+        assert_eq!(plain, b"<p>Swift 6.2 released</p>");
+        assert!(!cut);
+        let big = vec![b'a'; super::MAX_FETCH_BYTES as usize + 10];
+        let (body, cut) = super::read_capped(big.as_slice(), false).unwrap();
+        assert_eq!(body.len() as u64, super::MAX_FETCH_BYTES);
+        assert!(cut);
+    }
+
     use super::*;
 
     #[test]
@@ -894,9 +984,9 @@ mod tests {
                 "%PDF",
             );
         });
-        let missing = fetch(&json!({"url":format!("http://{address}/missing")})).unwrap_err();
-        assert!(missing.contains("HTTP 404"));
-        let binary = fetch(&json!({"url":format!("http://{address}/report")})).unwrap_err();
+        let missing = fetch(&json!({"url":format!("http://{address}/missing")})).unwrap();
+        assert!(missing.contains("HTTP: 404") && missing.contains("another source"));
+        let binary = fetch(&json!({"url":format!("http://{address}/report")})).unwrap();
         assert!(binary.contains("does not extract application/pdf"));
         server.join().unwrap();
     }
@@ -932,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_fails_explicitly_when_body_exceeds_the_byte_limit() {
+    fn fetch_reads_the_first_part_when_body_exceeds_the_byte_limit() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -945,12 +1035,10 @@ mod tests {
                 &vec![b'x'; MAX_FETCH_BYTES as usize + 1],
             );
         });
-        let error = fetch(&json!({"url":format!("http://{address}/large")})).unwrap_err();
+        let page = fetch(&json!({"url":format!("http://{address}/large")})).unwrap();
         server.join().unwrap();
-        assert!(
-            error.contains("web_fetch could not read response body"),
-            "{error}"
-        );
+        assert!(page.contains("read the first part only"), "{page}");
+        assert!(page.len() < MAX_FETCH_BYTES as usize + 1024);
     }
 
     #[test]
@@ -1051,6 +1139,45 @@ mod tests {
             canonical_search_url("https://example.test/article?id=1"),
             canonical_search_url("https://example.test/article?id=2")
         );
+    }
+
+    #[test]
+    fn rate_limited_search_backs_off_and_resumes() {
+        let mut waited = Vec::new();
+        let mut attempts = 0;
+        let result = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |wait| waited.push(wait),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err("Exa MCP returned HTTP 429: slow down".into())
+                } else {
+                    Ok("results".into())
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), "results");
+        assert_eq!(waited, SEARCH_BACKOFF[..2]);
+        let mut attempts = 0;
+        let error = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |_| {},
+            || {
+                attempts += 1;
+                Err("Exa MCP returned HTTP 429: slow down".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(attempts, SEARCH_BACKOFF.len() + 1);
+        assert!(error.contains("still rate-limited after backing off"));
+        let error = retry_rate_limited(
+            &SEARCH_BACKOFF,
+            |_| panic!("no wait"),
+            || Err("Exa MCP returned HTTP 500".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error, "Exa MCP returned HTTP 500");
     }
 
     #[test]

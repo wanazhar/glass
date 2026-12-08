@@ -355,6 +355,7 @@ final class MarbleStore: ObservableObject {
             guard hostGeneration.isCurrent(generation), !appInBackground else { return }
             listen()
         }
+        Task { await offerLocalNotificationsOnFirstUse() }
     }
 
     /// Forget host and token and return to onboarding.
@@ -768,6 +769,7 @@ final class MarbleStore: ObservableObject {
                 invalidateEveryoneHistory()
             }
             if state != snapshot { state = snapshot }
+            scanNeedsYouNotifications()
             let finished = Set(snapshot.tasks.filter { !$0.isRunning && $0.status != "queued" }.map(\.id))
             for id in finished where !settledToolTasks.contains(id) && live.values.contains(where: { $0.taskId == id }) {
                 finishTools(for: id)
@@ -1200,9 +1202,15 @@ final class MarbleStore: ObservableObject {
 
     func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
         if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
-        let data = try await withChatClient {
-            try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+        // The fetch runs shielded in its own task: a row scrolling off-screen cancels
+        // the awaiting caller, but the download still finishes and lands in the cache,
+        // so the next appearance renders instead of fetching again.
+        let fetch = Task {
+            try await withChatClient {
+                try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
+            }
         }
+        let data = try await fetch.value
         return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
     }
 
@@ -2226,8 +2234,12 @@ final class MarbleStore: ObservableObject {
     func refreshHumanInput() async {
         guard let client else { humanInput = nil; return }
         let open = (try? await client.humanInputRequests()) ?? []
-        if let current = humanInput, open.contains(current) { return }
+        if let current = humanInput, open.contains(current) {
+            scanNeedsYouNotifications()
+            return
+        }
         humanInput = open.first
+        scanNeedsYouNotifications()
     }
 
     /// Answer the open request; returns a problem to show, or nil once sent.
@@ -2668,6 +2680,85 @@ final class MarbleStore: ObservableObject {
         if settings.authorizationStatus == .authorized { return true }
         return (try? await UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    /// Ids of approvals/tickets already alerted for. Marked only when a
+    /// notification actually posts: an approval seen in the foreground stays
+    /// eligible, so locking the phone with it still pending can still alert.
+    private var notifiedNeedsYou: Set<String> = []
+
+    /// First use asks once for permission and turns the preference on when
+    /// granted, so a locked phone can actually surface approvals; the settings
+    /// toggle remains for opting out. After the first answer the status is
+    /// determined and this never asks again.
+    private func offerLocalNotificationsOnFirstUse() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard settings.authorizationStatus == .notDetermined else { return }
+        let granted = await requestLocalNotificationPermission()
+        if granted && !localNotificationsEnabled {
+            localNotificationsEnabled = true
+        }
+    }
+
+    /// Mirror of the reply notification path for approvals and human-input
+    /// tickets: a new needs-you while backgrounded posts a local notification
+    /// whose tap opens the waiting conversation.
+    private func scanNeedsYouNotifications() {
+        for approval in state.approvals where approval.conversationId?.isEmpty == false {
+            guard !notifiedNeedsYou.contains(approval.id) else { continue }
+            let agent = prism.marbles.first(where: { $0.conversationId == approval.conversationId })
+                ?? prism.marbles.first(where: \.isDefault)
+            let reason = MarbleNeedsYouPresentation.liveActivityReason(
+                category: approval.category ?? .irreversible,
+                detail: approval.detail,
+                origin: approval.signIn?.origin
+            )
+            if postNeedsYouNotification(
+                id: "approval.\(approval.id)",
+                conversationId: approval.conversationId ?? "",
+                agentName: agent?.name ?? "Marble",
+                body: reason
+            ) {
+                notifiedNeedsYou.insert(approval.id)
+            }
+        }
+        if let request = humanInput, let conversationId = request.conversationId,
+           !notifiedNeedsYou.contains(request.id) {
+            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+                ?? prism.marbles.first(where: \.isDefault)
+            let question = request.questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines)
+            let purpose = request.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = question.flatMap { $0.isEmpty ? nil : $0 }
+                ?? (purpose.isEmpty ? "answer a question" : purpose)
+            if postNeedsYouNotification(
+                id: "question.\(request.id)",
+                conversationId: conversationId,
+                agentName: agent?.name ?? "Marble",
+                body: body
+            ) {
+                notifiedNeedsYou.insert(request.id)
+            }
+        }
+    }
+
+    @discardableResult
+    private func postNeedsYouNotification(
+        id: String, conversationId: String, agentName: String, body: String
+    ) -> Bool {
+        guard localNotificationsEnabled, appInBackground,
+              backgroundConnection.isKeepingAlive, !conversationId.isEmpty else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = "\(agentName) needs you"
+        content.body = String(body.prefix(180))
+        content.sound = .default
+        content.userInfo = ["marble": ["conversationId": conversationId]]
+        let request = UNNotificationRequest(
+            identifier: "marble.needsyou.\(id)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+        return true
     }
 
     private func handleReply(_ event: MarbleEvent, liveAfter: UInt64?) {

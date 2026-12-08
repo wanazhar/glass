@@ -19,7 +19,7 @@ pub(super) fn inject(
 ) -> Result<(), InputError> {
     let click_button = (action == "pointer-click")
         .then(|| {
-            button_id(value["button"].as_str().unwrap_or_default())
+            button_id(value["button"].as_str().unwrap_or("left"))
                 .ok_or(InputError::Invalid("button must be left, middle, or right"))
         })
         .transpose()?;
@@ -139,14 +139,14 @@ pub(super) fn inject(
             let pressed = value["pressed"]
                 .as_bool()
                 .ok_or(InputError::Invalid("pressed must be a boolean"))?;
-            let key = key_name(key).ok_or(InputError::Invalid("key is not supported"))?;
+            let key = key_name(key).ok_or(InputError::Invalid(KEY_UNSUPPORTED))?;
             send_key(&loaded, xdisplay, key, pressed)?;
         }
         "key-tap" => {
             let key = value["key"]
                 .as_str()
                 .ok_or(InputError::Invalid("key must be a string"))?;
-            let key = key_name(key).ok_or(InputError::Invalid("key is not supported"))?;
+            let key = key_name(key).ok_or(InputError::Invalid(KEY_UNSUPPORTED))?;
             tap_key(&loaded, xdisplay, key)?;
         }
         "key-chord" => {
@@ -385,7 +385,7 @@ fn validate_key_chord(keys: &[Value]) -> Result<Vec<&str>, InputError> {
         let key = key
             .as_str()
             .ok_or(InputError::Invalid("chord keys must be strings"))?;
-        let name = key_name(key).ok_or(InputError::Invalid("key is not supported"))?;
+        let name = key_name(key).ok_or(InputError::Invalid(KEY_UNSUPPORTED))?;
         let modifier = matches!(key, "Control" | "Alt" | "Shift" | "Meta");
         if modifier != (index + 1 < keys.len()) {
             return Err(InputError::Invalid(
@@ -408,6 +408,8 @@ fn tap_key(api: &XTest, display: *mut c_void, key: &str) -> Result<(), InputErro
     }
     Ok(())
 }
+
+const KEY_UNSUPPORTED: &str = "key is not supported; use Enter, Escape, Tab, BackSpace, Delete, Home, End, PageUp, PageDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Shift, Control, Alt, Meta, Space, F1-F12 or a single character";
 
 fn key_name(key: &str) -> Option<&str> {
     Some(match key {

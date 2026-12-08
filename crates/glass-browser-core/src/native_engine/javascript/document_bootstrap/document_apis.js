@@ -179,6 +179,139 @@
       createDocumentType(name, publicId = "", systemId = "") {{
         return makeDetachedDocumentType(name, publicId, systemId);
       }},
+      hasFeature() {{ return true; }},
+      createHTMLDocument(title = "") {{
+        // A document built from detached nodes: parsing goes through the same
+        // fragment machinery every other element uses, so library support
+        // probes (jQuery, sanitize/dompurify-style parsers) execute instead of
+        // throwing during initialization.
+        const doc = {{}};
+        const html = makeDetachedElement("html", HTML_NAMESPACE);
+        const head = makeDetachedElement("head", HTML_NAMESPACE);
+        const body = makeDetachedElement("body", HTML_NAMESPACE);
+        if (title) {{
+          const titleElement = makeDetachedElement("title", HTML_NAMESPACE);
+          titleElement.appendChild(makeDetachedText(String(title)));
+          head.appendChild(titleElement);
+        }}
+        html.appendChild(head);
+        html.appendChild(body);
+        Object.defineProperty(doc, "documentElement", {{
+          enumerable: true,
+          configurable: false,
+          get() {{ return html; }},
+        }});
+        Object.defineProperty(doc, "head", {{
+          enumerable: true,
+          configurable: false,
+          get() {{ return head; }},
+        }});
+        Object.defineProperty(doc, "body", {{
+          enumerable: true,
+          configurable: false,
+          get() {{ return body; }},
+        }});
+        Object.defineProperty(doc, "nodeType", {{
+          enumerable: true,
+          configurable: false,
+          get() {{ return 9; }},
+        }});
+        Object.defineProperty(doc, "ownerDocument", {{
+          enumerable: false,
+          configurable: false,
+          get() {{ return null; }},
+        }});
+        doc.createElement = (tagName) => {{
+          const element = makeDetachedElement(tagName, HTML_NAMESPACE);
+          element.__glassOwnerDocumentOverride = doc;
+          return element;
+        }};
+        doc.createElementNS = (namespace, qualifiedName) => {{
+          const element = makeDetachedElement(qualifiedName, normalizeElementNamespace(namespace));
+          element.__glassOwnerDocumentOverride = doc;
+          return element;
+        }};
+        doc.createTextNode = (value) => makeDetachedText(value);
+        doc.createComment = (value) => makeDetachedComment(value);
+        doc.createDocumentFragment = () => makeDocumentFragment();
+        doc.createAttribute = (name) => makeAttributeNode(name, "", () => doc);
+        doc.implementation = document.implementation;
+        doc.__glassDetachedHtmlDocument = true;
+        Object.defineProperty(doc, "location", {{
+          enumerable: true,
+          configurable: false,
+          get() {{ return null; }},
+        }});
+        // Lookup methods walk the detached document's own tree. They never
+        // search the live page — a detached document is its own universe.
+        const walkDetached = (node, visit, limit = {{ count: 0 }}) => {{
+          if (!node || typeof node !== "object") return;
+          if (limit.count > {native_dom_max_nodes}) throw new RangeError("detached document lookup exceeds its node limit");
+          limit.count += 1;
+          visit(node);
+          for (const child of node.__glassChildren || []) walkDetached(child, visit, limit);
+        }};
+        doc.getElementById = (id) => {{
+          const wanted = String(id);
+          let found = null;
+          walkDetached(html, (node) => {{
+            if (found || Number(node.nodeType) !== 1) return;
+            if (typeof node.getAttribute === "function" && node.getAttribute("id") === wanted) found = node;
+          }});
+          return found;
+        }};
+        doc.getElementsByTagName = (name) => {{
+          const wanted = String(name).toLowerCase();
+          return liveCollection(doc, (node) => {{
+            if (Number(node.nodeType) !== 1) return false;
+            const tag = String(node.tagName || "").toLowerCase();
+            return wanted === "*" || tag === wanted;
+          }}, "HTMLCollection", true);
+        }};
+        doc.getElementsByClassName = (name) => {{
+          const wanted = String(name).trim().split(/\s+/).filter(Boolean);
+          return liveCollection(doc, (node) => {{
+            if (Number(node.nodeType) !== 1) return false;
+            const classes = String(typeof node.getAttribute === "function" ? node.getAttribute("class") || "" : "").split(/\s+/);
+            return wanted.every((entry) => classes.includes(entry));
+          }}, "HTMLCollection", true);
+        }};
+        doc.querySelectorAll = (selector) => {{
+          const matches = [];
+          walkDetached(html, (node) => {{
+            if (Number(node.nodeType) !== 1) return;
+            if (typeof matchesSelector === "function" && matchesSelector(node, String(selector), html)) matches.push(node);
+          }});
+          const list = asNodeList(matches);
+          if (typeof list.item !== "function") {{
+            Object.defineProperty(list, "item", {{
+              enumerable: false,
+              configurable: true,
+              value: (requested) => {{
+                const numeric = Number(requested);
+                return Number.isSafeInteger(numeric) && numeric >= 0 ? matches[numeric] || null : null;
+              }},
+            }});
+          }}
+          return list;
+        }};
+        doc.querySelector = (selector) => doc.querySelectorAll(selector)[0] || null;
+        const wireOwnership = (node, seen = new Set()) => {{
+          if (!node || typeof node !== "object" || seen.has(node)) return;
+          seen.add(node);
+          try {{
+            Object.defineProperty(node, "ownerDocument", {{
+              enumerable: false,
+              configurable: true,
+              get() {{ return node.__glassAdoptedOwnerDocument || doc; }},
+            }});
+          }} catch (_error) {{}}
+          for (const child of node.__glassChildren || []) wireOwnership(child, seen);
+        }};
+        wireOwnership(html);
+        doc.__glassChildren = [html];
+        return doc;
+      }},
     }},
     getElementById(id) {{ return liveDocumentElements().find((element) => element.id === String(id)) || null; }},
     querySelector(selector) {{ return findAll(selector)[0] || null; }},
@@ -429,6 +562,7 @@
   globalThis.__glassHostCommands = commands;
   globalThis.__glassHostCommandBuffer = commands;
   globalThis.document = document;
+  globalThis.__glassBaseDocumentImplementation = document.implementation;
   if (typeof globalThis.__glassRefreshFontFaces === "function") globalThis.__glassRefreshFontFaces();
   const locationUrl = new URLNative(host.url);
   const navigateLocation = (value, replaceHistory) => {{
@@ -474,6 +608,13 @@
   try {{ Object.setPrototypeOf(location, globalThis.Location.prototype); }} catch (_error) {{}}
   Object.freeze(location);
   globalThis.location = location;
+  try {{
+    Object.defineProperty(document, "location", {{
+      enumerable: true,
+      configurable: false,
+      get() {{ return location; }},
+    }});
+  }} catch (_error) {{}}
   let currentHistoryState = host.history_state === undefined ? null : host.history_state;
   let currentHistoryLength = Math.max(1, Number(host.history_length) || 1);
   let historyScrollRestoration = "auto";

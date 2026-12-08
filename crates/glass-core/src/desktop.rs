@@ -88,7 +88,10 @@ impl DesktopAction {
             "click" => Ok(Self::Click),
             "focus" => Ok(Self::Focus),
             "set_text" => Ok(Self::SetText),
-            _ => Err("action must be click, focus, or set_text".to_owned()),
+            other => Err(format!(
+                "action must be click, focus, or set_text; got {other:?}.{}",
+                crate::tools::did_you_mean(other, &["click", "focus", "set_text"])
+            )),
         }
     }
 
@@ -122,6 +125,44 @@ where
         thread::sleep(Duration::from_millis(150));
     };
     (satisfied, state)
+}
+
+#[cfg(test)]
+mod launch_outcome_tests {
+    #[test]
+    fn the_status_response_carries_the_launch_failure_for_the_same_session() {
+        let status = serde_json::json!({
+            "sessionId": "session-a",
+            "lastLaunchError": "launcher exited 1: boom"
+        });
+        let failure = super::launch_error_from_status(&status, "session-a");
+        assert!(
+            failure.as_deref().is_some_and(|f| f.contains("boom")),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn the_launch_failure_is_scoped_to_the_recording_session() {
+        let status = serde_json::json!({
+            "sessionId": "session-a",
+            "lastLaunchError": "launcher exited 1: boom"
+        });
+        assert_eq!(
+            super::launch_error_from_status(&status, "session-other"),
+            None,
+            "a different session must not inherit the failure"
+        );
+    }
+
+    #[test]
+    fn a_successful_launch_leaves_nothing_to_report() {
+        let status = serde_json::json!({
+            "sessionId": "session-a",
+            "lastLaunchError": null
+        });
+        assert_eq!(super::launch_error_from_status(&status, "session-a"), None);
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +255,12 @@ struct ManagedSession {
     held_keys: HashSet<String>,
     scroll_x_remainder: f64,
     scroll_y_remainder: f64,
+    /// Error of the most recent launch attempt in this session, cleared by
+    /// the next successful launch. Lives in the session itself, so every
+    /// client of the agent socket — not only the process that happened to
+    /// launch — can see why there is nothing to wait for, for as long as
+    /// the session lives.
+    last_launch_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +301,130 @@ pub struct Desktop {
     region_checkpoints: Mutex<updates::Checkpoints>,
 }
 
+/// Preflight findings a human or model can act on before desktop work fails
+/// mid-task: snap confinement against the cookie path, missing X11 tools,
+/// GLX/DRI3 rendering, browser availability and portal reachability.
+pub(crate) fn desktop_doctor_warnings() -> Vec<String> {
+    let mut warnings = Vec::new();
+    let present = |name: &str| {
+        std::env::var_os("PATH")
+            .map(|paths| {
+                std::env::split_paths(&paths).any(|directory| directory.join(name).is_file())
+            })
+            .unwrap_or(false)
+    };
+    for (tool, why) in [
+        ("wmctrl", "window operations will use the slower xprop path"),
+        ("xdotool", "some window focus fallbacks are unavailable"),
+        (
+            "xprop",
+            "window listing and launch verification cannot work",
+        ),
+        ("xwininfo", "window geometry cannot be read"),
+    ] {
+        if !present(tool) {
+            warnings.push(format!("{tool} is not installed: {why}"));
+        }
+    }
+    let snap_browsers: Vec<&str> = ["/snap/bin/chromium", "/snap/bin/firefox"]
+        .into_iter()
+        .filter(|path| Path::new(path).exists())
+        .collect();
+    let deb_browser = ["google-chrome", "chromium-browser", "firefox"]
+        .iter()
+        .any(|name| present(name) && !name.starts_with("/snap"));
+    if !snap_browsers.is_empty() && !deb_browser {
+        warnings.push(
+            "the only browsers are strict snaps; launches need the shared non-hidden Xauthority cookie or AppArmor denies X authentication"
+                .to_owned(),
+        );
+    }
+    if !snap_browsers.is_empty() {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.join("bus").exists())
+            .or_else(|| {
+                let euid = unsafe { libc::geteuid() };
+                let runtime = PathBuf::from(format!("/run/user/{euid}"));
+                runtime.join("bus").exists().then_some(runtime)
+            });
+        if runtime.is_none() {
+            warnings.push(
+                "no real user systemd runtime (XDG_RUNTIME_DIR/bus): snap launches cannot be wrapped in a systemd scope and fall back to plain execution; enable lingering (`loginctl enable-linger`) or log in"
+                    .to_owned(),
+            );
+        }
+    }
+    warnings.extend(render_and_portal_probes(present));
+    warnings
+}
+
+/// Real capability probes rather than presence checks: GLX/DRI3 rendering
+/// on the host display through glxinfo's own verdict, and portal
+/// reachability on the real user bus.
+fn render_and_portal_probes(present: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !present("glxinfo") {
+        warnings.push(
+            "glxinfo is not installed: GLX/DRI3 rendering capability cannot be diagnosed"
+                .to_owned(),
+        );
+    } else if let Some(display) = std::env::var_os("DISPLAY") {
+        let probe = std::process::Command::new("glxinfo")
+            .args(["-B"])
+            .env("DISPLAY", &display)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match probe {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let renderer = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("OpenGL renderer string:").map(str::trim))
+                    .unwrap_or_default();
+                if renderer.to_ascii_lowercase().contains("llvmpipe")
+                    || renderer.to_ascii_lowercase().contains("softpipe")
+                    || renderer.is_empty()
+                {
+                    warnings.push(format!(
+                        "GLX on the host display renders in software ({renderer}); GL-heavy applications such as snap terminals start slowly and draw slowly"
+                    ));
+                }
+            }
+            _ => warnings.push(
+                "glxinfo could not query the host display: GLX/DRI3 rendering capability is unknown; GL applications may not start"
+                    .to_owned(),
+            ),
+        }
+    }
+    // Portal reachability: activating org.freedesktop.portal.Desktop on the
+    // real user bus must answer quickly. When it cannot, GTK4 applications
+    // stall for minutes at display-open probing the portal registry — the
+    // exact failure launches avoid by keeping applications off the host
+    // bus, so the warning explains what the person will see elsewhere.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.join("bus").exists())
+        .or_else(|| {
+            let euid = unsafe { libc::geteuid() };
+            let runtime = PathBuf::from(format!("/run/user/{euid}"));
+            runtime.join("bus").exists().then_some(runtime)
+        });
+    if let Some(runtime) = runtime {
+        // A real activation probe, not a name listing: activatable-but-broken
+        // portals are exactly the dangerous case, and a list cannot tell
+        // them apart from healthy ones. The probe result is cached, so the
+        // one bounded timeout it can cost is paid once per process.
+        if !apps::user_bus_portal_healthy(&runtime.display().to_string()) {
+            warnings.push(
+                "xdg-desktop-portal does not answer activation on the user bus: applications that talk to the host bus (file dialogs, screen sharing) will stall or fail; snap launches therefore run without the host bus on this host".to_owned(),
+            );
+        }
+    }
+    warnings
+}
+
 impl Desktop {
     pub fn new(workspace: PathBuf) -> Self {
         Self {
@@ -273,6 +444,7 @@ impl Desktop {
         let Some(session) = session.as_ref() else {
             return json!({
                 "available": false,
+                "lastLaunchError": null,
                 "sessionId": null,
                 "mode": null,
                 "environment": null,
@@ -301,6 +473,7 @@ impl Desktop {
         let fresh = age.is_some_and(|age| age <= FRAME_STALE_AFTER);
         json!({
             "available": fresh,
+            "lastLaunchError": session.last_launch_error.clone(),
             "sessionId": session.id,
             "mode": "managedVirtualSession",
             "environment": session.environment.as_str(),
@@ -322,7 +495,8 @@ impl Desktop {
             "regionUpdates": 1,
             "displayServer": "x11",
             "hostSession": host_session(),
-                "capabilities": capabilities
+                "capabilities": capabilities,
+                "warnings": desktop_doctor_warnings()
         })
     }
 
@@ -596,6 +770,7 @@ impl Desktop {
             held_keys: HashSet::new(),
             scroll_x_remainder: 0.0,
             scroll_y_remainder: 0.0,
+            last_launch_error: None,
         })
     }
 
@@ -1316,7 +1491,7 @@ impl Desktop {
         let action = value
             .get("action")
             .and_then(Value::as_str)
-            .ok_or("action must be list or launch")?;
+            .ok_or("action must be list or launch; missing action.")?;
         let expected_session_id = value
             .get("sessionId")
             .and_then(Value::as_str)
@@ -1334,7 +1509,12 @@ impl Desktop {
                 return Err("desktopEntryId is required when action is launch".into());
             }
             "list" | "launch" => {}
-            _ => return Err("action must be list or launch".into()),
+            other => {
+                return Err(format!(
+                    "action must be list or launch; got {other:?}.{}",
+                    crate::tools::did_you_mean(other, &["list", "launch"])
+                ));
+            }
         }
         self.restore_reusable_session()?;
         if action == "launch" {
@@ -1378,8 +1558,8 @@ impl Desktop {
                     environment: session.environment,
                     display: session.display.clone(),
                     home,
-                    #[cfg(test)]
                     session_directory: session.directory.clone(),
+                    session_id: session.id.clone(),
                     xauthority: session.directory.join("Xauthority"),
                     runtime_directory: session.directory.join("runtime"),
                     session_bus_address: session.session_bus_address.clone(),
@@ -1403,13 +1583,23 @@ impl Desktop {
                     .get("desktopEntryId")
                     .and_then(Value::as_str)
                     .ok_or("desktopEntryId is required when action is launch")?;
-                let mut result = apps::launch(&context, entry_id)?;
+                let outcome = apps::launch(&context, entry_id);
+                if let Ok(mut guard) = self.session.lock()
+                    && let Some(session) = guard.as_mut()
+                    && session.id == session_id
+                {
+                    session.last_launch_error = outcome.as_ref().err().map(ToString::to_string);
+                }
+                let mut result = outcome?;
                 if let Some(object) = result.as_object_mut() {
                     object.insert("sessionId".into(), json!(session_id));
                 }
                 Ok(result)
             }
-            _ => Err("action must be list or launch".into()),
+            other => Err(format!(
+                "action must be list or launch; got {other:?}.{}",
+                crate::tools::did_you_mean(other, &["list", "launch"])
+            )),
         }
     }
 
@@ -1562,7 +1752,90 @@ pub fn is_tool(name: &str) -> bool {
     )
 }
 
+/// Saves the frame for the display path and, when the model accepts images,
+/// inlines the pixels in the same format view_image produces, so looking at
+/// the screen costs one tool call instead of two. With `display` the frame
+/// is also stored as a shared attachment of the agent session in the same
+/// call, so it reaches the person's chat without a second display_image
+/// round trip.
+fn frame_result(
+    workspace: &Path,
+    value: &Value,
+    display: bool,
+    session_path: Option<&Path>,
+) -> Result<String, String> {
+    let saved = save_agent_frame(workspace, value)?;
+    let encoded = value["jpeg"].as_str().unwrap_or_default();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap_or_default();
+    let mut text = match crate::images::prepare(&bytes, &saved, || false) {
+        Ok(prepared) => format!(
+            "{}\nAlso saved to `{saved}`.",
+            crate::images::display(&prepared)
+        ),
+        Err(_) => saved.clone(),
+    };
+    if display {
+        match session_path {
+            Some(session_path) => {
+                match crate::images::share_for_session(
+                    &bytes,
+                    &saved,
+                    &crate::config::data_dir(),
+                    session_path,
+                ) {
+                    Ok(shared) => {
+                        text.push_str(&format!("\n{}", crate::images::display_shared(&shared)));
+                    }
+                    Err(error) => {
+                        text.push_str(&format!(
+                            "\nThe frame could not be attached to the reply ({error}); pass `{saved}` to display_image instead."
+                        ));
+                    }
+                }
+            }
+            None => {
+                text.push_str(
+                    "\nNo session context is available for inline display; pass the saved path to display_image to show it.",
+                );
+            }
+        }
+    } else {
+        text.push_str(" Pass the saved path to display_image to show it without re-inspecting, or re-capture with display:true.");
+    }
+    Ok(text)
+}
+
+/// Waits briefly for the screen to settle (two identical consecutive frames)
+/// so a composite screenshot does not catch half-drawn output, then inlines
+/// the frame. Bounded at 2.5 s; a screen that keeps changing returns anyway.
+fn settled_frame_result(
+    workspace: &Path,
+    session_id: &str,
+    session_path: Option<&Path>,
+) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+    let mut last = Desktop::agent_frame(session_id, &Value::Null)?["jpeg"].clone();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let frame = Desktop::agent_frame(session_id, &Value::Null)?;
+        if frame["jpeg"] == last || std::time::Instant::now() >= deadline {
+            return frame_result(workspace, &frame, false, session_path);
+        }
+        last = frame["jpeg"].clone();
+    }
+}
+
 pub fn execute_tool(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::tools::Outcome {
+    execute_tool_for_session(call, workspace, None)
+}
+
+pub fn execute_tool_for_session(
+    call: &glass_mod_api::ToolCall,
+    workspace: &Path,
+    session_path: Option<&Path>,
+) -> crate::tools::Outcome {
     let mut args = match serde_json::from_str::<Value>(&call.arguments) {
         Ok(value) if value.is_object() => value,
         Ok(_) => return crate::tools::Outcome::err("arguments must be a JSON object"),
@@ -1578,10 +1851,44 @@ pub fn execute_tool(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::
         "desktop_input" if args["action"] == "paste" => {
             paste(&args, workspace).map(|value| value.to_string())
         }
-        "desktop_input" => Desktop::agent_input(&args).map(|value| value.to_string()),
+        "desktop_input" => {
+            let wants_frame = args
+                .as_object_mut()
+                .and_then(|object| object.remove("thenScreenshot"))
+                .and_then(|value| value.as_bool())
+                == Some(true);
+            let session = args["sessionId"].as_str().unwrap_or_default().to_owned();
+            match Desktop::agent_input(&args) {
+                Ok(value) if wants_frame && !session.is_empty() => {
+                    let base = value.to_string();
+                    match settled_frame_result(workspace, &session, session_path) {
+                        Ok(frame) => Ok(format!("{base}\n{frame}")),
+                        Err(_) => Ok(base),
+                    }
+                }
+                other => other.map(|value| value.to_string()),
+            }
+        }
         "desktop_wait" => wait_for_desktop(&args).map(|value| value.to_string()),
         "desktop_record" => Desktop::agent_record(&args).map(|value| value.to_string()),
-        "desktop_launch_app" => Desktop::agent_launch_app(&args).map(|value| value.to_string()),
+        "desktop_launch_app" => {
+            let wants_frame = args
+                .as_object_mut()
+                .and_then(|object| object.remove("waitForWindow"))
+                .and_then(|value| value.as_bool())
+                == Some(true);
+            let session = args["sessionId"].as_str().unwrap_or_default().to_owned();
+            match Desktop::agent_launch_app(&args) {
+                Ok(value) if wants_frame && !session.is_empty() => {
+                    let base = value.to_string();
+                    match settled_frame_result(workspace, &session, session_path) {
+                        Ok(frame) => Ok(format!("{base}\n{frame}")),
+                        Err(_) => Ok(base),
+                    }
+                }
+                other => other.map(|value| value.to_string()),
+            }
+        }
         "desktop_clipboard" => {
             Desktop::agent_clipboard(&args, workspace).map(|value| value.to_string())
         }
@@ -1590,6 +1897,7 @@ pub fn execute_tool(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::
         "desktop_observe" => Desktop::agent_observe(&args).map(|value| value.to_string()),
         "desktop_act" => Desktop::agent_act(&args).map(|value| value.to_string()),
         "desktop_screenshot" => {
+            let display = args.get("display").and_then(Value::as_bool) == Some(true);
             let session_id = args
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -1599,7 +1907,7 @@ pub fn execute_tool(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::
                     labelled_screenshot(workspace, session_id, &args)
                 } else {
                     Desktop::agent_frame(session_id, &args["region"])
-                        .and_then(|value| save_agent_frame(workspace, &value))
+                        .and_then(|value| frame_result(workspace, &value, display, session_path))
                 }
             })
         }
@@ -1680,6 +1988,27 @@ fn observation_names_contain(observation: &Value, text: &str) -> bool {
     }
 }
 
+/// Read the launch outcome the desktop agent recorded in the session
+/// itself. The record lives server-side, so every client of the same
+/// managed session — however many tool hosts share it — sees the same
+/// answer, for the whole lifetime of the session rather than a wall-clock
+/// window in one process. When the agent cannot be asked, the wait simply
+/// proceeds without the memory.
+fn launch_failure_from_status(session_id: &str) -> Option<String> {
+    let status = Desktop::agent_status().ok()?;
+    launch_error_from_status(&status, session_id)
+}
+
+fn launch_error_from_status(status: &Value, session_id: &str) -> Option<String> {
+    if status.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+        return None;
+    }
+    status
+        .get("lastLaunchError")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 fn wait_for_desktop(args: &Value) -> Result<Value, String> {
     let session_id = args["sessionId"]
         .as_str()
@@ -1688,6 +2017,11 @@ fn wait_for_desktop(args: &Value) -> Result<Value, String> {
         .as_u64()
         .unwrap_or(5000)
         .clamp(250, 30_000);
+    if let Some(failure) = launch_failure_from_status(session_id) {
+        return Err(format!(
+            "The application launch already failed, so there is nothing to wait for: {failure}"
+        ));
+    }
     let started = std::time::Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let waited = || started.elapsed().as_millis() as u64;
@@ -1730,7 +2064,13 @@ fn wait_for_desktop(args: &Value) -> Result<Value, String> {
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
-        _ => Err("desktop_wait until must be change or text".into()),
+        other => Err(format!(
+            "desktop_wait until must be change or text.{}{}",
+            other
+                .map(|attempted| format!(" Got \"{attempted}\"."))
+                .unwrap_or_default(),
+            crate::tools::did_you_mean(other.unwrap_or_default(), &["change", "text"])
+        )),
     }
 }
 
@@ -3371,6 +3711,7 @@ mod tests {
             held_keys: HashSet::new(),
             scroll_x_remainder: 0.0,
             scroll_y_remainder: 0.0,
+            last_launch_error: None,
         });
         desktop
     }
@@ -3569,7 +3910,10 @@ mod tests {
             DesktopAction::SetText
         );
         let parse_error = DesktopAction::parse("drag").expect_err("typed parse must fail");
-        assert_eq!(parse_error, "action must be click, focus, or set_text");
+        assert!(
+            parse_error.starts_with("action must be click, focus, or set_text"),
+            "{parse_error}"
+        );
         assert_eq!(DesktopAction::Click.as_str(), "click");
         assert_eq!(DesktopAction::Focus.as_str(), "focus");
         assert_eq!(DesktopAction::SetText.as_str(), "set_text");
@@ -4158,6 +4502,30 @@ mod tests {
             last_verified_url.as_deref(),
         );
         assert!(!stale_address.second_tab_open_requested);
+    }
+
+    #[test]
+    fn a_failed_launch_is_visible_to_wait_through_the_status_contract() {
+        // The failure record lives in the session server-side; the wait
+        // fast-path is exactly this extraction. The end-to-end half of this
+        // behavior is covered by the managed-desktop e2e harness.
+        let status = serde_json::json!({
+            "sessionId": "test-launch-failure",
+            "lastLaunchError": "launcher exited with status 1"
+        });
+        assert_eq!(
+            launch_error_from_status(&status, "test-launch-failure").as_deref(),
+            Some("launcher exited with status 1")
+        );
+        let cleared = serde_json::json!({
+            "sessionId": "test-launch-failure",
+            "lastLaunchError": null
+        });
+        assert_eq!(
+            launch_error_from_status(&cleared, "test-launch-failure"),
+            None,
+            "a successful relaunch clears the record"
+        );
     }
 
     #[test]

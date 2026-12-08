@@ -31,12 +31,27 @@ pub(crate) fn is_small_talk(text: &str) -> bool {
     )
 }
 
+/// Recover the raw user text from a wrapped turn input. Retried and re-driven
+/// turns occasionally arrive already wrapped; wrapping them again fuses the
+/// wrapper markup into what the model reads as the person's words, and any
+/// follow-up appended afterwards reads as one unbroken blob.
+pub(crate) fn unwrap_user_text(text: &str) -> &str {
+    // Only a text that starts with the wrapper can be a re-driven turn input:
+    // a pasted quote of the delimiter inside an ordinary message stays intact.
+    if !text.starts_with("[Marble host context]\n") {
+        return text;
+    }
+    text.rsplit_once("[/Marble host context]\n\n[User message]\n")
+        .map_or(text, |(_, message)| message)
+}
+
 pub(crate) fn engine_input(
     state: &crate::ProductState,
     conversation_id: Option<&str>,
     owner: &str,
     text: &str,
 ) -> TurnInput {
+    let text = unwrap_user_text(text);
     let mut input = to_turn_input(&InboundMessage::new(text));
     let mut context = vec![current_datetime(
         crate::worker::now_millis(),
@@ -177,6 +192,17 @@ mod tests {
 
     fn has_withdrawal(input: TurnInput) -> bool {
         input.text.contains("withdrawn")
+    }
+
+    #[test]
+    fn double_wrapped_inputs_unwrap_to_the_raw_user_text() {
+        let wrapped =
+            "[Marble host context]\nn\n[/Marble host context]\n\n[User message]\nhello there";
+        assert_eq!(unwrap_user_text(wrapped), "hello there");
+        assert_eq!(unwrap_user_text("plain text"), "plain text");
+        // a pasted quote of the delimiter inside an ordinary message survives
+        let pasted = "look at this example: [/Marble host context]\n\n[User message]\nhello";
+        assert_eq!(unwrap_user_text(pasted), pasted);
     }
 
     #[test]

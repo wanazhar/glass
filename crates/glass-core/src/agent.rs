@@ -37,6 +37,20 @@ mod parallel_bash_call_tests {
     use super::*;
 
     #[test]
+    fn placeholder_question_detection() {
+        assert!(placeholder_question(r#"{"question":"Placeholder"}"#));
+        assert!(placeholder_question(r#"{"question":"placeholder."}"#));
+        assert!(placeholder_question(r#"{"question":"TBD"}"#));
+        assert!(!placeholder_question(
+            r#"{"question":"Which region should I deploy to?"}"#
+        ));
+        assert!(!placeholder_question(
+            r#"{"question":"placeholder or not, answer this properly now"}"#
+        ));
+        assert!(!placeholder_question("not json"));
+    }
+
+    #[test]
     fn missing_call_index_returns_an_error() {
         let calls = std::collections::HashMap::new();
         let approvals = std::collections::HashMap::new();
@@ -71,6 +85,42 @@ mod parallel_bash_call_tests {
 /// The full text is always in the log and always goes to the model; this is
 /// only what scrolls past on screen, so it must stay short enough that a long
 /// turn does not bury the conversation.
+/// True when every question in an ask_user_question call is a bare placeholder
+/// word rather than an actual question. Checked loosely on purpose: punctuation
+/// and case should not save "placeholder." from rejection.
+fn placeholder_question(arguments: &str) -> bool {
+    const PLACEHOLDERS: [&str; 6] = [
+        "placeholder",
+        "todo",
+        "tbd",
+        "lorem ipsum",
+        "question here",
+        "your question",
+    ];
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return false;
+    };
+    let mut questions = Vec::new();
+    if let Some(question) = value["question"].as_str() {
+        questions.push(question);
+    }
+    if let Some(list) = value["questions"].as_array() {
+        for entry in list {
+            if let Some(question) = entry["question"].as_str().or_else(|| entry.as_str()) {
+                questions.push(question);
+            }
+        }
+    }
+    !questions.is_empty()
+        && questions.iter().all(|question| {
+            let normalized = question
+                .trim()
+                .trim_end_matches(['.', '?', '!'])
+                .to_ascii_lowercase();
+            PLACEHOLDERS.contains(&normalized.as_str())
+        })
+}
+
 fn summarize_output(body: &str) -> String {
     const MAX: usize = 160;
     let trimmed = body.trim();
@@ -1602,8 +1652,12 @@ impl<'a> Agent<'a> {
                     );
                     let e = crate::live::sanitize_provider_detail(&e);
                     if out.text.trim().is_empty() && out.tool_calls.is_empty() {
+                        // The status code is the rate-limit signal, not the
+                        // message text: providers word their 429s differently
+                        // ("cache-only admission rejected…"), and a 429 only
+                        // stops being transient when it names a hard quota.
                         let status = provider::stream_status(&e)
-                            .filter(|status| *status != 429 || provider::rate_limited(&e))
+                            .filter(|status| *status != 429 || !provider::quota_limited(&e))
                             .or_else(|| provider::rate_limited(&e).then_some(429));
                         if let Some(status) = status {
                             return Err(provider::Error::Status(
@@ -2565,6 +2619,19 @@ impl<'a> Agent<'a> {
         }
         if call.name == "ask_user_question" {
             self.emit_tool_start(call);
+            // Degenerate output guard: a tired model sometimes asks the literal
+            // word "Placeholder" instead of a question. The person cannot
+            // answer that, so the call is rejected before it ever reaches them
+            // with feedback that says what a real question looks like.
+            if placeholder_question(&call.arguments) {
+                self.finish_tool(
+                    call,
+                    tools::Outcome::err(
+                        "That question text is a placeholder, not a question. Ask the real question                          in full words, or carry on without asking if the answer is not needed."
+                    ),
+                );
+                return;
+            }
             let outcome = serde_json::from_str(&call.arguments)
                 .map_err(|e| e.to_string())
                 .and_then(|value| {
@@ -3124,8 +3191,13 @@ impl<'a> Agent<'a> {
             std::time::Duration::from_secs(3)
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        let session_path = self.session.path.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::desktop::execute_tool(&inner, &workspace));
+            let _ = tx.send(crate::desktop::execute_tool_for_session(
+                &inner,
+                &workspace,
+                Some(&session_path),
+            ));
         });
         loop {
             match rx.try_recv() {
@@ -3344,6 +3416,11 @@ impl<'a> Agent<'a> {
         // Verification belongs here, not at the call site: this is the single
         // place every bash result passes through, whether it ran inline or on a
         // worker thread.
+        if command.contains("DISPLAY=") || command.contains("XAUTHORITY=") {
+            body.push_str(
+                "\n[warning: direct DISPLAY/XAUTHORITY use bypasses the managed desktop. Apps launched from bash die when the shell exits (background children are stopped) and their windows are ungoverned. Use desktop_launch_app / desktop_input instead.]",
+            );
+        }
         let cwd = tools::bash_cwd(call, self.workspace).ok();
         let touched = cwd
             .as_ref()
@@ -3613,8 +3690,12 @@ impl<'a> Agent<'a> {
                 "state".into(),
             ];
             avail.extend(extra);
+            let suggestion = crate::tools::did_you_mean(
+                &call.name,
+                &avail.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
             outcome.body = format!(
-                "error: no tool named `{}`. Available tools: {}.",
+                "error: no tool named `{}`.{suggestion} Available tools: {}.",
                 call.name,
                 avail.join(", ")
             );
@@ -3665,7 +3746,11 @@ impl<'a> Agent<'a> {
         } else if crate::web_tools::is_tool(&call.name) {
             outcome = crate::web_tools::execute(call);
         } else if crate::desktop::is_tool(&call.name) {
-            outcome = crate::desktop::execute_tool(call, self.workspace);
+            outcome = crate::desktop::execute_tool_for_session(
+                call,
+                self.workspace,
+                Some(&self.session.path),
+            );
         } else if crate::browser_tools::is_tool(&call.name) {
             outcome = crate::browser_tools::execute(call, self.workspace);
         } else if self.checkpoint_tools
@@ -4356,7 +4441,7 @@ fn connect_desktop_context(
         return "The Connect manager belongs to a different or unavailable workspace. Only `desktop_status` is available; switch to the manager's workspace or ask the human to open the matching session. No desktop actions are offered across workspace roots.".into();
     }
     let state = match status {
-        None => "No managed desktop tools are attached to this session. In standalone GC, the human can run `/desktop` to start or attach to the local Connect manager; after that, Core and Glass resident agents use the same managed session. Browser-only work can use the native `glass-browser` tools. Do not claim desktop control until the desktop tools are listed.".to_string(),
+        None => "No managed desktop tools are attached to this session. In standalone GC, the human can run `/desktop` to start or attach to the local Connect manager; after that, Core and Glass resident agents use the same managed session. Browser-only work can use the native `glass-browser` tools. Do not claim desktop control until the desktop tools are listed, and never bypass the manager with DISPLAY/XAUTHORITY shell commands.".to_string(),
         Some(status) => {
             let session_id = status["sessionId"].as_str();
             let lease = status["lease"].as_str().unwrap_or("unknown");
@@ -4389,7 +4474,7 @@ fn connect_desktop_context(
         "Pass the latest `desktop_status.sessionId` to screenshot, observe, input, act, and launch calls. Use `desktop_act` for revision-bound accessible targets; stale IDs are rejected. `desktop_launch_app` lists exact desktopEntryIds before launching and never accepts command lines or arguments. `desktop_input` and `desktop_launch_app` require the agent lease. The human changes the lease in Connect, and the agent cannot take it implicitly."
     };
     format!(
-        "Connect provides OS-level computer use on the same host workspace, shared with the human, standalone GC, and Glass resident agents. Quick desktop uses temporary XFCE; Reusable workspace uses persistent GNOME. Check the tools on this request and call `desktop_status` before describing availability; do not infer that desktop control is absent from the presence of browser tools. {state} {input} When available, `desktop_observe` returns a bounded tree with revision-bound targets and `desktop_screenshot` saves a generated artifact under `.gc-artifacts/desktop`. The desktop never attaches to the host login session."
+        "Connect provides OS-level computer use on the same host workspace, shared with the human, standalone GC, and Glass resident agents. Quick desktop uses temporary XFCE; Reusable workspace uses persistent GNOME. Check the tools on this request and call `desktop_status` before describing availability; do not infer that desktop control is absent from the presence of browser tools. {state} {input} Routing: a web page belongs in the `browser_*` tools; use the desktop only when the user explicitly asked for the desktop or when sign-in, a payment, or another human handoff genuinely needs the shared screen. Never bypass the manager with DISPLAY/XAUTHORITY shell commands in any situation: bash kills its background children when the command exits, so an app launched through bash dies immediately, and direct X access outside the manager is ungoverned. When available, `desktop_observe` returns a bounded tree with revision-bound targets and `desktop_screenshot` inlines the frame. The desktop never attaches to the host login session."
     )
 }
 
@@ -4868,7 +4953,7 @@ mod warm_integration {
         assert!(!readonly.contains("`desktop_input`"));
         assert!(!readonly.contains("`desktop_act`"));
         assert!(!readonly.contains("`desktop_launch_app`"));
-        assert!(readonly.contains("generated artifact"));
+        assert!(readonly.contains("Plan/read-only mode offers no desktop input tool."));
     }
 
     #[test]

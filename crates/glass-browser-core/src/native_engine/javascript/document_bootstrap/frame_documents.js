@@ -2252,9 +2252,44 @@
         queueFrameCommand(currentBinding, {{ kind: "insertBefore", parent_index: 0, child_index: child.nodeIndex, before_index: before.nodeIndex }});
         return child;
       }},
+      get location() {{
+        if (!ownerFrameElement) return globalThis.location || null;
+        // Subframe documents expose their own frame's location. Reads come
+        // from the frame binding URL; writes never reach the parent page.
+        if (!frameDocument.__glassFrameLocation) {{
+          const frameUrl = new URLNative(String(currentBinding.url || "about:blank"));
+          const subframeLocation = {{
+            toString() {{ return frameUrl.href; }},
+            assign() {{ throw new TypeError("frame navigation is not available through contentDocument.location"); }},
+            replace() {{ throw new TypeError("frame navigation is not available through contentDocument.location"); }},
+            reload() {{ throw new TypeError("frame navigation is not available through contentDocument.location"); }},
+          }};
+          // Components are accessors over the one parsed frame URL, so writes
+          // can be rejected instead of drifting away from the loaded URL.
+          for (const component of ["href", "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"]) {{
+            Object.defineProperty(subframeLocation, component, {{
+              enumerable: true,
+              configurable: false,
+              get: () => frameUrl[component],
+              set: () => {{ throw new TypeError("frame navigation is not available through contentDocument.location"); }},
+            }});
+          }}
+          Object.defineProperty(frameDocument, "__glassFrameLocation", {{
+            enumerable: false, configurable: true, writable: true, value: null,
+          }});
+          frameDocument.__glassFrameLocation = subframeLocation;
+        }}
+        return frameDocument.__glassFrameLocation;
+      }},
       implementation: {{
         createDocumentType(name, publicId = "", systemId = "") {{
           return makeFrameDetachedDocumentType(name, publicId, systemId);
+        }},
+        hasFeature() {{ return true; }},
+        createHTMLDocument(title = "") {{
+          // Created documents are detached from every frame, so the shared
+          // detached-node implementation from the base document applies.
+          return globalThis.__glassBaseDocumentImplementation.createHTMLDocument(title);
         }},
       }},
       createDocumentFragment() {{ return makeFrameDocumentFragment(); }},

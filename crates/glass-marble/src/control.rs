@@ -382,6 +382,52 @@ pub enum BrowserSignInMode {
     Approve,
 }
 
+/// The accessible label of the exact element the action targets, resolved
+/// against the latest snapshot: destructive-intent evidence must come from
+/// what is being clicked, never from other elements on the page — a store
+/// page merely containing a link named "Remove item" must not turn every
+/// click on that page into a delete approval.
+fn browser_target_label_text(tool: &str, arguments: &Value, snapshot: &str) -> String {
+    if !matches!(
+        tool,
+        "glass.browser.click" | "glass.browser.click_at" | "glass.browser.press_key"
+    ) {
+        return String::new();
+    }
+    let Some(target) = form_target(arguments) else {
+        return String::new();
+    };
+    fn collect(value: &Value, target: &str, labels: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                if object.get("role").is_some_and(Value::is_string)
+                    && form_target_matches(value, target)
+                {
+                    for key in ["name", "label", "title", "ariaLabel", "aria_label", "text"] {
+                        if let Some(text) = value.get(key).and_then(Value::as_str) {
+                            labels.push(text.to_owned());
+                        }
+                    }
+                }
+                for child in object.values() {
+                    collect(child, target, labels);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, target, labels);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut labels = Vec::new();
+    if let Ok(parsed) = serde_json::from_str::<Value>(snapshot) {
+        collect(&parsed, &target, &mut labels);
+    }
+    labels.join(" ")
+}
+
 pub fn classify_browser_action(
     tool: &str,
     arguments: &Value,
@@ -396,8 +442,10 @@ pub fn classify_browser_action(
         return None;
     }
     let details = serde_json::to_string(arguments).unwrap_or_default();
-    let snapshot_metadata = browser_action_metadata(last_snapshot.unwrap_or_default());
-    let evidence = format!("{tool} {details} {snapshot_metadata}").to_ascii_lowercase();
+    let target_label = last_snapshot
+        .map(|snapshot| browser_target_label_text(tool, arguments, snapshot))
+        .unwrap_or_default();
+    let evidence = format!("{tool} {details} {target_label}").to_ascii_lowercase();
     let page_payment_evidence = last_snapshot.is_some_and(browser_payment_evidence);
     let target_payment_evidence =
         browser_target_name_payment_evidence(tool, arguments, page_payment_evidence)
@@ -1290,32 +1338,237 @@ fn browser_action_metadata(snapshot: &str) -> String {
 /// Pull the purchase context out of page text: the first currency amount and
 /// the short line just before it, which is how storefront checkouts present
 /// the item being bought.
-fn payment_context_from_page(page: &str) -> Option<(Option<String>, String)> {
-    let lines: Vec<&str> = page
-        .lines()
+/// The browser snapshot reaches Marble as a compact JSON document whose page
+/// text lives inside string values, so line-oriented scanning must first
+/// unfold it: strings become lines, structural characters go away. Plain-text
+/// pages pass through unchanged.
+fn page_scan_lines(page: &str) -> Vec<String> {
+    fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => {
+                for line in text.lines() {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        out.push(line.to_string());
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for item in map.values() {
+                    collect(item, out);
+                }
+            }
+            serde_json::Value::Number(number) => {
+                out.push(number.to_string());
+            }
+            _ => {}
+        }
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(page)
+        && value.is_object() | value.is_array()
+    {
+        let mut out = Vec::new();
+        collect(&value, &mut out);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    page.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .collect();
+        .map(str::to_string)
+        .collect()
+}
+
+fn payment_context_from_page(page: &str) -> Option<(Option<String>, String)> {
+    let owned = page_scan_lines(page);
+    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
     let mut priced: Vec<(usize, &str, String)> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if let Some(amount) = first_currency_amount(line) {
             priced.push((index, line, amount));
         }
     }
-    if priced.is_empty() {
-        return None;
-    }
     // Only quote an amount that can be tied to the charge itself: either a
     // line that labels it as the total, or the single amount on the page.
     // A page full of line-item prices with no clear total falls back to
     // generic payment text rather than guessing the wrong figure.
-    if let Some((_, _, amount)) = priced.iter().find(|(_, line, _)| {
+    if let Some((_, _, amount)) = priced.iter().rev().find(|(_, line, _)| {
         let lower = line.to_lowercase();
-        lower.contains("total") || lower.contains("amount due") || lower.contains("order")
+        // Savings, minimum-order and subtotal rows name a total but are never
+        // the charge itself; scanning backward otherwise lets them win over
+        // the real order total.
+        !lower.contains("subtotal")
+            && !lower.contains("savings")
+            && !lower.contains("you save")
+            && !lower.contains("minimum")
+            && (lower.contains("total") || lower.contains("amount due") || lower.contains("order"))
     }) {
         // A labeled total is the charge itself, but the line before it is a
         // shipping or tax row rather than the item, so quote the amount only.
         return Some((None, amount.clone()));
+    }
+    // Stores like DemoBlaze print bare totals with no currency symbol anywhere:
+    // "Total: 360". Only a labeled line whose number ends the line counts —
+    // "Total: 3 items" is a count, not a charge.
+    if priced.is_empty() {
+        // Later lines win: a checkout lists the subtotal before the final
+        // charge, and the charge is what the person approves.
+        // A trailing number is only a charge when it is positive: a discount
+        // or adjustment carries a minus, and bare_digits must not read it as
+        // the price of anything.
+        let bare_digits = |line: &str| -> Option<String> {
+            let trimmed = line.trim_end();
+            let digits: String = trimmed
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let digits = digits.trim_matches(['.', ',']);
+            if digits.chars().filter(|c| c.is_ascii_digit()).count() < 2 {
+                return None;
+            }
+            // A minus only counts attached to the digits ("-360"): a spaced
+            // hyphen ("Amount due - 280") is the checkout's label separator,
+            // not a sign.
+            let raw_before = &trimmed[..trimmed.len() - digits.len()];
+            let attached = raw_before.chars().last();
+            if matches!(attached, Some('-') | Some('\u{2212}')) {
+                return None;
+            }
+            Some(digits.to_string())
+        };
+        // "360" and "360.00" are the same charge: compare canonical decimal
+        // values, not the display text. Commas are thousands separators here —
+        // a bare checkout amount uses them for grouping, not for decimals.
+        let canonical = |digits: &str| -> String {
+            let grouped = digits.replace(',', "");
+            if let Some((whole, frac)) = grouped.split_once('.') {
+                let frac = frac.trim_end_matches('0');
+                if frac.is_empty() {
+                    whole.to_string()
+                } else {
+                    format!("{whole}.{frac}")
+                }
+            } else {
+                grouped
+            }
+        };
+        let excluded = |lower: &str| {
+            lower.contains("subtotal")
+                || lower.contains("savings")
+                || lower.contains("you save")
+                || lower.contains("minimum")
+        };
+        for index in (0..lines.len()).rev() {
+            let line = lines[index];
+            let lower = line.to_lowercase();
+            if excluded(&lower) {
+                continue;
+            }
+            let labeled = lower.contains("total") || lower.contains("amount due");
+            if !labeled {
+                continue;
+            }
+            // The amount either trails the label on the same line or — the way
+            // some carts render it — sits alone on the very next line.
+            let amount = bare_digits(line).or_else(|| {
+                lines.get(index + 1).and_then(|next| {
+                    let next = next.trim();
+                    (!next.is_empty()
+                        && next
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',')))
+                    .then(|| bare_digits(next))
+                    .flatten()
+                })
+            });
+            let Some(amount) = amount else { continue };
+            // The item is the nearest earlier line ending in the same amount:
+            // the cart row the total sums. Snapshots that split the row into
+            // sibling nodes keep the name on its own line — fall back to the
+            // nearest earlier name-like line then.
+            let noise = |lower: &str| {
+                excluded(lower)
+                    || lower.contains("total")
+                    || lower.contains("amount due")
+                    || matches!(
+                        lower,
+                        "x" | "delete"
+                            | "remove"
+                            | "discount"
+                            | "adjustment"
+                            | "refund"
+                            | "place order"
+                            | "purchase"
+                            | "checkout"
+                            | "close"
+                            | "pay"
+                            | "cart"
+                            | "products"
+                            | "items"
+                            | "quantity"
+                            | "price"
+                    )
+            };
+            let row_item = lines[..index].iter().rev().find_map(|row| {
+                let row_digits = bare_digits(row)?;
+                if canonical(&row_digits) != canonical(&amount) {
+                    return None;
+                }
+                let end = row.trim_end().len().saturating_sub(row_digits.len());
+                let name = row.trim_end()[..end]
+                    .trim_end()
+                    .trim_end_matches(['$', '\u{20ac}', '\u{00a3}'])
+                    .trim_end();
+                let lower_name = name.to_lowercase();
+                (name.len() >= 3 && !noise(&lower_name)).then(|| name.to_string())
+            });
+            // A split row is only an item when its own price accounts for the
+            // whole charge: the name must sit within a couple of lines before
+            // a bare number equal to the total. Otherwise "Shipping 15" in a
+            // 375 checkout would read as paying 375 for shipping.
+            let item = row_item.or_else(|| {
+                (0..index).rev().find_map(|p| {
+                    // Columns beyond the first are the row's own price and
+                    // actions ("Samsung galaxy s6\t360\tDelete"), never the name.
+                    let trimmed = lines[p].trim().split('\t').next().unwrap_or("").trim();
+                    let lower = trimmed.to_lowercase();
+                    let name_like = trimmed.len() >= 3
+                        && trimmed.len() <= 80
+                        && trimmed.chars().any(|c| c.is_ascii_alphabetic())
+                        && !lower.contains("discount")
+                        && !lower.contains("adjustment")
+                        && !lower.contains("refund")
+                        && bare_digits(trimmed).is_none()
+                        && !noise(&lower);
+                    if !name_like {
+                        return None;
+                    }
+                    let price_follows = (1..=2).any(|skip| {
+                        lines.get(p + skip).is_some_and(|next| {
+                            let next = next.trim();
+                            !next.is_empty()
+                                && next
+                                    .chars()
+                                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+                                && bare_digits(next)
+                                    .is_some_and(|d| canonical(&d) == canonical(&amount))
+                        })
+                    });
+                    price_follows.then(|| trimmed.to_string())
+                })
+            });
+            return Some((item, amount));
+        }
     }
     if priced.len() != 1 {
         return None;
@@ -1461,21 +1714,27 @@ fn browser_action_detail(category: &str, arguments: &Value, page: Option<&str>) 
 /// Reduce locator syntax such as `role=button;name=Pay now` to the accessible
 /// name a person recognizes, leaving anything else unchanged.
 fn humanize_locator_text(text: &str) -> String {
-    let mut has_locator_key = false;
     let mut name = None;
+    // Only a string made entirely of `key=value` locator segments is reduced:
+    // a bare `text=Place Order` carries the same accessible name as the longer
+    // `role=button;name=Place Order`, while free prose is left unchanged.
+    let mut all_locator_segments = true;
     for segment in text.split(';') {
         let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
         if let Some((key, value)) = segment.split_once('=') {
             let key = key.trim();
             let value = value.trim().trim_matches('"').trim_matches('\'');
-            if matches!(key, "role" | "tag" | "type" | "id") {
-                has_locator_key = true;
-            } else if matches!(key, "name" | "text") && !value.is_empty() {
+            if matches!(key, "name" | "text") && !value.is_empty() {
                 name = Some(value.to_owned());
             }
+        } else {
+            all_locator_segments = false;
         }
     }
-    match (has_locator_key, name) {
+    match (all_locator_segments, name) {
         (true, Some(name)) => name,
         _ => text.to_owned(),
     }
@@ -2166,6 +2425,27 @@ mod tests {
             Some("$49.99".to_owned())
         );
         assert_eq!(first_currency_amount("no amounts here"), None);
+    }
+
+    #[test]
+    fn locator_keys_never_reach_needs_you_copy() {
+        assert_eq!(humanize_locator_text("text=Place Order"), "Place Order");
+        assert_eq!(humanize_locator_text("role=button;name=Pay now"), "Pay now");
+        assert_eq!(humanize_locator_text("name=Purchase"), "Purchase");
+        // plain prose without any locator syntax is left unchanged
+        assert_eq!(humanize_locator_text("Place Order"), "Place Order");
+        assert_eq!(
+            browser_action_detail(
+                "payment",
+                &serde_json::json!({"target": "text=Place Order"}),
+                None,
+            ),
+            "confirm payment for Place Order"
+        );
+    }
+
+    #[test]
+    fn payment_context_quoting() {
         // unicode text before the amount must not panic or corrupt the scan
         assert_eq!(
             first_currency_amount("h\u{e9}llo \u{20ac}\u{20ac} then $360"),
@@ -2180,6 +2460,78 @@ mod tests {
         assert_eq!(
             payment_context_from_page("Samsung galaxy s6\n$360\nShipping\n$5\nTotal: $365"),
             Some((None, "$365".to_owned()))
+        );
+        // bare totals without any currency symbol still quote the charge
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\t360\nTotal: 360"),
+            Some((Some("Samsung galaxy s6".to_owned()), "360".to_owned()))
+        );
+        // a count is not a charge
+        assert_eq!(payment_context_from_page("Total: 3 items"), None);
+        // a subtotal is never the charge; the final total wins
+        assert_eq!(
+            payment_context_from_page("Subtotal: 90\nShipping: 10\nTotal: 100"),
+            Some((None, "100".to_owned()))
+        );
+        assert_eq!(
+            payment_context_from_page("Subtotal: $90\nTotal: $100"),
+            Some((None, "$100".to_owned()))
+        );
+        // savings and minimum rows are never the charge, even listed last
+        assert_eq!(
+            payment_context_from_page("Order total: $100\nTotal savings: $20"),
+            Some((None, "$100".to_owned()))
+        );
+        assert_eq!(
+            payment_context_from_page("Order total: 100\nTotal savings: 20"),
+            Some((None, "100".to_owned()))
+        );
+        // cart rendering with the amount alone on the next line and the item
+        // in a row ending in that same amount
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6  360\nTotal\n360"),
+            Some((Some("Samsung galaxy s6".to_owned()), "360".to_owned()))
+        );
+        // sibling-node snapshot shape: name, price and total each on their own line
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\n360\nTotal\n360"),
+            Some((Some("Samsung galaxy s6".to_owned()), "360".to_owned()))
+        );
+        // a separate shipping fee is never the item, even listed just before the total
+        assert_eq!(
+            payment_context_from_page("Phone\n360\nShipping\n15\nTotal\n375"),
+            Some((None, "375".to_owned()))
+        );
+        // a multi-item cart names no single item
+        assert_eq!(
+            payment_context_from_page("Phone\n300\nCase\n60\nTotal\n360"),
+            Some((None, "360".to_owned()))
+        );
+        // equivalent amounts with different decimal precision still match
+        assert_eq!(
+            payment_context_from_page("Phone\n360\nTotal\n360.00"),
+            Some((Some("Phone".to_owned()), "360.00".to_owned()))
+        );
+        // a negative discount row is never the item or its price
+        assert_eq!(
+            payment_context_from_page("Discount -360\nTotal\n360"),
+            Some((None, "360".to_owned()))
+        );
+        // tabbed cart rows yield only the first column as the name
+        assert_eq!(
+            payment_context_from_page("Samsung galaxy s6\t360\tDelete\nTotal\n360"),
+            Some((Some("Samsung galaxy s6".to_owned()), "360".to_owned()))
+        );
+        // a spaced hyphen is a label separator, not a minus sign
+        assert_eq!(
+            payment_context_from_page("Amount due - 280"),
+            Some((None, "280".to_owned()))
+        );
+        // an attached minus is negative and never a charge
+        assert_eq!(payment_context_from_page("Refund -280"), None);
+        assert_eq!(
+            payment_context_from_page("Total: 360"),
+            Some((None, "360".to_owned()))
         );
         // a single product price pairs with the line above it
         assert_eq!(
@@ -2218,6 +2570,34 @@ mod tests {
             &serde_json::json!({"target":"name=Search","text":"browser tools"}),
             Some("Paragraph: enter your password to sign in."),
         ));
+    }
+
+    #[test]
+    fn a_remove_named_link_elsewhere_on_the_page_does_not_make_every_click_a_delete() {
+        // the-internet-style index page: one link among many is named
+        // "Add/Remove Elements". Clicking a different link on that page is
+        // navigation, not a deletion.
+        let snapshot = r#"{"role":"document","children":[
+            {"role":"link","name":"A/B Testing","ref":"r1:n2"},
+            {"role":"link","name":"Add/Remove Elements","ref":"r1:n3"},
+            {"role":"link","name":"Delete account","ref":"r1:n4"}
+        ]}"#;
+        assert!(
+            classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":"r1:n2"}),
+                Some(snapshot),
+            )
+            .is_none(),
+            "clicking A/B Testing must not be categorized at all"
+        );
+        let risk = classify_browser_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"r1:n4"}),
+            Some(snapshot),
+        )
+        .expect("clicking the element actually named Delete account must prompt");
+        assert_eq!(risk.category, "delete");
     }
 
     #[test]

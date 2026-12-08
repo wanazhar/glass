@@ -1,5 +1,9 @@
-//! Window listing, focus and close for the managed X11 session, through
-//! `wmctrl` on the session's private display.
+//! Window listing, focus and close for the managed X11 session.
+//!
+//! Listing reads `_NET_CLIENT_LIST` and per-window properties through
+//! xprop/xwininfo, and focus/close send EWMH client messages through a
+//! minimal libX11 client, so none of it depends on wmctrl; wmctrl is only a
+//! fallback when libX11 is unavailable.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -52,6 +56,7 @@ fn parse(value: &Value) -> Result<(&str, Request<'_>), String> {
 
 /// Parses `wmctrl -l -x -G`: id, desktop, x, y, width, height, class, host,
 /// title. Desktop -1 includes ordinary applications pinned to all workspaces.
+#[cfg(test)]
 fn parse_list(output: &str) -> Vec<Value> {
     let round = |value: f64| (value * 10_000.0).round() / 10_000.0;
     output
@@ -98,7 +103,7 @@ fn order_by_stacking(windows: Vec<Value>, order: &[u64]) -> Vec<Value> {
 }
 
 fn stack(display: &str, xauthority: &Path) -> Result<Vec<Value>, String> {
-    let mut windows = parse_list(&wmctrl(display, xauthority, &["-l", "-x", "-G"])?);
+    let mut windows = enumerate_windows(display, xauthority)?;
     let output = x11_command(
         "xprop",
         display,
@@ -337,8 +342,248 @@ fn apply_stack_metadata(
     Ok(())
 }
 
+/// Minimal libX11 client for EWMH client messages, following the input
+/// injection loader. Only what focus/close need: intern atoms, send a client
+/// message to the root window, flush.
+struct X11Client {
+    _x11: *mut std::ffi::c_void,
+    open_display: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void,
+    close_display: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
+    flush: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
+    intern_atom: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, i32) -> u64,
+    send_event: unsafe extern "C" fn(*mut std::ffi::c_void, u64, i32, i64, *const u64) -> i32,
+    set_authorization:
+        unsafe extern "C" fn(*const std::ffi::c_char, i32, *const std::ffi::c_char, i32),
+    default_root_window: unsafe extern "C" fn(*mut std::ffi::c_void) -> u64,
+}
+
+impl X11Client {
+    fn load() -> Result<Self, String> {
+        use std::ffi::{c_char, c_void};
+        unsafe fn symbol<T: Copy>(
+            library: *mut c_void,
+            name: &std::ffi::CStr,
+        ) -> Result<T, String> {
+            let found = unsafe { libc::dlsym(library, name.as_ptr()) };
+            if found.is_null() {
+                return Err(format!("libX11 is missing {name:?}"));
+            }
+            Ok(unsafe { std::mem::transmute_copy(&found) })
+        }
+        unsafe {
+            let x11 = libc::dlopen(c"libX11.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if x11.is_null() {
+                return Err("libX11 is unavailable".into());
+            }
+            let _ = c_char::default;
+            Ok(Self {
+                _x11: x11,
+                open_display: symbol(x11, c"XOpenDisplay")?,
+                close_display: symbol(x11, c"XCloseDisplay")?,
+                flush: symbol(x11, c"XFlush")?,
+                intern_atom: symbol(x11, c"XInternAtom")?,
+                send_event: symbol(x11, c"XSendEvent")?,
+                set_authorization: symbol(x11, c"XSetAuthorization")?,
+                default_root_window: symbol(x11, c"XDefaultRootWindow")?,
+            })
+        }
+    }
+
+    /// Sends an EWMH client message about `window` to the root window, the
+    /// way `_NET_ACTIVE_WINDOW` and `_NET_CLOSE_WINDOW` expect.
+    fn client_message(
+        &self,
+        display_name: &str,
+        cookie: &[u8; 16],
+        message: &std::ffi::CStr,
+        window: u64,
+        data: [u64; 5],
+    ) -> Result<(), String> {
+        use std::ffi::CString;
+        let name = CString::new(display_name).map_err(|_| "invalid display name".to_owned())?;
+        let protocol = c"MIT-MAGIC-COOKIE-1";
+        unsafe {
+            (self.set_authorization)(
+                protocol.as_ptr(),
+                protocol.to_bytes().len() as i32,
+                cookie.as_ptr().cast(),
+                cookie.len() as i32,
+            );
+            let display = (self.open_display)(name.as_ptr());
+            (self.set_authorization)(
+                protocol.as_ptr(),
+                protocol.to_bytes().len() as i32,
+                std::ptr::null(),
+                0,
+            );
+            if display.is_null() {
+                return Err("could not open the managed display".into());
+            }
+            struct DisplayGuard(
+                *mut std::ffi::c_void,
+                unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
+            );
+            impl Drop for DisplayGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        (self.1)(self.0);
+                    }
+                }
+            }
+            let _guard = DisplayGuard(display, self.close_display);
+            let atom = (self.intern_atom)(display, message.as_ptr(), 0);
+            let root = (self.default_root_window)(display);
+            if atom == 0 || root == 0 {
+                return Err("the window manager does not expose EWMH atoms".into());
+            }
+            // XClientMessageEvent inside the 192-byte XEvent union, LP64
+            // layout: type@0, serial@8, send_event@16, display@24, window@32,
+            // message_type@40, format@48, data.l@56.
+            let mut event = [0u64; 24];
+            event[0] = 33; // ClientMessage
+            event[2] = 1; // send_event (low 32 bits)
+            event[3] = display as u64;
+            event[4] = window;
+            event[5] = atom;
+            event[6] = 32; // format (low 32 bits)
+            for (index, value) in data.iter().enumerate() {
+                event[7 + index] = *value;
+            }
+            const SUBSTRUCTURE_NOTIFY_REDIRECT: i64 = (1 << 19) | (1 << 20);
+            (self.send_event)(
+                display,
+                root,
+                0,
+                SUBSTRUCTURE_NOTIFY_REDIRECT,
+                event.as_ptr(),
+            );
+            (self.flush)(display);
+        }
+        Ok(())
+    }
+}
+
+/// Parses the MIT-MAGIC-COOKIE-1 entry for `display_number` out of an
+/// Xauthority file: big-endian u16 length-prefixed fields for family,
+/// address, display number, auth name and auth data.
+fn xauthority_cookie(path: &Path, display: &str) -> Option<[u8; 16]> {
+    let bytes = std::fs::read(path).ok()?;
+    let number = display
+        .rsplit([':', '.'])
+        .nth(if display.contains('.') { 1 } else { 0 })
+        .or_else(|| display.rsplit(':').next())
+        .unwrap_or_default();
+    let number = number
+        .trim_start_matches(':')
+        .split('.')
+        .next()
+        .unwrap_or(number);
+    let mut cursor = 0usize;
+    let field = |cursor: &mut usize| -> Option<Vec<u8>> {
+        let length = u16::from_be_bytes([*bytes.get(*cursor)?, *bytes.get(*cursor + 1)?]) as usize;
+        *cursor += 2;
+        let value = bytes.get(*cursor..*cursor + length)?.to_vec();
+        *cursor += length;
+        Some(value)
+    };
+    while cursor + 2 <= bytes.len() {
+        let mut here = cursor;
+        // The address family is a fixed-width two-byte field, unlike the
+        // length-prefixed members that follow it.
+        let _family = bytes.get(here..here + 2)?;
+        here += 2;
+        let _address = field(&mut here)?;
+        let display_field = field(&mut here)?;
+        let name = field(&mut here)?;
+        let data = field(&mut here)?;
+        if name == b"MIT-MAGIC-COOKIE-1"
+            && data.len() == 16
+            && String::from_utf8_lossy(&display_field) == number
+        {
+            return data.try_into().ok();
+        }
+        cursor = here;
+    }
+    None
+}
+
+fn focus_or_close(display: &str, xauthority: &Path, id: &str, close: bool) -> Result<(), String> {
+    let window = u64::from_str_radix(id.trim_start_matches("0x"), 16)
+        .map_err(|_| "invalid window id".to_owned())?;
+    let attempt = (|| {
+        let client = X11Client::load()?;
+        let cookie = xauthority_cookie(xauthority, display)
+            .ok_or("no MIT-MAGIC-COOKIE-1 entry for the managed display".to_owned())?;
+        let (atom, data) = if close {
+            (c"_NET_CLOSE_WINDOW", [0u64, 2, 0, 0, 0])
+        } else {
+            (c"_NET_ACTIVE_WINDOW", [2u64, 0, 0, 0, 0])
+        };
+        client.client_message(display, &cookie, atom, window, data)
+    })();
+    match attempt {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // wmctrl remains as a fallback where it is installed, but nothing
+            // depends on it anymore.
+            let flag = if close { "-c" } else { "-a" };
+            wmctrl(display, xauthority, &["-i", flag, id])
+                .map(|_| ())
+                .map_err(|fallback| format!("{error}; wmctrl fallback: {fallback}"))
+        }
+    }
+}
+
+/// Windows from `_NET_CLIENT_LIST` with class and title, no wmctrl. Geometry
+/// is filled in later from xwininfo by the stacking metadata.
+fn enumerate_windows(display: &str, xauthority: &Path) -> Result<Vec<Value>, String> {
+    let output = x11_command("xprop", display, xauthority, &["-root", "_NET_CLIENT_LIST"])?;
+    let ids: Vec<String> = output
+        .split('#')
+        .nth(1)
+        .unwrap_or_default()
+        .split(',')
+        .map(|id| id.trim().to_owned())
+        .filter(|id| id.starts_with("0x"))
+        .collect();
+    let mut windows = Vec::new();
+    for id in ids {
+        let properties = x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &["-id", &id, "WM_CLASS", "_NET_WM_NAME", "WM_NAME"],
+        )
+        .unwrap_or_default();
+        let mut app = String::new();
+        let mut title = String::new();
+        for line in properties.lines() {
+            if let Some((_, value)) = line.split_once(" = ") {
+                let value = value.trim().trim_matches('"');
+                if line.starts_with("WM_CLASS") {
+                    let quoted: Vec<&str> = line.split('"').collect();
+                    let instance = quoted.get(1).copied().unwrap_or_default();
+                    let class = quoted.get(3).copied().unwrap_or(instance);
+                    app = if instance.is_empty() {
+                        class.to_owned()
+                    } else {
+                        format!("{instance}.{class}")
+                    };
+                } else if title.is_empty() && !value.is_empty() {
+                    title = value.chars().take(200).collect();
+                }
+            }
+        }
+        windows.push(
+            json!({"id": id, "title": title, "app": app, "x": 0, "y": 0, "width": 0, "height": 0}),
+        );
+    }
+    Ok(windows)
+}
+
 fn wmctrl(display: &str, xauthority: &Path, args: &[&str]) -> Result<String, String> {
-    x11_command("wmctrl", display, xauthority, args)
+    let program = std::env::var("GLASS_WMCTRL").unwrap_or_else(|_| "wmctrl".to_owned());
+    x11_command(&program, display, xauthority, args)
 }
 
 fn x11_command(
@@ -367,7 +612,9 @@ fn x11_command_bytes(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound && program == "wmctrl" {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && program == std::env::var("GLASS_WMCTRL").unwrap_or_else(|_| "wmctrl".to_owned())
+            {
                 WMCTRL_MISSING.to_owned()
             } else {
                 format!("Could not run {program}: {error}")
@@ -491,23 +738,63 @@ impl Desktop {
     }
 }
 
+/// Fill each window's geometry from xwininfo, the way the stacking metadata
+/// does for focus/occlusion. Without this the list reports zeroed geometry,
+/// which makes coordinate targets computed from it land at the origin.
+fn fill_geometry(display: &str, xauthority: &Path, windows: &mut [Value]) {
+    let desktop = x11_command(
+        "xprop",
+        display,
+        xauthority,
+        &["-root", "_NET_CURRENT_DESKTOP"],
+    )
+    .ok()
+    .and_then(|output| {
+        property_numbers(&output, "_NET_CURRENT_DESKTOP")
+            .first()
+            .copied()
+    })
+    .unwrap_or(0);
+    for window in windows.iter_mut() {
+        let Some(id) = window["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let properties = x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &[
+                "-id",
+                &id,
+                "_NET_WM_PID",
+                "_NET_WM_DESKTOP",
+                "_NET_WM_STATE",
+                "_NET_FRAME_EXTENTS",
+            ],
+        )
+        .unwrap_or_default();
+        let Ok(geometry) = x11_command_lossy("xwininfo", display, xauthority, &["-id", &id]) else {
+            continue;
+        };
+        let _ = apply_stack_metadata(window, &properties, &geometry, desktop);
+    }
+}
+
 fn run(
     display: &str,
     xauthority: &Path,
     session_id: &str,
     request: Request<'_>,
 ) -> Result<Value, String> {
-    let mut windows = application_windows(
-        parse_list(&wmctrl(display, xauthority, &["-l", "-x", "-G"])?),
-        |id| {
-            x11_command(
-                "xprop",
-                display,
-                xauthority,
-                &["-id", id, "_NET_WM_WINDOW_TYPE"],
-            )
-        },
-    )?;
+    let mut windows = application_windows(enumerate_windows(display, xauthority)?, |id| {
+        x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &["-id", id, "_NET_WM_WINDOW_TYPE"],
+        )
+    })?;
+    fill_geometry(display, xauthority, &mut windows);
     let focused = x11_command(
         "xprop",
         display,
@@ -536,7 +823,13 @@ fn run(
             "no window has id {id}; call desktop_windows with action list for current ids"
         ));
     }
-    wmctrl(display, xauthority, &["-i", flag, id])?;
+    let _ = flag;
+    focus_or_close(
+        display,
+        xauthority,
+        id,
+        matches!(request, Request::Close(_)),
+    )?;
     Ok(json!({"sessionId": session_id, "id": id, done: true}))
 }
 
@@ -988,6 +1281,23 @@ mod xvfb_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Tests that mask GLASS_WMCTRL run one at a time.
+    fn wmctrl_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    struct WmctrlEnvReset;
+
+    impl Drop for WmctrlEnvReset {
+        fn drop(&mut self) {
+            // SAFETY: the holding test still owns wmctrl_env_lock here.
+            unsafe {
+                std::env::remove_var("GLASS_WMCTRL");
+            }
+        }
+    }
+
     struct Kill(std::process::Child);
 
     impl Drop for Kill {
@@ -998,12 +1308,27 @@ mod xvfb_tests {
     }
 
     fn spawn(display: &str, program: &str, args: &[&str], stdout: Stdio) -> Kill {
+        spawn_auth(display, program, args, stdout, None)
+    }
+
+    fn spawn_auth(
+        display: &str,
+        program: &str,
+        args: &[&str],
+        stdout: Stdio,
+        xauthority: Option<&str>,
+    ) -> Kill {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env("DISPLAY", display)
+            .stdout(stdout)
+            .stderr(Stdio::null());
+        if let Some(xauthority) = xauthority {
+            command.env("XAUTHORITY", xauthority);
+        }
         Kill(
-            Command::new(program)
-                .args(args)
-                .env("DISPLAY", display)
-                .stdout(stdout)
-                .stderr(Stdio::null())
+            command
                 .spawn()
                 .unwrap_or_else(|error| panic!("{program} is required: {error}")),
         )
@@ -1020,6 +1345,195 @@ mod xvfb_tests {
         }
     }
 
+    /// Write a real MIT-MAGIC-COOKIE-1 entry for the display through xauth, the
+    /// same arrangement the managed desktop uses, and hand back the file.
+    fn xauthority_file(number: u32) -> (std::path::PathBuf, [u8; 16]) {
+        let path = std::env::temp_dir().join(format!("glass-test-xauth-{number}"));
+        let _ = std::fs::remove_file(&path);
+        let key = format!("{:016x}{:016x}", std::process::id(), number);
+        let status = Command::new("xauth")
+            .args([
+                "-f",
+                &path.to_string_lossy(),
+                "add",
+                &format!(":{number}"),
+                ".",
+                &key,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap_or_else(|error| panic!("xauth is required: {error}"));
+        assert!(status.success(), "xauth add failed");
+        let mut cookie = [0u8; 16];
+        for (index, pair) in key.as_bytes().chunks(2).enumerate().take(16) {
+            cookie[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        (path, cookie)
+    }
+
+    /// Focus and close must work through EWMH client messages when wmctrl is
+    /// absent from PATH; wmctrl is only a fallback for missing libX11.
+    #[test]
+    fn windows_focus_and_close_need_no_wmctrl() {
+        if std::env::var_os("GLASS_E2E").is_none() {
+            return;
+        }
+        let _serial = wmctrl_env_lock();
+        // SAFETY: serialized by wmctrl_env_lock; no other test reads GLASS_WMCTRL.
+        unsafe {
+            std::env::set_var("GLASS_WMCTRL", "wmctrl-absent-for-glass-test");
+        }
+        let reset = WmctrlEnvReset;
+        let number = 940 + std::process::id() % 40;
+        let display = format!(":{number}");
+        let geometry = format!("{WIDTH}x{HEIGHT}x24");
+        let (xauthority_path, _cookie) = xauthority_file(number);
+        let auth = xauthority_path.to_string_lossy().to_string();
+        let _xvfb = spawn(
+            &display,
+            "Xvfb",
+            &[
+                &display,
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                &geometry,
+                "-auth",
+                &auth,
+            ],
+            Stdio::null(),
+        );
+        let socket = format!("/tmp/.X11-unix/X{number}");
+        eventually(|| Path::new(&socket).exists().then_some(()), "Xvfb");
+        let _wm = spawn_auth(
+            &display,
+            "xfwm4",
+            &["--compositor=off"],
+            Stdio::null(),
+            Some(&auth),
+        );
+        let _message = spawn_auth(
+            &display,
+            "xmessage",
+            &["-title", "GlassNoWmctrl", "no wmctrl here"],
+            Stdio::null(),
+            Some(&auth),
+        );
+        let xauthority = xauthority_path.as_path();
+        let id = eventually(
+            || {
+                run(&display, xauthority, "s", Request::List).ok()?["windows"]
+                    .as_array()?
+                    .iter()
+                    .find(|window| window["title"] == "GlassNoWmctrl")
+                    .and_then(|window| window["id"].as_str().map(str::to_owned))
+            },
+            "the xmessage window in the wmctrl-free list",
+        );
+        let focused = run(&display, xauthority, "s", Request::Focus(&id))
+            .unwrap_or_else(|error| panic!("focus must succeed without wmctrl: {error}"));
+        assert_eq!(focused["focused"], true);
+        let closed = run(&display, xauthority, "s", Request::Close(&id))
+            .unwrap_or_else(|error| panic!("close must succeed without wmctrl: {error}"));
+        assert_eq!(closed["closed"], true);
+        drop(reset);
+    }
+
+    /// `desktop_input` pointer-click sends the left button when no button is
+    /// named, so one-click automation needs no extra argument.
+    #[test]
+    fn pointer_click_defaults_to_the_left_button() {
+        if std::env::var_os("GLASS_E2E").is_none() {
+            return;
+        }
+        let number = 980 + std::process::id() % 20;
+        let display = format!(":{number}");
+        let geometry = format!("{WIDTH}x{HEIGHT}x24");
+        let (xauthority_path, cookie) = xauthority_file(number);
+        let auth = xauthority_path.to_string_lossy().to_string();
+        let _xvfb = spawn(
+            &display,
+            "Xvfb",
+            &[
+                &display,
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                &geometry,
+                "-auth",
+                &auth,
+            ],
+            Stdio::null(),
+        );
+        let socket = format!("/tmp/.X11-unix/X{number}");
+        eventually(|| Path::new(&socket).exists().then_some(()), "Xvfb");
+        let _wm = spawn_auth(
+            &display,
+            "xfwm4",
+            &["--compositor=off"],
+            Stdio::null(),
+            Some(&auth),
+        );
+        let log = std::env::temp_dir().join(format!("glass-xev-default-{number}.log"));
+        let _xev = spawn_auth(
+            &display,
+            "stdbuf",
+            &[
+                "-o0",
+                "xev",
+                "-event",
+                "mouse",
+                "-geometry",
+                "400x300+200+150",
+                "-name",
+                "GlassDefaultButton",
+            ],
+            Stdio::from(std::fs::File::create(&log).unwrap()),
+            Some(&auth),
+        );
+        let xauthority = xauthority_path.as_path();
+        let probe = eventually(
+            || {
+                run(&display, xauthority, "s", Request::List).ok()?["windows"]
+                    .as_array()?
+                    .iter()
+                    .find(|window| window["title"] == "GlassDefaultButton")
+                    .cloned()
+            },
+            "the xev window in desktop_windows list",
+        );
+        let x = probe["x"].as_f64().unwrap() + probe["width"].as_f64().unwrap() / 2.0;
+        let y = probe["y"].as_f64().unwrap() + probe["height"].as_f64().unwrap() / 2.0;
+        // No "button" key at all: the click must land as the left button. The
+        // window may still be reparenting when the test gets here, so click
+        // again while waiting for xev to log the press.
+        let events = eventually(
+            || {
+                super::super::input::inject(
+                    &display,
+                    &cookie,
+                    "pointer-click",
+                    &json!({"x": x, "y": y}),
+                )
+                .unwrap();
+                let text = std::fs::read_to_string(&log).ok()?;
+                (text.contains("ButtonPress")).then_some(text)
+            },
+            "xev button press",
+        );
+        // xev wraps event details onto continuation lines, so match across the
+        // line boundary.
+        let flat = events.replace('\n', " ");
+        let press = flat.split("ButtonPress").nth(1).unwrap_or_default();
+        assert!(
+            press[..press.len().min(240)].contains("button 1"),
+            "expected left button press: {press}"
+        );
+    }
+
     #[test]
     fn windows_drag_and_double_click_work_on_a_virtual_x11_display() {
         if std::env::var_os("GLASS_E2E").is_none() {
@@ -1028,20 +1542,39 @@ mod xvfb_tests {
         let number = 900 + std::process::id() % 40;
         let display = format!(":{number}");
         let geometry = format!("{WIDTH}x{HEIGHT}x24");
+        let (xauthority_path, cookie) = xauthority_file(number);
+        let auth = xauthority_path.to_string_lossy().to_string();
         let _xvfb = spawn(
             &display,
             "Xvfb",
-            &[&display, "-nolisten", "tcp", "-screen", "0", &geometry],
+            &[
+                &display,
+                "-nolisten",
+                "tcp",
+                "-screen",
+                "0",
+                &geometry,
+                "-auth",
+                &auth,
+            ],
             Stdio::null(),
         );
         let socket = format!("/tmp/.X11-unix/X{number}");
         eventually(|| Path::new(&socket).exists().then_some(()), "Xvfb");
-        let _wm = spawn(&display, "xfwm4", &["--compositor=off"], Stdio::null());
-        let log = std::env::temp_dir().join(format!("glass-xev-{number}.log"));
-        let _xev = spawn(
+        let _wm = spawn_auth(
             &display,
-            "xev",
+            "xfwm4",
+            &["--compositor=off"],
+            Stdio::null(),
+            Some(&auth),
+        );
+        let log = std::env::temp_dir().join(format!("glass-xev-{number}.log"));
+        let _xev = spawn_auth(
+            &display,
+            "stdbuf",
             &[
+                "-o0",
+                "xev",
                 "-event",
                 "mouse",
                 "-geometry",
@@ -1050,8 +1583,9 @@ mod xvfb_tests {
                 "GlassProbe",
             ],
             Stdio::from(std::fs::File::create(&log).unwrap()),
+            Some(&auth),
         );
-        let xauthority = Path::new("/nonexistent-xauthority");
+        let xauthority = xauthority_path.as_path();
         let list = || run(&display, xauthority, "s", Request::List).ok();
         let probe = eventually(
             || {
@@ -1075,7 +1609,6 @@ mod xvfb_tests {
             probe[axis].as_f64().unwrap() + probe[size].as_f64().unwrap() / 2.0
         };
         let (x, y) = (center("x", "width"), center("y", "height"));
-        let cookie = [0u8; 16];
         super::super::input::inject(
             &display,
             &cookie,
@@ -1108,7 +1641,7 @@ mod xvfb_tests {
         assert!(events.matches("MotionNotify").count() >= 10, "{events}");
 
         {
-            let _popup = spawn(
+            let _popup = spawn_auth(
                 &display,
                 "xmessage",
                 &[
@@ -1121,6 +1654,7 @@ mod xvfb_tests {
                     "popup",
                 ],
                 Stdio::null(),
+                Some(&auth),
             );
             let stacked = eventually(
                 || {
@@ -1147,11 +1681,12 @@ mod xvfb_tests {
         }
 
         // xev ignores WM_DELETE_WINDOW, so close a window that honours it.
-        let _message = spawn(
+        let _message = spawn_auth(
             &display,
             "xmessage",
             &["-title", "GlassClose", "close me"],
             Stdio::null(),
+            Some(&auth),
         );
         let find = |title: &str| {
             list()?["windows"]

@@ -694,6 +694,23 @@ pub async fn launch_chrome_with_viewport(
             return Err(error);
         }
     };
+    // With `--remote-debugging-port=0` the kernel assigns the listener, so
+    // no other process can ever race the bind; the URL Chrome printed on its
+    // own stderr is the authority on which port it got.
+    let port = if port == 0 {
+        match port_of_debugger_url(&child_debugger_url) {
+            Some(port) => port,
+            None => {
+                stop_startup_child(&mut child).await;
+                return Err(format!(
+                    "Chrome reported a DevTools endpoint without a readable port: {child_debugger_url}"
+                )
+                .into());
+            }
+        }
+    } else {
+        port
+    };
     if let Err(error) =
         wait_for_owned_debugger_endpoint(&mut child, port, &child_debugger_url).await
     {
@@ -802,9 +819,26 @@ fn child_debugger_url_from_stderr(line: &str, port: u16) -> Option<String> {
     let marker = "DevTools listening on ";
     let offset = line.find(marker)? + marker.len();
     let debugger_url = line[offset..].trim();
+    if !debugger_url.starts_with("ws://") {
+        return None;
+    }
+    if port == 0 {
+        // Chrome chose the port itself; any well-formed browser endpoint is
+        // the one this child owns, and the caller reads the port out of it.
+        return debugger_url
+            .contains("/devtools/browser/")
+            .then(|| debugger_url.to_string());
+    }
     let port_and_path = format!(":{port}/devtools/browser/");
-    (debugger_url.starts_with("ws://") && debugger_url.contains(&port_and_path))
+    debugger_url
+        .contains(&port_and_path)
         .then(|| debugger_url.to_string())
+}
+
+/// The TCP port a `ws://host:port/devtools/browser/...` URL is served on.
+fn port_of_debugger_url(url: &str) -> Option<u16> {
+    let authority = url.strip_prefix("ws://")?.split('/').next()?;
+    authority.rsplit_once(':')?.1.parse().ok()
 }
 
 async fn wait_for_owned_debugger_endpoint(

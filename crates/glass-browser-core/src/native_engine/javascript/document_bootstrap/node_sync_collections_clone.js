@@ -308,9 +308,12 @@
       throw new DOMExceptionNative("A ShadowRoot cannot be adopted", "HierarchyRequestError");
     }}
     const sourceDocument = source.ownerDocument;
+    // A detached created document has no host side, so adoption from it is a
+    // pure ownership transfer — only the target must be a live native owner.
+    const sourceIsDetached = !!(sourceDocument && sourceDocument.__glassDetachedHtmlDocument === true);
     const sourceContextId = sourceDocument && String(sourceDocument.__glassNativeContextId || "");
     const targetContextId = targetDocument && String(targetDocument.__glassNativeContextId || "");
-    if (!sourceDocument || !sourceContextId || !targetContextId) {{
+    if (!sourceDocument || (!sourceContextId && !sourceIsDetached) || !targetContextId) {{
       throw new DOMExceptionNative(
         "The source or target Document is not a live native owner",
         "NotSupportedError",
@@ -438,7 +441,9 @@
       pending.pop();
     }}
 
-    if (sourceContextId !== targetContextId) {{
+    // Detached created documents carry no context, origin or host aliases:
+    // adoption from them is the pure ownership transfer the walk performed.
+    if (!sourceIsDetached && sourceContextId !== targetContextId) {{
       const sourceOrigin = String(sourceDocument.__glassNativeOrigin || "null");
       const targetOrigin = String(targetDocument.__glassNativeOrigin || "null");
       const sourceGeneration = Number(sourceDocument.__glassNativeGeneration);

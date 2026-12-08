@@ -10956,10 +10956,10 @@ fn rewind_and_compaction_seed_retained_and_compacted_context_into_next_turn() {
     // Turn 1: establish an early fact.
     let (status, _) = fixture.post(
         "/api/turns",
-        json!({"conversationId": conv_id, "text": "Remember codeword COBALT-914"}),
+        json!({"conversationId": conv_id, "text": "Keep codeword COBALT-914 in mind for me"}),
     );
     assert_eq!(status, 202);
-    fixture.completed("Remember codeword COBALT-914");
+    fixture.completed("Keep codeword COBALT-914 in mind for me");
 
     // Capture the assistant entry after turn 1 as our rewind target.
     let rewind_target = {
@@ -11129,7 +11129,7 @@ fn a_fork_made_after_a_rewind_leaves_the_rewound_messages_out_of_context() {
     };
     let mut target = String::new();
     for text in [
-        "Remember codeword CONDOR-71",
+        "Keep codeword CONDOR-71 in mind for me",
         "Replace the codeword with EGRET-72",
     ] {
         let (status, _) = fixture.post(

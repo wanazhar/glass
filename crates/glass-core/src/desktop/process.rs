@@ -412,6 +412,7 @@ fn start_session_impl(
         accessibility_targets: HashMap::new(),
         accessibility_windows: HashMap::new(),
         lease: Lease::Agent,
+        last_launch_error: None,
         held_buttons: HashSet::new(),
         held_keys: HashSet::new(),
         scroll_x_remainder: 0.0,

@@ -474,7 +474,14 @@ impl Provider for OpenAiCompat {
         Ok(Box::new(stream.map(move |event| {
             if let Event::Error(ref message) = event {
                 let status = super::pacing::stream_status(message);
-                if super::pacing::rate_limited(message) {
+                // The status code is the rate-limit signal here too: a 429
+                // paces future requests regardless of how the provider words
+                // it, or the retries the agent now runs fire back-to-back and
+                // burn out while the throttle is still hot. Hard-quota 429s
+                // are the exception — they are not pressure.
+                if status == Some(429) && !super::pacing::quota_limited(message) {
+                    super::pacing::observe(pacing_key, 429, |_| None);
+                } else if super::pacing::rate_limited(message) {
                     super::pacing::observe(pacing_key, 429, |_| None);
                 } else if status.is_some_and(|status| status >= 500) {
                     super::pacing::observe(pacing_key, 503, |_| None);
@@ -1098,7 +1105,11 @@ impl<R: Read> StreamEvents<R> {
                 .get("prompt_tokens_details")
                 .or_else(|| usage.get("input_tokens_details"))
                 .and_then(|d| d.get("cached_tokens"))
-                .and_then(Value::as_u64);
+                .and_then(Value::as_u64)
+                // DeepSeek and compatible relays report cache hits at the top
+                // level of the usage object instead of the OpenAI-standard
+                // details bucket.
+                .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
             let written = usage
                 .get("prompt_tokens_details")
                 .or_else(|| usage.get("input_tokens_details"))

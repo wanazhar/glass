@@ -134,15 +134,15 @@ pub fn desktop_info(name: &str) -> ToolInfo {
         ),
         crate::desktop::DESKTOP_INPUT => (
             "Desktop input",
-            "Send an approved input event to the Linux desktop.",
-            "Use for an explicit user-approved action, then capture and verify the result.",
+            "Send an approved input event to the Linux desktop. Actions: pointer-click, pointer-move, pointer-drag, scroll, key-tap (single key), key-chord (modifiers plus key), text (types a string).",
+            "Use for an explicit user-approved action, then capture and verify the result. Type into a focused field with action text; press keys with key-tap or key-chord, for example ctrl+t is key-chord with keys [\"Control\",\"t\"]. Type a command and run it in one text action by ending the string with a newline, and add thenScreenshot:true to capture the result in the same call instead of spending a separate screenshot call.",
             json!({"sessionId":"from glass.desktop.status","action":"pointer-click","x":0.5,"y":0.5,"button":"left"}),
             IN_REPLY,
         ),
         crate::desktop::DESKTOP_LAUNCH_APP => (
             "Launch application",
             "Launch an installed application through the desktop agent.",
-            "Use when the person asks to open an application.",
+            "Use when the person asks to open an application. Never explore the open windows or the screen first: launch, then look at what came up.",
             json!({"sessionId":"from glass.desktop.status","desktopEntryId":"org.gnome.Calculator"}),
             IN_REPLY,
         ),
@@ -660,7 +660,16 @@ pub fn manual(input: &ManualInput<'_>) -> String {
         }
     }
     if input.is_lead {
-        out.push_str("Routing, pick one mode per request: orchestrate (glass.marble.delegate) when the person asked you something and another Marble has the skills or tools to find it, for example \"find today's reverse-split ex-dates\": delegate to Researcher, end your turn, and when you resume write the final answer yourself from Researcher's findings, citing its sources; also orchestrate when you need several Marbles' results. Hand off (glass.marble.handoff) only when the person wants another Marble to take over the conversation or own an ongoing job, such as \"let Engineer fix this bug\" or \"have Shopper handle my order\"; that Marble then replies directly. Answer directly only when no other Marble owns the work, such as a quick question you can settle yourself. Anything needing web research, citations or several lookups belongs to Researcher. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n");
+        let page_routing = if input
+            .tools
+            .iter()
+            .any(|tool| tool.name.starts_with("glass.browser."))
+        {
+            "Opening, browsing or reading a web page is yours to do directly with your browser tools when it is a single quick look; delegate it when it takes research or several lookups."
+        } else {
+            "Opening, browsing or reading a web page belongs to a Marble holding browser tools such as Researcher, even when the person only wants the page shown, because you hold no browser tools yourself."
+        };
+        out.push_str(&format!("Routing, pick one mode per request: orchestrate (glass.marble.delegate) when the person asked you something and another Marble has the skills or tools to find it, for example \"find today's reverse-split ex-dates\": delegate to Researcher, end your turn, and when you resume write the final answer yourself from Researcher's findings, citing its sources; also orchestrate when you need several Marbles' results. Hand off (glass.marble.handoff) only when the person wants another Marble to take over the conversation or own an ongoing job, such as \"let Engineer fix this bug\" or \"have Shopper handle my order\"; that Marble then replies directly. Answer directly only when no other Marble owns the work, such as a quick question you can settle yourself. Anything needing web research, citations or several lookups belongs to Researcher. {page_routing} Use the desktop only when the person explicitly asks for the desktop, an application window, or OS-level control. Opening a website is never a desktop task, even when the person says open or show me: it goes to your browser tools or the browser Marble, and the page reaches the person as a capture attached in the chat. Never type a URL into a desktop browser by hand. To run a shell command in a desktop terminal and show the result, follow this exact play: launch the terminal with the launch tool, then one input action whose text is the command ending in a newline and thenScreenshot true, then attach the frame that input returns. Do not screenshot the desktop before launching, do not type the command and the enter key in separate calls, and do not take a separate screenshot after the input. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n"));
     } else if held(MARBLE_ASK) {
         out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
     }
@@ -776,6 +785,45 @@ mod tests {
         assert!(ask.output.contains(SECRET_REQUEST));
         assert!(describe(SECRET_REQUEST).is_some());
         assert!(describe(SECRET_REVOKE).is_some());
+    }
+
+    #[test]
+    fn lead_page_routing_matches_whether_it_holds_browser_tools() {
+        let tool = |name: &str| ToolInfo {
+            name: name.to_string(),
+            label: name.to_string(),
+            purpose: String::new(),
+            when: String::new(),
+            example: serde_json::json!({}),
+            output: String::new(),
+        };
+        let without_browser = [tool("glass.desktop.screenshot")];
+        let text = manual(&ManualInput {
+            name: "Lead",
+            is_lead: true,
+            tools: &without_browser,
+            others: &[],
+            tips: &[],
+            budget: "",
+            group_round: false,
+            pebbles: 0,
+        });
+        assert!(text.contains("you hold no browser tools yourself"));
+        assert!(!text.contains("yours to do directly with your browser tools"));
+
+        let with_browser = [tool("glass.browser.navigate")];
+        let text = manual(&ManualInput {
+            name: "Lead",
+            is_lead: true,
+            tools: &with_browser,
+            others: &[],
+            tips: &[],
+            budget: "",
+            group_round: false,
+            pebbles: 0,
+        });
+        assert!(text.contains("yours to do directly with your browser tools"));
+        assert!(!text.contains("you hold no browser tools yourself"));
     }
 
     #[test]

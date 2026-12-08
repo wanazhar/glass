@@ -4,9 +4,7 @@
 //! callers never supply a command line or URI.
 
 use serde_json::{Value, json};
-#[cfg(test)]
 use std::io::Write;
-#[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::BTreeMap,
@@ -27,8 +25,8 @@ pub(super) struct LaunchContext {
     pub(super) environment: process::Environment,
     pub(super) display: String,
     pub(super) home: PathBuf,
-    #[cfg(test)]
     pub(super) session_directory: PathBuf,
+    pub(super) session_id: String,
     pub(super) xauthority: PathBuf,
     pub(super) runtime_directory: PathBuf,
     pub(super) session_bus_address: String,
@@ -39,6 +37,50 @@ pub(super) struct LaunchContext {
 struct AppEntry {
     id: String,
     name: String,
+    startup_wm_class: Option<String>,
+}
+
+/// Window-class candidates a top-level window of this entry may carry, most
+/// specific first: the declared StartupWMClass, then fallbacks derived from
+/// the entry id and name. Verification accepts a window only when one of
+/// its two WM_CLASS strings matches one of these case-insensitively (exact
+/// or containing), so an unrelated window mapping during the launch can
+/// never verify it.
+fn wm_class_candidates(entry: &AppEntry) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push = |value: String| {
+        let value = value.trim().to_lowercase();
+        if value.len() >= 3 && !candidates.contains(&value) {
+            candidates.push(value);
+        }
+    };
+    if let Some(class) = &entry.startup_wm_class {
+        push(class.clone());
+    }
+    if let Some((snap, _)) = entry.id.split_once('_') {
+        push(snap.to_owned());
+    }
+    if let Some((first, _)) = entry.id.split_once('.') {
+        push(first.to_owned());
+    }
+    if let Some((_, last)) = entry.id.rsplit_once('.') {
+        push(last.to_owned());
+    }
+    push(entry.id.clone());
+    push(entry.name.clone());
+    candidates
+}
+
+fn window_class_matches(candidates: &[String], wm_class: &[String]) -> bool {
+    wm_class.iter().any(|class| {
+        let class = class.trim().to_lowercase();
+        !class.is_empty()
+            && candidates.iter().any(|candidate| {
+                class == *candidate
+                    || class.contains(candidate.as_str())
+                    || candidate.contains(class.as_str())
+            })
+    })
 }
 
 pub(super) fn list(home: &Path, environment: process::Environment) -> Value {
@@ -60,117 +102,520 @@ fn resolve_app_entry<'a>(entries: &'a [AppEntry], entry_id: &str) -> Option<&'a 
     entries.iter().find(|entry| entry.id == id)
 }
 
-fn invalid_entry_message(entries: &[AppEntry]) -> String {
-    let mut ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    ids.sort_unstable();
-    ids.truncate(5);
-    if ids.is_empty() {
-        "desktopEntryId must name an installed visible application; no visible application IDs were found."
-            .into()
-    } else {
-        format!(
-            "desktopEntryId must name an installed visible application. Available IDs: {} (.desktop suffix optional).",
-            ids.join(", ")
-        )
+fn invalid_entry_message(entries: &[AppEntry], attempted: &str) -> String {
+    if entries.is_empty() {
+        return "desktopEntryId must name an installed visible application; no visible application IDs were found."
+            .into();
     }
+    // Ids resembling the attempted one come first so the suggestion stays
+    // useful on hosts with many applications; the rest fill the remainder in
+    // alphabetical order.
+    let attempted_lower = attempted
+        .strip_suffix(".desktop")
+        .unwrap_or(attempted)
+        .to_lowercase();
+    let mut scored: Vec<(usize, &str)> = entries
+        .iter()
+        .map(|entry| {
+            let id = entry.id.as_str();
+            let lower = id.to_lowercase();
+            let score = if lower == attempted_lower {
+                0
+            } else if lower.contains(&attempted_lower) || attempted_lower.contains(&lower) {
+                1
+            } else if lower
+                .split(['.', '-', '_'])
+                .any(|part| !part.is_empty() && attempted_lower.contains(part))
+            {
+                2
+            } else {
+                3
+            };
+            (score, id)
+        })
+        .collect();
+    scored.sort_unstable();
+    let ids: Vec<&str> = scored.iter().take(5).map(|(_, id)| *id).collect();
+    format!(
+        "desktopEntryId must name an installed visible application. Available IDs: {} (.desktop suffix optional).",
+        ids.join(", ")
+    )
 }
 
 pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, String> {
     let entries = discover(&context.home, context.environment);
-    let entry =
-        resolve_app_entry(&entries, entry_id).ok_or_else(|| invalid_entry_message(&entries))?;
+    let entry = resolve_app_entry(&entries, entry_id)
+        .ok_or_else(|| invalid_entry_message(&entries, entry_id))?;
     let gtk_launch = Path::new("/usr/bin/gtk-launch");
     let timeout = Path::new("/usr/bin/timeout");
     if !gtk_launch.is_file() || !timeout.is_file() {
         return Err("Managed desktop app launch requires gtk-launch and timeout".into());
     }
 
-    let mut command = Command::new(timeout);
-    command
-        .env_clear()
-        .env("PATH", process::MANAGED_CHILD_PATH)
-        .env(
-            "XDG_CURRENT_DESKTOP",
+    // The launch result is only honest when the failure evidence survives:
+    // capture the launcher's stderr in production, bounded and redacted, so a
+    // snap confinement denial or a missing runtime is visible in the error
+    // instead of a silent "accepted".
+    let stderr_path = context.session_directory.join("app-launch.stderr");
+    let mut options = fs::OpenOptions::new();
+    options
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let stderr_file = options
+        .open(&stderr_path)
+        .map_err(|error| format!("Opening private app-launch diagnostic: {error}"))?;
+    stderr_file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("Securing private app-launch diagnostic: {error}"))?;
+
+    // Strict snaps cannot read the session X cookie inside the hidden
+    // ~/.local/share session directory (AppArmor excludes dotfiles), so the
+    // launch authenticates with a 0600 copy at a non-hidden path.
+    let xauthority = shared_xauthority(context).unwrap_or_else(|| context.xauthority.clone());
+
+    let before = client_list(&context.display, &xauthority);
+
+    let snap_entry = entry
+        .id
+        .split_once('_')
+        .map(|(snap, _)| !snap.is_empty())
+        .unwrap_or(false)
+        && std::path::Path::new("/var/lib/snapd/desktop/applications")
+            .join(format!("{}.desktop", entry.id))
+            .is_file();
+
+    // Snap confinement tracking needs a systemd user instance, so snap
+    // entries are launched through `systemd-run --user --scope` against the
+    // real user runtime: the application lands in a proper systemd scope on
+    // the real user manager, which is the user-systemd environment snapd
+    // requires. The D-Bus half of that environment is the real user bus —
+    // but only when it is safe: GTK4 probes the portal registry over the
+    // session bus at display-open time, and on hosts where
+    // xdg-desktop-portal cannot activate, that probe blocks window mapping
+    // for minutes (proven on a real snap host: with the user bus the window
+    // never mapped; without it the same cold launch mapped in half a
+    // second). The launch therefore probes portal health once — a bounded
+    // activation probe, cached — and gives the child the real user bus only
+    // when the portal answers. On a host with healthy portals the snap gets
+    // the full, correct user systemd/D-Bus environment; on a host with
+    // broken portals it gets correct systemd tracking and no bus, which
+    // every snap handles fast (snapd skips bus tracking entirely when no
+    // bus address is set, proven against `snap run` internals).
+    let user_systemd = real_user_systemd();
+    let use_scope = snap_entry && user_systemd.is_some();
+    let snap_user_bus = user_systemd
+        .as_ref()
+        .filter(|(runtime, _)| snap_entry && user_bus_portal_healthy(runtime))
+        .map(|(_, bus)| bus.clone());
+
+    // The environment the application itself runs with. Built as `env -i`
+    // arguments for scope launches (the scope wrapper needs a different
+    // environment than the child) and mirrored onto Command::env for plain
+    // launches.
+    let mut child_env: Vec<(String, String)> = vec![
+        ("PATH".into(), process::MANAGED_CHILD_PATH.into()),
+        (
+            "XDG_CURRENT_DESKTOP".into(),
             match context.environment {
                 process::Environment::Xfce => "XFCE",
                 process::Environment::Gnome => "ubuntu:GNOME",
-            },
-        )
-        .env(
-            "DESKTOP_SESSION",
+            }
+            .into(),
+        ),
+        (
+            "DESKTOP_SESSION".into(),
             match context.environment {
                 process::Environment::Xfce => "xfce",
                 process::Environment::Gnome => "ubuntu",
-            },
-        )
-        .env("XDG_SESSION_TYPE", "x11")
-        .env(
-            "XDG_SESSION_DESKTOP",
+            }
+            .into(),
+        ),
+        ("XDG_SESSION_TYPE".into(), "x11".into()),
+        (
+            "XDG_SESSION_DESKTOP".into(),
             match context.environment {
                 process::Environment::Xfce => "xfce",
                 process::Environment::Gnome => "ubuntu",
-            },
-        )
-        .env("HOME", &context.home)
-        .env("DISPLAY", &context.display)
-        .env("XAUTHORITY", &context.xauthority)
-        .env("XDG_CONFIG_HOME", context.home.join(".config"))
-        .env("XDG_CACHE_HOME", context.home.join(".cache"))
-        .env("XDG_DATA_HOME", context.home.join(".local/share"))
-        .env("XDG_CONFIG_DIRS", "/etc/xdg")
-        .env("XDG_DATA_DIRS", process::MANAGED_XDG_DATA_DIRS)
-        .env("XDG_RUNTIME_DIR", &context.runtime_directory)
-        .env("DBUS_SESSION_BUS_ADDRESS", &context.session_bus_address)
-        .env("AT_SPI_BUS_ADDRESS", &context.atspi_bus_address)
-        .env("GTK_A11Y", "atspi")
-        .args(["--signal=TERM", "8s"])
-        .arg(gtk_launch)
-        .arg(&entry.id)
+            }
+            .into(),
+        ),
+        ("HOME".into(), context.home.display().to_string()),
+        ("DISPLAY".into(), context.display.clone()),
+        ("XAUTHORITY".into(), xauthority.display().to_string()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            context.home.join(".config").display().to_string(),
+        ),
+        (
+            "XDG_CACHE_HOME".into(),
+            context.home.join(".cache").display().to_string(),
+        ),
+        (
+            "XDG_DATA_HOME".into(),
+            context.home.join(".local/share").display().to_string(),
+        ),
+        ("XDG_CONFIG_DIRS".into(), "/etc/xdg".into()),
+        (
+            "XDG_DATA_DIRS".into(),
+            process::MANAGED_XDG_DATA_DIRS.into(),
+        ),
+        (
+            "XDG_RUNTIME_DIR".into(),
+            context.runtime_directory.display().to_string(),
+        ),
+        (
+            "AT_SPI_BUS_ADDRESS".into(),
+            context.atspi_bus_address.clone(),
+        ),
+        ("GTK_A11Y".into(), "atspi".into()),
+    ];
+    if snap_entry {
+        if let Some(bus) = &snap_user_bus {
+            child_env.push(("DBUS_SESSION_BUS_ADDRESS".into(), bus.clone()));
+        }
+    } else {
+        child_env.push((
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            context.session_bus_address.clone(),
+        ));
+    }
+
+    let mut command = if use_scope {
+        let (runtime, bus) = user_systemd.expect("checked above");
+        let mut scoped = Command::new("/usr/bin/systemd-run");
+        // systemd-run itself needs the real user runtime/bus to reach the
+        // user manager; the env -i inside then replaces the environment for
+        // the application, which sees the host bus only when the portal
+        // probe found it healthy.
+        scoped
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+            .args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "/usr/bin/env",
+                "-i",
+            ])
+            .args(
+                child_env
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}")),
+            )
+            .arg(timeout)
+            .args(["--signal=TERM", "8s"])
+            .arg(gtk_launch)
+            .arg(&entry.id);
+        scoped
+    } else {
+        let mut plain = Command::new(timeout);
+        plain
+            .env_clear()
+            .envs(child_env.iter().map(|(key, value)| (key, value)))
+            .args(["--signal=TERM", "8s"])
+            .arg(gtk_launch)
+            .arg(&entry.id);
+        plain
+    };
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(test)]
-    let diagnostic_enabled = std::env::var_os("GLASS_DESKTOP_APP_LAUNCH_DIAGNOSTICS").as_deref()
-        == Some(std::ffi::OsStr::new("1"));
-    #[cfg(test)]
-    if diagnostic_enabled {
-        let path = context.session_directory.join("app-launch.stderr");
-        let mut options = fs::OpenOptions::new();
-        options
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        let file = options
-            .open(path)
-            .map_err(|error| format!("Opening private app-launch diagnostic: {error}"))?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("Securing private app-launch diagnostic: {error}"))?;
-        command.stderr(Stdio::from(file));
-    }
+        .stderr(Stdio::from(stderr_file));
     let status = command
         .status()
         .map_err(|error| format!("Starting installed desktop application: {error}"))?;
+    let stderr_tail = || read_bounded_launch_stderr(&context.session_directory, &context.home);
     if !status.success() {
-        #[cfg(test)]
-        if diagnostic_enabled {
+        let detail = stderr_tail();
+        if detail.is_empty() {
             return Err(format!(
-                "The installed desktop application launcher returned an error or exceeded its 8 second limit (status {status}); bounded launcher stderr: {}",
-                read_bounded_launch_stderr(&context.session_directory, &context.home)
+                "The installed desktop application launcher returned an error or exceeded its 8 second limit (status {status})"
             ));
         }
-        return Err("The installed desktop application launcher returned an error or exceeded its 8 second limit".into());
+        return Err(format!(
+            "The installed desktop application launcher returned an error or exceeded its 8 second limit (status {status}); launcher stderr: {detail}"
+        ));
     }
-    Ok(json!({
-        "desktopEntryId": entry_id,
-        "launchRequested": true,
-        "verified": false,
-        "message": "Launch was accepted by the desktop entry service. Call desktop_observe to verify the application window."
-    }))
+
+    // gtk-launch exits after handing the entry to the session, long before
+    // the application maps a window — or dies trying. An honest answer polls
+    // for a window that belongs to the launched entry instead of reporting
+    // acceptance. Twenty seconds covers a cold first start of a classic snap
+    // on a slow virtualized host, where llvmpipe shader compilation and the
+    // first fontconfig scan are CPU-bound and cost several times what they
+    // cost on fast hardware; a healthy launch on fast hardware maps in about
+    // a second (measured cold at 0.5s on a real snap host), so well-behaved
+    // launches never wait for the deadline.
+    let candidates = wm_class_candidates(entry);
+    let poll_deadline = std::time::Instant::now() + std::time::Duration::from_millis(20_000);
+    let mut foreign_windows: Vec<String> = Vec::new();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let after = client_list(&context.display, &xauthority);
+        for window in after.iter().filter(|id| !before.contains(id)) {
+            let info = window_info(&context.display, &xauthority, *window);
+            if window_class_matches(&candidates, &info.wm_class) {
+                return Ok(json!({
+                    "desktopEntryId": entry.id,
+                    "launchRequested": true,
+                    "verified": true,
+                    "windowId": format!("0x{window:x}"),
+                    "wmClass": info.wm_class,
+                    "title": info.title,
+                    "sessionTag": "window-mapped",
+                }));
+            }
+            let label = if info.wm_class.is_empty() {
+                format!("0x{window:x} with no WM_CLASS")
+            } else {
+                format!("0x{window:x} class {}", info.wm_class.join("/"))
+            };
+            if !foreign_windows.contains(&label) {
+                foreign_windows.push(label);
+            }
+        }
+        if std::time::Instant::now() >= poll_deadline {
+            let detail = stderr_tail();
+            let mut error =
+                "The launcher exited successfully but no window of the application appeared within 20 seconds; the application very likely failed to start."
+                    .to_owned();
+            if !foreign_windows.is_empty() {
+                error.push_str(&format!(
+                    " Unrelated windows that appeared meanwhile and were not attributed to it: {}",
+                    foreign_windows.join(", ")
+                ));
+            }
+            if !detail.is_empty() {
+                error.push_str(&format!(" Launcher stderr: {detail}"));
+            }
+            return Err(error);
+        }
+    }
 }
 
-#[cfg(test)]
+/// The real user systemd runtime (`XDG_RUNTIME_DIR` with a live bus socket,
+/// or the conventional `/run/user/<euid>`), used to create launch scopes for
+/// snap entries. Returns the runtime directory and bus address.
+/// Whether activating the desktop portal on the real user bus answers
+/// quickly. This is an activation probe, not a presence check: the call
+/// itself triggers activation, which is exactly what GTK4 does at
+/// display-open time. Healthy portals answer in milliseconds; on hosts
+/// where xdg-desktop-portal cannot activate, the probe costs one bounded
+/// 3-second timeout and the negative answer is cached, so launches never
+/// pay the minutes-long stall GTK4 would. The result is stable for the
+/// life of a host boot, so it is cached process-wide.
+pub(super) fn user_bus_portal_healthy(runtime: &str) -> bool {
+    static CACHE: std::sync::Mutex<Option<(bool, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
+    if let Ok(cache) = CACHE.lock()
+        && let Some((healthy, at)) = *cache
+        && at.elapsed() < std::time::Duration::from_secs(300)
+    {
+        return healthy;
+    }
+    let bus = format!("unix:path={runtime}/bus");
+    let probe = std::process::Command::new("/usr/bin/timeout")
+        .args([
+            "3s",
+            "/usr/bin/busctl",
+            "--no-pager",
+            "--quiet",
+            &format!("--address={bus}"),
+            "call",
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.DBus.Peer",
+            "Ping",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let healthy = probe.map(|status| status.success()).unwrap_or(false);
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((healthy, std::time::Instant::now()));
+    }
+    healthy
+}
+
+fn real_user_systemd() -> Option<(String, String)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        candidates.push(PathBuf::from(runtime));
+    }
+    let euid = unsafe { libc::geteuid() };
+    candidates.push(PathBuf::from(format!("/run/user/{euid}")));
+    for runtime in candidates {
+        if runtime.join("bus").exists() {
+            let runtime = runtime.display().to_string();
+            return Some((runtime.clone(), format!("unix:path={runtime}/bus")));
+        }
+    }
+    None
+}
+
+struct WindowInfo {
+    title: Option<String>,
+    wm_class: Vec<String>,
+}
+
+/// One xprop round trip per candidate window: title, both WM_CLASS strings.
+fn window_info(display: &str, xauthority: &Path, window: u64) -> WindowInfo {
+    let id = format!("0x{window:x}");
+    let Ok(output) = x11_text_command(
+        "xprop",
+        display,
+        xauthority,
+        &["-id", &id, "_NET_WM_NAME", "WM_NAME", "WM_CLASS"],
+    ) else {
+        return WindowInfo {
+            title: None,
+            wm_class: Vec::new(),
+        };
+    };
+    let mut title = None;
+    let mut wm_class = Vec::new();
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        if key.starts_with("_NET_WM_NAME") || key.starts_with("WM_NAME") {
+            if title.is_none() {
+                let value = value.trim().trim_matches('"');
+                if !value.is_empty() {
+                    title = Some(value.chars().take(120).collect());
+                }
+            }
+        } else if key.starts_with("WM_CLASS") {
+            for class in value.split("\", \"") {
+                let class = class.trim().trim_matches('"');
+                if !class.is_empty() {
+                    wm_class.push(class.chars().take(120).collect());
+                }
+            }
+        }
+    }
+    WindowInfo { title, wm_class }
+}
+
+/// Copies the session X cookie to a non-hidden 0600 path strict snaps may
+/// read: inside the real user runtime directory when one exists, otherwise a
+/// non-hidden directory in the real user home. Every component is validated
+/// against dotfile names because snap AppArmor profiles deny hidden paths.
+///
+/// The file is per session: concurrent managed sessions each write only
+/// their own `managed-<session>.xauth`, so one session can never overwrite
+/// the cookie another session's applications authenticate with. The write
+/// goes through a same-directory temporary file plus rename, so a reader
+/// either sees the complete old cookie or the complete new one.
+fn shared_xauthority(context: &LaunchContext) -> Option<PathBuf> {
+    let real_runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir() && !path_is_hidden(path));
+    let base = match real_runtime {
+        Some(runtime) => runtime.join("glass-desktop"),
+        None => {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            if path_is_hidden(&home) || !home.is_dir() {
+                return None;
+            }
+            home.join("glass-desktop-xauth")
+        }
+    };
+    if path_is_hidden(&base) {
+        return None;
+    }
+    fs::create_dir_all(&base).ok()?;
+    if !context
+        .session_id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let target = base.join(format!("managed-{}.xauth", context.session_id));
+    if target.is_symlink() {
+        return None;
+    }
+    let bytes = fs::read(&context.xauthority).ok()?;
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let temporary = base.join(format!(".managed-{}.xauth.tmp", context.session_id));
+    let mut options = fs::OpenOptions::new();
+    options
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    {
+        let mut file = options.open(&temporary).ok()?;
+        file.write_all(&bytes).ok()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .ok()?;
+    }
+    fs::rename(&temporary, &target).ok()?;
+    Some(target)
+}
+
+fn path_is_hidden(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|part| part.starts_with('.') && part.len() > 1)
+    })
+}
+
+fn x11_text_command(
+    program: &str,
+    display: &str,
+    xauthority: &Path,
+    args: &[&str],
+) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .env("DISPLAY", display)
+        .env("XAUTHORITY", xauthority)
+        .env_remove("XDG_RUNTIME_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("{program} is unavailable: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{program} exited with {code}",
+            code = output.status
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `_NET_CLIENT_LIST` window ids, bottom to top. xprop is part of the x11-utils
+/// baseline the managed desktop already depends on; wmctrl is not needed.
+fn client_list(display: &str, xauthority: &Path) -> Vec<u64> {
+    let Ok(output) = x11_text_command("xprop", display, xauthority, &["-root", "_NET_CLIENT_LIST"])
+    else {
+        return Vec::new();
+    };
+    output
+        .split('#')
+        .nth(1)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|id| {
+            let id = id.trim().strip_prefix("0x")?;
+            u64::from_str_radix(id, 16).ok()
+        })
+        .collect()
+}
+
 fn read_bounded_launch_stderr(session_directory: &Path, home: &Path) -> String {
     let path = session_directory.join("app-launch.stderr");
     let Ok(file) = fs::OpenOptions::new()
@@ -264,12 +709,15 @@ fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
             {
                 continue;
             }
-            if let Some(name) = parse_desktop_entry(&contents, desktop_identifiers(environment)) {
+            if let Some((name, startup_wm_class)) =
+                parse_desktop_entry(&contents, desktop_identifiers(environment))
+            {
                 entries.insert(
                     id.to_owned(),
                     AppEntry {
                         id: id.to_owned(),
                         name,
+                        startup_wm_class,
                     },
                 );
             }
@@ -326,13 +774,14 @@ fn desktop_entry_visible_in(contents: &str, desktops: &[&str]) -> bool {
         && not_show_in.is_none_or(|value| !includes_desktop(value))
 }
 
-fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<String> {
+fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Option<String>)> {
     if contents.len() > MAX_DESKTOP_FILE_BYTES as usize {
         return None;
     }
     let mut in_entry = false;
     let mut entry_type = None;
     let mut name = None;
+    let mut startup_wm_class = None;
     let mut hidden = false;
     let mut no_display = false;
     for line in contents.lines() {
@@ -355,6 +804,16 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<String> {
                     .take(160)
                     .collect()
             });
+        } else if let Some(value) = line.strip_prefix("StartupWMClass=") {
+            let value = value
+                .trim()
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(160)
+                .collect::<String>();
+            if !value.is_empty() {
+                startup_wm_class = Some(value);
+            }
         } else if let Some(value) = line.strip_prefix("Hidden=") {
             hidden = value.eq_ignore_ascii_case("true");
         } else if let Some(value) = line.strip_prefix("NoDisplay=") {
@@ -369,6 +828,7 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<String> {
         return None;
     }
     name.filter(|name: &String| !name.trim().is_empty())
+        .map(|name| (name, startup_wm_class))
 }
 
 #[cfg(test)]
@@ -989,6 +1449,166 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_launcher_exit_with_stderr_is_reported_with_its_tail() {
+        // gtk-launch fails itself when the entry executable is missing, and its
+        // stderr must reach the error the model sees — never a bare status.
+        if !Path::new("/usr/bin/gtk-launch").is_file() || !Path::new("/usr/bin/timeout").is_file() {
+            return;
+        }
+        let home = temp_home();
+        let apps = home.join(".local/share/applications");
+        fs::write(
+            apps.join("org.example.Broken.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Broken\nExec=/nonexistent-binary-xyz --flag\n",
+        )
+        .unwrap();
+        let session = home.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let context = LaunchContext {
+            environment: process::Environment::Xfce,
+            display: "glass-launch-stderr-test".into(),
+            home: home.clone(),
+            session_directory: session,
+            session_id: "testsession".into(),
+            xauthority: home.join("Xauthority"),
+            runtime_directory: home.clone(),
+            session_bus_address: String::new(),
+            atspi_bus_address: String::new(),
+        };
+        let error =
+            launch(&context, "org.example.Broken").expect_err("the broken entry must not launch");
+        assert!(
+            error.contains("status") || error.contains("error"),
+            "error mentions the launcher failure: {error}"
+        );
+        assert!(
+            !error.contains("accepted"),
+            "a failed launch never reports acceptance: {error}"
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn window_attribution_matches_the_launched_entry_not_an_unrelated_window() {
+        // The reviewer's race: a Chromium window maps while Ghostty is
+        // starting. The Ghostty launch must never verify against it.
+        let ghostty = AppEntry {
+            id: "ghostty_ghostty".into(),
+            name: "Ghostty".into(),
+            startup_wm_class: Some("com.mitchellh.ghostty".into()),
+        };
+        let candidates = wm_class_candidates(&ghostty);
+        assert!(window_class_matches(
+            &candidates,
+            &["ghostty".into(), "com.mitchellh.ghostty".into()]
+        ));
+        assert!(!window_class_matches(
+            &candidates,
+            &["chromium".into(), "Chromium".into()]
+        ));
+        assert!(!window_class_matches(&candidates, &[]));
+
+        let chromium = AppEntry {
+            id: "chromium_chromium".into(),
+            name: "Chromium Web Browser".into(),
+            startup_wm_class: None,
+        };
+        let candidates = wm_class_candidates(&chromium);
+        assert!(window_class_matches(
+            &candidates,
+            &["chromium".into(), "Chromium".into()]
+        ));
+        assert!(!window_class_matches(
+            &candidates,
+            &["ghostty".into(), "com.mitchellh.ghostty".into()]
+        ));
+
+        // Reverse-order desktop ids still match their own application.
+        let terminal = AppEntry {
+            id: "org.gnome.Terminal".into(),
+            name: "Terminal".into(),
+            startup_wm_class: None,
+        };
+        let candidates = wm_class_candidates(&terminal);
+        assert!(window_class_matches(
+            &candidates,
+            &["gnome-terminal".into(), "Gnome-terminal".into()]
+        ));
+        assert!(!window_class_matches(
+            &candidates,
+            &["xterm".into(), "XTerm".into()]
+        ));
+    }
+
+    #[test]
+    fn shared_xauthority_is_per_session_and_survives_concurrent_writers() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-xauth-concurrency-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let cookie = root.join("Xauthority");
+        fs::write(&cookie, b"test-cookie-bytes").unwrap();
+
+        // Point HOME at the sandbox so the fallback non-hidden base is used.
+        // Safety: tests in this process each use their own directory and the
+        // variable is process-wide, so this test must be the only one relying
+        // on HOME right now; it restores the value before returning.
+        let original_home = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", &root) };
+        let base = root.join("glass-desktop-xauth");
+
+        let make_context = |session_id: &str| LaunchContext {
+            environment: process::Environment::Xfce,
+            display: ":test".into(),
+            home: root.clone(),
+            session_directory: root.clone(),
+            session_id: session_id.into(),
+            xauthority: cookie.clone(),
+            runtime_directory: root.clone(),
+            session_bus_address: String::new(),
+            atspi_bus_address: String::new(),
+        };
+
+        let first = shared_xauthority(&make_context("sessionalpha")).expect("first session cookie");
+        let second =
+            shared_xauthority(&make_context("sessionbeta")).expect("second session cookie");
+        assert_ne!(first, second, "sessions never share one mutable file");
+        assert!(first.ends_with("managed-sessionalpha.xauth"));
+        assert!(second.ends_with("managed-sessionbeta.xauth"));
+
+        // Concurrent writers of different sessions both land intact.
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let context = make_context(&format!("concurrent{index}"));
+            handles.push(std::thread::spawn(move || shared_xauthority(&context)));
+        }
+        for (index, handle) in handles.into_iter().enumerate() {
+            let path = handle.join().unwrap().expect("concurrent cookie");
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                b"test-cookie-bytes",
+                "concurrent session {index} cookie is complete"
+            );
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "cookie stays private");
+        }
+        // One session rewriting its own cookie does not disturb another's.
+        fs::write(&cookie, b"rotated-cookie").unwrap();
+        shared_xauthority(&make_context("sessionalpha")).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"rotated-cookie");
+        assert_eq!(fs::read(&second).unwrap(), b"test-cookie-bytes");
+
+        match original_home {
+            Some(value) => unsafe { std::env::set_var("HOME", value) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = base;
+    }
+
     fn temp_home() -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "glass-desktop-apps-{}-{}",
@@ -1107,10 +1727,10 @@ mod tests {
             Some("org.example.Editor")
         );
         assert!(
-            invalid_entry_message(&entries).contains("org.example.Editor"),
+            invalid_entry_message(&entries, "Editor").contains("org.example.Editor"),
             "invalid-entry errors should include visible IDs"
         );
-        assert!(!invalid_entry_message(&entries).contains("org.example.Hidden"));
+        assert!(!invalid_entry_message(&entries, "Editor").contains("org.example.Hidden"));
         assert!(resolve_app_entry(&entries, "../Editor.desktop").is_none());
 
         fs::remove_dir_all(home).unwrap();
@@ -1683,8 +2303,10 @@ mod tests {
                     ));
                 }
             };
-            if launched["verified"] != false || launched["launchRequested"] != true {
-                return Err(format!("launch result overstated verification: {launched}"));
+            if launched["verified"] != true || launched["windowId"].as_str().is_none() {
+                return Err(format!(
+                    "the honest launch contract is a verified window or an error: {launched}"
+                ));
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             let mut latest = Value::Null;

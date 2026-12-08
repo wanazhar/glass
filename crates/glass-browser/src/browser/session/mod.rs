@@ -815,7 +815,11 @@ impl CdpBrowserSession {
         // and its CDP connection is established. A second Glass process that
         // starts at the same time will re-check the port after this session
         // owns it instead of accepting our endpoint as its own.
-        let _launch_lock = if options.attach {
+        // Port 0 means Chrome itself picks a free port at bind time and the
+        // launcher reads it back off the child's stderr: there is nothing to
+        // reserve, lock, or pre-check, and no window in which another
+        // process could claim the port.
+        let _launch_lock = if options.attach || options.port == 0 {
             None
         } else {
             Some(PortLaunchLock::acquire(options.port).await?)
@@ -830,7 +834,7 @@ impl CdpBrowserSession {
                 .into());
             }
         } else {
-            if is_port_occupied(options.port).await {
+            if options.port != 0 && is_port_occupied(options.port).await {
                 return Err(format!(
                     "CDP port {} is already occupied; use --attach to connect to that Chrome endpoint or choose another --port",
                     options.port
@@ -864,12 +868,18 @@ impl CdpBrowserSession {
             );
         }
         let launch_endpoint_ms = startup_elapsed_ms(launch_endpoint_started);
+        // The port the endpoint is actually served on: the requested one,
+        // or the port Chrome itself chose when launched with port 0.
+        let endpoint_port = chrome
+            .as_ref()
+            .map(|process| process.port)
+            .unwrap_or(options.port);
         let page_target_result = async {
             let started = Instant::now();
             let result = if options.attach {
                 get_ws_url(options.port, options.target_id.as_deref()).await
             } else {
-                wait_for_ws_url(options.port, options.target_id.as_deref()).await
+                wait_for_ws_url(endpoint_port, options.target_id.as_deref()).await
             };
             (result, startup_elapsed_ms(started))
         };

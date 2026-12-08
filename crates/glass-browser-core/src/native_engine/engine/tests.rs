@@ -1787,3 +1787,162 @@ async fn viewport_updates_recompute_css_and_script_dimensions() {
         500
     );
 }
+
+/// The report behind build 20 part 4 claims jQuery does not execute in the
+/// native engine. This test serves a real page embedding the unmodified
+/// jQuery 3.7.1 library, drives the DOM the way a storefront does and asserts
+/// the effects in the rendered snapshot.
+/// The engine spawns its content worker as a separate executable next to
+/// the test binary. `cargo test -p glass-browser-core` does not build the
+/// glass-browser package that owns it, so the test builds it once itself;
+/// an up-to-date build costs about a second.
+fn ensure_native_content_worker_built() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|path| path.parent())
+            .expect("the crate lives in the workspace")
+            .to_path_buf();
+        let mut command = std::process::Command::new(env!("CARGO"));
+        command
+            .current_dir(workspace)
+            .args([
+                "build",
+                "-p",
+                "glass-browser",
+                "--bin",
+                "glass-native-content-worker",
+                "--features",
+                "native-engine",
+            ])
+            .stdin(std::process::Stdio::null());
+        if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
+            command.env("CARGO_TARGET_DIR", target);
+        }
+        let output = command
+            .output()
+            .expect("cargo itself must start for the worker build");
+        assert!(
+            output.status.success(),
+            "building glass-native-content-worker failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    });
+}
+
+#[tokio::test]
+async fn jquery_page_executes_and_drives_the_dom() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    ensure_native_content_worker_built();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = stream.read(&mut buffer).await.unwrap();
+            assert!(count > 0);
+            request.extend_from_slice(&buffer[..count]);
+        }
+        let jquery = include_str!("../fixtures/jquery-3.7.1.min.js");
+        let mut body = String::from(
+            "<title>Shop</title><main id='catalog'><div class='price'>$9.99</div></main><script>",
+        );
+        body.push_str("globalThis.diag = [];");
+        body.push_str("try {");
+        body.push_str(jquery);
+        body.push_str("diag.push('eval-ok');");
+        body.push_str("} catch (initError) {");
+        body.push_str(
+            "diag.push('initerr:' + String((initError && initError.stack) || initError && initError.message || initError).slice(0, 150));",
+        );
+        body.push('}');
+        body.push_str("diag.push('type:' + typeof jQuery);");
+        body.push_str("if (typeof jQuery === 'function') {");
+        body.push_str("try {");
+        body.push_str("jQuery('<p id=\"jq-proof\">jquery rendered</p>').appendTo('#catalog');");
+        body.push_str("diag.push('mutation-ok:' + jQuery.fn.jquery);");
+        body.push_str("var parsed = jQuery.parseHTML('<p id=detached-item>detached</p>');");
+        body.push_str("diag.push('parsehtml:' + (parsed && parsed.length));");
+        body.push_str("var created = document.implementation.createHTMLDocument('');");
+        body.push_str("created.body.innerHTML = '<p id=item>Item</p>';");
+        body.push_str("diag.push('lookup:' + (created.getElementById('item') ? 'yes' : 'no') + created.getElementsByTagName('p').length);");
+        body.push_str("var adopted = document.adoptNode(created.createElement('span'));");
+        body.push_str(
+            "diag.push('adopt:' + (adopted && adopted.ownerDocument === document ? 'yes' : 'no'));",
+        );
+        body.push_str("var titled = document.implementation.createHTMLDocument('Example');");
+        body.push_str("var adoptedTitle = document.adoptNode(titled.head.firstElementChild);");
+        body.push_str(
+            "diag.push('adopttitle:' + (adoptedTitle && adoptedTitle.ownerDocument === document ? 'yes' : 'no'));",
+        );
+        body.push_str("var tags = created.getElementsByTagName('p');");
+        body.push_str("created.body.innerHTML = '<p id=item>Item</p><p>second</p>';");
+        body.push_str(
+            "diag.push('livecoll:' + (tags.length === 2 && tags.item(1) ? 'yes' : 'no' + tags.length));",
+        );
+        body.push_str("var scoped = created.querySelectorAll(':scope');");
+        body.push_str(
+            "diag.push('scope:' + (scoped.length === 1 && typeof scoped.item === 'function' ? 'yes' : 'no' + scoped.length));",
+        );
+        body.push_str("} catch (error) {");
+        body.push_str(
+            "diag.push('useerr:' + String(error && error.message || error).slice(0, 150));",
+        );
+        body.push('}');
+        body.push('}');
+        body.push_str("(function(){ var out = document.createElement('pre'); out.id = 'diag'; out.textContent = diag.join(' | '); document.body.appendChild(out); })();");
+        body.push_str("</script>");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let url = format!("http://{address}/shop");
+    let config = NativeEngineConfig::default().with_initial_url(url.clone());
+    let mut engine = NativeEngine::new(config).unwrap();
+    engine.initialize_async().await.unwrap();
+    let snapshot = engine
+        .navigate_request_async_with_lifecycle_timeout(
+            NativeNavigationRequest::get(url.clone()),
+            0,
+            true,
+            None,
+            std::time::Duration::from_millis(5000),
+        )
+        .await
+        .expect("the jquery page must load");
+    let text = snapshot.visible_text.chars().take(500).collect::<String>();
+    assert!(
+        snapshot.visible_text.contains("jquery rendered"),
+        "jquery-driven DOM mutation must be visible; text={text}"
+    );
+    for expected in [
+        "parsehtml:1",
+        "lookup:yes1",
+        "adopt:yes",
+        "adopttitle:yes",
+        "livecoll:yes",
+        "scope:yes",
+    ] {
+        assert!(
+            snapshot.visible_text.contains(expected),
+            "expected {expected} in diagnostics; text={text}"
+        );
+    }
+    assert!(
+        !snapshot.visible_text.contains("exterr"),
+        "extended jquery paths must not throw; text={text}"
+    );
+    engine.close_async().await.unwrap();
+    server.await.unwrap();
+}

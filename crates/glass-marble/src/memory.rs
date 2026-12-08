@@ -1041,11 +1041,7 @@ pub enum MemoryCommand {
 
 /// Markers that make a message a memory command rather than work. They are
 /// matched only at the start of the message so ordinary prose is never hijacked.
-const REMEMBER_MARKERS: [&str; 12] = [
-    "remember this:",
-    "remember that:",
-    "remember this ",
-    "remember that ",
+const REMEMBER_MARKERS: [&str; 10] = [
     "update memory:",
     "update memory ",
     "save to memory:",
@@ -1054,14 +1050,82 @@ const REMEMBER_MARKERS: [&str; 12] = [
     "add this to memory:",
     "note to self:",
     "keep in mind:",
+    "keep this in mind:",
+    "remember:",
+];
+
+/// Body openers that make "remember …" a question or a task rather than a
+/// storage request, so ordinary prose is never hijacked.
+const REMEMBER_STOPWORDS: [&str; 10] = [
+    "to ", "when ", "if ", "what ", "how ", "why ", "whether ", "did ", "do ", "does ",
 ];
 
 const FORGET_MARKERS: [&str; 4] = ["forget that:", "forget about ", "forget:", "forget "];
 
 /// Parse an explicit memory command out of an inbound message.
 pub fn parse_command(text: &str) -> Option<MemoryCommand> {
-    let trimmed = text.trim();
+    // A leading courtesy never changes intent: "please remember the codeword…"
+    // is the same instruction as "remember the codeword…".
+    let mut trimmed = text.trim();
+    if trimmed
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case("please "))
+    {
+        trimmed = trimmed[7..].trim_start();
+    }
     let lowered = trimmed.to_ascii_lowercase();
+    // The "remember …" family is parsed as one word plus its body so the fact
+    // keeps its articles and possessives ("the codeword…", "my editor…"). Only
+    // filler openers are dropped, and question or task openers ("remember to…",
+    // "remember when…") are never treated as storage requests.
+    if let Some(rest) = lowered
+        .strip_prefix("remember ")
+        .or_else(|| lowered.strip_prefix("remember:"))
+    {
+        // "remember:" with the colon is an explicit storage command, so the
+        // conversational stopword filter must not apply to it — "remember: do
+        // not …" is exactly what the person meant to store.
+        let explicit = lowered.starts_with("remember:");
+        let start = trimmed.len() - rest.len();
+        let mut body = trimmed[start..].trim();
+        // The colon-marked form stores its payload verbatim: the person
+        // already delimited the fact themselves, so conversational filler
+        // stripping would eat real words ("remember: That was Friday?").
+        if !explicit {
+            for filler in ["this:", "that:", "this ", "that ", ":"] {
+                if body
+                    .get(..filler.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(filler))
+                {
+                    body = body[filler.len()..].trim_start();
+                    break;
+                }
+            }
+        }
+        // A question is a recall request, never a storage command: "remember
+        // the draft we wrote?" asks whether the fact exists. The colon-marked
+        // form is an explicit command though — its payload is stored exactly
+        // as given, question mark or not.
+        if !explicit && body.trim_end().ends_with('?') {
+            return None;
+        }
+        let body = body.trim_end_matches(['.', '!']).trim();
+        if body.is_empty() {
+            return None;
+        }
+        let body_lower = body.to_ascii_lowercase();
+        if !explicit
+            && REMEMBER_STOPWORDS
+                .iter()
+                .any(|stop| body_lower.starts_with(stop))
+        {
+            return None;
+        }
+        return Some(MemoryCommand::Remember {
+            text: body.to_string(),
+            kind: infer_kind(body).to_string(),
+        });
+    }
     for marker in REMEMBER_MARKERS {
         if let Some(rest) = lowered.strip_prefix(marker) {
             let start = trimmed.len() - rest.len();
@@ -1246,9 +1310,49 @@ mod tests {
                 text: "the deploy key lives in 1Password".into()
             })
         );
+        assert_eq!(
+            parse_command("remember the codeword QUANTUM-OTTER-7 for Project Fjord"),
+            Some(MemoryCommand::Remember {
+                text: "the codeword QUANTUM-OTTER-7 for Project Fjord".into(),
+                kind: "fact".into()
+            })
+        );
+        assert_eq!(
+            parse_command("Please remember my editor is nvim"),
+            Some(MemoryCommand::Remember {
+                text: "my editor is nvim".into(),
+                kind: "fact".into()
+            })
+        );
         assert_eq!(parse_command("remember when we shipped 0.3"), None);
+        assert_eq!(parse_command("remember to check the deploy"), None);
         assert_eq!(parse_command("please fix the deploy script"), None);
         assert_eq!(parse_command("remember this:"), None);
+        // a trailing question mark is a recall request, not a storage command
+        assert_eq!(parse_command("remember the draft we wrote?"), None);
+        // unless the command is explicit — its payload stores exactly as given
+        assert_eq!(
+            parse_command("remember: is the deploy Friday?"),
+            Some(MemoryCommand::Remember {
+                text: "is the deploy Friday?".into(),
+                kind: "fact".into()
+            })
+        );
+        // the colon-marked form is explicit, so stopword openers still store
+        let spaced = parse_command("remember: That was Friday, right?").expect("spaced");
+        match spaced {
+            MemoryCommand::Remember { text, .. } => {
+                assert_eq!(text, "That was Friday, right?");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(
+            parse_command("remember: do not commit secrets"),
+            Some(MemoryCommand::Remember {
+                text: "do not commit secrets".into(),
+                kind: "fact".into()
+            })
+        );
     }
 
     #[test]

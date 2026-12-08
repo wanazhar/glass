@@ -377,10 +377,12 @@ impl DesktopProxy {
         match outcome {
             Ok(mut result) => {
                 let mut screenshot = None;
-                if name == DESKTOP_SCREENSHOT {
-                    let Some(encoded) = result["jpeg"].as_str() else {
-                        return ToolOutcome::error("Desktop screenshot returned no JPEG frame");
-                    };
+                if result["jpeg"].is_string() {
+                    // A frame payload — a screenshot or the frame a wait returns
+                    // — is saved and attached as an image, never inline text:
+                    // one base64 frame in the transcript is larger than the rest
+                    // of the conversation combined.
+                    let encoded = result["jpeg"].as_str().unwrap_or_default();
                     let Ok(bytes) =
                         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
                     else {
@@ -563,6 +565,13 @@ impl DesktopProxy {
             .as_str()
             .ok_or("sessionId is required")?;
         let before = self.call("status", json!({}))?;
+        if before["sessionId"].as_str() == Some(session)
+            && let Some(failure) = before["lastLaunchError"].as_str()
+        {
+            return Err(format!(
+                "The application launch already failed, so there is nothing to wait for: {failure}"
+            ));
+        }
         let sequence = before["frameSeq"].as_u64().unwrap_or_default();
         let timeout = arguments["timeoutMs"].as_u64().unwrap_or(5000).min(30_000);
         let deadline = Instant::now() + Duration::from_millis(timeout);
@@ -913,6 +922,64 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn desktop_wait_attaches_the_frame_without_inlining_pixels() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-desktop-wait-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut line = String::new();
+                if BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    return;
+                }
+                let action = serde_json::from_str::<Value>(&line).unwrap_or_default()["action"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let response = match action.as_str() {
+                    "status" => b"{\"sessionId\":\"session-9\",\"frameSeq\":1}\n".to_vec(),
+                    "frame" => b"{\"seq\":2,\"jpeg\":\"/9j/2Q==\"}\n".to_vec(),
+                    other => panic!("unexpected desktop action {other}"),
+                };
+                if stream.try_clone().unwrap().write_all(&response).is_err() {
+                    return;
+                }
+                if action == "frame" {
+                    return;
+                }
+            }
+        });
+        let proxy = DesktopProxy::new(socket);
+        let outcome = proxy.execute(
+            "lead",
+            &ToolScope::new("conversation", "task"),
+            &root,
+            DESKTOP_WAIT,
+            &json!({"sessionId":"session-9"}),
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(outcome.images.len(), 1);
+        // The pixels leave the transcript as an image attachment only: the base64
+        // frame must never stay in the text the model re-reads on later turns.
+        assert!(!outcome.text.contains("jpeg"), "{}", outcome.text);
+        assert!(outcome.text.contains(".gc-artifacts/desktop/desktop-"));
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn focused_app_uses_the_core_status_session_and_focused_window_shape() {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
@@ -988,5 +1055,283 @@ mod tests {
         assert!(save_screenshot(&workspace, b"image").is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// End-to-end through the real wire: a genuine glass-core desktop
+    /// supervisor serves its agent socket, and the Marble proxy's launch
+    /// call must come back with a real window attributed to the entry that
+    /// was launched — never to an unrelated window. Run with
+    /// GLASS_MARBLE_DESKTOP_E2E=1 on a Linux host with xmessage installed.
+    #[cfg(unix)]
+    #[test]
+    fn marble_desktop_launch_proves_a_real_window_end_to_end() {
+        if std::env::var_os("GLASS_MARBLE_DESKTOP_E2E").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            return;
+        }
+        if !Path::new("/usr/bin/xmessage").is_file() {
+            eprintln!("xmessage is not installed; skipping");
+            return;
+        }
+
+        // Build the real supervisor binary once; an up-to-date build is a
+        // no-op of about a second.
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|path| path.parent())
+            .expect("the crate lives in the workspace")
+            .to_path_buf();
+        let mut build = std::process::Command::new(env!("CARGO"));
+        build
+            .current_dir(&workspace_root)
+            .args(["build", "-p", "glass-core", "--bin", "glass-core"])
+            .stdin(std::process::Stdio::null());
+        if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
+            build.env("CARGO_TARGET_DIR", target);
+        }
+        let output = build.output().expect("cargo itself must start");
+        assert!(
+            output.status.success(),
+            "building glass-core failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace_root.join("target"));
+        let core_binary = target_dir.join("debug").join("glass-core");
+        assert!(core_binary.is_file(), "glass-core binary missing");
+
+        let root =
+            std::env::temp_dir().join(format!("marble-desktop-e2e-{}", crate::next_request_id()));
+        let data_home = root.join("xdg-data");
+        let config_home = root.join("xdg-config");
+        let workdir = root.join("workspace");
+        std::fs::create_dir_all(&data_home).unwrap();
+        std::fs::create_dir_all(config_home.join("glass-core")).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        std::fs::write(
+            config_home.join("glass-core").join("config.toml"),
+            "provider = \"openai\"\nmodel = \"test\"\n",
+        )
+        .unwrap();
+
+        // The production wiring: `glass-core connect --local` spawns the
+        // gateway daemon that serves the desktop agent socket; the daemon
+        // pid lands in connect.json. Same binary, same socket, same protocol
+        // as a real Marble host.
+        let status = std::process::Command::new(&core_binary)
+            .args(["connect", "--local"])
+            .env("XDG_DATA_HOME", &data_home)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env_remove("DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("the connect command must run");
+        assert!(status.success(), "connect --local failed: {status}");
+        let connect_json = data_home.join("glass-core").join("connect.json");
+        let gateway_pid = std::fs::read_to_string(&connect_json)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value["pid"].as_u64())
+            .map(|pid| pid as u32);
+
+        let socket = data_home.join("glass-core").join("desktop-agent.sock");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !socket.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        assert!(socket.exists(), "the agent socket never appeared");
+
+        // Start the managed desktop session through the raw socket, the way
+        // the host deployment does, then wait until it is available.
+        raw_agent_call(&socket, &json!({"action":"start"}));
+        let session_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = raw_agent_call(&socket, &json!({"action":"status"}));
+            if status["sessionId"].as_str().is_some() && status["available"] == true {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < session_deadline,
+                "the managed desktop session never became available: {status}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        // Find the managed session home and install the xmessage entry.
+        let session_home = wait_for_session_home(&data_home, Duration::from_secs(30))
+            .expect("the managed session home never appeared");
+        let applications = session_home.join(".local/share/applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        std::fs::write(
+            applications.join("xmessage_xmessage.desktop"),
+            "[Desktop Entry]\nType=Application\nName=XMessage Test\nExec=/usr/bin/xmessage -center hello\nStartupWMClass=XMessage\n",
+        )
+        .unwrap();
+
+        let outcome = std::panic::catch_unwind(|| {
+            let proxy = DesktopProxy::new(socket.clone());
+            let scope = ToolScope {
+                task_id: "e2e-task".into(),
+                ..Default::default()
+            };
+            let status = proxy.execute("lead", &scope, &workdir, DESKTOP_STATUS, &json!({}));
+            assert!(!status.is_error, "desktop_status failed: {status:?}");
+            let launched = proxy.execute(
+                "lead",
+                &scope,
+                &workdir,
+                DESKTOP_LAUNCH_APP,
+                &json!({"desktopEntryId":"xmessage_xmessage"}),
+            );
+            assert!(
+                !launched.is_error,
+                "the launch must succeed against a real desktop: {launched:?}"
+            );
+            let body = launched.text.clone();
+            assert!(
+                body.contains("\"verified\":true") || body.contains("verified"),
+                "the launch result carries window verification: {body}"
+            );
+            assert!(
+                body.contains("windowId"),
+                "the launch result names a real window: {body}"
+            );
+
+            // The attribution race for real: an unrelated window maps during
+            // the legitimate launch's verification window, and the result
+            // must still name the legitimate application's window. The
+            // legitimate app is a renamed xmessage copy behind a two-second
+            // sleep, so the foreign window always maps first.
+            let legit = root.join("legitmsg");
+            std::fs::copy("/usr/bin/xmessage", &legit).unwrap();
+            std::fs::write(
+                applications.join("legitmsg_legitmsg.desktop"),
+                format!(
+                    "[Desktop Entry]\nType=Application\nName=Legit Msg\nExec=/bin/sh -c 'sleep 2; exec {} -center legit'\nStartupWMClass=legitmsg\n",
+                    legit.display()
+                ),
+            )
+            .unwrap();
+            let status_body = proxy.execute("lead", &scope, &workdir, DESKTOP_STATUS, &json!({}));
+            let status_json: serde_json::Value =
+                serde_json::from_str(&status_body.text).unwrap_or(json!({}));
+            let display = status_json["displayId"]
+                .as_str()
+                .map(str::to_owned)
+                .expect("status names the display");
+            let xauthority = session_home.join("Xauthority");
+            let xauthority = if xauthority.exists() {
+                xauthority
+            } else {
+                session_home
+                    .parent()
+                    .expect("session home has a parent")
+                    .join("Xauthority")
+            };
+            let mut foreign = std::process::Command::new("/usr/bin/xmessage")
+                .args(["-name", "foreigne2e", "-center", "foreign"])
+                .env_clear()
+                .env("DISPLAY", &display)
+                .env("XAUTHORITY", &xauthority)
+                .env("HOME", session_home)
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the foreign window client must start");
+            let raced = proxy.execute(
+                "lead",
+                &scope,
+                &workdir,
+                DESKTOP_LAUNCH_APP,
+                &json!({"desktopEntryId":"legitmsg_legitmsg"}),
+            );
+            let _ = foreign.kill();
+            let _ = foreign.wait();
+            assert!(
+                !raced.is_error,
+                "the raced launch must still succeed: {raced:?}"
+            );
+            let race_body = raced.text.clone();
+            assert!(
+                race_body.contains("legitmsg"),
+                "attribution must name the launched application's class, not the unrelated window: {race_body}"
+            );
+            assert!(
+                !race_body.contains("foreigne2e"),
+                "the unrelated window must never verify the launch: {race_body}"
+            );
+        });
+
+        if let Some(pid) = gateway_pid {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    #[cfg(unix)]
+    fn raw_agent_call(socket: &Path, request: &serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let mut stream = UnixStream::connect(socket).expect("agent socket connects");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        serde_json::to_writer(&mut stream, request).unwrap();
+        stream.write_all(b"\n").unwrap();
+        let mut line = String::new();
+        let _ = BufReader::new(stream).read_line(&mut line);
+        serde_json::from_str(&line).unwrap_or(serde_json::Value::Null)
+    }
+
+    #[cfg(unix)]
+    fn wait_for_session_home(data_home: &Path, within: Duration) -> Option<PathBuf> {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            if let Some(home) = find_session_home(data_home) {
+                return Some(home);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        None
+    }
+
+    #[cfg(unix)]
+    fn find_session_home(root: &Path) -> Option<PathBuf> {
+        walkdir_shallow(root, 6)
+            .into_iter()
+            .find(|depth| depth.file_name() == Some(std::ffi::OsStr::new("home")) && depth.is_dir())
+    }
+
+    #[cfg(unix)]
+    fn walkdir_shallow(root: &Path, depth: usize) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut frontier = vec![root.to_path_buf()];
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for directory in frontier {
+                if let Ok(entries) = std::fs::read_dir(&directory) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        out.push(path.clone());
+                        if path.is_dir() && !path.is_symlink() {
+                            next.push(path);
+                        }
+                    }
+                }
+            }
+            frontier = next;
+        }
+        out
     }
 }

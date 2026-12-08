@@ -73,9 +73,13 @@ pub fn expand_for_model(messages: Vec<Message>, image_input: bool) -> Vec<Messag
     }
     messages.into_iter().map(|message| match message {
         Message::Image {..} => Message::User("[Image omitted: the current model receives text only. Visual contents are unavailable; do not claim to have inspected it.]".into()),
-        Message::ToolResult {call_id, name, body} if name == "view_image" && body.starts_with("[image ") => {
-            let metadata = body.lines().next().unwrap_or_default();
-            Message::ToolResult {call_id, name, body:format!("{metadata}\nPixels omitted for this text-only model. Visual contents are unknown. Use display_image to show the file to the user without inspecting it.")}
+        Message::ToolResult {call_id, name, body} if marker_line(&body).is_some() => {
+            let redacted = body.replacen(
+                "Pixels supplied to the model",
+                "Pixels omitted for this text-only model. Visual contents are unknown; use display_image to show the file to the user without inspecting it.",
+                1,
+            );
+            Message::ToolResult {call_id, name, body:redacted}
         },
         other => other,
     }).collect()
@@ -241,12 +245,7 @@ pub fn valid_snapshot(media_type: &str, data: &str) -> bool {
 }
 
 fn replay(body: &str) -> Result<Message, String> {
-    let reference = body
-        .strip_prefix("[image ")
-        .and_then(|v| v.split_once(" · "))
-        .map(|v| v.0)
-        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("invalid image reference")?;
+    let reference = marker_reference(body).ok_or("invalid image reference")?;
     let mut hot = HOT.lock().map_err(|_| "image cache unavailable")?;
     if let Some(index) = hot.iter().position(|(key, _)| key == reference) {
         let item = hot.remove(index);
@@ -273,6 +272,31 @@ fn replay(body: &str) -> Result<Message, String> {
     })
 }
 
+/// The content reference of the last `[image …]` marker in a tool result,
+/// wherever the marker appears. Screenshot and composite tools embed the
+/// marker after their own output, so projection cannot rely on the prefix.
+fn marker_reference(body: &str) -> Option<&str> {
+    let reference = marker_token(body)?;
+    (reference.len() == 64 && reference.bytes().all(|b| b.is_ascii_hexdigit())).then_some(reference)
+}
+
+/// The raw token after the last `[image ` marker, however malformed. Expansion
+/// must surface even a corrupt reference as an explicit failure rather than
+/// dropping it silently; strict validation happens in replay.
+fn marker_token(body: &str) -> Option<&str> {
+    let line = marker_line(body)?;
+    line.strip_prefix("[image ")?
+        .split(" · ")
+        .next()
+        .filter(|token| !token.is_empty())
+}
+
+/// Marker lines are anchored at the start of a line: a filename or file
+/// contents containing `[image ` mid-line can never masquerade as one.
+fn marker_line(body: &str) -> Option<&str> {
+    body.lines().rev().find(|line| line.starts_with("[image "))
+}
+
 /// Insert image inputs only after a complete tool-result batch, never between
 /// parallel calls and their results. Missing artifacts become explicit facts.
 pub fn expand(messages: Vec<Message>) -> Vec<Message> {
@@ -280,12 +304,8 @@ pub fn expand(messages: Vec<Message>) -> Vec<Message> {
         .iter()
         .enumerate()
         .filter_map(|(index, message)| {
-            if let Message::ToolResult { name, body, .. } = message
-                && name == "view_image"
-                && body.starts_with("[image ")
-            {
-                body.split_once(" · ")
-                    .map(|(reference, _)| (reference, index))
+            if let Message::ToolResult { body, .. } = message {
+                marker_token(body).map(|reference| (reference, index))
             } else {
                 None
             }
@@ -298,13 +318,14 @@ pub fn expand(messages: Vec<Message>) -> Vec<Message> {
         if !matches!(message, Message::ToolResult { .. }) && !pending.is_empty() {
             result.append(&mut pending);
         }
-        if let Message::ToolResult { name, body, .. } = &message
-            && name == "view_image"
-            && body.starts_with("[image ")
+        if let Message::ToolResult { body, .. } = &message
+            && marker_line(body).is_some()
             && indices.contains(&index)
         {
             pending.push(replay(body).unwrap_or_else(|e| {
-                Message::User(format!("Image unavailable: {e}. Call view_image again."))
+                Message::User(format!(
+                    "Image unavailable: {e}. Take the screenshot or view the image again."
+                ))
             }));
         }
         result.push(message);

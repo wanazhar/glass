@@ -23,8 +23,11 @@ use crate::provider::{self, Event, Provider, Request};
 use crate::session::{Record, Session};
 use crate::tools::State;
 
-/// Fraction of the context window above which compaction is attempted.
-pub const COMPACT_AT: f32 = 0.78;
+/// Fraction of the context window above which compaction is attempted. Small
+/// windows fill fast: a fixed system prompt and tool catalog already sit near
+/// a third of a 48k window, so a trigger close to the top would almost never
+/// fire in real use; the remainder still leaves ample room for the answer.
+pub const COMPACT_AT: f32 = 0.6;
 
 /// How many recent messages survive a deterministic compaction.
 pub const KEEP_RECENT: usize = 6;
@@ -339,6 +342,9 @@ pub fn summary_prompt_bounded(records: &[Record], state: &State, cap: usize) -> 
          Include, when present: the original goal, decisions made and why, files created \
          or modified with their paths, commands that worked, commands that failed, the \
          current state of the work, and the exact next steps.\n\
+         Always include: anything the person asked you to remember, correct or stop doing, \
+         their exact wording where it carries meaning, and any names, preferences, codes \
+         or facts they gave.\n\
          Do not include reasoning narration, pleasantries, or restated code.\n\
          Do not invent anything not present below.\n\n\
          {prior}\n\n\

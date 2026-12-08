@@ -70,6 +70,63 @@ pub struct Outcome {
     pub spill: Option<PathBuf>,
 }
 
+/// Levenshtein-style closeness for argument correction, small and
+/// allocation-light: containment first, then a simple edit distance bounded
+/// at 3 so only genuinely close candidates surface.
+pub(crate) fn did_you_mean(attempted: &str, candidates: &[&str]) -> String {
+    let attempted_lower = attempted.to_lowercase();
+    let mut scored: Vec<(usize, &str)> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            let lower = candidate.to_lowercase();
+            if lower == attempted_lower {
+                return None;
+            }
+            let distance = if lower.contains(&attempted_lower) || attempted_lower.contains(&lower) {
+                1
+            } else {
+                edit_distance_bounded(&attempted_lower, &lower, 3)
+            };
+            (distance > 0 && distance <= 3).then_some((distance, *candidate))
+        })
+        .collect();
+    scored.sort_unstable();
+    let suggestions: Vec<&str> = scored
+        .iter()
+        .take(3)
+        .map(|(_, candidate)| *candidate)
+        .collect();
+    if suggestions.is_empty() {
+        String::new()
+    } else {
+        format!(" Did you mean {}?", suggestions.join(", "))
+    }
+}
+
+fn edit_distance_bounded(left: &str, right: &str, bound: usize) -> usize {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    if left.len().abs_diff(right.len()) > bound {
+        return 0;
+    }
+    let mut row: Vec<usize> = (0..=right.len()).collect();
+    for (i, a) in left.iter().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.iter().enumerate() {
+            let insert = row[j + 1] + 1;
+            let delete = row[j] + 1;
+            let replace = previous + usize::from(a != b);
+            previous = row[j + 1];
+            row[j + 1] = insert.min(delete).min(replace);
+        }
+        if row.iter().all(|cost| *cost > bound) {
+            return 0;
+        }
+    }
+    row[right.len()]
+}
+
 impl Outcome {
     /// A successful result body returned to the model.
     pub fn ok(body: String) -> Self {
@@ -131,6 +188,19 @@ pub(crate) fn bash_owned_sensitive(
     owner: Option<&str>,
     sensitive_capture: bool,
 ) -> Outcome {
+    // Enforced, not warned: direct X access never runs through bash. An app
+    // launched here dies when the shell exits (background children are
+    // stopped), its windows are ungoverned, and the whole point of the
+    // managed desktop is that the person can see and share what happens.
+    let command_text = call.arg_str("command").unwrap_or_default();
+    if command_text.contains("DISPLAY=:")
+        || command_text.contains("XAUTHORITY=")
+        || command_text.contains("DISPLAY :")
+    {
+        return Outcome::err(
+            "refused: direct DISPLAY/XAUTHORITY use bypasses the managed desktop and never works for lasting windows — bash stops its background children when the command exits. Use the desktop_* tools instead: desktop_launch_app to open applications, desktop_input for input, desktop_screenshot or desktop_observe to read the screen.",
+        );
+    }
     let mut outcome = bash_owned_sensitive_inner(
         call,
         workspace,
@@ -1107,6 +1177,45 @@ mod tests {
             assert!(status.success());
             return;
         }
+        let display_outcome = bash(
+            &call(r#"{"command":"DISPLAY=:99 xeyes"}"#),
+            &std::env::temp_dir(),
+        );
+        assert!(
+            display_outcome
+                .body
+                .contains("bypasses the managed desktop"),
+            "DISPLAY= use is refused before execution: {}",
+            display_outcome.body
+        );
+        assert!(
+            display_outcome.body.contains("desktop_launch_app"),
+            "the refusal names the governed path: {}",
+            display_outcome.body
+        );
+        let xauthority_outcome = bash(
+            &call(r#"{"command":"XAUTHORITY=/tmp/x xeyes"}"#),
+            &std::env::temp_dir(),
+        );
+        assert!(
+            xauthority_outcome
+                .body
+                .contains("bypasses the managed desktop"),
+            "XAUTHORITY= use is refused too: {}",
+            xauthority_outcome.body
+        );
+        let exit_outcome = bash(
+            &call(r#"{"command":"true; exit 7"}"#),
+            &std::env::temp_dir(),
+        );
+        assert!(
+            exit_outcome.body.starts_with("[exit 7]"),
+            "the exit marker stays first so providers flag failure: {}",
+            exit_outcome.body
+        );
+        assert!(!exit_outcome.body.contains("bypasses the managed desktop"));
+        let clean_outcome = bash(&call(r#"{"command":"echo hi"}"#), &std::env::temp_dir());
+        assert!(!clean_outcome.body.contains("bypasses the managed desktop"));
         let outcome = bash(&call(r#"{"command":"exit 7"}"#), &std::env::temp_dir());
         assert_eq!(outcome.exit_code, Some(7));
         assert!(outcome.body.starts_with("[exit 7]\n"), "{}", outcome.body);

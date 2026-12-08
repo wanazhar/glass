@@ -1824,6 +1824,8 @@ private struct MarbleFollowLatest: ViewModifier {
         var gestureStart: Layout?
         var followCorrection: Task<Void, Never>?
         var settledCorrection: Task<Void, Never>?
+        var failedCorrections = 0
+        var correctionSuppressedUntil: ContinuousClock.Instant?
     }
 
     private struct Layout: Equatable {
@@ -1894,6 +1896,8 @@ private struct MarbleFollowLatest: ViewModifier {
                     measurement.followCorrection = nil
                     measurement.settledCorrection?.cancel()
                     measurement.settledCorrection = nil
+                    measurement.failedCorrections = 0
+                    measurement.correctionSuppressedUntil = nil
                 }
                 guard oldPhase.isUserScrolling, newPhase == .idle else { return }
                 let start = measurement.gestureStart
@@ -2067,7 +2071,21 @@ private struct MarbleFollowLatest: ViewModifier {
     private func correctBottomAfterSettling(using proxy: ScrollViewProxy, after delay: Duration = .zero) {
         // A growing lazy row (reply, attachment thumbnail, or keyboard resize) can report
         // its new height before SwiftUI's bottom anchor updates. Pin immediately and verify once settled.
-        measurement.settledCorrection?.cancel()
+        //
+        // Never restart a running correction: its verification passes re-read the
+        // fresh layout the geometry action publishes, so nothing is lost — while
+        // cancelling and respawning on every geometry change the correction's own
+        // scroll writes cause means the convergent passes never run. In a long
+        // transcript that self-sustains forever: the main thread storms through
+        // lazy re-layout and rows never realize at all (the keyboard black-void).
+        guard measurement.settledCorrection == nil else { return }
+        // Circuit breaker: when corrections repeatedly exhaust their passes
+        // without converging, stop pinning for a few seconds so the layout can
+        // settle and rows can realize. The .bottom sizeChanges anchor still pins.
+        if let until = measurement.correctionSuppressedUntil {
+            guard ContinuousClock.now >= until else { return }
+            measurement.correctionSuppressedUntil = nil
+        }
         measurement.settledCorrection = Task { @MainActor in
             defer {
                 if !Task.isCancelled { measurement.settledCorrection = nil }
@@ -2091,15 +2109,28 @@ private struct MarbleFollowLatest: ViewModifier {
             // while the lazy stack still places the realized last rows above
             // the viewport, leaving blank space. Scroll to the end row itself
             // until it is on screen; that lays out from the row, not estimates.
+            var converged = false
             for _ in 0..<6 {
                 try? await Task.sleep(for: .milliseconds(180))
                 guard !Task.isCancelled, follow.following, phase == .idle,
                       let landed = measurement.layout else { return }
-                if transcriptEndIsVisible && abs(landed.distanceFromBottom) <= 1 { return }
+                if transcriptEndIsVisible && abs(landed.distanceFromBottom) <= 1 {
+                    converged = true
+                    break
+                }
                 if transcriptEndIsVisible {
                     position.scrollTo(y: landed.bottomY)
                 } else {
                     proxy.scrollTo(MarbleTranscriptEnd.rowID, anchor: .bottom)
+                }
+            }
+            if converged {
+                measurement.failedCorrections = 0
+            } else if !Task.isCancelled, follow.following, phase == .idle {
+                measurement.failedCorrections += 1
+                if measurement.failedCorrections >= 3 {
+                    measurement.failedCorrections = 0
+                    measurement.correctionSuppressedUntil = ContinuousClock.now + .seconds(6)
                 }
             }
         }
@@ -2458,15 +2489,20 @@ private struct MarbleAttachmentPreviewItem: View {
             if attachment.isChart {
                 MarbleChartAttachment(attachment: attachment) { fileChip }
             } else if attachment.isImage {
-                Button { showsImage = image != nil } label: {
+                // The Retry button must not sit inside the thumbnail button: a
+                // disabled outer button swallows every tap in its label.
+                Group {
                     if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 150)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        Button { showsImage = true } label: {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 150)
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     } else if imageLoading {
                         ProgressView().frame(maxWidth: .infinity).frame(height: 110)
                     } else {
@@ -2486,8 +2522,6 @@ private struct MarbleAttachmentPreviewItem: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
-                .disabled(image == nil)
                 .accessibilityLabel("Open image \(attachment.name)")
                 .fullScreenCover(isPresented: $showsImage) {
                     if let image {

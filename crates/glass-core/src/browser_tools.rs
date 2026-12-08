@@ -227,10 +227,25 @@ fn probe() -> Option<Vec<Schema>> {
         .filter_map(|tool| {
             let name = tool["name"].as_str()?;
             name.starts_with("browser_").then(|| {
+                let mut schema = tool["inputSchema"].clone();
+                let mut description = tool["description"].as_str().unwrap_or_default().to_owned();
+                if name == "browser_navigate" {
+                    // The screenshot composite is consumed by Core's wrapper
+                    // before the arguments reach the child, so the child
+                    // schema stays unchanged while the advertised one accepts it.
+                    schema["properties"]["screenshot"] = json!({
+                        "type":"boolean",
+                        "description":"When true, returns the page screenshot inline in the same call after loading; use it instead of a separate browser_screenshot."
+                    });
+                    if let Some(object) = schema.as_object_mut() {
+                        object.remove("additionalProperties");
+                    }
+                    description.push_str(" Pass screenshot:true to receive the loaded page inline in the same call.");
+                }
                 (
                     name.to_owned(),
-                    tool["description"].as_str().unwrap_or_default().to_owned(),
-                    tool["inputSchema"].to_string(),
+                    description,
+                    schema.to_string(),
                 )
             })
         })
@@ -378,9 +393,13 @@ pub fn execute(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::tools
         }
     }
     let client = guard.get_mut(&workspace).expect("client was just ensured");
+    let mut forwarded = arguments.clone();
+    if let Some(object) = forwarded.as_object_mut() {
+        object.remove("screenshot");
+    }
     let result = client.request(
         "tools/call",
-        json!({"name": call.name, "arguments": arguments}),
+        json!({"name": call.name, "arguments": forwarded}),
         CALL_TIMEOUT,
     );
     let result = match result {
@@ -392,12 +411,69 @@ pub fn execute(call: &glass_mod_api::ToolCall, workspace: &Path) -> crate::tools
             ));
         }
     };
+    let followup = if result["isError"] != true
+        && call.name == "browser_navigate"
+        && arguments.get("screenshot").and_then(Value::as_bool) == Some(true)
+    {
+        client
+            .request(
+                "tools/call",
+                json!({"name": "browser_screenshot", "arguments": json!({})}),
+                CALL_TIMEOUT,
+            )
+            .ok()
+    } else {
+        None
+    };
     drop(guard);
-    let body = render(&result, &workspace);
+    let mut body = render(&result, &workspace);
     if result["isError"] == true {
         crate::tools::Outcome::err(body)
     } else {
+        if let Some(shot) = followup {
+            let rendered = render(&shot, &workspace);
+            body.push_str(&format!("\n\n{}", inline_screenshot(&rendered, &workspace)));
+        }
+        if call.name == "browser_screenshot" {
+            body = inline_screenshot(&body, &workspace);
+        }
         crate::tools::Outcome::ok(body)
+    }
+}
+
+/// Turns a saved browser screenshot path into inline pixels (one call per
+/// look, matching the desktop tools) while keeping the path for display_image.
+fn inline_screenshot(rendered: &str, workspace: &Path) -> String {
+    let Some(start) = rendered.find(".gc-artifacts/browser/") else {
+        return rendered.to_owned();
+    };
+    let end = rendered[start..]
+        .find(char::is_whitespace)
+        .map(|offset| start + offset)
+        .unwrap_or(rendered.len());
+    let relative = rendered[start..end].trim_end_matches(['`', '.']);
+    let full = workspace.join(relative);
+    // Reopen without following links: the artifact directory is writable by
+    // collaborators, and a swapped symlink or pipe must never reach the model.
+    let bytes = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&full)
+        .ok()
+        .and_then(|mut file| {
+            use std::io::Read;
+            let mut buffer = Vec::new();
+            file.read_to_end(&mut buffer).ok().map(|_| buffer)
+        });
+    let Some(bytes) = bytes else {
+        return rendered.to_owned();
+    };
+    if bytes.len() > 8 * 1024 * 1024 {
+        return rendered.to_owned();
+    }
+    match crate::images::prepare(&bytes, &full.display().to_string(), || false) {
+        Ok(prepared) => format!("{}\n{}", crate::images::display(&prepared), rendered),
+        Err(_) => rendered.to_owned(),
     }
 }
 
@@ -470,7 +546,7 @@ fn save_image(item: &Value, workspace: &Path) -> Result<String, String> {
         .and_then(|mut file| file.write_all(&bytes))
         .map_err(|error| error.to_string())?;
     Ok(format!(
-        "Screenshot saved to `.gc-artifacts/browser/{filename}`. Use `view_image` with that path to see it; pixel positions are CSS pixels for browser_click_at."
+        "Screenshot saved to `.gc-artifacts/browser/{filename}`. Pixels are inline above; positions are CSS pixels for browser_click_at. Pass the path to display_image to show it without re-inspecting."
     ))
 }
 
@@ -821,7 +897,7 @@ for line in sys.stdin:
         assert_eq!(lines.next(), Some("{\"width\":800}"));
         let saved = lines.next().unwrap();
         assert!(saved.contains(".gc-artifacts/browser/browser-"), "{saved}");
-        assert!(saved.contains("view_image"), "{saved}");
+        assert!(saved.contains("display_image"), "{saved}");
         let _ = std::fs::remove_dir_all(&workspace);
     }
 

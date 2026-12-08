@@ -1,0 +1,13 @@
+{
+  "approvalCardSeen" : false,
+  "approvalsPendingAtEnd" : 0,
+  "assistantReplies" : 1,
+  "conversationId" : "chat-18ef53b38da582b8-6",
+  "elapsedSeconds" : 184.90080904960632,
+  "humanInputSeen" : false,
+  "humanPendingAtEnd" : 0,
+  "settled" : true,
+  "taskStatuses" : [
+    "completed"
+  ]
+}

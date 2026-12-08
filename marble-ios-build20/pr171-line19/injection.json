@@ -1,0 +1,13 @@
+{
+  "prompt": "Use the web browser, not memory: open https://the-internet.herokuapp.com/checkboxes, inspect and toggle both checkboxes, then open https://the-internet.herokuapp.com/dropdown, select Option 1 and then Option 2. Take screenshots of both pages and report exactly what you verified. Do not ask me anything; complete it autonomously.",
+  "injectedAtEpoch": 1796746806.88917,
+  "injectedAtHuman": "2026-12-08 08:20:06 -0800",
+  "accepted": {
+    "accepted": true,
+    "conversationId": "chat-18ef53b38da582b8-6",
+    "position": 1,
+    "queued": false,
+    "requestId": "18ef53b3888b3890-5",
+    "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580"
+  }
+}

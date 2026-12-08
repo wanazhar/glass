@@ -1,0 +1,87 @@
+{
+ "ledgerEntriesTotal": 20,
+ "browserEntries": 19,
+ "sample": [
+  {
+   "at": 1796746810773,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.navigate"
+  },
+  {
+   "at": 1796746817262,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.snapshot"
+  },
+  {
+   "at": 1796746830016,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.screenshot"
+  },
+  {
+   "at": 1796746843382,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.check"
+  },
+  {
+   "at": 1796746853516,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.check"
+  },
+  {
+   "at": 1796746861845,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.snapshot"
+  },
+  {
+   "at": 1796746866739,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.snapshot"
+  },
+  {
+   "at": 1796746874692,
+   "conversationId": "chat-18ef53b38da582b8-6",
+   "decision": "allowed",
+   "path": "https://the-internet.herokuapp.com",
+   "reason": "no-risk browser actions in the Workspace profile do not need approval",
+   "taskId": "generation-f2415e0c51ea6f6b260eec1e36a72580",
+   "tool": "glass.browser.check"
+  }
+ ],
+ "approvalsNow": 0,
+ "verdicts": {
+  "?|glass.browser.navigate": 2,
+  "?|glass.browser.snapshot": 4,
+  "?|glass.browser.screenshot": 4,
+  "?|glass.browser.check": 3,
+  "?|glass.browser.select_option": 4,
+  "?|glass.reply.attach": 2
+ }
+}

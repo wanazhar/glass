@@ -70,8 +70,10 @@ enum Commands {
         /// Marble's control posture: observe, workspace, or unattended.
         #[arg(long, default_value = "workspace")]
         profile: String,
-        /// How long a governed tool waits for a human decision before failing closed.
-        #[arg(long, default_value_t = 600)]
+        /// How long a governed tool waits for a human decision before the ask
+        /// expires unanswered; a human decision can take hours, so the default
+        /// covers being away from the phone.
+        #[arg(long, default_value_t = 14400)]
         approval_wait_secs: u64,
         /// Core desktop agent socket. Defaults to the host user's Glass Core socket.
         #[arg(long, value_name = "PATH")]
@@ -419,6 +421,20 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let recovered = loaded.recover_interrupted();
     if recovered > 0 {
         tracing::warn!(recovered, "marked interrupted turns from the previous run");
+    }
+    // Routed waits survive in the transcript but the executions they waited
+    // on do not, so every surviving pending row is explained rather than left
+    // looking busy forever.
+    let orphaned_pending = loaded.reconcile_orphaned_pending(glass_marble::worker::now_millis());
+    if orphaned_pending > 0 {
+        tracing::warn!(
+            orphaned_pending,
+            "explained pending rows orphaned by the restart"
+        );
+        // Explained rows must survive the next restart too, or the same wait
+        // is explained over and over without ever settling.
+        loaded.bump();
+        store.save(&loaded)?;
     }
     // Tasks recorded for conversations that no longer exist are orphans —
     // nothing can open them, and a surface would show them as work anyway.

@@ -1029,6 +1029,46 @@ impl ProductState {
         before - self.transcript.len()
     }
 
+    /// Pending rows are only ever resolved by a running turn, and a restart
+    /// kills every execution. Any pending row still in the transcript at
+    /// startup is therefore orphaned: left as-is it reads as work in progress
+    /// forever and the chat looks dead. Each one becomes an honest
+    /// interruption note, and the Everyone mirror bookkeeping is cleared with
+    /// it — the person can re-ask instead of waiting on nothing.
+    pub fn reconcile_orphaned_pending(&mut self, now: u64) -> usize {
+        let _ = now;
+        // A row whose turn still waits in the persistent admission queue is not
+        // orphaned at all: the turn runs on resume and its mirror marker must
+        // survive, or the answer is dropped when it settles.
+        let waiting: std::collections::HashSet<String> = self
+            .control
+            .queue
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        let mut orphans = 0usize;
+        let mut kept: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for entry in &mut self.transcript {
+            if entry.kind != "pending" {
+                continue;
+            }
+            if waiting.contains(&entry.task_id) {
+                kept.insert(entry.task_id.clone());
+                continue;
+            }
+            orphans += 1;
+            entry.kind = "system".into();
+            entry.text = "The host restarted while this was being answered, so the wait ended \
+                          without one. Send the message again or use retry to continue."
+                .into();
+        }
+        if !self.everyone_pending.is_empty() {
+            self.everyone_pending
+                .retain(|key, _| waiting.contains(key) || kept.contains(key));
+        }
+        orphans
+    }
+
     /// Empty the shared Everyone timeline. The conversation record stays —
     /// the plane itself is a fixture; only what was said in it goes.
     pub fn clear_everyone(&mut self) -> usize {

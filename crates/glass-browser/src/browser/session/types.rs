@@ -556,12 +556,26 @@ pub(crate) const HIT_TEST_FUNCTION: &str = r#"async function() {
         recommendation: hidden ? 'reobserve' : outsideViewport ? 'scrollAndReobserve' : 'inspectOverlay'
     });
     element.scrollIntoView({block:'center', inline:'nearest'});
-    const first = sample();
+    // Pages keep settling for a moment after a scroll or a long idle stretch:
+    // give the geometry a beat to steady before calling it unstable, or every
+    // first click after a wait fails and only its retry lands.
+    const settle = () => new Promise(resolve => setTimeout(resolve, 450));
+    let first = sample();
     if (!element.isConnected) return {ok:false, reason:'detached'};
-    if (element.getAnimations({subtree:true}).some(animation => animation.playState === 'running')) {
+    let animated = element.getAnimations({subtree:true}).some(animation => animation.playState === 'running');
+    let second = sample();
+    let moved = [first.left, first.top, first.width, first.height].some((value, index) => Math.abs(value - [second.left, second.top, second.width, second.height][index]) > 1);
+    for (let attempt = 0; attempt < 2 && (animated || moved); attempt++) {
+        await settle();
+        if (!element.isConnected) return {ok:false, reason:'detached'};
+        first = second;
+        animated = element.getAnimations({subtree:true}).some(animation => animation.playState === 'running');
+        second = sample();
+        moved = [first.left, first.top, first.width, first.height].some((value, index) => Math.abs(value - [second.left, second.top, second.width, second.height][index]) > 1);
+    }
+    if (animated) {
         return {ok:false, reason:'unstable_geometry', diagnostics: diagnostics(first, false, false, null)};
     }
-    const second = sample();
     const style = getComputedStyle(element);
     const hidden = style.display === 'none' || style.visibility === 'hidden' ||
         Number(style.opacity) === 0 || second.width <= 0 || second.height <= 0;

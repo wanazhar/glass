@@ -71,10 +71,26 @@ impl BrowserPool {
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         self.tools
             .iter()
-            .map(|tool| ToolDefinition {
-                name: format!("glass.{}", tool.name.replace("browser_", "browser.")),
-                description: tool.description.clone(),
-                input_schema: tool.input_schema.clone(),
+            .map(|tool| {
+                let mut schema = tool.input_schema.clone();
+                let mut description = tool.description.clone();
+                if tool.name == "browser_navigate"
+                    && let Some(properties) = schema
+                        .as_object_mut()
+                        .and_then(|object| object.get_mut("properties"))
+                        .and_then(Value::as_object_mut)
+                {
+                    properties.insert(
+                        "screenshot".to_owned(),
+                        json!({"type":"boolean","description":"When true, captures the page after it loads and returns the screenshot inline in the same call; use it instead of a separate browser_screenshot when the person wants the page shown."}),
+                    );
+                    description.push_str(" Pass screenshot=true to also capture the page inline in the same call.");
+                }
+                ToolDefinition {
+                    name: format!("glass.{}", tool.name.replace("browser_", "browser.")),
+                    description,
+                    input_schema: schema,
+                }
             })
             .collect()
     }
@@ -129,8 +145,57 @@ impl BrowserPool {
             .unwrap_or("current browser page")
             .to_owned();
         let login_action = arguments["action"].as_str().map(str::to_owned);
-        match self.call(workspace, &raw_name, arguments.clone(), allowed_hosts) {
-            Ok(result) => {
+        let wants_screenshot = raw_name == "browser_navigate"
+            && arguments
+                .get("screenshot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut forwarded = arguments.clone();
+        if let Some(object) = forwarded.as_object_mut() {
+            object.remove("screenshot");
+        }
+        match self.call(workspace, &raw_name, forwarded, allowed_hosts) {
+            Ok(mut result) => {
+                if wants_screenshot && result["isError"] != true {
+                    let capture_note = match self.call(
+                        workspace,
+                        "browser_screenshot",
+                        json!({}),
+                        allowed_hosts,
+                    ) {
+                        Ok(capture) if capture["isError"] != true => {
+                            if let (Some(base), Some(extra)) = (
+                                result["content"].as_array_mut(),
+                                capture["content"].as_array(),
+                            ) {
+                                for item in extra {
+                                    base.push(item.clone());
+                                }
+                            }
+                            None
+                        }
+                        Ok(capture) => {
+                            let detail = capture["content"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|item| item["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            Some(if detail.is_empty() {
+                                "the capture returned an error".to_owned()
+                            } else {
+                                detail
+                            })
+                        }
+                        Err(error) => Some(error),
+                    };
+                    if let Some(note) = capture_note
+                        && let Some(base) = result["content"].as_array_mut()
+                    {
+                        base.push(json!({"type":"text","text":format!("screenshot capture after navigation failed: {note}")}));
+                    }
+                }
                 let mut origin = origin;
                 if let Ok(workspace) = workspace.canonicalize() {
                     self.update_page_context(&workspace, &result, allowed_hosts);
@@ -1354,11 +1419,9 @@ impl Client {
             command.process_group(0);
         }
         // Real sites depend on browser platform behavior the native engine
-        // does not implement yet (for example jQuery does not execute in its
-        // script runtime), so Marbles browse with the Chromium backend
-        // whenever a Chrome binary is available and fall back to the native
-        // engine otherwise.
-        let mut port_reservation: Option<std::net::TcpListener> = None;
+        // does not implement yet, so Marbles browse with the Chromium
+        // backend whenever a Chrome binary is available and fall back to the
+        // native engine otherwise.
         if let Some(chrome) = detect_system_chrome() {
             command.args(["--browser-runtime", "chromium"]);
             // Anchor the launcher in the host's working directory without
@@ -1374,16 +1437,11 @@ impl Client {
                     tracing::warn!("cannot make Chrome launcher path absolute: {error}");
                 }
             }
-            // Every workspace gets its own CDP port so concurrent Marble
-            // browsers never collide on the 9222 default.
-            if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0")
-                && let Ok(address) = listener.local_addr()
-            {
-                command.args(["--port", &*address.port().to_string()]);
-                // Hold the reservation until the child spawns so no other
-                // process can claim the port in between (TOCTOU).
-                port_reservation = Some(listener);
-            }
+            // Port 0: Chromium itself picks a free CDP port at bind time and
+            // the child reads it back off Chromium's stderr, so there is no
+            // reservation window another process could win — concurrent
+            // Marble browsers can never collide or race on a port.
+            command.args(["--port", "0"]);
             // The container user-namespace restrictions that require the
             // sandbox opt-out are a Linux host concern; Chrome's renderer
             // sandbox stays enabled on macOS.
@@ -1407,7 +1465,6 @@ impl Client {
                 .env("TMPDIR", &temp)
                 .env("PYTHONPYCACHEPREFIX", temp.join("pycache"));
         }
-        drop(port_reservation);
         let mut child = command
             .spawn()
             .map_err(|error| format!("cannot start glass-browser: {error}"))?;
@@ -1903,6 +1960,14 @@ for line in sys.stdin:
             path,
             browser_home_for(&workspace).join("config/glass/workflows/safe.json")
         );
+        if cfg!(target_os = "linux") {
+            assert!(
+                !path
+                    .components()
+                    .any(|component| component.as_os_str().to_string_lossy().starts_with('.')),
+                "snap browsers cannot read hidden paths: {path:?}"
+            );
+        }
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -2075,6 +2140,7 @@ for line in sys.stdin:
         result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [
+            {"name": "browser_navigate", "description": "Open a URL.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
             {"name": "browser_snapshot", "description": "Read the current page.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
             {"name": "browser_fill_form", "description": "Fill approved fields.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
             {"name": "browser_wait_for", "description": "Wait for the page to settle.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -2202,12 +2268,17 @@ for line in sys.stdin:
         result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [
+            {"name": "browser_navigate", "description": "Open a URL.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
             {"name": "browser_snapshot", "description": "Read the current page.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
             {"name": "browser_screenshot", "description": "Capture the current page.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
         ]}
     elif method == "tools/call":
         if request["params"]["name"] == "browser_screenshot":
-            result = {"content": [{"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="}]}
+            import os
+            if os.environ.get("FAKE_SHOT_FAIL"):
+                result = {"isError": True, "content": [{"type": "text", "text": "capture exploded"}]}
+            else:
+                result = {"content": [{"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="}]}
         else:
             text = " ".join(sys.argv[sys.argv.index("--policy-allow-host"):]) if "--policy-allow-host" in sys.argv else "page text"
             result = {"content": [{"type": "text", "text": text}]}
@@ -2220,13 +2291,39 @@ for line in sys.stdin:
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pool = BrowserPool::new(binary).unwrap();
-        assert_eq!(pool.tools().len(), 2);
-        assert_eq!(pool.definitions()[0].name, "glass.browser.snapshot");
-        assert_eq!(pool.definitions()[1].name, "glass.browser.screenshot");
+        assert_eq!(pool.tools().len(), 3);
+        assert_eq!(pool.definitions()[1].name, "glass.browser.snapshot");
+        assert_eq!(pool.definitions()[2].name, "glass.browser.screenshot");
         let result = pool
             .call(&workspace, "browser_snapshot", json!({}), &[])
             .unwrap();
         assert_eq!(result["content"][0]["text"], "page text");
+        let navigate = pool.execute(
+            &workspace,
+            "glass.browser.navigate",
+            json!({"url":"https://example.com","screenshot":true}),
+        );
+        assert!(!navigate.is_error);
+        assert_eq!(
+            navigate.images.len(),
+            1,
+            "navigate with screenshot=true carries the inline capture"
+        );
+        let plain = pool.execute(
+            &workspace,
+            "glass.browser.navigate",
+            json!({"url":"https://example.com"}),
+        );
+        assert!(plain.images.is_empty(), "plain navigate stays text-only");
+        assert!(
+            pool.definitions()
+                .iter()
+                .find(|tool| tool.name == "glass.browser.navigate")
+                .unwrap()
+                .input_schema["properties"]["screenshot"]
+                .is_object(),
+            "navigate schema advertises the composite flag"
+        );
         let screenshot = pool.execute(&workspace, "glass.browser.screenshot", json!({}));
         assert!(!screenshot.is_error);
         assert_eq!(screenshot.images.len(), 1);
@@ -2267,6 +2364,28 @@ for line in sys.stdin:
         assert_eq!(pool.client_count(), 1);
         pool.release(&other_workspace);
         assert_eq!(pool.client_count(), 0);
+        {
+            // env is process-wide; the pool spawns children lazily per call, so a
+            // fresh workspace forces a new child that inherits the flag.
+            unsafe { std::env::set_var("FAKE_SHOT_FAIL", "1") };
+            let other = root.join("workspace-failshot");
+            std::fs::create_dir_all(&other).unwrap();
+            let failed = pool.execute(
+                &other,
+                "glass.browser.navigate",
+                json!({"url":"https://example.com","screenshot":true}),
+            );
+            unsafe { std::env::remove_var("FAKE_SHOT_FAIL") };
+            assert!(!failed.is_error, "navigation itself still succeeds");
+            assert!(failed.images.is_empty(), "no image when the capture fails");
+            assert!(
+                failed
+                    .text
+                    .contains("screenshot capture after navigation failed"),
+                "the capture failure is reported explicitly: {}",
+                failed.text
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -11,7 +11,9 @@ pub(crate) use cancellable::scoped as with_request_cancel;
 mod openai;
 mod pacing;
 mod pacing_shared;
-pub(crate) use pacing::{rate_limited, stream_status, with_notice as with_pacing_notice};
+pub(crate) use pacing::{
+    quota_limited, rate_limited, stream_status, with_notice as with_pacing_notice,
+};
 
 pub use anthropic::Anthropic;
 pub use chain::Chain;
@@ -559,9 +561,10 @@ pub fn desktop_tool_schemas(include_input: bool) -> Vec<(String, String, String)
         ),
         (
             "desktop_screenshot".to_string(),
-            "Capture a fresh frame from the managed session identified by the latest desktop_status.sessionId. Returns a workspace-relative screenshot path; call view_image with that path to inspect the pixels. This observation is available in read-only mode and saves only a generated artifact under `.gc-artifacts/desktop`; it does not edit project files or change the input lease. A pixel (px, py) in this image maps to desktop_input x=px/(width - 1), y=py/(height - 1) using desktop_status width and height. To read small text or check a detail, pass `region` to zoom: that part of the screen is returned at full resolution, enlarged up to 4x, and the result says how to map its pixels back to desktop_input coordinates. Example: {\"sessionId\":\"<from desktop_status>\",\"region\":{\"x\":0.5,\"y\":0,\"width\":0.5,\"height\":0.25}} zooms on the top-right quarter. To see which control is which, pass `labels` with a desktop_observe query: each matching onscreen control gets a numbered box, and the result lists each number's role, name, targetId and pointer, ready for desktop_act or desktop_input. Example: {\"sessionId\":\"<from desktop_status>\",\"labels\":{\"query\":\"Mousepad Save\"}}. For web pages use browser_screenshot.".to_string(),
+            "Capture a fresh frame from the managed session identified by the latest desktop_status.sessionId. The pixels are inline in this result when the model accepts images, so inspecting the screen is this one call; the frame is also saved to a workspace-relative path. Pass display:true to attach the frame to the reply for the person in the same call. This observation is available in read-only mode and saves only a generated artifact under `.gc-artifacts/desktop`; it does not edit project files or change the input lease. A pixel (px, py) in this image maps to desktop_input x=px/(width - 1), y=py/(height - 1) using desktop_status width and height. To read small text or check a detail, pass `region` to zoom: that part of the screen is returned at full resolution, enlarged up to 4x, and the result says how to map its pixels back to desktop_input coordinates. Example: {\"sessionId\":\"<from desktop_status>\",\"region\":{\"x\":0.5,\"y\":0,\"width\":0.5,\"height\":0.25}} zooms on the top-right quarter. To see which control is which, pass `labels` with a desktop_observe query: each matching onscreen control gets a numbered box, and the result lists each number's role, name, targetId and pointer, ready for desktop_act or desktop_input. Example: {\"sessionId\":\"<from desktop_status>\",\"labels\":{\"query\":\"Mousepad Save\"}}. For web pages use browser_screenshot.".to_string(),
             serde_json::json!({"type":"object","properties":{
                 "sessionId":{"type":"string","maxLength":64},
+                "display":{"type":"boolean","description":"Attach the frame to the reply for the person in this same call. Default false."},
                 "region":{"type":"object","description":"Optional zoom area as fractions of the screen; at least 0.02 wide and tall.","properties":{
                     "x":{"type":"number","minimum":0,"maximum":1},
                     "y":{"type":"number","minimum":0,"maximum":1},
@@ -616,16 +619,16 @@ pub fn desktop_tool_schemas(include_input: bool) -> Vec<(String, String, String)
                     "y":{"type":"number","minimum":0,"maximum":1,"description":"Fraction of the screen height: 0 is the top edge, 1 the bottom. From a desktop_screenshot pixel, y = py / (desktop_status.height - 1)."},
                     "toX":{"type":"number","minimum":0,"maximum":1,"description":"pointer-drag only: where to drop, as a fraction of the screen width."},
                     "toY":{"type":"number","minimum":0,"maximum":1,"description":"pointer-drag only: where to drop, as a fraction of the screen height."},
-                    "button":{"type":"string","enum":["left","middle","right"]},
+                    "button":{"type":"string","enum":["left","middle","right"],"description":"Defaults to left when omitted."},
                     "pressed":{"type":"boolean"},
                     "key":{"type":"string","maxLength":16},
                     "keys":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":16},"description":"Modifiers first, then one key; for example [\"Alt\",\"F2\"]."},
                     "text":{"type":"string","maxLength":4096,"description":"For `text`: at most 512 UTF-8 bytes; newline and tab are allowed, other control characters are rejected. For `paste`: at most 4096 UTF-8 bytes."},
                     "deltaX":{"type":"number","minimum":-800,"maximum":800},
-                    "deltaY":{"type":"number","minimum":-800,"maximum":800}
+                    "deltaY":{"type":"number","minimum":-800,"maximum":800},"thenScreenshot":{"type":"boolean","description":"When true, waits for the screen to settle and returns the frame inline in the same call; use it instead of a separate desktop_screenshot after the action."}
                 }
             ,"allOf":[
-                {"if":{"properties":{"action":{"const":"pointer-click"}}},"then":{"required":["x","y","button"]}},
+                {"if":{"properties":{"action":{"const":"pointer-click"}}},"then":{"required":["x","y"]}},
                 {"if":{"properties":{"action":{"enum":["pointer-double-click","pointer-triple-click"]}}},"then":{"required":["x","y"]}},
                 {"if":{"properties":{"action":{"enum":["text","paste"]}}},"then":{"required":["text"]}},
                 {"if":{"properties":{"action":{"const":"pointer-drag"}}},"then":{"required":["x","y","toX","toY"]}},
@@ -638,13 +641,13 @@ pub fn desktop_tool_schemas(include_input: bool) -> Vec<(String, String, String)
         ));
         tools.push((
             "desktop_launch_app".to_string(),
-            "List installed desktop applications with their exact desktopEntryId, then launch one by that ID in the same managed session. The ID must come from the current list and the sessionId from desktop_status. This does not accept command lines, URIs, or arguments. Launch is bounded and reports verified=false; call desktop_observe to confirm the application window opened. Launch requires the agent input lease.".to_string(),
+            "List installed desktop applications with their exact desktopEntryId, then launch one by that ID in the same managed session. The ID must come from the current list and the sessionId from desktop_status. This does not accept command lines, URIs, or arguments. A launch is verified: the result carries verified=true with the new window id and title, or the call fails with the launcher exit status, its stderr tail, or `no window after 5 s`. Pass waitForWindow=true to also receive the settled screen inline in the same call. Launch requires the agent input lease.".to_string(),
             serde_json::json!({
                 "type":"object",
                 "properties":{
                     "action":{"type":"string","enum":["list","launch"]},
                     "sessionId":{"type":"string","maxLength":64},
-                    "desktopEntryId":{"type":"string","maxLength":128}
+                    "desktopEntryId":{"type":"string","maxLength":128},"waitForWindow":{"type":"boolean","description":"When true, waits for the new window and the screen to settle, returning the frame inline in the same call."}
                 },
                 "required":["action","sessionId"],
                 "additionalProperties":false,
@@ -946,7 +949,7 @@ mod tests {
         );
         assert!(full[4].1.contains("pane under that point"));
         assert_eq!(full[5].0, "desktop_launch_app");
-        assert!(full[5].1.contains("verified=false"));
+        assert!(full[5].1.contains("verified=true"));
         let launch: Value = serde_json::from_str(&full[5].2).unwrap();
         assert_eq!(launch["properties"]["action"]["enum"][0], "list");
         assert_eq!(launch["properties"]["action"]["enum"][1], "launch");

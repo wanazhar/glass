@@ -97,34 +97,28 @@ struct MarbleCollaborationSheet: View {
     var desktopActivities: [MarbleDesktopActivity] = []
     var desktopControl: MarbleDesktopStatus? = nil
 
-    private var seeds: [MarbleCollaborationItem] {
-        MarbleCollaboration.items(entries: entries, liveTools: liveTools, tasks: tasks)
+    /// The handoff pipeline scans and sorts every entry, so it must not run inside
+    /// chained computed properties — that re-ran it half a dozen times per frame,
+    /// and live activity invalidates body constantly while a turn is running.
+    private struct Analysis {
+        var items: [MarbleCollaborationItem]
+        var threadIDs: Set<String>
+        var conversationIDs: Set<String>
     }
 
-    private var threadIDs: Set<String> {
-        Set(seeds.flatMap(\.participants).compactMap(\.threadId))
-    }
-
-    private var taskIDs: Set<String> {
-        Set(seeds.flatMap(\.participants).flatMap(\.taskIDs))
-    }
-
-    private var conversationIDs: Set<String> {
-        Set(tasks.filter { taskIDs.contains($0.id) }.map(\.conversationId))
-    }
-
-    private var items: [MarbleCollaborationItem] {
-        MarbleCollaboration.items(
+    private func analyze() -> Analysis {
+        let seeds = MarbleCollaboration.items(entries: entries, liveTools: liveTools, tasks: tasks)
+        let threadIDs = Set(seeds.flatMap(\.participants).compactMap(\.threadId))
+        let taskIDs = Set(seeds.flatMap(\.participants).flatMap(\.taskIDs))
+        let conversationIDs = Set(tasks.filter { taskIDs.contains($0.id) }.map(\.conversationId))
+        let items = MarbleCollaboration.items(
             entries: entries,
             liveTools: liveTools,
             tasks: tasks,
             workerEntries: store.collaborationEntries(threadIDs: threadIDs, conversationIDs: conversationIDs),
             workerLiveTools: store.collaborationWorkerTools(taskIDs: taskIDs, threadIDs: threadIDs)
         )
-    }
-
-    private var selectedItem: MarbleCollaborationItem? {
-        items.first { $0.id == selectedItemID } ?? (items.count == 1 ? items.first : nil)
+        return Analysis(items: items, threadIDs: threadIDs, conversationIDs: conversationIDs)
     }
 
     private var hasDesktopContent: Bool {
@@ -133,8 +127,18 @@ struct MarbleCollaborationSheet: View {
             || desktopControl?.visibleQueue.isEmpty == false
     }
 
+    /// Computed in a throttled background loop, never inside body: live activity
+    /// invalidates body constantly during a turn, and each re-evaluation used to
+    /// re-run the whole pipeline synchronously — minutes of 100% CPU on big chats.
+    @State private var analysisSnapshot: Analysis?
+    @State private var expandedItems: Set<String> = []
+
+    private static let rowCap = 40
+
     var body: some View {
-        NavigationStack {
+        let items = analysisSnapshot?.items ?? []
+        let selectedItem = items.first { $0.id == selectedItemID } ?? (items.count == 1 ? items.first : nil)
+        return NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if let holder = desktopControl?.visibleHolder {
@@ -177,7 +181,24 @@ struct MarbleCollaborationSheet: View {
                                     .font(.footnote)
                                     .foregroundStyle(MarbleTheme.muted)
                                 }
-                                ForEach(timelineLines(steps: item.steps, activities: activities)) { line in
+                                let lines = timelineLines(steps: item.steps, activities: activities)
+                                // Bound the first render: SwiftUI measures and typesets every
+                                // row up front, so hundreds of rows pinned the main thread for
+                                // minutes on huge chats. The latest rows show first; earlier
+                                // rows render only on explicit expansion.
+                                let overCap = !expandedItems.contains(item.id) && lines.count > Self.rowCap
+                                let visible = overCap ? Array(lines.suffix(Self.rowCap)) : lines
+                                if overCap {
+                                    Button {
+                                        expandedItems.insert(item.id)
+                                    } label: {
+                                        Text("Show \(lines.count - Self.rowCap) earlier rows")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(MarbleTheme.tint)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                ForEach(visible) { line in
                                     switch line {
                                     case .step(let step):
                                         MarbleCollaborationTranscriptLine(step: step)
@@ -220,8 +241,19 @@ struct MarbleCollaborationSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .marbleSheetSurface()
-        .task(id: threadIDs.sorted() + conversationIDs.sorted()) {
-            await store.loadCollaborationHistory(threadIDs: threadIDs, conversationIDs: conversationIDs)
+        .task {
+            // Show the entries-only rollup right away, enrich once worker history
+            // lands, then keep a throttled recompute loop. Four seconds is live
+            // enough for a transcript sheet and bounds the pipeline cost no matter
+            // how often the store invalidates.
+            let first = analyze()
+            analysisSnapshot = first
+            await store.loadCollaborationHistory(
+                threadIDs: first.threadIDs, conversationIDs: first.conversationIDs)
+            while !Task.isCancelled {
+                analysisSnapshot = analyze()
+                try? await Task.sleep(for: .seconds(4))
+            }
         }
     }
 
@@ -258,9 +290,19 @@ private enum MarbleCollaborationTimelineLine: Identifiable {
 
 private struct MarbleCollaborationTranscriptLine: View {
     let step: MarbleCollaborationStep
+    @State private var expanded = false
+
+    /// Typesetting cost scales with text bytes, not rows: one citation row can
+    /// carry an entire filing body, and forty of those pinned the main thread
+    /// for tens of seconds at first render. Long bodies render truncated;
+    /// the full text only typesets on explicit expansion.
+    private static let textCap = 1200
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let overCap = step.text.count > Self.textCap
+        let truncated = overCap && !expanded
+        let text = truncated ? String(step.text.prefix(Self.textCap)) + "…" : step.text
+        return HStack(alignment: .top, spacing: 8) {
             MarbleAvatar(
                 agent: MarbleAgent(agentName: step.speaker) ?? .marble,
                 mood: .idle,
@@ -274,11 +316,19 @@ private struct MarbleCollaborationTranscriptLine: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(MarbleTheme.muted)
                 if !step.text.isEmpty {
-                    Text(step.text)
+                    Text(text)
                         .font(step.kind == .step ? .footnote : .subheadline)
                         .foregroundStyle(MarbleTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                    if overCap {
+                        Button(truncated ? "Show full text" : "Show less") {
+                            expanded.toggle()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MarbleTheme.tint)
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .padding(.horizontal, 10)

@@ -222,7 +222,7 @@ pub(crate) fn stream_status(message: &str) -> Option<u16> {
 }
 
 /// Only explicit throttling is safe to retry; quota and billing failures are not.
-pub(super) fn quota_limited(message: &str) -> bool {
+pub(crate) fn quota_limited(message: &str) -> bool {
     let text = message.to_ascii_lowercase().replace(['_', '-'], " ");
     [
         "insufficient quota",

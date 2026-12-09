@@ -1218,11 +1218,11 @@ impl PrismPool {
         else {
             return ToolOutcome::error("path is required");
         };
-        let capture_lookup;
-        let path = if !raw_path
+        let bare_name = !raw_path
             .chars()
-            .any(|character| matches!(character, '/' | '\\'))
-        {
+            .any(|character| matches!(character, '/' | '\\'));
+        let capture_lookup;
+        let path = if bare_name {
             capture_lookup = if raw_path.ends_with(".jpg") {
                 format!(".gc-artifacts/desktop/{raw_path}")
             } else {
@@ -1249,6 +1249,20 @@ impl PrismPool {
             .data_dir()
             .map(|dir| dir.join("attachments").join(&scope.conversation_id));
         let target = attach_target(chat_root.as_deref(), workspace, artifacts.as_deref(), path);
+        // A bare word is tried as a desktop capture id first; when no capture
+        // matches, it is still a plain file name in the workspace root. Only
+        // the slash-free form gets both readings, so `captureId` keeps working
+        // exactly as desktop.screenshot returned it while `notes.txt` in the
+        // workspace root is not shadowed by the capture directory.
+        let target = match target {
+            Err(AttachError::Missing) if bare_name => attach_target(
+                chat_root.as_deref(),
+                workspace,
+                artifacts.as_deref(),
+                raw_path,
+            ),
+            other => other,
+        };
         let (file, _base) = match target {
             Ok(target) => target,
             Err(AttachError::Missing) => {

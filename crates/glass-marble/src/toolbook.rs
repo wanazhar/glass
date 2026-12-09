@@ -684,7 +684,7 @@ fn provider_wire_name_lookup<'a>(
 /// The short manual added to every turn.
 pub fn manual(input: &ManualInput<'_>) -> String {
     let mut out = format!("[Your tools right now, {}]\n", input.name);
-    out.push_str("This list is generated from your real tools. The `call exactly as` name is the literal provider function name you received; use it verbatim and never invent or assume an opaque glass_tool_N name. Before ever saying you cannot do something, call glass.tools.list exactly as `glass_tools_list` or glass.tools.describe exactly as `glass_tools_describe`; if no tool fits, say which Marble can.\n");
+    out.push_str("This list is generated from your real tools. The `call exactly as` name is the literal provider function name you received; use it verbatim and never invent or assume an opaque numbered tool name. Before ever saying you cannot do something, call glass.tools.list exactly as `glass_tools_list` or glass.tools.describe exactly as `glass_tools_describe`; if no tool fits, say which Marble can.\n");
     let tool_names = input
         .tools
         .iter()

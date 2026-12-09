@@ -13,9 +13,14 @@ final class MarbleDiagnostics: @unchecked Sendable {
     private let fileURL: URL
     private let offsetKey = "marble.diagnostics.uploadOffset"
     private let deviceKey = "marble.diagnostics.deviceId"
+    private let hostKey = "marble.diagnostics.hostKey"
     private let maxBytes = 16 * 1024 * 1024
     private var uploadInFlight = false
     private var lastUploadAttempt = Date.distantPast
+    /// Incremented every time compaction rewrites the outbox, so an upload
+    /// measured against the old file cannot advance the cursor of the new
+    /// one and silently skip the records compaction retained.
+    private var generation = 0
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -52,6 +57,21 @@ final class MarbleDiagnostics: @unchecked Sendable {
     /// throttled and coalesced; failure leaves the byte cursor unchanged.
     func flush(using client: MarbleClient, force: Bool = false) {
         queue.async {
+            // Records in the outbox describe the host they were written for —
+            // reply previews, approvals, conversations. After the user pairs
+            // with a different host those bytes belong to the old one, so the
+            // outbox starts empty rather than leaking one host's diagnostics
+            // into another.
+            let host = client.endpoint.baseURL.absoluteString
+            let storedHost = UserDefaults.standard.string(forKey: self.hostKey)
+            if storedHost != host {
+                if storedHost != nil {
+                    try? FileManager.default.removeItem(at: self.fileURL)
+                    UserDefaults.standard.set(0, forKey: self.offsetKey)
+                    self.generation += 1
+                }
+                UserDefaults.standard.set(host, forKey: self.hostKey)
+            }
             guard !self.uploadInFlight else { return }
             guard force || Date().timeIntervalSince(self.lastUploadAttempt) >= 10 else { return }
             self.lastUploadAttempt = Date()
@@ -89,7 +109,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
                             "error": uploadError ?? "",
                         ]
                     ))
-                    if accepted == batch.records.count {
+                    if accepted == batch.records.count, batch.generation == self.generation {
                         self.markUploadedThrough(batch.endOffset)
                     }
                 }
@@ -100,6 +120,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
     private struct Batch {
         var records: [[String: Any]]
         var endOffset: Int
+        var generation: Int
     }
 
     /// The file is an append-only outbox. Bytes before the cursor were already
@@ -111,7 +132,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
             offset = 0
             UserDefaults.standard.set(0, forKey: offsetKey)
         }
-        guard offset < data.count else { return Batch(records: [], endOffset: offset) }
+        guard offset < data.count else { return Batch(records: [], endOffset: offset, generation: generation) }
         let pending = data.subdata(in: offset..<data.count)
         var records: [[String: Any]] = []
         var consumed = 0
@@ -128,7 +149,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
             }
             if records.count >= 256 { break }
         }
-        return Batch(records: records, endOffset: offset + consumed)
+        return Batch(records: records, endOffset: offset + consumed, generation: generation)
     }
 
     private func markUploadedThrough(_ endOffset: Int) {
@@ -148,6 +169,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
                 let keep = Data(data.suffix(maxBytes / 2))
                 try? keep.write(to: fileURL, options: .atomic)
                 UserDefaults.standard.set(0, forKey: offsetKey)
+                generation += 1
             }
         }
         guard JSONSerialization.isValidJSONObject(record),

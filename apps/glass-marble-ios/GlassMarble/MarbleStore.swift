@@ -2153,17 +2153,23 @@ final class MarbleStore: ObservableObject {
         }
     }
 
+    struct MarbleDecisionOutcome {
+        var succeeded: Bool
+        var grantCreated: Bool
+    }
+
     @discardableResult
     func decide(
         _ approval: MarbleApproval,
         allow: Bool,
         grantMode: MarbleApprovalGrantMode = .once,
         credentials: [String: String]? = nil
-    ) async -> Bool {
-        guard let client else { return false }
+    ) async -> MarbleDecisionOutcome {
+        guard let client else { return MarbleDecisionOutcome(succeeded: false, grantCreated: false) }
         var succeeded = false
+        var grantCreated = false
         do {
-            try await client.decide(
+            grantCreated = try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
                 grantMode: approval.rememberable ? grantMode : .once,
@@ -2182,7 +2188,7 @@ final class MarbleStore: ObservableObject {
             "conversationId": approval.conversationId ?? "",
         ])
         await refresh()
-        return succeeded
+        return MarbleDecisionOutcome(succeeded: succeeded, grantCreated: grantCreated)
     }
 
     // MARK: - Control layer

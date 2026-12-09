@@ -3241,16 +3241,16 @@ fn worker_binary_path() -> Result<PathBuf, NativeEngineError> {
     } else {
         "glass-native-content-worker"
     };
-    let mut directory = current.parent();
-    for _ in 0..3 {
-        let Some(parent) = directory else {
-            break;
-        };
-        let candidate = parent.join(name);
+    // The worker shares the enclosing target or install tree with this
+    // executable, so search every ancestor: cargo's artifact layout has
+    // placed test binaries both two levels below the profile directory
+    // (deps/) and five levels below it (build/<pkg>/<hash>/out/), and an
+    // installed binary sits beside the executable. Closest match wins.
+    for ancestor in current.ancestors().skip(1) {
+        let candidate = ancestor.join(name);
         if candidate.is_file() {
             return Ok(candidate);
         }
-        directory = parent.parent();
     }
     Err(NativeEngineError::worker_failure(
         "locate content process",

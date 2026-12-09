@@ -213,15 +213,6 @@ impl PrismPool {
 
     /// The tools `marble` holds right now, as its manual lists them.
     pub(crate) fn held_tools(&self, marble: &PrismMarble) -> Vec<toolbook::ToolInfo> {
-        let all = crate::tools::AgentTools {
-            native: crate::tools::all_native_tools(),
-            allowed: crate::tools::ToolRouter::catalog()
-                .into_iter()
-                .map(|tool| tool.name)
-                .collect(),
-            pebbles: None,
-        };
-        let policy = marble.card.as_ref().map_or(&all, |card| &card.tools);
         let (read_only, alone) = {
             let state = self.lock_state();
             (
@@ -233,6 +224,26 @@ impl PrismPool {
                     .all(|other| other.id == marble.id),
             )
         };
+        self.held_tools_scoped(marble, read_only, alone)
+    }
+
+    /// `held_tools` with the control posture already read out of the state
+    /// lock, so a caller holding that lock does not deadlock on it.
+    fn held_tools_scoped(
+        &self,
+        marble: &PrismMarble,
+        read_only: bool,
+        alone: bool,
+    ) -> Vec<toolbook::ToolInfo> {
+        let all = crate::tools::AgentTools {
+            native: crate::tools::all_native_tools(),
+            allowed: crate::tools::ToolRouter::catalog()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect(),
+            pebbles: None,
+        };
+        let policy = marble.card.as_ref().map_or(&all, |card| &card.tools);
         let browser = self.browser.as_ref().map(|pool| {
             pool.tools()
                 .iter()
@@ -403,12 +414,18 @@ impl PrismPool {
         tickets.sort_by_key(|ticket| ticket["at"].as_u64().unwrap_or_default());
         tickets.reverse();
         tickets.truncate(12);
+        let read_only = !state.control.profile.allows_writes();
         let rows: Vec<Value> = marbles
             .iter()
             .filter(|marble| marble.id != asker.id)
             .map(|marble| {
+                let alone = state
+                    .prism
+                    .marbles
+                    .iter()
+                    .all(|other| other.id == marble.id);
                 let tools: Vec<String> = self
-                    .held_tools(marble)
+                    .held_tools_scoped(marble, read_only, alone)
                     .into_iter()
                     .filter(|tool| !toolbook::always_held(&tool.name))
                     .map(|tool| tool.label)

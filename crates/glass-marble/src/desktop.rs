@@ -287,24 +287,23 @@ fn cache_observation_targets(
                 session_id,
                 revision,
                 object.get("targetId").and_then(Value::as_str),
-            ) {
-                if !target_id.is_empty() {
-                    cache.insert(
-                        (session_id.to_owned(), revision, target_id.to_owned()),
-                        DesktopTargetMetadata {
-                            role: object
-                                .get("role")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            name: object
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        },
-                    );
-                }
+            ) && !target_id.is_empty()
+            {
+                cache.insert(
+                    (session_id.to_owned(), revision, target_id.to_owned()),
+                    DesktopTargetMetadata {
+                        role: object
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        name: object
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                );
             }
             for nested in object.values() {
                 cache_observation_targets(cache, nested, session_id, revision);

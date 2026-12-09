@@ -887,8 +887,9 @@ fn script_font_face_variant_and_feature_descriptors_normalize_transactionally() 
 
 #[test]
 fn script_font_face_load_installs_bounded_inline_bytes() {
-    #[cfg(not(target_os = "linux"))]
-    return;
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
     let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSansLycian-Regular.ttf")
     else {
         return;
@@ -1042,8 +1043,9 @@ fn script_font_face_load_installs_bounded_inline_bytes() {
 
 #[test]
 fn script_font_face_load_accepts_buffer_source_views() {
-    #[cfg(not(target_os = "linux"))]
-    return;
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
     let Ok(font_bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSansLycian-Regular.ttf")
     else {
         return;

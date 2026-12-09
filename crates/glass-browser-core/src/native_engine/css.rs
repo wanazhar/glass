@@ -3300,8 +3300,14 @@ fn project_logical_border_candidates(
                 );
             }
         }
-        for layer in MAX_NATIVE_CASCADE_LAYERS..MAX_NATIVE_BORDER_WIDTH_CASCADE_LAYERS {
-            if let Some(candidate) = sources.width[logical_side][layer] {
+        for (layer, candidate) in sources.width[logical_side]
+            .iter()
+            .copied()
+            .enumerate()
+            .take(MAX_NATIVE_BORDER_WIDTH_CASCADE_LAYERS)
+            .skip(MAX_NATIVE_CASCADE_LAYERS)
+        {
+            if let Some(candidate) = candidate {
                 merge_border_width_cascade_candidate(
                     candidate,
                     layer,
@@ -3309,8 +3315,14 @@ fn project_logical_border_candidates(
                 );
             }
         }
-        for layer in MAX_NATIVE_CASCADE_LAYERS..MAX_NATIVE_BORDER_STYLE_CASCADE_LAYERS {
-            if let Some(candidate) = sources.style[logical_side][layer] {
+        for (layer, candidate) in sources.style[logical_side]
+            .iter()
+            .copied()
+            .enumerate()
+            .take(MAX_NATIVE_BORDER_STYLE_CASCADE_LAYERS)
+            .skip(MAX_NATIVE_CASCADE_LAYERS)
+        {
+            if let Some(candidate) = candidate {
                 merge_border_style_cascade_candidate(
                     candidate,
                     layer,
@@ -3318,8 +3330,14 @@ fn project_logical_border_candidates(
                 );
             }
         }
-        for layer in MAX_NATIVE_CASCADE_LAYERS..MAX_NATIVE_BORDER_COLOR_CASCADE_LAYERS {
-            if let Some(candidate) = sources.color[logical_side][layer] {
+        for (layer, candidate) in sources.color[logical_side]
+            .iter()
+            .copied()
+            .enumerate()
+            .take(MAX_NATIVE_BORDER_COLOR_CASCADE_LAYERS)
+            .skip(MAX_NATIVE_CASCADE_LAYERS)
+        {
+            if let Some(candidate) = candidate {
                 merge_border_color_cascade_candidate(
                     candidate,
                     layer,

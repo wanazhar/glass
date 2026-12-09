@@ -775,7 +775,7 @@ fn login_shell() -> Option<String> {
     // which is exactly how a fish user's desktop children used to miss the
     // linuxbrew path.
     let uid = unsafe { libc::geteuid() };
-    if let Some(passwd) = std::fs::read_to_string("/etc/passwd").ok() {
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
         let shell = passwd.lines().find_map(|line| {
             let mut fields = line.split(':');
             let _name = fields.next()?;

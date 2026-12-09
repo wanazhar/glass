@@ -140,7 +140,7 @@ fn semantic(content: &str, legend: &Value, value: &Value) -> Result<Vec<Semantic
     let modifiers = legend["tokenModifiers"].as_array();
     let (mut line, mut character) = (0usize, 0usize);
     let mut result = Vec::new();
-    for tuple in data.chunks_exact(5) {
+    for tuple in data.as_chunks::<5>().0 {
         let mut n = [0usize; 5];
         for (out, v) in n.iter_mut().zip(tuple) {
             *out = v

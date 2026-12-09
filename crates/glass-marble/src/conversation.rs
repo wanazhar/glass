@@ -1238,28 +1238,28 @@ fn macos_chrome_app() -> Option<PathBuf> {
                 .map(PathBuf::from)
                 .map(|home| home.join("Library/Application Support"))
         });
-    if let Some(install) = data_home.map(|home| home.join("glass/chromium")) {
-        if let Ok(entries) = std::fs::read_dir(install.join("current")) {
-            let version = entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                .max_by_key(|entry| entry.file_name())
-                .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
-                .map(|version| version.trim().to_owned());
-            if let Some(version) = version {
-                let architecture = if std::env::consts::ARCH == "aarch64" {
-                    "mac-arm64"
-                } else {
-                    "mac-x64"
-                };
-                candidates.push(
-                    install
-                        .join("versions")
-                        .join(version)
-                        .join(architecture)
-                        .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
-                );
-            }
+    if let Some(install) = data_home.map(|home| home.join("glass/chromium"))
+        && let Ok(entries) = std::fs::read_dir(install.join("current"))
+    {
+        let version = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .max_by_key(|entry| entry.file_name())
+            .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+            .map(|version| version.trim().to_owned());
+        if let Some(version) = version {
+            let architecture = if std::env::consts::ARCH == "aarch64" {
+                "mac-arm64"
+            } else {
+                "mac-x64"
+            };
+            candidates.push(
+                install
+                    .join("versions")
+                    .join(version)
+                    .join(architecture)
+                    .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+            );
         }
     }
     candidates

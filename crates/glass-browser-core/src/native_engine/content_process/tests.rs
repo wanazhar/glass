@@ -872,8 +872,9 @@ async fn modal_dialog_wait_pauses_the_content_operation_deadline() {
 
 #[tokio::test]
 async fn content_process_font_destination_uses_the_native_font_loader() {
-    #[cfg(not(target_os = "linux"))]
-    return;
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
 
     let font_bytes = include_bytes!("../../../tests/fixtures/colr-v0.ttf");
     let root = std::env::temp_dir().join(format!(

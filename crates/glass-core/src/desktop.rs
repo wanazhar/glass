@@ -1403,6 +1403,31 @@ impl Desktop {
                     .ok_or("action is required")?,
             )?;
             let text = value.get("text").and_then(Value::as_str).map(str::to_owned);
+            // The control layer keys desktop grants on the application the
+            // caller names. That claim is only meaningful when the target
+            // actually lives in that application's window, so a mismatched
+            // pair is refused here rather than letting one app's grant reach
+            // another app's controls.
+            if let Some(claimed_app) = value
+                .get("app")
+                .and_then(Value::as_str)
+                .filter(|app| !app.trim().is_empty())
+            {
+                let window_application = target.owning_window_object.as_ref().and_then(|object| {
+                    session
+                        .accessibility_windows
+                        .values()
+                        .find(|root| &root.object == object)
+                        .map(|root| root.application.clone())
+                });
+                if let Some(window_application) = window_application
+                    && !same_desktop_app(&window_application, claimed_app)
+                {
+                    return Err(format!(
+                        "the accessibility target belongs to {window_application}, not {claimed_app}; observe that application again and use its own targets"
+                    ));
+                }
+            }
             // Reserve a new revision so every target from the old tree is
             // stale as soon as this action starts.
             session.accessibility_revision = session.accessibility_revision.saturating_add(1);

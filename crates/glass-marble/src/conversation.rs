@@ -525,11 +525,13 @@ pub struct ApprovalInbox {
     pending: Arc<Mutex<BTreeMap<String, PendingApproval>>>,
     senders: Arc<Mutex<HashMap<String, mpsc::Sender<Approval>>>>,
     credentials: Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>,
+    decision_scopes: Arc<Mutex<HashMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ApprovalContext {
     pub risk: Option<crate::control::BrowserActionRisk>,
+    pub reason: String,
     pub rememberable: bool,
     pub sign_in: Option<ApprovalSignIn>,
     pub scope_kind: crate::control::GrantScopeKind,
@@ -571,6 +573,7 @@ impl ApprovalInbox {
                 conversation_id: None,
                 category: context.risk.as_ref().map(|risk| risk.category.clone()),
                 detail: context.risk.map(|risk| risk.detail),
+                reason: Some(context.reason),
                 rememberable: context.rememberable,
                 sign_in: context.sign_in,
                 scope_kind: Some(context.scope_kind),
@@ -593,6 +596,26 @@ impl ApprovalInbox {
         }
         let pending = self.pending_map().remove(request_id).is_some();
         delivered || pending
+    }
+
+    /// Remember how the product surface scoped its decision until the parked
+    /// turn wakes and writes the correlated diagnostic row.
+    pub fn note_decision_scope(&self, request_id: &str, scope: String) {
+        let mut scopes = self
+            .decision_scopes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if scopes.len() >= 512 {
+            scopes.clear();
+        }
+        scopes.insert(request_id.to_owned(), scope);
+    }
+
+    fn take_decision_scope(&self, request_id: &str) -> Option<String> {
+        self.decision_scopes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(request_id)
     }
 
     pub fn provide_credentials(
@@ -2200,28 +2223,40 @@ impl Conversation {
             }
             None => None,
         };
-        let (mut engine_id, seed_context) = match &record {
-            _ if forked.is_some() => (forked.clone().unwrap_or_default(), String::new()),
+        let (mut engine_id, seed_context, retry_seed_context) = match &record {
+            _ if forked.is_some() => (
+                forked.clone().unwrap_or_default(),
+                String::new(),
+                record
+                    .as_ref()
+                    .map(|record| record.seed_context_retry.clone())
+                    .unwrap_or_default(),
+            ),
             Some(record) if record.needs_engine_session => {
                 let engine_id = self.create_for_turn_using_model(chat_model.clone())?;
                 let mut seed = record.seed_context.clone();
+                let mut retry_seed = record.seed_context_retry.clone();
                 if let Some(product) = &self.product {
                     let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
                     let record = state.conversation_mut(conversation_id);
                     if seed.is_empty() && !record.seed_context.is_empty() {
                         seed = record.seed_context.clone();
                     }
+                    if retry_seed.is_empty() && !record.seed_context_retry.is_empty() {
+                        retry_seed = record.seed_context_retry.clone();
+                    }
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
                     crate::store::persist_optional(self.store.as_ref(), &state);
                 }
-                (engine_id, seed)
+                (engine_id, seed, retry_seed)
             }
             Some(record) if !record.engine_conversation_id.is_empty() => (
                 record.engine_conversation_id.clone(),
                 record.seed_context.clone(),
+                record.seed_context_retry.clone(),
             ),
-            _ => (conversation_id.to_string(), String::new()),
+            _ => (conversation_id.to_string(), String::new(), String::new()),
         };
         if forked.is_none()
             && !record
@@ -2232,9 +2267,6 @@ impl Conversation {
         }
         self.set_active(conversation_id, "");
         let mut input = input.clone();
-        if !seed_context.is_empty() {
-            input.text = format!("{seed_context}\n\n{}", input.text);
-        }
         let retrying = record.as_ref().is_some_and(|record| {
             self.product.as_ref().is_some_and(|p| {
                 p.lock()
@@ -2249,6 +2281,19 @@ impl Conversation {
                     })
             })
         });
+        let mut seed_sections = Vec::new();
+        if !seed_context.is_empty() {
+            seed_sections.push(seed_context.as_str());
+        }
+        // Recovered routed-work context belongs only to the retry whose prompt
+        // it captured. A different queued turn must never inherit it merely
+        // because the retry is still waiting behind it.
+        if retrying && !retry_seed_context.is_empty() {
+            seed_sections.push(retry_seed_context.as_str());
+        }
+        if !seed_sections.is_empty() {
+            input.text = format!("{}\n\n{}", seed_sections.join("\n\n"), input.text);
+        }
         if let Some(record) = &record
             && retrying
         {
@@ -2494,7 +2539,11 @@ impl Conversation {
             if !seed_context.is_empty() {
                 record.seed_context.clear();
             }
-            if input.compact_first || !seed_context.is_empty() {
+            let retry_seed_used = retrying && !retry_seed_context.is_empty();
+            if retry_seed_used {
+                record.seed_context_retry.clear();
+            }
+            if input.compact_first || !seed_context.is_empty() || retry_seed_used {
                 crate::store::persist_optional(self.store.as_ref(), &state);
             }
         }
@@ -3264,7 +3313,11 @@ impl Conversation {
             call.name.as_str(),
             crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
         ) {
-            self.router.focused_desktop_app()
+            call.arguments
+                .get("app")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| self.router.focused_desktop_app())
         } else {
             None
         };
@@ -3274,6 +3327,13 @@ impl Conversation {
         ) {
             path = desktop_app.clone().unwrap_or_default();
         }
+        if call.name == crate::desktop::DESKTOP_LAUNCH_APP
+            && let Some(entry_id) = call.arguments["desktopEntryId"].as_str()
+            && let Err(error) = self.router.validate_desktop_launch(entry_id)
+        {
+            self.record(&call.name, &path, "denied", &error);
+            return (Approval::Deny, error);
+        }
         let browser_act = crate::browser::is_act_tool(&call.name);
         let snapshot = if browser_act {
             self.router.browser_snapshot_for_control().ok()
@@ -3281,6 +3341,20 @@ impl Conversation {
             self.router.last_browser_snapshot()
         };
         let browser_snapshot_failed = browser_act && snapshot.is_none();
+        let desktop_target_label = if call.name == crate::desktop::DESKTOP_ACT {
+            match (
+                call.arguments.get("sessionId").and_then(Value::as_str),
+                call.arguments.get("revision").and_then(Value::as_u64),
+                call.arguments.get("targetId").and_then(Value::as_str),
+            ) {
+                (Some(session_id), Some(revision), Some(target_id)) => self
+                    .router
+                    .desktop_target_label(session_id, revision, target_id),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let risk = self
             .router
             .browser_workflow_risk(&call.arguments, snapshot.as_deref())
@@ -3289,6 +3363,13 @@ impl Conversation {
                     &call.name,
                     &call.arguments,
                     snapshot.as_deref(),
+                )
+            })
+            .or_else(|| {
+                crate::control::classify_desktop_action_with_target(
+                    &call.name,
+                    &call.arguments,
+                    desktop_target_label.as_deref(),
                 )
             });
         let risk = if browser_snapshot_failed && risk.is_none() {
@@ -3302,15 +3383,7 @@ impl Conversation {
         } else {
             risk
         };
-        let desktop_requires_approval = matches!(
-            call.name.as_str(),
-            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-        ) && (desktop_app.is_none()
-            || self.product.as_ref().is_some_and(|product| {
-                let state = product.lock().unwrap_or_else(|error| error.into_inner());
-                desktop_scope_requires_approval(&state.control, &call.name, desktop_app.as_deref())
-            }));
-        let verdict = if browser_snapshot_failed || desktop_requires_approval {
+        let verdict = if browser_snapshot_failed {
             Verdict::Ask
         } else {
             self.verdict(&call.name, &path, &call.arguments, risk.as_ref())
@@ -3386,19 +3459,79 @@ impl Conversation {
                     if let (Some(risk), Some(detail)) = (card_risk.as_mut(), card_detail.as_ref()) {
                         risk.detail.clone_from(detail);
                     }
+                    let event_arguments =
+                        self.approval_event_arguments(&call.name, &call.arguments);
+                    let approval_reason = {
+                        let mut default_autonomy = self
+                            .product
+                            .as_ref()
+                            .map(|product| {
+                                product
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner())
+                                    .control
+                                    .autonomy
+                                    .clone()
+                            })
+                            .unwrap_or_default();
+                        default_autonomy.normalize();
+                        let autonomy = self.autonomy.as_ref().unwrap_or(&default_autonomy);
+                        if browser_snapshot_failed {
+                            "the browser page could not be inspected before acting"
+                        } else if (call.name.starts_with("glass.browser.")
+                            || crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()))
+                            && autonomy.ask_before_everything
+                        {
+                            "the agent's settings ask before every browser or desktop action"
+                        } else if risk.as_ref().is_some_and(|risk| {
+                            matches!(
+                                risk.category.as_str(),
+                                "delete" | "send_as_user" | "irreversible" | "payment" | "sign_in"
+                            ) && matches!(
+                                call.name.as_str(),
+                                crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+                            )
+                        }) {
+                            "the desktop action is destructive, external, or otherwise mandatory-review"
+                        } else if risk
+                            .as_ref()
+                            .is_some_and(|risk| autonomy.asks_for(&risk.category))
+                        {
+                            "the action's risk category requires review in the current autonomy settings"
+                        } else {
+                            "no existing profile rule or grant covers this exact governed call"
+                        }
+                    };
                     self.publish(
                         "approval_pending",
                         value!({
                             "requestId": key,
                             "callId": call.call_id,
                             "tool": call.name,
-                            "arguments": self.approval_event_arguments(&call.name, &call.arguments),
+                            "arguments": event_arguments,
                             "category": risk.as_ref().map(|risk| risk.category.as_str()),
                             "detail": card_detail.as_deref(),
+                            "reason": approval_reason,
                             "signIn": sign_in.clone(),
                             "rememberable": rememberable,
                             "conflict": conflict_note.clone(),
                             "conversationId": scope.conversation_id,
+                        }),
+                    );
+                    crate::diagnostics::log(
+                        "approval_request",
+                        value!({
+                            "requestId": key,
+                            "callId": call.call_id,
+                            "tool": call.name,
+                            "arguments": event_arguments,
+                            "reason": approval_reason,
+                            "category": risk.as_ref().map(|risk| risk.category.as_str()),
+                            "cardText": card_detail.as_deref(),
+                            "rememberable": rememberable,
+                            "conflict": conflict_note,
+                            "conversationId": scope.conversation_id,
+                            "taskId": scope.task_id,
                         }),
                     );
                     let receiver = self.approvals.register(
@@ -3409,6 +3542,7 @@ impl Conversation {
                         conflict_note,
                         ApprovalContext {
                             risk: card_risk,
+                            reason: approval_reason.to_owned(),
                             rememberable,
                             sign_in,
                             scope_kind: approval_scope_kind(&call.name),
@@ -3427,6 +3561,18 @@ impl Conversation {
                             "approval_resolved",
                             value!({"requestId": key, "approved": false}),
                         );
+                        crate::diagnostics::log(
+                            "approval_decision",
+                            value!({
+                                "requestId": key,
+                                "tool": call.name,
+                                "decision": "deny",
+                                "scope": "once",
+                                "reason": CANCELLED_APPROVAL,
+                                "conversationId": scope.conversation_id,
+                                "taskId": scope.task_id,
+                            }),
+                        );
                         self.record(&call.name, &path, "denied", CANCELLED_APPROVAL);
                         return (Approval::Deny, CANCELLED_APPROVAL.to_string());
                     }
@@ -3436,6 +3582,18 @@ impl Conversation {
                         self.publish(
                             "approval_resolved",
                             value!({"requestId": key, "approved": false}),
+                        );
+                        crate::diagnostics::log(
+                            "approval_decision",
+                            value!({
+                                "requestId": key,
+                                "tool": call.name,
+                                "decision": "deny",
+                                "scope": "once",
+                                "reason": EXPIRED_APPROVAL,
+                                "conversationId": scope.conversation_id,
+                                "taskId": scope.task_id,
+                            }),
                         );
                         self.record(&call.name, &path, "denied", EXPIRED_APPROVAL);
                         return (Approval::Deny, EXPIRED_APPROVAL.to_string());
@@ -3479,6 +3637,22 @@ impl Conversation {
                         Approval::CredentialsFilled => ("approved", "The person signed in."),
                         Approval::Deny => ("denied", "declined on this surface"),
                     };
+                    let decision_scope = self
+                        .approvals
+                        .take_decision_scope(key)
+                        .unwrap_or_else(|| "once".to_owned());
+                    crate::diagnostics::log(
+                        "approval_decision",
+                        value!({
+                            "requestId": key,
+                            "tool": call.name,
+                            "decision": format!("{decision:?}"),
+                            "scope": decision_scope,
+                            "reason": reason,
+                            "conversationId": scope.conversation_id,
+                            "taskId": scope.task_id,
+                        }),
+                    );
                     self.record(&call.name, &path, decision_label, reason);
                     let reason = if let Some(error) = sign_in_error {
                         error
@@ -3531,6 +3705,17 @@ impl Conversation {
         if risk.is_some_and(|risk| autonomy.asks_for(&risk.category)) {
             return Verdict::Ask;
         }
+        if matches!(
+            tool,
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) && risk.is_some_and(|risk| {
+            matches!(
+                risk.category.as_str(),
+                "delete" | "send_as_user" | "irreversible" | "payment" | "sign_in"
+            )
+        }) {
+            return Verdict::Ask;
+        }
         if let Some(product) = &self.product {
             let state = product.lock().unwrap_or_else(|error| error.into_inner());
             if safe_browser_default_allowed(
@@ -3545,6 +3730,18 @@ impl Conversation {
                         .into(),
                 };
             }
+        }
+        if matches!(
+            tool,
+            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+        ) && self
+            .router
+            .desktop_launched_in_task(&self.active_task, path)
+        {
+            return Verdict::Allow {
+                reason: "this task already launched the desktop application it is controlling"
+                    .into(),
+            };
         }
         verdict
     }
@@ -3709,27 +3906,6 @@ fn safe_browser_default_allowed(
         && !ask_before_everything
 }
 
-fn desktop_scope_requires_approval(
-    control: &crate::control::ControlState,
-    tool: &str,
-    focused_app: Option<&str>,
-) -> bool {
-    let Some(focused_app) = focused_app else {
-        return true;
-    };
-    let grants = control
-        .grants
-        .iter()
-        .filter(|grant| {
-            grant.tool == tool && grant.scope_kind == crate::control::GrantScopeKind::App
-        })
-        .collect::<Vec<_>>();
-    !grants.is_empty()
-        && !grants
-            .iter()
-            .any(|grant| grant.scope_value.eq_ignore_ascii_case(focused_app))
-}
-
 fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str>) -> Value {
     if matches!(
         tool,
@@ -3804,8 +3980,13 @@ fn approval_rememberable(
 ) -> bool {
     let mandatory_browser_risk = tool.starts_with("glass.browser.")
         && risk.is_some_and(|risk| matches!(risk.category.as_str(), "sign_in" | "payment"));
+    let mandatory_desktop_risk = matches!(
+        tool,
+        crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+    ) && risk.is_some_and(|risk| risk.category != "desktop_control");
     !browser_snapshot_failed
         && !mandatory_browser_risk
+        && !mandatory_desktop_risk
         && (!matches!(
             tool,
             crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
@@ -3960,28 +4141,30 @@ mod tests {
     }
 
     #[test]
-    fn desktop_act_and_input_ask_on_unknown_or_mismatched_app_grants() {
-        let mut control = crate::control::ControlState::default();
+    fn desktop_app_grants_match_launcher_and_window_class_identities() {
+        let mut control = crate::control::ControlState {
+            profile: crate::control::ControlProfile::Workspace,
+            ..crate::control::ControlState::default()
+        };
         for tool in [crate::desktop::DESKTOP_ACT, crate::desktop::DESKTOP_INPUT] {
-            assert!(super::desktop_scope_requires_approval(&control, tool, None));
+            control.grants.clear();
             control.grants.push(crate::control::ControlGrant {
                 id: tool.into(),
                 tool: tool.into(),
                 path_prefix: String::new(),
                 scope_kind: crate::control::GrantScopeKind::App,
-                scope_value: "Terminal".into(),
+                scope_value: "ghostty_ghostty".into(),
                 created_at: 0,
                 uses: 0,
+                expires_at: None,
             });
-            assert!(!super::desktop_scope_requires_approval(
-                &control,
-                tool,
-                Some("terminal")
+            assert!(matches!(
+                control.classify(tool, "ghostty.com.mitchellh.ghostty"),
+                crate::control::Verdict::Allow { .. }
             ));
-            assert!(super::desktop_scope_requires_approval(
-                &control,
-                tool,
-                Some("Safari")
+            assert!(matches!(
+                control.classify(tool, "Safari"),
+                crate::control::Verdict::Ask
             ));
         }
     }
@@ -4559,6 +4742,7 @@ mod tests {
             None,
             ApprovalContext {
                 risk: None,
+                reason: "approval fixture".into(),
                 rememberable: true,
                 sign_in: None,
                 scope_kind: crate::control::GrantScopeKind::Path,
@@ -4665,6 +4849,7 @@ mod tests {
                     detail: "Sign in to the site.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(browser),
                 scope_kind: crate::control::GrantScopeKind::Origin,
@@ -4698,6 +4883,7 @@ mod tests {
                     detail: "Restore the saved login.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Approve),
                 }),
+                reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(approve_metadata),
                 scope_kind: crate::control::GrantScopeKind::Origin,

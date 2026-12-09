@@ -74,6 +74,7 @@ fn test_state() -> ProductState {
         conversation_id: None,
         category: None,
         detail: None,
+        reason: None,
         rememberable: false,
         sign_in: None,
         scope_kind: None,
@@ -300,6 +301,7 @@ fn allowing_an_approval_with_remember_leaves_a_revocable_grant() {
         None,
         glass_marble::conversation::ApprovalContext {
             risk: None,
+            reason: "approval fixture".into(),
             rememberable: true,
             sign_in: None,
             scope_kind: glass_marble::control::GrantScopeKind::Path,

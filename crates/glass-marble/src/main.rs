@@ -360,6 +360,8 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         tls_key,
         profile,
     } = options;
+    #[cfg(not(target_os = "linux"))]
+    let _ = desktop_socket;
     let token = read_token(token_file.as_deref())?;
     #[cfg(target_os = "linux")]
     let desktop = Some(Arc::new(glass_marble::desktop::DesktopProxy::new(
@@ -377,6 +379,16 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // One instance per data directory: two servers would each write the whole
     // document from their own memory and silently overwrite each other's turns.
     let lock = DataDirLock::acquire(data_dir)?;
+    glass_marble::diagnostics::configure(data_dir);
+    glass_marble::diagnostics::log(
+        "host_start",
+        serde_json::json!({
+            "pid": std::process::id(),
+            "workspace": cwd,
+            "dataDir": data_dir,
+            "profile": profile.as_str(),
+        }),
+    );
     tracing::info!(lock = %lock.path().display(), pid = lock.pid(), "holding the data directory");
     let store = Arc::new(StateStore::in_data_dir(data_dir));
     // An unreadable document is refused here, not replaced: load() restores the
@@ -516,6 +528,10 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             for key in ["TMPDIR", "TMP", "TEMP"] {
                 command.env(key, &scratch);
             }
+            command
+                .env("GLASS_MARBLE_ROLE", "Marble")
+                .env("GLASS_MARBLE_ID", "marble")
+                .env("GLASS_MARBLE_LANE", index.to_string());
             command
         };
         let command = lane_command(&binary);

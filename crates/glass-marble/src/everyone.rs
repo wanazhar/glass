@@ -91,6 +91,7 @@ pub(crate) fn rekey(state: &mut ProductState, source: &str, target: &str) {
 }
 
 const SESSION_PREFIX: &str = "everyone-session-";
+const TICKET_SESSION_PREFIX: &str = "ticket-session-";
 
 pub(crate) fn session_id(speaker: &str, thread: Option<&str>) -> String {
     format!(
@@ -99,8 +100,33 @@ pub(crate) fn session_id(speaker: &str, thread: Option<&str>) -> String {
     )
 }
 
+/// Internal Ask/Delegate work uses its own engine session per ticket thread
+/// and target. Keeping the prefix distinct from Everyone matters: these turns
+/// are not group rounds, must not be retried as Everyone rounds, and must not
+/// disappear when the person clears the shared lobby.
+pub(crate) fn ticket_session_id(speaker: &str, thread: &str) -> String {
+    format!("{TICKET_SESSION_PREFIX}{thread}__{speaker}")
+}
+
+pub(crate) fn is_ticket_session(id: &str) -> bool {
+    id.starts_with(TICKET_SESSION_PREFIX)
+}
+
 pub(crate) fn is_session(id: &str) -> bool {
     id.starts_with(SESSION_PREFIX)
+}
+
+/// Hidden engine sessions owned by a thread rather than by a roster chat.
+pub(crate) fn is_thread_scoped_session(id: &str) -> bool {
+    is_session(id) || is_ticket_session(id)
+}
+
+fn scoped_thread(id: &str) -> Option<&str> {
+    let rest = id
+        .strip_prefix(SESSION_PREFIX)
+        .or_else(|| id.strip_prefix(TICKET_SESSION_PREFIX))?;
+    let (thread, _) = rest.split_once("__")?;
+    (thread != "lobby").then_some(thread)
 }
 
 pub(crate) fn is_group_session(id: &str) -> bool {
@@ -113,9 +139,7 @@ pub(crate) fn group_session_thread(id: &str) -> Option<&str> {
 }
 
 pub(crate) fn session_in_thread(id: &str, thread: &str) -> bool {
-    id.strip_prefix(SESSION_PREFIX)
-        .and_then(|id| id.split_once("__"))
-        .is_some_and(|(scope, _)| scope == thread)
+    scoped_thread(id) == Some(thread)
 }
 
 pub(crate) fn ensure_session(state: &mut ProductState, id: &str) {

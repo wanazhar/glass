@@ -379,6 +379,7 @@ mod tests {
             conversation_id: None,
             category: None,
             detail: None,
+            reason: None,
             rememberable: false,
             sign_in: None,
             scope_kind: None,

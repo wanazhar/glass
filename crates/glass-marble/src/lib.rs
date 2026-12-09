@@ -19,6 +19,7 @@ pub mod conversation;
 pub mod core_ops;
 pub mod crates;
 pub mod desktop;
+pub mod diagnostics;
 pub mod events;
 pub mod everyone;
 pub mod failure;

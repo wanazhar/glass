@@ -252,8 +252,15 @@ Discipline that keeps a swarm legible:
   that turn ends; a dispatch that cannot queue answers `409` with its name
   instead of parking the work out of sight.
 - A hand-off, ask or delegation to a marble that is already working in its own
-  chat starts at once in a new chat of that marble rather than waiting behind
-  the other turn.
+  chat starts at once rather than waiting behind the other turn. Ask and
+  delegation work runs in an isolated ticket session keyed by the ticket thread
+  and the target, so internal ticket work never contaminates the marble's own
+  chat history and is never archived or deleted with an unrelated chat.
+- A follow-up resumes in the exact conversation and thread that opened the
+  ticket, never in the target marble's private chat. Its prompt carries the
+  person's original request, the ticket turn id, the state of every brief and
+  the raw teammate replies, including any attachments they produced, so the
+  answer is combined from finished work instead of repeating it.
 - A dispatch is refused while admission is paused, because a swarm would
   otherwise be the one kind of work that ignores the switch.
 - Every dispatched turn lands in the same durable task table and cancel table as
@@ -365,7 +372,7 @@ app, or `--profile`:
 | Profile | Reads | Writes | Approvals |
 | --- | --- | --- | --- |
 | `observe` | Allowed | Refused | None asked |
-| `workspace` (default) | Asked unless granted | Asked unless granted | Per call |
+| `workspace` (default) | Low-risk reads allowed; other reads asked unless granted | Asked unless granted | Per changing call |
 | `unattended` | Allowed | Allowed | None asked |
 
 Denied path rules apply to every posture, including `unattended`, and an
@@ -381,9 +388,15 @@ instead of retrying the same call.
 ### Grants
 
 "Always allow" on an approval records a standing grant for that tool in that
-directory. Grants carry a use count, cover only that exact scope, never leave the
-workspace, and can be revoked from either surface. A grant answers the repeated
-question, not every question: a write in a different directory still asks.
+directory, origin, or application. "This session" records the same kind of
+grant with a bounded expiry (two hours by default, clamped between fifteen
+minutes and one day). Grants carry a use count, cover only that exact scope,
+never leave the workspace, and can be revoked from either surface. Desktop
+launcher ids and window-class ids are compared as one application identity, so
+`ghostty_ghostty` and `ghostty.com.mitchellh.ghostty` do not need separate
+grants. A grant answers the repeated question, not every question: a write in a
+different directory still asks, and mandatory sign-in, payment, destructive,
+or send-as-you actions are not rememberable.
 
 ### Queue, pause, and stop
 
@@ -399,7 +412,11 @@ Admission is Marble's decision too:
   is skipped when its turn comes instead of running work nobody asked for, and
   the skip is published with the routine id.
 - `Stop everything` pauses admission and cancels every running task in one move.
-  Both are reversible: the pause switch and the queue survive a restart.
+  Both are reversible: the pause switch and the queue survive a restart. Resume
+  retries stopped user-visible turns; routed child work is rebuilt by its
+  parent's retry, while any partial routed result already captured is delivered
+  and marked partial. If a stopped turn cannot be retried, the chat says so
+  plainly instead of pretending the resume did work.
 - A stop reaches governed calls as well as the model loop. A call parked on an
   approval is refused at once, and a call that is already running stops being
   waited on: the runtime is told the call was stopped and the task is aborted
@@ -458,6 +475,26 @@ One-shot runs have no surface to answer an approval, so `--approve` maps to an
 approving host posture and the default refuses. Serving waits
 `--approval-wait-secs` (default 600) for a human before a governed call fails
 closed.
+
+### Diagnostics
+
+Marble keeps local JSONL diagnostics for debugging. The host journal lives in
+`diagnostics/host.jsonl` under its data directory (normally
+`~/.local/share/glass-marble`) and rotates a small number of 16 MiB files. It
+records host startup, governed tool execution, approval requests and decisions,
+routing and follow-up choices, stop/resume handling, notification delivery, and
+accepted phone diagnostic batches. Core runtimes also write redacted full model
+requests and exact tool lists beside their sessions, plus per-tool-call rows
+with arguments, result, duration, working directory, PATH, and environment.
+
+The iOS app keeps the same kind of redacted JSONL journal on device, logging
+stream lifecycle, local notification posts, and every Live Activity update with
+its dedupe key or source event. It uploads bounded batches to
+`POST /api/diagnostics/ios`; the host writes them as
+`diagnostics/ios-<device>.jsonl` beside the host journal. Logging redacts API
+keys, tokens, authorization headers, cookies, passwords, pairing and owner
+codes, presigned URL query strings, private keys, and common personal-data
+patterns before records are written.
 
 ## Browser and desktop control
 
@@ -522,10 +559,35 @@ reports availability, holder, queue and any human handoff;
 `POST /api/desktop/control` accepts `take` or `give_back`; `/api/desktop/frame`
 returns a JPEG; `/api/desktop/stream` allows one multipart MJPEG viewer; and
 `POST /api/desktop/input` accepts the shared iOS `DesktopInput` JSON only while
-the person holds control. Workspace posture asks before desktop writes,
-Unattended allows them, and Observe denies them. Tool results are checked
-against Core's successful socket response; a missing executable, permission,
-or session is an error, never a simulated success.
+the person holds control. Workspace posture allows desktop status, window
+listing, screenshots and waits without a card; it asks before launches and
+other control unless a grant answers. Input into an application launched by the
+same task needs no new approval, while destructive or external command text
+still asks. Unattended allows desktop control, and Observe denies it. Keyboard
+input is preceded by focus targeting and reports `sent:false` when no suitable
+focused window exists. Common key aliases are accepted interchangeably
+(`Return`/`Enter`, `Escape`/`Esc`, `Delete`/`Del`, and left/right modifier
+spellings). When input was injected into a verified focused window and that
+window then closes — typing `exit` in a shell, confirming a dialog — the result
+is reported as sent with a focus warning rather than as a failure, because the
+input did land and a blind retype would duplicate it. When focus genuinely
+moves to another application during input, the result says so and directs the
+Marble to verify with a screenshot and resend only what is missing. Tool
+results are checked against Core's successful socket response; a missing
+executable, permission, or session is an error, never a simulated success.
+Screenshots and waits return an `attachPath` and `captureId` rooted in the
+active chat workspace for `glass.reply.attach`, and a bare capture id is
+accepted there directly; an attachment failure names the captures that do
+exist.
+
+Launching an application validates the desktop entry id before any approval
+card is created: an unknown id is refused up front with the matching installed
+ids. A launch that finds an existing window for the same application focuses it
+instead of opening a duplicate, concurrent launches of one application are
+serialised, and a transient `EAGAIN` failure is retried internally. Launched
+applications inherit the user's login shell PATH, including linuxbrew, so a
+tool installed outside the system default paths is on PATH inside the
+application.
 
 ## Memory
 
@@ -629,6 +691,11 @@ sends the browser's UTC offset so the host needs no timezone database.
 times, and stops as soon as it is decided.
 - `retries` (default 2) is the number of extra attempts after a channel fails.
 
+Replies are published as one canonical task event even when the transcript also
+keeps an Everyone mirror, so a mirrored role conversation cannot produce a
+second stream notification for the same answer. The iOS client additionally
+deduplicates background reply posts by task and reply kind.
+
 `GET /api/notifications` reports the settings plus `recent`, the last 40 delivery
 attempts (and the notifications Marble deliberately held back, with the reason).
 The Assistant panel shows the same list under **Recent deliveries**.
@@ -658,8 +725,9 @@ lived ES256 JWT with `openssl`, then sends it with `curl --http2`:
 }
 ```
 
-The key file stays on the host. Device tokens are registered by the iOS app on
-`POST /api/devices`; at most 16 devices are kept. If `openssl` or `curl` is
+The key file stays on the host. `POST /api/devices` can register at most 16
+device tokens for operators that wire their own client, but the current iOS app
+does not register one and does not use remote push. If `openssl` or `curl` is
 missing, delivery reports that plainly instead of pretending to send.
 
 Subscribed events are `approval`, `settled`, `failed`, `routine`, and `memory`.
@@ -700,7 +768,7 @@ recognition rather than falling back to a network service.
 | `/api/turns/steer` | POST | Correct the running turn (`text`, optional `taskId` and `conversationId`) |
 | `/api/turns/retry` | POST | Repeat the newest failed, cancelled, or interrupted turn (`taskId` or `conversationId` to choose one) |
 | `/api/tasks/{id}/cancel` | POST | Remove a queued task before execution (`200`, cancelled), or request cancellation of a running task (`202`); settled tasks return `409`, unknown tasks `404` |
-| `/api/approvals/{id}/allow` and `/deny` | POST | Answer one pending governed tool; `{"remember":true}` also records a grant |
+| `/api/approvals/{id}/allow` and `/deny` | POST | Answer one pending governed tool; `{"remember":true}` records a standing grant and `{"remember":"session","expiresInMs":…}` records a bounded session grant |
 | `/api/control` | GET | Control document: posture, pause, grants, denied paths, ledger, queue, and the workspace crate map (`null` outside a Rust workspace) |
 | `/api/control/profile` | POST | Select `observe`, `workspace`, or `unattended` |
 | `/api/control/pause` and `/resume` | POST | Hold new messages, or dispatch the queue in order |
@@ -720,7 +788,8 @@ recognition rather than falling back to a network service.
 | `/api/routines/{id}/catch-up` | POST | Run the first tick after a gap, or skip to the next run (`enabled`) |
 | `/api/notifications` | GET/POST | Read or update webhook, events, APNs, retries, dedupe, quiet hours, and re-alert settings |
 | `/api/notifications/test` | POST | Deliver a test notification and report each channel |
-| `/api/devices` | GET/POST | List prefixes, or register one APNs device token |
+| `/api/diagnostics/ios` | POST | Accept a bounded batch of redacted iOS diagnostic records for the host's private journal |
+| `/api/devices` | GET/POST | List prefixes, or register one APNs device token for an operator-wired client |
 | `/api/devices/{token}/remove` | POST | Forget a device |
 | `/api/conversations/{id}/rename` | POST | Rename one conversation (`title`) |
 | `/api/conversations/{id}/delete` | POST | Remove one conversation and its settled history; refuses while a turn is running |
@@ -942,9 +1011,11 @@ The iOS app lives in `apps/glass-marble-ios` and is built with Xcode, not Cargo.
   from instead of whatever was selected last, including a cold launch.
 - Dictation uses the on-device recognizer and the composer's microphone button;
   replies are spoken by the on-device synthesizer.
-- The app registers its APNs device token with the host on launch, so a
-  notification can reach the phone when an approval is waiting. APNs credentials
-  and their `.p8` key are configured on the host.
+- The app does not register an APNs device token and the host does not send
+  remote push. While backgrounded, the optional Background connection keeps the
+  event stream open and the app posts local notifications for replies,
+  approvals, and questions; without it, iOS grants only a short window for an
+  already-running turn to settle.
 - `NSAllowsArbitraryLoads` is enabled because a self-hosted tailnet address is a
   user-supplied plain-HTTP origin. Prefer `tailscale serve` if you want TLS.
 

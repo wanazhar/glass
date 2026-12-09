@@ -56,7 +56,7 @@
     const personForChat = id => s.people.find(p => !p.isDefault && p.conversationId === id) || person('marble');
     function defaultChats() {
         const owned = new Set(s.people.filter(p => !p.isDefault).map(p => p.conversationId));
-        return (s.data.conversations || []).filter(c => c.id !== 'everyone' && !c.id.startsWith('everyone-session-') && !owned.has(c.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+        return (s.data.conversations || []).filter(c => c.id !== 'everyone' && !c.id.startsWith('everyone-session-') && !c.id.startsWith('ticket-session-') && !owned.has(c.id)).sort((a, b) => b.updatedAt - a.updatedAt);
     }
     function conversation() { return current()?.isDefault ? s.defaultChat : current()?.conversationId; }
     function running() { const id = conversation(); return tasks().find(task => id && task.conversationId === id && task.status === 'running'); }

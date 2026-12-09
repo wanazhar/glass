@@ -885,7 +885,9 @@ impl PrismState {
     /// Record which durable task now carries one marble's turn.
     fn note_task(&mut self, id: &str, conversation_id: &str, task_id: &str) {
         if let Some(marble) = self.find_mut(id) {
-            if !conversation_id.is_empty() && !crate::everyone::is_session(conversation_id) {
+            if !conversation_id.is_empty()
+                && !crate::everyone::is_thread_scoped_session(conversation_id)
+            {
                 marble.conversation_id = conversation_id.to_string();
             }
             marble.task_id = task_id.to_string();
@@ -1371,6 +1373,17 @@ fn pick_slot(assigned: Option<usize>, turns: &[usize]) -> usize {
         .unwrap_or(0)
 }
 
+/// Mark one runtime with the role its model requests belong to. Core copies
+/// these values into its redacted request and tool journals, which is what
+/// makes Lead/Engineer/Dietrich logs attributable instead of anonymous child
+/// processes.
+fn tag_runtime_command(command: &mut Command, marble: &PrismMarble, slot: usize) {
+    command
+        .env("GLASS_MARBLE_ROLE", &marble.name)
+        .env("GLASS_MARBLE_ID", &marble.id)
+        .env("GLASS_MARBLE_LANE", slot.to_string());
+}
+
 impl std::fmt::Debug for PrismPool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -1379,6 +1392,100 @@ impl std::fmt::Debug for PrismPool {
             .field("sessions", &self.sessions)
             .finish_non_exhaustive()
     }
+}
+
+/// Captured routed work for one asking task, rebuilt from the durable
+/// transcript rather than the in-memory batch table. Every routed outcome is
+/// written to the transcript before it enters the batch, so these rows are at
+/// least as current as memory — and unlike memory they survive a host restart,
+/// which is exactly when a stopped turn still needs its teammate inventory.
+pub(crate) fn stopped_retry_context(state: &ProductState, asker_task: &str) -> String {
+    // Both the asker-chat copy and the Everyone mirror of one ticket carry the
+    // asking task id, so dedupe by ticket identity and let the later row win:
+    // a finished/failed row replaces the original "asked" row.
+    let mut tickets: Vec<crate::state::HandoffEntry> = Vec::new();
+    for entry in &state.transcript {
+        if entry.task_id != asker_task || entry.kind != "handoff" {
+            continue;
+        }
+        let Some(handoff) = entry.handoff.as_ref() else {
+            continue;
+        };
+        if !matches!(handoff.mode.as_str(), "ask" | "delegate") {
+            continue;
+        }
+        if let Some(existing) = tickets.iter_mut().find(|known| {
+            known.batch_id == handoff.batch_id
+                && known.to == handoff.to
+                && known.instruction == handoff.instruction
+        }) {
+            *existing = handoff.clone();
+        } else {
+            tickets.push(handoff.clone());
+        }
+    }
+    if tickets.is_empty() {
+        return String::new();
+    }
+    let captured = tickets
+        .iter()
+        .filter(|ticket| matches!(ticket.status.as_str(), "finished" | "failed"))
+        .count();
+    let ticket_state = tickets
+        .iter()
+        .map(|ticket| {
+            let result = match ticket.status.as_str() {
+                "finished" if !ticket.summary.trim().is_empty() => ticket.summary.clone(),
+                "finished" => "finished with no captured text".to_owned(),
+                "failed" => format!("failed: {}", ticket.summary),
+                _ => "no captured result before the stop".to_owned(),
+            };
+            format!(
+                "- {}\n  Instruction: {}\n  Captured result: {result}",
+                ticket.to_name, ticket.instruction
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Routed ticket state captured before the stop ({captured}/{} tickets have results):\n{ticket_state}",
+        tickets.len(),
+    )
+}
+
+/// Full follow-up prompt prepared for a stopped task, when cancellation caught
+/// the answer synthesis rather than the teammate work. It is keyed by the
+/// thread first because Everyone retries share one synthetic conversation.
+pub(crate) fn followup_recovery_context(state: &ProductState, task: &TaskRecord) -> Option<String> {
+    let parent_thread = state.task_threads.get(&task.id).cloned();
+    state
+        .tasks
+        .iter()
+        .rev()
+        .filter(|candidate| {
+            candidate.id != task.id
+                && candidate.at >= task.at
+                && candidate.prompt.starts_with("[Marble follow-up]")
+                && candidate
+                    .prompt
+                    .contains(&format!("Ticket turn id: {}", task.id))
+        })
+        .find(|candidate| {
+            let candidate_thread = state.task_threads.get(&candidate.id).cloned();
+            match (&parent_thread, &candidate_thread) {
+                (Some(parent), Some(candidate)) => parent == candidate,
+                (Some(_), None) => false,
+                _ => candidate.conversation_id == task.conversation_id,
+            }
+        })
+        .map(|candidate| {
+            candidate
+                .prompt
+                .trim_start_matches("[Marble follow-up]")
+                .trim()
+                .to_owned()
+        })
+        .filter(|prompt| !prompt.is_empty())
 }
 
 impl PrismPool {
@@ -1432,6 +1539,14 @@ impl PrismPool {
         if let Some(browser) = &self.browser {
             browser.release(workspace);
         }
+    }
+
+    /// Captured routed work for a stopped user-visible task. Retrying that
+    /// task creates a fresh engine task id, while completed teammate results
+    /// remain keyed to the stopped one; this formats them once so the retry
+    /// can reuse the inventory instead of repeating finished investigation.
+    pub(crate) fn stopped_retry_context(&self, asker_task: &str) -> String {
+        stopped_retry_context(&self.lock_state(), asker_task)
     }
     /// Absolute workspace root for one marble, refusing a missing directory.
     fn workspace_root(&self, marble: &PrismMarble) -> Result<PathBuf, String> {
@@ -1720,6 +1835,9 @@ impl PrismPool {
         // Explicitly selected responders keep their places. Handoffs can fill
         // the rest of the same four-turn budget used by ordinary group chats.
         let mut handoffs_left = route.map_or(0, |route| 4_usize.saturating_sub(route.ids.len()));
+        let recovered_batch = retry
+            .map(|task| self.stopped_retry_context(&task.id))
+            .filter(|context| !context.is_empty());
         for _ in 0..route.map_or(4, |route| route.ids.len() + handoffs_left) {
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -1857,6 +1975,23 @@ impl PrismPool {
                 if let Some(parent) = state.thread_preamble(thread) {
                     context.push('\n');
                     context.push_str(&parent);
+                }
+                if let Some(task) = retry {
+                    let mut recovered = Vec::new();
+                    if let Some(followup) = followup_recovery_context(&state, task) {
+                        recovered.push(format!(
+                            "A follow-up answer had already been prepared before the stop. Its captured ticket context and teammate replies are:\n{followup}"
+                        ));
+                    }
+                    if let Some(batch) = recovered_batch.as_ref() {
+                        recovered.push(batch.clone());
+                    }
+                    if !recovered.is_empty() {
+                        context.push_str(
+                            "\nRecovered stopped-work context: use every captured teammate result below instead of repeating finished investigation; only redo work that has no captured result.\n",
+                        );
+                        context.push_str(&recovered.join("\n\n"));
+                    }
                 }
                 (agent, context)
             };
@@ -2370,6 +2505,7 @@ impl PrismPool {
         // The command is built per marble so nothing about one engine leaks into
         // another, and `current_dir` is set again by the conversation.
         let mut command = (self.factory)();
+        tag_runtime_command(&mut command, marble, slot);
         command.current_dir(root);
         let conversation = Conversation::spawn_with_router(
             command,
@@ -2385,6 +2521,7 @@ impl PrismPool {
         let instructions_marble = marble.clone();
         let instructions_state = Arc::downgrade(&self.state);
         let factory = Arc::clone(&self.factory);
+        let respawn_marble = marble.clone();
         let conversation = conversation
             .with_steering(steer_rx)
             .with_product(Arc::clone(&self.state))
@@ -2408,7 +2545,11 @@ impl PrismPool {
                     .unwrap_or_else(|| (instructions_marble.clone(), Vec::new()));
                 crate::conversation::marble_session_instructions(&marble, &roster, cwd)
             })
-            .with_respawn(move || factory());
+            .with_respawn(move || {
+                let mut command = factory();
+                tag_runtime_command(&mut command, &respawn_marble, slot);
+                command
+            });
         let engine = Arc::new(Mutex::new(conversation));
         let watched = Arc::downgrade(&engine);
         let state = Arc::downgrade(&self.state);
@@ -2514,6 +2655,7 @@ impl PrismPool {
                         && !entry.batch_id.is_empty()
                         && handoff.batch_id == entry.batch_id
                         && handoff.to == entry.to
+                        && handoff.instruction == entry.instruction
                     {
                         handoff.thread_id = thread_id.to_string();
                     }
@@ -2523,6 +2665,11 @@ impl PrismPool {
             (state.clone(), thread)
         };
         self.persist(&snapshot.0);
+        let published_thread = snapshot
+            .1
+            .clone()
+            .filter(|thread| !thread.is_empty())
+            .unwrap_or_else(|| entry.thread_id.clone());
         self.events.publish(
             scope_conversation,
             task_id,
@@ -2533,7 +2680,7 @@ impl PrismPool {
                 "status": entry.status,
                 "batchId": entry.batch_id,
                 "workerTaskId": entry.worker_task_id,
-                "threadId": entry.thread_id,
+                "threadId": published_thread,
             }),
         );
         snapshot.1
@@ -2552,9 +2699,33 @@ impl PrismPool {
         group: Option<GroupTurn<'_>>,
         attachments: &[AttachmentRecord],
     ) -> Option<crate::MarbleReply> {
+        let ticket = self
+            .thread_tickets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&std::thread::current().id());
         let conversation_id = if group.is_some() {
             let id = crate::everyone::session_id(&marble.id, thread_id.as_deref());
             crate::everyone::ensure_session(&mut self.lock_state(), &id);
+            id
+        } else if let Some(ticket) = ticket
+            .as_ref()
+            .filter(|ticket| ticket.mode == routing::RouteMode::FollowUp)
+        {
+            // A follow-up belongs to the exact conversation that opened the
+            // ticket, even when that user chat is not the marble's roster chat.
+            let id = ticket.asker_conversation.clone();
+            let mut state = self.lock_state();
+            state.conversation_mut(&id).updated_at = now_millis();
+            drop(state);
+            id
+        } else if let Some(id) = ticket.as_ref().and_then(|ticket| {
+            routing::ticket_session(ticket.mode, &marble.id, thread_id.as_deref())
+        }) {
+            let mut state = self.lock_state();
+            crate::everyone::ensure_session(&mut state, &id);
+            state.conversation_mut(&id).marble_id = Some(marble.id.clone());
+            drop(state);
             id
         } else {
             self.turn_conversation(marble, thread_id.as_deref())
@@ -2593,11 +2764,6 @@ impl PrismPool {
             }
         };
         let mut guard = engine.lock().unwrap_or_else(|error| error.into_inner());
-        let ticket = self
-            .thread_tickets
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&std::thread::current().id());
         let refreshed;
         let marble = if let Some(group) = &group {
             let state = self.lock_state();
@@ -2736,6 +2902,14 @@ impl PrismPool {
                 self.cancels.forget(&previous);
             }
             if let Some(ticket) = &ticket {
+                if !ticket.attachments.is_empty() {
+                    self.reply_attachments
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .entry(task_id.to_string())
+                        .or_default()
+                        .extend(ticket.attachments.clone());
+                }
                 self.task_chains
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -2764,10 +2938,18 @@ impl PrismPool {
             let snapshot = {
                 let mut state = self.lock_state();
                 if let Some(ticket) = &ticket {
+                    if !ticket.attachments.is_empty() {
+                        state
+                            .reply_attachments
+                            .entry(task_id.to_string())
+                            .or_default()
+                            .extend(ticket.attachments.clone());
+                    }
                     for row in &mut state.transcript {
                         if let Some(handoff) = row.handoff.as_mut()
                             && handoff.batch_id == ticket.entry.batch_id
                             && handoff.to == marble.id
+                            && handoff.instruction == ticket.entry.instruction
                         {
                             handoff.worker_task_id = task_id.to_string();
                         }
@@ -3008,12 +3190,20 @@ impl PrismPool {
                     }),
                 );
                 if let Some(ticket) = &routed {
-                    self.deliver(
-                        ticket,
-                        marble,
-                        &reply.task_id,
-                        Ok((reply.text.clone(), attachments)),
-                    );
+                    let routed_result = if reply.cancelled && reply.text.trim().is_empty() {
+                        Err("the turn was stopped before any result was captured".to_owned())
+                    } else if reply.cancelled {
+                        Ok((
+                            format!(
+                                "{}\n\n(The turn was stopped before finishing; this is the partial result that was captured.)",
+                                reply.text.trim_end()
+                            ),
+                            attachments,
+                        ))
+                    } else {
+                        Ok((reply.text.clone(), attachments))
+                    };
+                    self.deliver(ticket, marble, &reply.task_id, routed_result);
                 }
                 Some(reply)
             }
@@ -3214,6 +3404,11 @@ impl PrismPool {
         {
             let id = crate::everyone::session_id(&marble.id, thread);
             crate::everyone::ensure_session(&mut state, &id);
+            // Everyone sessions are synthetic and per-speaker, but they do not
+            // appear in the roster's stored conversation id. Own the record
+            // explicitly so a follow-up turn returns to this ticket's session
+            // instead of falling back to an old private chat.
+            state.conversation_mut(&id).marble_id = Some(marble.id.clone());
             return id;
         }
         if keeps_conversation(&state, marble) {

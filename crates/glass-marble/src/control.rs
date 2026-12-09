@@ -92,6 +92,92 @@ fn origin_host(origin: &str) -> Option<String> {
     Some(authority.split(':').next()?.to_owned())
 }
 
+/// Desktop entry ids, launcher aliases and window classes name the same app in
+/// different shapes (`ghostty_ghostty` versus `ghostty.com.mitchellh.ghostty`).
+/// Approval scopes compare the stable application token rather than whichever
+/// exact string happened to be observed first.
+pub(crate) fn same_desktop_app(left: &str, right: &str) -> bool {
+    fn meaningful_tokens(value: &str) -> std::collections::BTreeSet<String> {
+        value
+            .trim()
+            .trim_end_matches(".desktop")
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .filter_map(|part| {
+                let part = part.to_ascii_lowercase();
+                (!part.is_empty()
+                    && !matches!(
+                        part.as_str(),
+                        "com"
+                            | "org"
+                            | "net"
+                            | "io"
+                            | "dev"
+                            | "app"
+                            | "apps"
+                            | "desktop"
+                            | "server"
+                            | "service"
+                            | "daemon"
+                            | "bin"
+                    ))
+                .then_some(part)
+            })
+            .collect()
+    }
+    fn compact(value: &str) -> String {
+        value
+            .trim()
+            .trim_end_matches(".desktop")
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    if left.trim().eq_ignore_ascii_case(right.trim()) || compact(left) == compact(right) {
+        return !compact(left).is_empty();
+    }
+    let left = meaningful_tokens(left);
+    let right = meaningful_tokens(right);
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    // Snap ids collapse to the application token (`ghostty_ghostty` →
+    // {ghostty}) while window classes add vendor parts
+    // (`ghostty.com.mitchellh.ghostty` → {ghostty, mitchellh}). Requiring a
+    // subset relation maps those spellings without making unrelated vendors'
+    // generic "terminal" or "files" applications interchangeable.
+    let (smaller, larger) = if left.len() <= right.len() {
+        (&left, &right)
+    } else {
+        (&right, &left)
+    };
+    if smaller.len() == 1
+        && larger.len() > 1
+        && smaller.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "terminal"
+                    | "files"
+                    | "filemanager"
+                    | "browser"
+                    | "editor"
+                    | "texteditor"
+                    | "calculator"
+                    | "settings"
+                    | "mail"
+                    | "calendar"
+                    | "photos"
+                    | "music"
+                    | "video"
+                    | "viewer"
+            )
+        })
+    {
+        return false;
+    }
+    smaller.is_subset(larger)
+}
+
 /// Whether one grant scope contains `path`. An empty scope is the whole
 /// workspace.
 fn scope_contains(scope: &str, path: &str) -> bool {
@@ -229,11 +315,20 @@ pub struct ControlGrant {
     pub created_at: u64,
     #[serde(default)]
     pub uses: u64,
+    /// Unix milliseconds after which a session grant stops answering. Standing
+    /// grants leave this empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 impl ControlGrant {
+    pub fn expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|expires| expires <= now_millis())
+    }
+
     fn covers(&self, tool: &str, path: &str) -> bool {
-        if self.tool != tool {
+        if self.expired() || self.tool != tool {
             return false;
         }
         match self.scope_kind {
@@ -248,7 +343,7 @@ impl ControlGrant {
             GrantScopeKind::Origin => {
                 normalize_origin(path).is_ok_and(|origin| origin == self.scope_value)
             }
-            GrantScopeKind::App => path.eq_ignore_ascii_case(&self.scope_value),
+            GrantScopeKind::App => same_desktop_app(path, &self.scope_value),
         }
     }
 
@@ -426,6 +521,200 @@ fn browser_target_label_text(tool: &str, arguments: &Value, snapshot: &str) -> S
         collect(&parsed, &target, &mut labels);
     }
     labels.join(" ")
+}
+
+/// Classify a desktop write in enough detail for an approval card. Ordinary
+/// local control is `desktop_control` (not itself a mandatory-approval
+/// autonomy category); command text that is destructive or reaches outside the
+/// machine is promoted to the real risk category so it still asks even when
+/// the target app was launched by this same task.
+pub fn classify_desktop_action(tool: &str, arguments: &Value) -> Option<BrowserActionRisk> {
+    classify_desktop_action_with_target(tool, arguments, None)
+}
+
+/// Classify desktop input with the fresh accessibility label of the control
+/// being acted on when the host has one. Typed shell text is only half of the
+/// desktop risk surface: a click on "Empty Trash" or "Send" has the same real
+/// effect even though its target id itself is opaque.
+pub fn classify_desktop_action_with_target(
+    tool: &str,
+    arguments: &Value,
+    target_label: Option<&str>,
+) -> Option<BrowserActionRisk> {
+    if !matches!(
+        tool,
+        crate::desktop::DESKTOP_ACT
+            | crate::desktop::DESKTOP_INPUT
+            | crate::desktop::DESKTOP_LAUNCH_APP
+    ) {
+        return None;
+    }
+    let app = arguments
+        .get("app")
+        .and_then(Value::as_str)
+        .or_else(|| arguments.get("desktopEntryId").and_then(Value::as_str))
+        .filter(|app| !app.trim().is_empty())
+        .unwrap_or("the desktop");
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = arguments
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let keys = arguments
+        .get("keys")
+        .and_then(Value::as_array)
+        .map(|keys| {
+            keys.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .or_else(|| {
+            arguments
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let interface_label = target_label.unwrap_or_default().trim();
+    let target = if !text.is_empty() {
+        text
+    } else if !keys.is_empty() {
+        &keys
+    } else if !interface_label.is_empty() {
+        interface_label
+    } else {
+        action
+    };
+    let mut shown = target
+        .replace('\n', "\\n")
+        .chars()
+        .take(96)
+        .collect::<String>();
+    if target.chars().count() > 96 {
+        shown.push('…');
+    }
+    let lower = text.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let has_token = |wanted: &str| tokens.contains(&wanted);
+    let destructive = has_token("rm")
+        || has_token("rmdir")
+        || has_token("shred")
+        || has_token("mkfs")
+        || has_token("wipefs")
+        || lower.contains("git reset --hard")
+        || lower.contains("git clean")
+        || lower.contains("dd if=")
+        || lower.contains("kubectl delete")
+        || lower.contains("docker system prune");
+    let external = has_token("ssh")
+        || has_token("scp")
+        || has_token("sftp")
+        || has_token("rsync")
+        || has_token("nc")
+        || has_token("netcat")
+        || has_token("curl")
+        || has_token("wget")
+        || lower.contains("git push")
+        || lower.contains("npm publish")
+        || lower.contains("docker push")
+        || lower.contains("gh pr create");
+    let interface_lower = interface_label.to_ascii_lowercase();
+    let interface_tokens: Vec<&str> = interface_lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let interface_token = |wanted: &str| interface_tokens.contains(&wanted);
+    // These labels come from the fresh accessibility node, not from the opaque
+    // target id. They are deliberately approval-biased: a false positive costs
+    // one card, while a clicked Delete/Send cannot be undone by Marble.
+    let destructive_control = interface_token("delete")
+        || interface_token("trash")
+        || interface_token("erase")
+        || interface_token("discard")
+        || interface_token("destroy")
+        || interface_token("wipe")
+        || interface_token("remove")
+        || interface_lower.contains("format disk")
+        || interface_lower.contains("move to trash")
+        || interface_lower.contains("permanently remove");
+    let payment_control = interface_token("buy")
+        || interface_token("pay")
+        || interface_token("checkout")
+        || interface_token("purchase")
+        || interface_token("subscribe")
+        || interface_lower.contains("place order")
+        || interface_lower.contains("complete payment");
+    let sign_in_control = interface_token("login")
+        || interface_lower.contains("log in")
+        || interface_lower.contains("sign in")
+        || interface_lower.contains("signin");
+    let external_control = interface_token("send")
+        || interface_token("post")
+        || interface_token("publish")
+        || interface_token("share")
+        || interface_token("upload")
+        || interface_token("submit")
+        || interface_token("tweet")
+        || interface_lower.contains("push changes")
+        || interface_lower.contains("message as");
+    let (category, detail) = if tool == crate::desktop::DESKTOP_LAUNCH_APP {
+        ("desktop_control", format!("open {app} on the computer"))
+    } else if destructive || destructive_control {
+        (
+            "delete",
+            if destructive {
+                format!("run a destructive command in {app}: {shown}")
+            } else {
+                format!("use a destructive control in {app}: {shown}")
+            },
+        )
+    } else if payment_control {
+        (
+            "payment",
+            format!("use a payment or purchase control in {app}: {shown}"),
+        )
+    } else if sign_in_control {
+        (
+            "sign_in",
+            format!("use a sign-in control in {app}: {shown}"),
+        )
+    } else if external || external_control {
+        (
+            "send_as_user",
+            if external {
+                format!("run a command in {app} that reaches outside this computer: {shown}")
+            } else {
+                format!("use a control in {app} that can act outside this computer: {shown}")
+            },
+        )
+    } else {
+        let verb = match (tool, action) {
+            (crate::desktop::DESKTOP_INPUT, "text") if shown.is_empty() => "type text".to_owned(),
+            (crate::desktop::DESKTOP_INPUT, "text") => format!("type {shown}"),
+            (crate::desktop::DESKTOP_INPUT, "paste") => format!("paste {shown}"),
+            (crate::desktop::DESKTOP_INPUT, "key-tap" | "key-chord" | "key") => {
+                format!("press {shown}")
+            }
+            (crate::desktop::DESKTOP_INPUT, _) => format!("send {action} input"),
+            (crate::desktop::DESKTOP_ACT, "set_text") => format!("set text to {shown}"),
+            (crate::desktop::DESKTOP_ACT, "focus") => "focus a control".to_owned(),
+            (crate::desktop::DESKTOP_ACT, _) => format!("{action} a control"),
+            _ => "control the desktop".to_owned(),
+        };
+        ("desktop_control", format!("{verb} in {app}"))
+    };
+    Some(BrowserActionRisk {
+        category: category.to_owned(),
+        detail,
+        sign_in_mode: None,
+    })
 }
 
 pub fn classify_browser_action(
@@ -1840,6 +2129,10 @@ pub struct ControlState {
     pub ledger: Vec<ControlEntry>,
     #[serde(default)]
     pub queue: Vec<QueuedTurn>,
+    /// Running turns cancelled by the deliberate stop control. A later resume
+    /// retries the user-initiated ones instead of only reopening admission.
+    #[serde(default)]
+    pub stopped_tasks: Vec<String>,
 }
 
 fn default_denied_paths() -> Vec<String> {
@@ -1860,8 +2153,26 @@ impl Default for ControlState {
             denied_paths: default_denied_paths(),
             ledger: Vec::new(),
             queue: Vec::new(),
+            stopped_tasks: Vec::new(),
         }
     }
+}
+
+/// Reads and desktop observations that are safe to answer in the ordinary
+/// Workspace posture without turning every step of a visible task into a phone
+/// approval. Writes, launches, input, external sends and destructive actions
+/// are deliberately absent.
+pub(crate) fn low_risk_read_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        crate::tools::WORKSPACE_LIST
+            | crate::tools::WORKSPACE_READ
+            | crate::tools::WORKSPACE_SEARCH
+            | crate::desktop::DESKTOP_STATUS
+            | crate::desktop::DESKTOP_WINDOWS
+            | crate::desktop::DESKTOP_SCREENSHOT
+            | crate::desktop::DESKTOP_WAIT
+    )
 }
 
 impl ControlState {
@@ -1936,6 +2247,14 @@ impl ControlState {
                 reason: "the observe profile allows reads only".into(),
             };
         }
+        if self.profile == ControlProfile::Workspace
+            && low_risk_read_tool(tool)
+            && !self.autonomy.ask_before_everything
+        {
+            return Verdict::Allow {
+                reason: "the workspace profile allows read-only and low-risk inspection".into(),
+            };
+        }
         if let Some(grant) = self.grants.iter().find(|grant| grant.covers(tool, path)) {
             return Verdict::Allow {
                 reason: format!(
@@ -1991,6 +2310,17 @@ impl ControlState {
         scope_kind: GrantScopeKind,
         scope_value: &str,
     ) -> Result<ControlGrant, String> {
+        self.grant_scoped_with_expiry(tool, scope_kind, scope_value, None)
+    }
+
+    pub fn grant_scoped_with_expiry(
+        &mut self,
+        tool: &str,
+        scope_kind: GrantScopeKind,
+        scope_value: &str,
+        expires_at: Option<u64>,
+    ) -> Result<ControlGrant, String> {
+        self.grants.retain(|grant| !grant.expired());
         let tool = tool.trim();
         if !tool.starts_with("glass.") {
             return Err(format!("a grant must name a glass.* tool, not {tool}"));
@@ -2026,9 +2356,13 @@ impl ControlState {
         if value.len() > 256 {
             return Err("a grant scope is too long".into());
         }
-        if let Some(existing) = self.grants.iter().find(|grant| {
+        if let Some(existing) = self.grants.iter_mut().find(|grant| {
             grant.tool == tool && grant.scope_kind == scope_kind && grant.scope_label() == value
         }) {
+            existing.expires_at = match (existing.expires_at, expires_at) {
+                (None, _) | (_, None) => None,
+                (Some(current), Some(new)) => Some(current.max(new)),
+            };
             return Ok(existing.clone());
         }
         if self.grants.len() >= GRANT_LIMIT {
@@ -2048,6 +2382,7 @@ impl ControlState {
             scope_value: value,
             created_at: now_millis(),
             uses: 0,
+            expires_at,
         };
         self.grants.push(grant.clone());
         Ok(grant)
@@ -2145,7 +2480,9 @@ impl ControlState {
 
     /// Product-surface document combining the layer with its selectable profiles.
     pub fn document(&self) -> Value {
-        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut visible = self.clone();
+        visible.grants.retain(|grant| !grant.expired());
+        let mut value = serde_json::to_value(&visible).unwrap_or(Value::Null);
         if let Value::Object(ref mut map) = value {
             map.insert("profiles".into(), ControlProfile::catalog());
         }
@@ -2265,31 +2602,35 @@ mod tests {
     }
 
     #[test]
-    fn workspace_asks_until_a_grant_answers_the_same_scope() {
+    fn workspace_reads_are_low_risk_and_writes_still_use_grants() {
         let mut control = ControlState::default();
-        assert_eq!(
-            control.classify("glass.workspace.read", "docs/a.md"),
-            Verdict::Ask
-        );
-        let grant = control.grant("glass.workspace.read", "docs").unwrap();
-        assert_eq!(grant.scope_label(), "docs");
         assert!(matches!(
             control.classify("glass.workspace.read", "docs/a.md"),
             Verdict::Allow { .. }
         ));
-        assert_eq!(
-            control.classify("glass.workspace.read", "code/a.rs"),
-            Verdict::Ask
-        );
+        assert!(matches!(
+            control.classify(crate::desktop::DESKTOP_SCREENSHOT, ""),
+            Verdict::Allow { .. }
+        ));
         assert_eq!(
             control.classify("glass.workspace.write", "docs/a.md"),
             Verdict::Ask
         );
-        control.use_grants("glass.workspace.read", "docs/a.md");
+        let grant = control.grant("glass.workspace.write", "docs").unwrap();
+        assert_eq!(grant.scope_label(), "docs");
+        assert!(matches!(
+            control.classify("glass.workspace.write", "docs/a.md"),
+            Verdict::Allow { .. }
+        ));
+        assert_eq!(
+            control.classify("glass.workspace.write", "code/a.rs"),
+            Verdict::Ask
+        );
+        control.use_grants("glass.workspace.write", "docs/a.md");
         assert_eq!(control.grants[0].uses, 1);
         assert!(control.revoke(&grant.id));
         assert_eq!(
-            control.classify("glass.workspace.read", "docs/a.md"),
+            control.classify("glass.workspace.write", "docs/a.md"),
             Verdict::Ask
         );
     }
@@ -3111,6 +3452,7 @@ mod tests {
             scope_value: "https://Example.com/path".into(),
             created_at: 0,
             uses: 0,
+            expires_at: None,
         });
         assert_eq!(
             state.browser_policy(),

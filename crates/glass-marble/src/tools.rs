@@ -673,8 +673,8 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: MARBLE_LIST.into(),
-            description: "List the other Marbles: name, role, whether each is free, and what \
-                 tools each has."
+            description: "List the other Marbles: name, role, whether each is free, what tools \
+                 each has, and your routed tickets with their finished results."
                 .into(),
             input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
@@ -928,6 +928,30 @@ impl ToolRouter {
 
     pub(crate) fn focused_desktop_app(&self) -> Option<String> {
         self.desktop.as_ref()?.focused_app()
+    }
+
+    pub(crate) fn validate_desktop_launch(&self, entry_id: &str) -> Result<(), String> {
+        self.desktop
+            .as_ref()
+            .ok_or_else(|| "desktop tools are unavailable on this host".to_owned())?
+            .validate_launch_entry(entry_id)
+    }
+
+    pub(crate) fn desktop_launched_in_task(&self, task_id: &str, app: &str) -> bool {
+        self.desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.launched_in_task(task_id, app))
+    }
+
+    pub(crate) fn desktop_target_label(
+        &self,
+        session_id: &str,
+        revision: u64,
+        target_id: &str,
+    ) -> Option<String> {
+        self.desktop
+            .as_ref()?
+            .target_label(session_id, revision, target_id)
     }
 
     pub(crate) fn fill_browser_credentials(

@@ -1274,7 +1274,7 @@ fn run_command(
                 (guard.clone(), suggestion)
             };
             store::persist_optional(store, &snapshot);
-            events.publish(
+            let state_event = events.publish(
                 &reply.conversation_id,
                 &reply.task_id,
                 "state",
@@ -1284,7 +1284,7 @@ fn run_command(
                 }),
             );
             if let Some((suggestion, kind)) = suggestion {
-                events.publish(
+                let memory_event = events.publish(
                     &reply.conversation_id,
                     &reply.task_id,
                     "memory_suggestion",
@@ -1303,7 +1303,8 @@ fn run_command(
                         format!("Marble can remember: {}", suggestion.text),
                         &reply.conversation_id,
                         &reply.task_id,
-                    ),
+                    )
+                    .with_source_event(memory_event.sequence),
                 );
             }
             if !reply.cancelled {
@@ -1322,7 +1323,8 @@ fn run_command(
                         reply.preview(220),
                         &reply.conversation_id,
                         &reply.task_id,
-                    ),
+                    )
+                    .with_source_event(state_event.sequence),
                 );
             }
         }
@@ -1390,7 +1392,7 @@ fn run_command(
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);
-                events.publish(
+                let error_event = events.publish(
                     &identity.conversation_id,
                     &identity.task_id,
                     "error",
@@ -1405,7 +1407,8 @@ fn run_command(
                         crate::failure::MESSAGE,
                         &identity.conversation_id,
                         &identity.task_id,
-                    ),
+                    )
+                    .with_source_event(error_event.sequence),
                 );
             } else {
                 events.publish(

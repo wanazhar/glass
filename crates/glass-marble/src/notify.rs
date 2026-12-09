@@ -292,6 +292,8 @@ pub struct Notification {
     pub conversation_id: String,
     pub task_id: String,
     pub card_id: Option<String>,
+    /// Event-bus sequence that caused the notification, when there is one.
+    pub source_event_id: Option<u64>,
 }
 
 impl Notification {
@@ -318,12 +320,18 @@ impl Notification {
             conversation_id: conversation_id.to_string(),
             task_id: task_id.to_string(),
             card_id: None,
+            source_event_id: None,
         }
     }
 
     pub fn with_card(mut self, card_id: impl Into<String>) -> Self {
         let card_id = card_id.into();
         self.card_id = (!card_id.trim().is_empty()).then_some(card_id);
+        self
+    }
+
+    pub fn with_source_event(mut self, sequence: u64) -> Self {
+        self.source_event_id = Some(sequence);
         self
     }
 
@@ -419,6 +427,7 @@ fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
         &event.task_id,
     )
     .with_card(request_id)
+    .with_source_event(event.sequence)
 }
 
 /// Outcome of one delivery attempt, useful for logs and the test route.
@@ -553,6 +562,33 @@ fn notification_key(notification: &Notification) -> String {
     )
 }
 
+fn log_notification(
+    notification: &Notification,
+    key: &str,
+    status: &str,
+    channel: &str,
+    detail: &str,
+    attempts: u32,
+) {
+    crate::diagnostics::log(
+        "notification_post",
+        json!({
+            "event": &notification.event,
+            "title": &notification.title,
+            "body": &notification.body,
+            "conversationId": &notification.conversation_id,
+            "taskId": &notification.task_id,
+            "cardId": &notification.card_id,
+            "dedupeKey": key,
+            "eventId": notification.source_event_id,
+            "status": status,
+            "channel": channel,
+            "detail": detail,
+            "attempts": attempts,
+        }),
+    );
+}
+
 /// Recent delivery attempts, newest last, for the product surfaces.
 pub fn recent_deliveries() -> Vec<DeliveryRecord> {
     tracker()
@@ -604,10 +640,19 @@ fn spawn_delivery_inner(
                 attempts: 0,
                 suppressed: true,
             });
+            log_notification(&notification, &key, "held", "held", reason, 0);
             tracing::info!(event = %notification.event, reason, "notification held back");
             return;
         }
         guard.mark_sent(&key, now);
+        log_notification(
+            &notification,
+            &key,
+            "queued",
+            "host",
+            "accepted for delivery",
+            0,
+        );
     }
     let retries = settings.retries.min(5);
     let spawned = std::thread::Builder::new()
@@ -631,6 +676,14 @@ fn spawn_delivery_inner(
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     for report in reports {
+                        log_notification(
+                            &notification,
+                            &key,
+                            if report.ok { "delivered" } else { "failed" },
+                            &report.channel,
+                            &report.detail,
+                            attempts,
+                        );
                         guard.record(DeliveryRecord {
                             event: notification.event.clone(),
                             title: notification.title.clone(),

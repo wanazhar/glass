@@ -567,7 +567,8 @@ impl Session {
         // and dimensions from the slave wired to the child's stdio.
         unsafe {
             command.pre_exec(|| {
-                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
+                if libc::setsid() == -1
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
                 {
                     return Err(std::io::Error::last_os_error());
                 }

@@ -769,9 +769,108 @@ pub(super) fn command(program: &str, args: &[&str]) -> Command {
     command
 }
 
+fn login_shell() -> Option<String> {
+    // The account's login shell is authoritative. `SHELL` in a long-running
+    // service can instead describe the shell that started the service manager,
+    // which is exactly how a fish user's desktop children used to miss the
+    // linuxbrew path.
+    let uid = unsafe { libc::geteuid() };
+    if let Some(passwd) = std::fs::read_to_string("/etc/passwd").ok() {
+        let shell = passwd.lines().find_map(|line| {
+            let mut fields = line.split(':');
+            let _name = fields.next()?;
+            let _password = fields.next()?;
+            let parsed_uid = fields.next()?.parse::<u32>().ok()?;
+            if parsed_uid != uid {
+                return None;
+            }
+            let _gid = fields.next()?;
+            let _gecos = fields.next()?;
+            let _home = fields.next()?;
+            let shell = fields.next()?;
+            (!shell.is_empty() && Path::new(shell).is_file()).then(|| shell.to_owned())
+        });
+        if shell.is_some() {
+            return shell;
+        }
+    }
+    std::env::var_os("SHELL").and_then(|shell| {
+        let shell = PathBuf::from(shell);
+        shell.is_file().then(|| shell.display().to_string())
+    })
+}
+
+fn captured_login_path() -> Option<String> {
+    let shell = login_shell()?;
+    if !Path::new("/usr/bin/timeout").is_file() {
+        return None;
+    }
+    let script = if Path::new(&shell)
+        .file_name()
+        .is_some_and(|name| name == "fish")
+    {
+        "string join ':' $PATH"
+    } else {
+        "printf '%s' \"$PATH\""
+    };
+    let output = Command::new("/usr/bin/timeout")
+        .args(["2s", &shell, "-lc", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8(output.stdout).ok()?;
+    let path = path.trim_end_matches(['\r', '\n']).to_owned();
+    (!path.is_empty()
+        && !path
+            .chars()
+            .any(|character| matches!(character, '\n' | '\r' | '\0'))
+        && path.split(':').all(|part| part.starts_with('/')))
+    .then_some(path)
+}
+
+/// PATH for desktop children. The managed session starts with an empty
+/// environment, so without this even a correct user shell configuration is
+/// invisible to terminals and applications launched inside that session.
+pub(super) fn managed_user_path() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let mut parts: Vec<String> = Vec::new();
+        let mut push = |part: &str| {
+            if !part.is_empty() && !parts.iter().any(|known| known == part) {
+                parts.push(part.to_owned());
+            }
+        };
+        if let Some(captured) = captured_login_path() {
+            for part in captured.split(':') {
+                push(part);
+            }
+        }
+        for part in [
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/home/linuxbrew/.linuxbrew/sbin",
+        ] {
+            push(part);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            push(&home.join(".local/bin").display().to_string());
+            push(&home.join("bin").display().to_string());
+        }
+        for part in MANAGED_CHILD_PATH.split(':') {
+            push(part);
+        }
+        parts.join(":")
+    })
+}
+
 fn apply_private_process_environment(command: &mut Command) {
     command.env_clear();
-    command.env("PATH", MANAGED_CHILD_PATH);
+    command.env("PATH", managed_user_path());
     for name in [
         "LANG",
         "LC_ALL",
@@ -875,7 +974,7 @@ fn write_private_file_if_missing(path: &Path, contents: &str) -> Result<(), Stri
 
 #[cfg(target_os = "linux")]
 fn command_exists(program: &str) -> bool {
-    std::env::split_paths(MANAGED_CHILD_PATH).any(|directory| directory.join(program).is_file())
+    std::env::split_paths(managed_user_path()).any(|directory| directory.join(program).is_file())
 }
 
 pub(super) fn choose_display(id: &str) -> u16 {
@@ -1078,7 +1177,7 @@ mod tests {
         assert!(
             output
                 .lines()
-                .any(|line| line == format!("PATH={MANAGED_CHILD_PATH}"))
+                .any(|line| line == format!("PATH={}", managed_user_path()))
         );
     }
 

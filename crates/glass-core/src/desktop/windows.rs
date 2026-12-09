@@ -537,7 +537,17 @@ fn focus_or_close(display: &str, xauthority: &Path, id: &str, close: bool) -> Re
 /// Windows from `_NET_CLIENT_LIST` with class and title, no wmctrl. Geometry
 /// is filled in later from xwininfo by the stacking metadata.
 fn enumerate_windows(display: &str, xauthority: &Path) -> Result<Vec<Value>, String> {
-    let output = x11_command("xprop", display, xauthority, &["-root", "_NET_CLIENT_LIST"])?;
+    let stacking = x11_command(
+        "xprop",
+        display,
+        xauthority,
+        &["-root", "_NET_CLIENT_LIST_STACKING"],
+    )?;
+    let output = if stacking.contains('#') {
+        stacking
+    } else {
+        x11_command("xprop", display, xauthority, &["-root", "_NET_CLIENT_LIST"])?
+    };
     let ids: Vec<String> = output
         .split('#')
         .nth(1)
@@ -675,6 +685,50 @@ fn application_windows(
         }
     }
     Ok(applications)
+}
+
+pub(super) fn focus_window(display: &str, xauthority: &Path, window: u64) -> Result<(), String> {
+    focus_or_close(display, xauthority, &format!("0x{window:x}"), false)
+}
+
+pub(super) fn window_list(display: &str, xauthority: &Path) -> Option<Vec<Value>> {
+    let mut windows = application_windows(enumerate_windows(display, xauthority).ok()?, |id| {
+        x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &["-id", id, "_NET_WM_WINDOW_TYPE"],
+        )
+    })
+    .ok()?;
+    fill_geometry(display, xauthority, &mut windows);
+    Some(windows)
+}
+
+/// The window the X server currently reports active, with the same app,
+/// title and geometry fields as a window-list row.
+pub(super) fn focused_window(display: &str, xauthority: &Path) -> Option<Value> {
+    let mut windows = application_windows(enumerate_windows(display, xauthority).ok()?, |id| {
+        x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &["-id", id, "_NET_WM_WINDOW_TYPE"],
+        )
+    })
+    .ok()?;
+    fill_geometry(display, xauthority, &mut windows);
+    let focused = x11_command(
+        "xprop",
+        display,
+        xauthority,
+        &["-root", "_NET_ACTIVE_WINDOW"],
+    )
+    .ok()
+    .and_then(|output| active_window_id(&output))?;
+    windows
+        .into_iter()
+        .find(|window| window_number(window) == Some(focused))
 }
 
 impl Desktop {

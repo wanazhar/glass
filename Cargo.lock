@@ -1483,6 +1483,7 @@ dependencies = [
  "flate2",
  "fs2",
  "glass-mod-api",
+ "glass-redaction",
  "glass-tui",
  "httpdate",
  "image",
@@ -1552,6 +1553,7 @@ version = "0.3.14"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "glass-redaction",
  "glass-runtime-client",
  "libc",
  "regex-syntax",
@@ -1570,6 +1572,14 @@ dependencies = [
 [[package]]
 name = "glass-mod-api"
 version = "0.3.14"
+
+[[package]]
+name = "glass-redaction"
+version = "0.3.14"
+dependencies = [
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "glass-runtime-client"

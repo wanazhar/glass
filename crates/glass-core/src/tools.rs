@@ -344,6 +344,23 @@ fn bash_owned_sensitive_inner(
             .env("GC_AGENT_OWNER", hub.owner_id())
             .env("GC_AGENT_ACTOR", actor);
     }
+    let mut child_environment = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (key, value) in builder.get_envs() {
+        let key = key.to_string_lossy().into_owned();
+        if let Some(value) = value {
+            child_environment.insert(key, value.to_string_lossy().into_owned());
+        } else {
+            child_environment.remove(&key);
+        }
+    }
+    crate::requests::note_tool_child_environment(&call.id, child_environment.into_iter().collect());
     let mut child = match builder.spawn() {
         Ok(c) => c,
         Err(e) => {

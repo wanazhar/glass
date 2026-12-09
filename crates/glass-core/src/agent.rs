@@ -253,6 +253,7 @@ fn with_tool_bridge<R>(
                     None,
                     secrets.has_redactors(),
                 );
+                let _ = crate::requests::take_tool_child_environment(&id);
                 secrets.redact(&outcome.body)
             }
             "state" => state.apply(&inner).body,
@@ -441,6 +442,12 @@ pub struct Agent<'a> {
     loop_window: crate::loop_detect::LoopWindow,
     /// Count of tool calls run in this turn, for the read-staleness hint.
     tool_call_index: u64,
+    /// Execution start for every call that reached a tool chip, keyed because
+    /// concurrent batches finish out of order.
+    tool_starts: std::collections::HashMap<String, std::time::Instant>,
+    /// Exact child environment captured on bash worker threads, keyed by tool
+    /// call id until the central finishing path writes its diagnostic row.
+    worker_tool_environments: std::collections::HashMap<String, serde_json::Value>,
     /// Hashed schema identities for the exact provider tool catalogue in the
     /// current request; included in local diagnostics only after a failure.
     active_tool_catalog: Option<serde_json::Value>,
@@ -565,6 +572,9 @@ impl<'a> Agent<'a> {
 
     /// Open a tool chip in the default view.
     fn emit_tool_start(&mut self, call: &ToolCall) {
+        self.tool_starts
+            .entry(call.id.clone())
+            .or_insert_with(std::time::Instant::now);
         if let Some(live) = self.live.as_mut() {
             live.tool(&call.id, &call.name);
         }
@@ -685,6 +695,8 @@ impl<'a> Agent<'a> {
             live: None,
             loop_window: crate::loop_detect::LoopWindow::new(),
             tool_call_index: 0,
+            tool_starts: std::collections::HashMap::new(),
+            worker_tool_environments: std::collections::HashMap::new(),
             active_tool_catalog: None,
             request_tool_schemas: None,
             browser_backend: None,
@@ -2546,19 +2558,21 @@ impl<'a> Agent<'a> {
             let results = concurrency::execute(&plan, concurrency::MAX_PARALLEL, |i| {
                 let (inner, approval) = match parallel_bash_call(i, &by_index, &approvals) {
                     Ok(call) => call,
-                    Err(error) => return tools::Outcome::err(error),
+                    Err(error) => return (tools::Outcome::err(error), None),
                 };
                 if worker_cancel.load(std::sync::atomic::Ordering::Acquire) {
-                    return tools::Outcome::err("Cancelled before execution");
+                    return (tools::Outcome::err("Cancelled before execution"), None);
                 }
-                tools::bash_owned_sensitive(
+                let outcome = tools::bash_owned_sensitive(
                     inner,
                     &workspace,
                     &worker_cancel,
                     approval,
                     Some(&owner),
                     sensitive_capture,
-                )
+                );
+                let environment = crate::requests::take_tool_child_environment(&inner.id);
+                (outcome, environment)
             });
             let _ = tx.send(results);
         });
@@ -2577,11 +2591,19 @@ impl<'a> Agent<'a> {
 
         // Report in call order. `_` is the batch index; the results are already
         // sorted, so this is the same order the model would have seen inline.
-        let mut by_batch: std::collections::HashMap<usize, Result<tools::Outcome, _>> =
-            results.into_iter().collect();
+        let mut by_batch: std::collections::HashMap<
+            usize,
+            Result<(tools::Outcome, Option<serde_json::Value>), _>,
+        > = results.into_iter().collect();
         for (i, call) in calls.iter().enumerate() {
             match by_batch.remove(&i) {
-                Some(Ok(out)) => self.apply_bash_result(call, out),
+                Some(Ok((out, environment))) => {
+                    if let Some(environment) = environment {
+                        self.worker_tool_environments
+                            .insert(call.id.clone(), environment);
+                    }
+                    self.apply_bash_result(call, out)
+                }
                 Some(Err(concurrency::ToolPanicked)) => self.apply_bash_result(
                     call,
                     tools::Outcome::err(
@@ -3014,25 +3036,32 @@ impl<'a> Agent<'a> {
         let approvals = self.command_approvals(call);
         let owner = self.session.id.clone();
         let sensitive_capture = self.session.secrets.has_redactors();
+        let worker_call_id = call.id.clone();
         std::thread::spawn(move || {
             let inner = ToolCall {
-                id: "worker".into(),
+                id: worker_call_id,
                 name: "bash".into(),
                 arguments: args,
             };
-            let _ = tx.send(tools::bash_owned_sensitive(
+            let outcome = tools::bash_owned_sensitive(
                 &inner,
                 &workspace,
                 &worker_cancel,
                 &approvals,
                 Some(&owner),
                 sensitive_capture,
-            ));
+            );
+            let environment = crate::requests::take_tool_child_environment(&inner.id);
+            let _ = tx.send((outcome, environment));
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
 
         loop {
-            if let Ok(result) = rx.try_recv() {
+            if let Ok((result, environment)) = rx.try_recv() {
+                if let Some(environment) = environment {
+                    self.worker_tool_environments
+                        .insert(call.id.clone(), environment);
+                }
                 self.apply_bash_result(call, result);
                 return;
             }
@@ -3047,7 +3076,13 @@ impl<'a> Agent<'a> {
             if self.steer.is_some() {
                 cancel.store(true, std::sync::atomic::Ordering::Release);
                 // Wait for the owned process group to stop and preserve its result.
-                if let Ok(result) = rx.recv_timeout(std::time::Duration::from_secs(3)) {
+                if let Ok((result, environment)) =
+                    rx.recv_timeout(std::time::Duration::from_secs(3))
+                {
+                    if let Some(environment) = environment {
+                        self.worker_tool_environments
+                            .insert(call.id.clone(), environment);
+                    }
                     self.apply_bash_result(call, result);
                 } else {
                     self.finish_tool(
@@ -3912,6 +3947,19 @@ impl<'a> Agent<'a> {
             body: self.session.secrets.redact(&outcome.body),
             ..outcome
         };
+        let duration_ms = self
+            .tool_starts
+            .remove(&call.id)
+            .map(|started| started.elapsed().as_millis());
+        crate::requests::log_tool_call(
+            &self.session.path,
+            &self.session.id,
+            self.workspace,
+            call,
+            &outcome,
+            duration_ms,
+            self.worker_tool_environments.remove(&call.id),
+        );
         if call.name.starts_with("glass.browser.")
             && outcome.exit_code == Some(0)
             && let Ok(result) = serde_json::from_str::<serde_json::Value>(&outcome.body)
@@ -4311,7 +4359,6 @@ fn provider_tool_aliases(
         .map(|(name, _, _)| name.clone())
         .collect::<std::collections::HashSet<_>>();
     let mut aliases = std::collections::HashMap::new();
-    let mut next = 0_u64;
     for (name, description, _) in tools {
         if name
             .bytes()
@@ -4321,7 +4368,8 @@ fn provider_tool_aliases(
         }
         let original = name.clone();
         // A readable alias keeps the route legible to the model and anything
-        // that shows the name; the numbered form only breaks a collision.
+        // that shows the name; a stable hash only breaks collisions or length
+        // limits without degrading the name to an opaque number.
         let readable = original
             .chars()
             .map(|c| {
@@ -4336,13 +4384,30 @@ fn provider_tool_aliases(
             if !readable.is_empty() && readable.len() <= 64 && occupied.insert(readable.clone()) {
                 readable
             } else {
-                loop {
-                    let candidate = format!("glass_tool_{next}");
-                    next = next.saturating_add(1);
-                    if occupied.insert(candidate.clone()) {
-                        break candidate;
-                    }
+                // Collisions and overlong names still carry the route in a
+                // readable form. A short stable hash disambiguates them without
+                // ever degrading the catalogue to opaque numbered tool names.
+                let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+                for byte in original.as_bytes() {
+                    hash ^= u64::from(*byte);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
                 }
+                let suffix = format!("_{hash:08x}");
+                let base_len = 64usize.saturating_sub(suffix.len());
+                let mut base = readable.chars().take(base_len).collect::<String>();
+                if base.is_empty() {
+                    base.push_str("glass_route");
+                }
+                let mut candidate = format!("{base}{suffix}");
+                let mut collision = 0_u64;
+                while !occupied.insert(candidate.clone()) {
+                    collision = collision.saturating_add(1);
+                    let suffix = format!("_{hash:08x}_{collision:x}");
+                    let base_len = 64usize.saturating_sub(suffix.len());
+                    let base = readable.chars().take(base_len).collect::<String>();
+                    candidate = format!("{base}{suffix}");
+                }
+                candidate
             };
         *name = alias.clone();
         // Provider wire names must use the restricted identifier alphabet,

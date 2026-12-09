@@ -185,7 +185,7 @@ pub(super) fn start_or_attach(
             environment.as_str(),
         ])
         .env_clear()
-        .env("PATH", super::process::MANAGED_CHILD_PATH)
+        .env("PATH", super::process::managed_user_path())
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))

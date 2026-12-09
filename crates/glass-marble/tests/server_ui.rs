@@ -3860,7 +3860,25 @@ fn blocked_group_admission(stop: bool) {
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(fixture.state.lock().unwrap().tasks.is_empty());
+            loop {
+                let settled = fixture.state.lock().unwrap().tasks.iter().any(|task| {
+                    task.prompt == "Start the work"
+                        && matches!(task.status.as_str(), "cancelled" | "interrupted" | "failed")
+                });
+                if settled {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "stopped group round never reached a terminal status"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The first resume arrived while the cancellation was still in
+            // flight, so resume again now that it settled: a stopped round is
+            // retried against the released engine instead of abandoned.
+            assert_eq!(server.handle("POST", "/api/control/resume", "").0, 200);
+            assert_eq!(fixture.completed("Start the work").marble_id, "lead");
         } else {
             let mut state = fixture.state.lock().unwrap();
             state

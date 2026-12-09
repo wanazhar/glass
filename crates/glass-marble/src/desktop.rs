@@ -719,7 +719,10 @@ impl DesktopProxy {
                         .unwrap_or(&canonical_path)
                         .to_string_lossy()
                         .to_string();
-                    result["path"] = json!(attach_path.clone());
+                    // `path` is the absolute capture location — the first field
+                    // a model reaches for — while `attachPath` stays the
+                    // workspace-relative form glass.reply.attach also accepts.
+                    result["path"] = json!(canonical_path.to_string_lossy().to_string());
                     result["attachPath"] = json!(attach_path);
                     result["absolutePath"] = json!(canonical_path.to_string_lossy().to_string());
                     result["captureId"] = json!(
@@ -1203,7 +1206,7 @@ mod tests {
         let request = server.join().unwrap();
         assert_eq!(request["action"], "input");
         assert_eq!(request["value"]["action"], "pointer-click");
-        assert!(request["value"]["app"].is_null());
+        assert_eq!(request["value"]["app"], "Firefox");
         let _ = std::fs::remove_dir_all(root);
     }
 

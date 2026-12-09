@@ -1044,7 +1044,7 @@ mod tests {
             group_round: false,
             pebbles: 0,
         });
-        assert!(text.contains("web_search (Web search)"));
+        assert!(text.contains("web_search (call exactly as `web_search`; Web search)"));
         assert!(!text.contains("web_fetch (Read a web page)"));
         assert!(text.contains("Other Marbles you can ask: Finance"));
         assert!(text.contains("cannot hand off"));

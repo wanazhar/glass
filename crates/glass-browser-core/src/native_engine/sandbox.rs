@@ -3,6 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use tokio::process::{Child, Command};
 
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const MAX_NATIVE_CONTENT_ADDRESS_SPACE_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(crate) struct NativeContentSandbox {
@@ -64,12 +65,12 @@ pub(crate) fn prepare_worker_command(
     }
     #[cfg(target_os = "macos")]
     {
-        return prepare_macos(worker_path, storage_path, allowed_file_roots);
+        prepare_macos(worker_path, storage_path, allowed_file_roots)
     }
     #[cfg(windows)]
     {
         let _ = (storage_path, allowed_file_roots);
-        return prepare_windows(worker_path);
+        prepare_windows(worker_path)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

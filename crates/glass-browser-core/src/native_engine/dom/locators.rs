@@ -182,12 +182,8 @@ pub(super) fn supported_role(value: &str) -> Option<&'static str> {
 }
 
 pub(super) fn has_hidden_signal(attributes: &BTreeMap<String, String>) -> bool {
-    if attributes.contains_key("hidden")
+    attributes.contains_key("hidden")
         || attributes
             .get("aria-hidden")
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    {
-        return true;
-    }
-    false
 }

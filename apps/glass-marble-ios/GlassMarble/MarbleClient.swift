@@ -759,7 +759,16 @@ final class MarbleClient: @unchecked Sendable {
             method: "POST",
             body: input.encoded()
         )
-        _ = try await fetchData(request)
+        let data = try await fetchData(request)
+        // The host reports a refused injection as a successful response with
+        // sent=false — a keyboard tap into an unfocused desktop otherwise
+        // vanishes without the phone ever saying why.
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["sent"] as? Bool == false
+        {
+            let reason = object["reason"] as? String ?? "the desktop did not accept the input"
+            throw MarbleClientError.conflict(reason)
+        }
     }
 
     struct MarbleDraft: Codable {

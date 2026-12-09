@@ -158,13 +158,32 @@ fn default_tool_rows_survive_success_and_refusal_reload() {
         let root = workspace(&format!("tool-row-{status}"));
         let script = write_fake_runtime(&root);
         let product = Arc::new(Mutex::new(ProductState::default()));
-        let mut conversation = spawn_conversation(
+        // The workspace profile auto-allows low-risk reads, so the refusal
+        // half drives a write: writes still answer to the host posture.
+        let tool = if status == "ok" {
+            "glass.workspace.list"
+        } else {
+            "glass.workspace.write"
+        };
+        let mut python = Command::new("python3");
+        python.arg(&script).arg("runtime").arg("--tool").arg(tool);
+        if status != "ok" {
+            python
+                .arg("--path")
+                .arg("notes.md")
+                .arg("--content")
+                .arg("a denied write");
+        }
+        let mut conversation = Conversation::spawn_with_router(
+            python,
             &root,
-            &script,
             &root.join("sessions"),
             host,
             ApprovalInbox::default(),
+            ToolRouter::new(&root).unwrap(),
+            EventBus::default(),
         )
+        .unwrap()
         .with_product(product.clone());
         let reply = run_turn(
             &turn("inspect", None),
@@ -182,7 +201,7 @@ fn default_tool_rows_survive_success_and_refusal_reload() {
                 .iter()
                 .any(|entry| entry.task_id == reply.task_id
                     && entry.kind == "tool"
-                    && entry.text == format!("glass.workspace.list · {status}"))
+                    && entry.text == format!("{tool} · {status}"))
         );
         conversation.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(root);

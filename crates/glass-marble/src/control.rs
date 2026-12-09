@@ -2188,7 +2188,8 @@ impl ControlState {
             self.grants
                 .iter()
                 .filter(|grant| {
-                    grant.scope_kind == GrantScopeKind::Origin
+                    !grant.expired()
+                        && grant.scope_kind == GrantScopeKind::Origin
                         && grant.tool.starts_with("glass.browser.")
                 })
                 .filter_map(|grant| origin_host(&grant.scope_value))

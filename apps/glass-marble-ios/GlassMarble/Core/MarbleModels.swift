@@ -65,7 +65,7 @@ struct MarbleConversation: Codable, Identifiable, Equatable {
     var groupName: String? = nil
 
     var displayTitle: String { title.isEmpty ? "New chat" : title }
-    var isEveryoneSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") }
+    var isInternalSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") || id.hasPrefix("ticket-session-") }
 }
 
 struct MarbleTask: Decodable, Identifiable, Equatable {
@@ -98,13 +98,14 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var conversationId: String? = nil
     var category: MarbleNeedsYouCategory? = nil
     var detail: String? = nil
+    var reason: String? = nil
     var signIn: MarbleApprovalSignIn? = nil
     var rememberable = true
 
     var id: String { requestId }
 
     private enum CodingKeys: String, CodingKey {
-        case requestId, callId, tool, arguments, conflict, conversationId, category, detail, signIn, rememberable
+        case requestId, callId, tool, arguments, conflict, conversationId, category, detail, reason, signIn, rememberable
     }
 
     init(
@@ -116,6 +117,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         conversationId: String? = nil,
         category: MarbleNeedsYouCategory? = nil,
         detail: String? = nil,
+        reason: String? = nil,
         signIn: MarbleApprovalSignIn? = nil,
         rememberable: Bool = true
     ) {
@@ -127,6 +129,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         self.conversationId = conversationId
         self.category = category
         self.detail = detail
+        self.reason = reason
         self.signIn = signIn
         self.rememberable = rememberable
     }
@@ -141,6 +144,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId)
         category = try container.decodeIfPresent(MarbleNeedsYouCategory.self, forKey: .category)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
         signIn = try? container.decode(MarbleApprovalSignIn.self, forKey: .signIn)
         rememberable = try container.decodeIfPresent(Bool.self, forKey: .rememberable) ?? true
     }
@@ -190,16 +194,39 @@ struct MarbleApprovalSignIn: Decodable, Equatable {
     }
 }
 
-struct MarbleApprovalDecisionBody: Encodable, Equatable {
-    var remember: Bool?
-    var credentials: [String: String]?
+enum MarbleApprovalGrantMode: String, Codable, Equatable {
+    case once
+    case session
+    case always
+}
 
-    init(remember: Bool = false, credentials: [String: String]? = nil) {
-        self.remember = remember ? true : nil
+struct MarbleApprovalDecisionBody: Encodable, Equatable {
+    var grantMode: MarbleApprovalGrantMode
+    var credentials: [String: String]?
+    var sessionDurationMs: UInt64 = 2 * 60 * 60 * 1000
+
+    init(grantMode: MarbleApprovalGrantMode = .once, credentials: [String: String]? = nil) {
+        self.grantMode = grantMode
         self.credentials = credentials?.isEmpty == false ? credentials : nil
     }
 
-    var isEmpty: Bool { remember == nil && credentials == nil }
+    private enum CodingKeys: String, CodingKey { case remember, credentials, expiresInMs }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch grantMode {
+        case .once:
+            break
+        case .session:
+            try container.encode("session", forKey: .remember)
+            try container.encode(sessionDurationMs, forKey: .expiresInMs)
+        case .always:
+            try container.encode(true, forKey: .remember)
+        }
+        try container.encodeIfPresent(credentials, forKey: .credentials)
+    }
+
+    var isEmpty: Bool { grantMode == .once && credentials == nil }
 }
 
 struct MarbleToolDetails: Codable, Equatable {
@@ -440,8 +467,22 @@ struct MarbleGrant: Decodable, Identifiable, Equatable {
     var pathPrefix: String
     var createdAt: UInt64
     var uses: UInt64
+    var scopeKind: String = "path"
+    var scopeValue: String = ""
+    var expiresAt: UInt64? = nil
 
-    var scopeLabel: String { pathPrefix.isEmpty ? "whole workspace" : pathPrefix }
+    var scopeLabel: String {
+        let base: String
+        switch scopeKind {
+        case "app", "origin":
+            base = scopeValue.isEmpty ? (pathPrefix.isEmpty ? "everywhere" : pathPrefix) : scopeValue
+        default:
+            base = scopeValue.isEmpty
+                ? (pathPrefix.isEmpty ? "whole workspace" : pathPrefix)
+                : scopeValue
+        }
+        return expiresAt == nil ? base : "\(base) · this session"
+    }
 }
 
 /// One journalled control decision.
@@ -1049,6 +1090,7 @@ struct MarbleEventData: Decodable, Equatable {
     var origin: String? = nil
     var app: String? = nil
     var summary: String? = nil
+    var taskPrompt: String? = nil
     var thumbnailAttachmentId: String? = nil
     var at: MarbleEventTimestamp? = nil
     var holder: MarbleDesktopHolder? = nil
@@ -1059,6 +1101,7 @@ struct MarbleEventData: Decodable, Equatable {
         case thread, text, delta, output, tool, name, title, callId, arguments, isError, elapsedMs, durationMs, exitCode, message, status, revision
         case taskId, reason, cancelled, requestId, approved, stopped, refused, cleared, deleted, restored, sender, failure
         case marble, origin, app, summary, holder, queue, needsUser
+        case taskPrompt = "task_prompt"
         case thumbnailAttachmentId
         case at
         case threadId = "thread_id"

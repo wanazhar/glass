@@ -1,0 +1,249 @@
+import Foundation
+
+/// Redacted on-device diagnostic journal uploaded to the Marble host.
+///
+/// The journal is local debugging data, not analytics. Every value passes
+/// through the redactor before it touches disk; upload cursors advance only
+/// after the host accepts a batch, so a dead network does not silently drop
+/// the records needed to debug the phone side.
+final class MarbleDiagnostics: @unchecked Sendable {
+    static let shared = MarbleDiagnostics()
+
+    private let queue = DispatchQueue(label: "marble.diagnostics", qos: .utility)
+    private let fileURL: URL
+    private let offsetKey = "marble.diagnostics.uploadOffset"
+    private let deviceKey = "marble.diagnostics.deviceId"
+    private let maxBytes = 16 * 1024 * 1024
+    private var uploadInFlight = false
+    private var lastUploadAttempt = Date.distantPast
+
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let directory = base.appendingPathComponent("MarbleDiagnostics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        fileURL = directory.appendingPathComponent("diagnostics.jsonl")
+    }
+
+    var deviceId: String {
+        if let existing = UserDefaults.standard.string(forKey: deviceKey), !existing.isEmpty {
+            return existing
+        }
+        let created = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(created, forKey: deviceKey)
+        return created
+    }
+
+    func log(_ kind: String, fields: [String: Any] = [:]) {
+        let record = redactedRecord(kind: kind, fields: fields)
+        queue.async { self.append(record) }
+    }
+
+    private func redactedRecord(kind: String, fields: [String: Any]) -> [String: Any] {
+        [
+            "kind": kind,
+            "timestampUnixMs": UInt64(Date().timeIntervalSince1970 * 1000),
+            "component": "ios",
+            "fields": redactValue(fields),
+        ]
+    }
+
+    /// Flush pending records when the host connection is live. Calls are
+    /// throttled and coalesced; failure leaves the byte cursor unchanged.
+    func flush(using client: MarbleClient, force: Bool = false) {
+        queue.async {
+            guard !self.uploadInFlight else { return }
+            guard force || Date().timeIntervalSince(self.lastUploadAttempt) >= 10 else { return }
+            self.lastUploadAttempt = Date()
+            guard let batch = self.pendingBatch() else {
+                self.uploadInFlight = false
+                return
+            }
+            guard !batch.records.isEmpty else {
+                if batch.endOffset > UserDefaults.standard.integer(forKey: self.offsetKey) {
+                    self.markUploadedThrough(batch.endOffset)
+                }
+                self.uploadInFlight = false
+                return
+            }
+            self.uploadInFlight = true
+            let deviceId = self.deviceId
+            Task {
+                var uploadError: String?
+                let accepted: Int?
+                do {
+                    accepted = try await client.uploadDiagnostics(deviceId: deviceId, records: batch.records)
+                } catch {
+                    accepted = nil
+                    uploadError = String(describing: error)
+                }
+                self.queue.async {
+                    self.uploadInFlight = false
+                    self.append(self.redactedRecord(
+                        kind: "diagnostics_upload",
+                        fields: [
+                            "status": accepted != nil ? "accepted" : "failed",
+                            "accepted": accepted ?? 0,
+                            "records": batch.records.count,
+                            "endOffset": batch.endOffset,
+                            "error": uploadError ?? "",
+                        ]
+                    ))
+                    if accepted == batch.records.count {
+                        self.markUploadedThrough(batch.endOffset)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Batch {
+        var records: [[String: Any]]
+        var endOffset: Int
+    }
+
+    /// The file is an append-only outbox. Bytes before the cursor were already
+    /// accepted by the host; bytes after it are candidates for the next batch.
+    private func pendingBatch() -> Batch? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        var offset = UserDefaults.standard.integer(forKey: offsetKey)
+        if offset < 0 || offset > data.count {
+            offset = 0
+            UserDefaults.standard.set(0, forKey: offsetKey)
+        }
+        guard offset < data.count else { return Batch(records: [], endOffset: offset) }
+        let pending = data.subdata(in: offset..<data.count)
+        var records: [[String: Any]] = []
+        var consumed = 0
+        let maxBatchBytes = 128 * 1024
+        for line in pending.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            if !records.isEmpty && consumed + line.count + 1 > maxBatchBytes { break }
+            consumed = min(pending.count, consumed + line.count + 1)
+            // A pathological oversize line must not poison the outbox forever;
+            // ordinary diagnostic rows are orders of magnitude smaller.
+            if line.count <= maxBatchBytes / 2,
+               let object = try? JSONSerialization.jsonObject(with: line),
+               let record = object as? [String: Any] {
+                records.append(record)
+            }
+            if records.count >= 256 { break }
+        }
+        return Batch(records: records, endOffset: offset + consumed)
+    }
+
+    private func markUploadedThrough(_ endOffset: Int) {
+        UserDefaults.standard.set(endOffset, forKey: offsetKey)
+        guard let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size == endOffset else { return }
+        try? FileManager.default.removeItem(at: fileURL)
+        UserDefaults.standard.set(0, forKey: offsetKey)
+    }
+
+    private func append(_ record: [String: Any]) {
+        if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           size >= maxBytes {
+            // The outbox compacts away once uploaded. Reaching the cap means
+            // the phone has been offline for a long time; keep the newest half
+            // rather than letting diagnostics consume unbounded storage.
+            if let data = try? Data(contentsOf: fileURL), data.count > maxBytes / 2 {
+                let keep = Data(data.suffix(maxBytes / 2))
+                try? keep.write(to: fileURL, options: .atomic)
+                UserDefaults.standard.set(0, forKey: offsetKey)
+            }
+        }
+        guard JSONSerialization.isValidJSONObject(record),
+              var bytes = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return }
+        bytes.append(UInt8(ascii: "\n"))
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
+        guard let handle = try? FileHandle(forWritingTo: fileURL) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: bytes)
+        } catch {
+            // Diagnostics must never break the product path they describe.
+        }
+    }
+
+    // MARK: - Redaction
+
+    private func sensitiveKey(_ key: String) -> Bool {
+        let normalized = key.lowercased().filter { character in
+            character.isASCII && (character.isLetter || character.isNumber)
+        }
+        return normalized.contains("apikey")
+            || normalized.contains("token")
+            || normalized.contains("secret")
+            || normalized.contains("password")
+            || normalized.contains("passwd")
+            || normalized.contains("credential")
+            || normalized.contains("authorization")
+            || normalized.contains("authheader")
+            || normalized.contains("cookie")
+            || normalized.contains("pairingcode")
+            || normalized.contains("ownercode")
+            || normalized.contains("privatekey")
+            || normalized == "code"
+            || normalized == "sig"
+            || normalized == "signature"
+    }
+
+    private func redactValue(_ value: Any) -> Any {
+        if let object = value as? [String: Any] {
+            var redacted: [String: Any] = [:]
+            for (key, nested) in object {
+                redacted[key] = sensitiveKey(key) ? "[redacted]" : redactValue(nested)
+            }
+            return redacted
+        }
+        if let array = value as? [Any] {
+            return array.map { redactValue($0) }
+        }
+        if let string = value as? String {
+            return redactText(string)
+        }
+        if value is NSNull || value is NSNumber {
+            return value
+        }
+        return String(describing: value)
+    }
+
+    private static let textPatterns: [(NSRegularExpression, String)] = [
+        (#"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"#, "$1[redacted]"),
+        (#"sk-[A-Za-z0-9_-]{12,}"#, "[redacted]"),
+        (#"ghp_[A-Za-z0-9_]{12,}"#, "[redacted]"),
+        (#"github_pat_[A-Za-z0-9_]{12,}"#, "[redacted]"),
+        (#"xox[baprs]-[A-Za-z0-9-]{10,}"#, "[redacted]"),
+        (#"glpat-[A-Za-z0-9_-]{20,}"#, "[redacted]"),
+        (#"hf_[A-Za-z0-9]{20,}"#, "[redacted]"),
+        (#"AIza[0-9A-Za-z_-]{35}"#, "[redacted]"),
+        (#"AKIA[0-9A-Z]{16}"#, "[redacted]"),
+        (#"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[redacted]"),
+        (#"(?i)((?:api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|secret|password|passwd|credential|pairing[-_ ]?code|owner[-_ ]?code|authorization|cookie)[\"']?\s*[:=]\s*[\"']?)[^\s,\"'}]{4,}"#, "$1[redacted]"),
+        (#"(?i)((?:pairing|owner)[-_ ]?code[\"']?\s+(?:is\s+)?[\"']?)[A-Za-z0-9-]{4,}"#, "$1[redacted]"),
+        (#"(?i)((?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-token|signature|sig|token|access_token|code|password|passwd|secret|key)=)[^&\s]{4,}"#, "$1[redacted]"),
+        (#"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#, "[redacted-private-key]"),
+        (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, "[redacted-email]"),
+        (#"\+[1-9]\d[\d .()-]{6,}\d"#, "[redacted-phone]"),
+        (#"\b\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b"#, "[redacted-phone]"),
+        (#"\b(?:\d{4}[ -]){3}\d{4}\b"#, "[redacted-card]"),
+    ].compactMap { entry in
+        guard let expression = try? NSRegularExpression(pattern: entry.0) else { return nil }
+        return (expression, entry.1)
+    }
+
+    private func redactText(_ text: String) -> String {
+        var redacted = text
+        for (expression, replacement) in Self.textPatterns {
+            let range = NSRange(redacted.startIndex..<redacted.endIndex, in: redacted)
+            redacted = expression.stringByReplacingMatches(
+                in: redacted,
+                range: range,
+                withTemplate: replacement
+            )
+        }
+        return redacted
+    }
+}

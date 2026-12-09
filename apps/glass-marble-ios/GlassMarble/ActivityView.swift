@@ -73,9 +73,9 @@ struct ActivityView: View {
                         sectionHeader("Needs you", count: pendingApprovals.count, accent: MarbleTheme.waiting)
                         VStack(spacing: MarbleSurfaceMetrics.spacing) {
                             ForEach(pendingApprovals) { approval in
-                                ApprovalCard(approval: approval) { allow, remember, credentials in
+                                ApprovalCard(approval: approval) { allow, grantMode, credentials in
                                     let succeeded = await store.decide(
-                                        approval, allow: allow, remember: remember, credentials: credentials
+                                        approval, allow: allow, grantMode: grantMode, credentials: credentials
                                     )
                                     let needsDesktopSignIn = MarbleApprovalFlow.flow(for: approval).takesDesktopControl
                                     if succeeded, allow, needsDesktopSignIn {

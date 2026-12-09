@@ -237,7 +237,7 @@ private struct MarbleLinkPreviewCard: View {
     }
 
     private func loadMetadata() async {
-        guard let url else { return }
+        guard url != nil else { return }
         do {
             let result = try await store.loadLinkPreview(url: link.url)
             guard !Task.isCancelled else { return }

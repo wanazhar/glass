@@ -708,6 +708,7 @@ enum MarbleNeedsYouCategory: String, Codable, Equatable {
     case sendAsUser = "send_as_user"
     case delete
     case irreversible
+    case desktopControl = "desktop_control"
 }
 
 enum MarbleApprovalFlow: Equatable {
@@ -793,6 +794,8 @@ enum MarbleNeedsYouPresentation {
             return subject.isEmpty ? "Ready to delete this item — confirm?" : "Ready to \(subject) — confirm?"
         case .irreversible:
             return subject.isEmpty ? "Ready to make this change — confirm?" : "Ready to \(subject) — confirm?"
+        case .desktopControl:
+            return subject.isEmpty ? "Ready to control the computer — confirm?" : "Ready to \(subject) — confirm?"
         }
     }
 
@@ -808,6 +811,7 @@ enum MarbleNeedsYouPresentation {
         case .sendAsUser: return "send a message"
         case .delete: return "delete an item"
         case .irreversible: return "confirm a change"
+        case .desktopControl: return "control the computer"
         }
     }
 
@@ -825,6 +829,8 @@ enum MarbleNeedsYouPresentation {
             return MarbleNeedsYouActions(main: "Delete", secondary: "Keep", mainIsDestructive: true)
         case .irreversible:
             return MarbleNeedsYouActions(main: "Continue", secondary: "Not now", mainIsDestructive: true)
+        case .desktopControl:
+            return MarbleNeedsYouActions(main: "Allow", secondary: "Deny", mainIsDestructive: false)
         }
     }
 
@@ -866,6 +872,7 @@ enum MarbleNeedsYouPresentation {
             case .sendAsUser: action = "You declined to send the message"
             case .delete: action = "You declined the deletion"
             case .irreversible: action = "You declined the change"
+            case .desktopControl: action = "You declined computer control"
             case .signIn: action = "You declined sign-in"
             }
             return "\(action) · \(time)"
@@ -894,6 +901,8 @@ enum MarbleNeedsYouPresentation {
                 : "You deleted it"
         case .irreversible:
             action = "You confirmed the change"
+        case .desktopControl:
+            action = "You allowed computer control"
         }
         return "\(action) · \(time)"
     }

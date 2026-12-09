@@ -34,11 +34,13 @@ struct MarbleNotificationCursor: Codable, Equatable {
 
     private var lastNotifiedEntry: EntryKey?
     private var recentEntries: [EntryKey] = []
+    private var recentReplyKeys: [String]?
     var lastSeenMessageID: String? { recentEntries.last?.id }
     var lastNotifiedMessageID: String? { lastNotifiedEntry?.id }
 
     struct Reply: Equatable {
         let entry: EntryKey
+        let dedupeKey: String
         let title: String
         let text: String
     }
@@ -50,11 +52,26 @@ struct MarbleNotificationCursor: Codable, Equatable {
               let text = event.data.text, !text.isEmpty,
               let kind = event.data.entryKind, kind == "assistant" || kind == "failure" else { return nil }
         let entry = EntryKey(conversationId: event.conversationId, id: id)
-        guard entry != lastNotifiedEntry, !recentEntries.contains(entry) else { return nil }
+        let taskId = event.data.taskId ?? event.taskId
+        let replyKey = taskId.isEmpty ? "\(event.conversationId)|\(id)|\(kind)" : "\(taskId)|\(kind)"
+        var replyKeys = recentReplyKeys ?? []
+        guard entry != lastNotifiedEntry,
+              !recentEntries.contains(entry),
+              !replyKeys.contains(replyKey) else { return nil }
         recentEntries.append(entry)
         if recentEntries.count > 128 { recentEntries.removeFirst() }
+        replyKeys.append(replyKey)
+        if replyKeys.count > 128 { replyKeys.removeFirst() }
+        recentReplyKeys = replyKeys
         guard let liveAfter, event.sequence > liveAfter else { return nil }
-        return Reply(entry: entry, title: kind == "failure" ? "Marble hit a problem" : "New reply from Marble", text: text)
+        let sender = event.data.sender?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speaker = sender?.isEmpty == false ? sender! : "Marble"
+        return Reply(
+            entry: entry,
+            dedupeKey: replyKey,
+            title: kind == "failure" ? "\(speaker) hit a problem" : "\(speaker) replied",
+            text: text
+        )
     }
 
     mutating func notified(_ entry: EntryKey) {

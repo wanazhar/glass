@@ -78,6 +78,7 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
             )
             activityConnectedAt = connectedAt
             startActivityHeartbeat()
+            if let activity { logActivity(action: "start", activity: activity) }
             return true
         } catch {
             Self.log.debug("Could not start connection Live Activity: \(error.localizedDescription, privacy: .public)")
@@ -94,6 +95,7 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
         activityConnectedAt = connectedAt
         let content = activityContent(connectedAt: connectedAt)
         Task { await activity.update(content) }
+        logActivity(action: "update", activity: activity)
     }
 
     private func startActivityHeartbeat() {
@@ -102,8 +104,21 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
                 guard let self, let activity = self.activity else { return }
                 await activity.update(self.activityContent(connectedAt: self.activityConnectedAt))
+                self.logActivity(action: "heartbeat", activity: activity)
             }
         }
+    }
+
+    private func logActivity(action: String, activity: Activity<MarbleConnectionActivityAttributes>) {
+        MarbleDiagnostics.shared.log("live_activity_post", fields: [
+            "type": "connection",
+            "action": action,
+            "activityId": activity.id,
+            "dedupeKey": "connection|\(activity.attributes.host)",
+            "eventId": "connection|\(activity.id)|\(UInt64(Date().timeIntervalSince1970 * 1000))",
+            "host": activity.attributes.host,
+            "connected": activityConnectedAt != nil,
+        ])
     }
 
     private func activityContent(connectedAt: Date?) -> ActivityContent<MarbleConnectionActivityAttributes.ContentState> {
@@ -120,6 +135,7 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
         guard let activity else { return }
         self.activity = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        logActivity(action: "end", activity: activity)
     }
 
     static func endActivitiesFromPreviousLaunch() {
@@ -127,6 +143,14 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
         Task {
             for activity in activities {
                 await activity.end(nil, dismissalPolicy: .immediate)
+                MarbleDiagnostics.shared.log("live_activity_post", fields: [
+                    "type": "connection",
+                    "action": "end_previous_launch",
+                    "activityId": activity.id,
+                    "dedupeKey": "connection|\(activity.attributes.host)",
+                    "eventId": "connection|\(activity.id)|previous-launch",
+                    "host": activity.attributes.host,
+                ])
             }
         }
     }
@@ -141,6 +165,14 @@ final class MarbleBackgroundConnection: NSObject, @preconcurrency CLLocationMana
             defer { ended.signal() }
             for activity in activities {
                 await activity.end(nil, dismissalPolicy: .immediate)
+                MarbleDiagnostics.shared.log("live_activity_post", fields: [
+                    "type": "connection",
+                    "action": "end_before_termination",
+                    "activityId": activity.id,
+                    "dedupeKey": "connection|\(activity.attributes.host)",
+                    "eventId": "connection|\(activity.id)|termination",
+                    "host": activity.attributes.host,
+                ])
             }
         }
         _ = ended.wait(timeout: .now() + .milliseconds(300))

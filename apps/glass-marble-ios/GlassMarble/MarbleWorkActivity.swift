@@ -39,6 +39,13 @@ final class MarbleWorkActivity {
                     presentation = Presentation(activity: activity, content: activity.content)
                 } else {
                     enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
+                    MarbleDiagnostics.shared.log("live_activity_post", fields: [
+                        "type": "work",
+                        "action": "end_stale",
+                        "activityId": activity.id,
+                        "dedupeKey": "work|\(activity.attributes.hostID)|stale",
+                        "eventId": "work|\(activity.id)|stale",
+                    ])
                 }
             }
             self.hostID = hostID
@@ -78,11 +85,13 @@ final class MarbleWorkActivity {
             self.presentation = presentation
             let activity = presentation.activity
             enqueue { await activity.update(content) }
+            log(action: "update", state: aggregate, activityId: activity.id)
         } else if change == .start, canStart, !running.isSubset(of: dismissedTasks),
                   ActivityAuthorizationInfo().areActivitiesEnabled {
             do {
                 let activity = try LiveActivity.request(attributes: .init(hostID: hostID), content: content, pushType: nil)
                 presentation = Presentation(activity: activity, content: content)
+                log(action: "start", state: aggregate, activityId: activity.id)
             } catch {
                 Self.log.debug("Could not start work Live Activity: \(error.localizedDescription, privacy: .public)")
             }
@@ -93,9 +102,25 @@ final class MarbleWorkActivity {
         if let presentation {
             let activity = presentation.activity
             enqueue { await activity.end(nil, dismissalPolicy: .immediate) }
+            log(action: "end", state: presentation.content.state, activityId: activity.id)
         }
         presentation = nil
         dismissedTasks.removeAll()
+    }
+
+    private func log(action: String, state: State, activityId: String) {
+        let taskIds = state.aggregateTaskIDs ?? [state.taskID]
+        MarbleDiagnostics.shared.log("live_activity_post", fields: [
+            "type": "work",
+            "action": action,
+            "activityId": activityId,
+            "dedupeKey": "work|\(hostID ?? "")|\(taskIds.joined(separator: ","))",
+            "eventId": taskIds.joined(separator: ","),
+            "taskCount": taskIds.count,
+            "agentName": state.agentName,
+            "phase": state.phase.rawValue,
+            "needsYouReason": state.needsYouReason ?? "",
+        ])
     }
 
     private func enqueue(_ update: @escaping @MainActor () async -> Void) {

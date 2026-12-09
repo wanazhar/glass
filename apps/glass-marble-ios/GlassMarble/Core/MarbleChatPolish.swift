@@ -211,7 +211,7 @@ enum MarbleOpenChats {
 
     static func orderedIDs(stored: [String]?, conversations: [MarbleConversation]) -> [String] {
         let available = conversations
-            .filter { $0.archived != true && !$0.isEveryoneSession }
+            .filter { $0.archived != true && !$0.isInternalSession }
             .sorted { $0.updatedAt > $1.updatedAt }
         guard let stored else { return available.map(\.id) }
         let availableIDs = Set(available.map(\.id))

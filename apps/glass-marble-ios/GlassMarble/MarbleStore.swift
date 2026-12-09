@@ -318,6 +318,10 @@ final class MarbleStore: ObservableObject {
     func start() {
         guard onboarded, !started else { return }
         started = true
+        MarbleDiagnostics.shared.log("app_start", fields: [
+            "host": endpoint?.displayHost ?? "",
+            "commit": Self.appCommit ?? "",
+        ])
         startPathMonitor()
         let oldActivities = Activity<MarbleConnectionActivityAttributes>.activities
         Task {
@@ -412,6 +416,7 @@ final class MarbleStore: ObservableObject {
     func appBecameActive() {
         let wasBackgrounded = appInBackground
         appInBackground = false
+        MarbleDiagnostics.shared.log("app_active", fields: ["wasBackgrounded": wasBackgrounded])
         endWorkBackgroundTask()
         if activityStartedForTransition, !wasBackgrounded {
             backgroundConnection.endActivity()
@@ -429,6 +434,10 @@ final class MarbleStore: ObservableObject {
 
     func appDidEnterBackground() {
         appInBackground = true
+        MarbleDiagnostics.shared.log("app_background", fields: [
+            "keepingAlive": backgroundConnection.isKeepingAlive,
+            "workActivity": workActivity.hasActivity,
+        ])
         if workActivity.hasActivity, !backgroundConnection.isKeepingAlive {
             // Give the active turn a bounded window to deliver its settlement to ActivityKit.
             workBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Marble turn activity") { [weak self] in
@@ -2148,7 +2157,7 @@ final class MarbleStore: ObservableObject {
     func decide(
         _ approval: MarbleApproval,
         allow: Bool,
-        remember: Bool = false,
+        grantMode: MarbleApprovalGrantMode = .once,
         credentials: [String: String]? = nil
     ) async -> Bool {
         guard let client else { return false }
@@ -2157,13 +2166,21 @@ final class MarbleStore: ObservableObject {
             try await client.decide(
                 requestId: approval.requestId,
                 allow: allow,
-                remember: remember && approval.rememberable,
+                grantMode: approval.rememberable ? grantMode : .once,
                 credentials: credentials
             )
             succeeded = true
         } catch {
             presentError(error)
         }
+        MarbleDiagnostics.shared.log("approval_decision_sent", fields: [
+            "requestId": approval.requestId,
+            "tool": approval.tool,
+            "allow": allow,
+            "grantMode": (approval.rememberable ? grantMode : .once).rawValue,
+            "succeeded": succeeded,
+            "conversationId": approval.conversationId ?? "",
+        ])
         await refresh()
         return succeeded
     }
@@ -2752,12 +2769,26 @@ final class MarbleStore: ObservableObject {
         content.body = String(body.prefix(180))
         content.sound = .default
         content.userInfo = ["marble": ["conversationId": conversationId]]
+        let notificationIdentifier = "marble.needsyou.\(id)"
+        let notificationTitle = content.title
+        let notificationBody = content.body
         let request = UNNotificationRequest(
-            identifier: "marble.needsyou.\(id)",
+            identifier: notificationIdentifier,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        UNUserNotificationCenter.current().add(request) { error in
+            MarbleDiagnostics.shared.log("local_notification_post", fields: [
+                "type": "needs_you",
+                "status": error == nil ? "posted" : "failed",
+                "error": error?.localizedDescription ?? "",
+                "dedupeKey": notificationIdentifier,
+                "eventId": id,
+                "conversationId": conversationId,
+                "title": notificationTitle,
+                "body": notificationBody,
+            ])
+        }
         return true
     }
 
@@ -2777,18 +2808,38 @@ final class MarbleStore: ObservableObject {
         saveNotificationCursor()
         let content = UNMutableNotificationContent()
         content.title = reply.title
-        content.body = String(reply.text.prefix(180))
+        let promptText = event.data.taskPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prompt = promptText.prefix(88)
+        let answer = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.body = String((prompt.isEmpty ? answer : "\(prompt) — \(answer)").prefix(180))
         content.sound = .default
         var marble = ["conversationId": conversationId]
         marble["threadId"] = threadId
         if mirroredInEveryone { marble["mirroredInEveryone"] = "true" }
         content.userInfo = ["marble": marble]
+        let notificationIdentifier = "marble.reply.\(reply.dedupeKey)"
+        let notificationTitle = content.title
+        let notificationBody = content.body
         let request = UNNotificationRequest(
-            identifier: "marble.\(reply.entry.conversationId).\(reply.entry.id)",
+            identifier: notificationIdentifier,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        UNUserNotificationCenter.current().add(request) { error in
+            MarbleDiagnostics.shared.log("local_notification_post", fields: [
+                "type": "reply",
+                "status": error == nil ? "posted" : "failed",
+                "error": error?.localizedDescription ?? "",
+                "dedupeKey": reply.dedupeKey,
+                "eventId": reply.entry.id,
+                "conversationId": conversationId,
+                "threadId": threadId ?? "",
+                "taskId": event.data.taskId ?? event.taskId,
+                "eventSequence": event.sequence,
+                "title": notificationTitle,
+                "body": notificationBody,
+            ])
+        }
     }
 
     private func perform(_ operation: () async throws -> Void) async {
@@ -2851,10 +2902,16 @@ final class MarbleStore: ObservableObject {
                             let connectedAt = Date.now
                             self.streamConnectedAt = connectedAt
                             Self.streamLog.debug("SSE connected")
+                            MarbleDiagnostics.shared.log("stream_connected", fields: [
+                                "sequence": self.sequence,
+                                "keepingAlive": self.backgroundConnection.isKeepingAlive,
+                            ])
+                            MarbleDiagnostics.shared.flush(using: client, force: true)
                             self.updateBackgroundConnection()
                             self.backgroundConnection.refreshActivity(connectedAt: connectedAt)
                         case .event(let event):
                             self.status.streamEvent()
+                            MarbleDiagnostics.shared.flush(using: client)
                             self.handle(event, liveAfter: delivery.liveAfter)
                         }
                     }
@@ -2865,6 +2922,10 @@ final class MarbleStore: ObservableObject {
                 } catch {
                     guard !Task.isCancelled, self.hostGeneration.isCurrent(generation) else { return }
                     endedReason = MarbleErrorPresenter.message(for: error)
+                    MarbleDiagnostics.shared.log("stream_error", fields: [
+                        "error": endedReason ?? "unknown",
+                        "sequence": self.sequence,
+                    ])
                     self.markOffline(error)
                 }
                 if Task.isCancelled { return }

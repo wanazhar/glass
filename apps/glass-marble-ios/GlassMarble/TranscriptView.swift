@@ -183,9 +183,9 @@ struct TranscriptView: View {
                         ($0.conversationId == nil || $0.conversationId == conversationId)
                             && approvalResponses[$0.id] == nil
                     }) { approval in
-                        ApprovalCard(approval: approval) { allow, remember, credentials in
+                        ApprovalCard(approval: approval) { allow, grantMode, credentials in
                             let succeeded = await store.decide(
-                                approval, allow: allow, remember: remember, credentials: credentials
+                                approval, allow: allow, grantMode: grantMode, credentials: credentials
                             )
                             if succeeded {
                                 let flow = MarbleApprovalFlow.flow(for: approval)
@@ -221,7 +221,16 @@ struct TranscriptView: View {
                                         )
                                     )
                                 case .browserApproval, .ordinary:
-                                    let outcome = allow ? (remember ? "Always allowed" : "Allowed") : "Denied"
+                                    let outcome: String
+                                    if !allow {
+                                        outcome = "Denied"
+                                    } else {
+                                        switch grantMode {
+                                        case .always: outcome = "Always allowed"
+                                        case .session: outcome = "Allowed for this session"
+                                        case .once: outcome = "Allowed"
+                                        }
+                                    }
                                     let action = MarbleDecisionWords.approvalSummary(approval).action
                                     response = ApprovalResponse(
                                         line: "\(outcome) · \(action)",
@@ -2166,7 +2175,7 @@ struct ApprovalCard: View {
     @State private var sheet: ApprovalCardSheet?
     @State private var sending = false
     var approval: MarbleApproval
-    var onDecision: (_ allow: Bool, _ remember: Bool, _ credentials: [String: String]?) async -> Bool
+    var onDecision: (_ allow: Bool, _ grantMode: MarbleApprovalGrantMode, _ credentials: [String: String]?) async -> Bool
 
     var body: some View {
         let summary = MarbleDecisionWords.approvalSummary(approval)
@@ -2239,6 +2248,12 @@ struct ApprovalCard: View {
                 }
                 }
             }
+            if let reason = approval.reason, !reason.isEmpty {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let conflict = approval.conflict, !conflict.isEmpty {
                 Label(conflict, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -2284,7 +2299,7 @@ struct ApprovalCard: View {
             case .browserSignIn(let remember):
                 if let signIn = approval.signIn {
                     MarbleBrowserSignInSheet(signIn: signIn) { credentials in
-                        let succeeded = await onDecision(true, remember, credentials)
+                        let succeeded = await onDecision(true, remember ? .always : .once, credentials)
                         if succeeded { sheet = nil }
                         return succeeded
                     }
@@ -2300,21 +2315,20 @@ struct ApprovalCard: View {
                 sheet = .browserSignIn(remember: false)
             }
         case .browserApproval:
-            MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
-            MarbleInlineButton(title: "Deny", expands: true) { decide(false, false) }
+            grantDecisionButtons(allowTitle: "Allow once", prominent: true)
         case .desktopSignIn:
-            needsYouActions(category: approval.category ?? .signIn) { decide(true, false) }
+            needsYouActions(category: approval.category ?? .signIn) { decide(true, .once) }
         case .needsYou(let category):
-            needsYouActions(category: category) { decide(true, false) }
-        case .ordinary where approval.category == .signIn:
-            MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, false) }
-            MarbleInlineButton(title: "Deny", expands: true) { decide(false, false) }
-        case .ordinary:
-            MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, false) }
-            if approval.rememberable {
-                MarbleInlineButton(title: "Always allow", expands: true) { decide(true, true) }
+            if category == .desktopControl {
+                grantDecisionButtons(allowTitle: "Allow", prominent: true)
+            } else {
+                needsYouActions(category: category) { decide(true, .once) }
             }
-            MarbleInlineButton(title: "Allow", prominent: true, expands: true) { decide(true, false) }
+        case .ordinary where approval.category == .signIn:
+            MarbleInlineButton(title: "Allow once", prominent: true, expands: true) { decide(true, .once) }
+            MarbleInlineButton(title: "Deny", expands: true) { decide(false, .once) }
+        case .ordinary:
+            grantDecisionButtons(allowTitle: "Allow once", prominent: true)
         }
     }
 
@@ -2329,21 +2343,30 @@ struct ApprovalCard: View {
             }
             .buttonStyle(.borderedProminent)
             .frame(minHeight: 44)
-            Button(presentation.secondary) { decide(false, false) }
+            Button(presentation.secondary) { decide(false, .once) }
                 .buttonStyle(.plain)
                 .frame(minHeight: 44)
         }
     }
 
-    private func decide(_ allow: Bool, _ remember: Bool) {
+    @ViewBuilder private func grantDecisionButtons(allowTitle: LocalizedStringKey, prominent: Bool) -> some View {
+        MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, .once) }
+        if approval.rememberable {
+            MarbleInlineButton(title: "This session", expands: true) { decide(true, .session) }
+            MarbleInlineButton(title: "Always allow", expands: true) { decide(true, .always) }
+        }
+        MarbleInlineButton(title: allowTitle, prominent: prominent, expands: true) { decide(true, .once) }
+    }
+
+    private func decide(_ allow: Bool, _ grantMode: MarbleApprovalGrantMode) {
         guard !sending else { return }
         if allow, MarbleApprovalFlow.flow(for: approval) == .browserSignIn {
-            sheet = .browserSignIn(remember: remember)
+            sheet = .browserSignIn(remember: grantMode == .always)
             return
         }
         sending = true
         Task {
-            if !(await onDecision(allow, remember, nil)) { sending = false }
+            if !(await onDecision(allow, grantMode, nil)) { sending = false }
         }
     }
 }

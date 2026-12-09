@@ -209,6 +209,29 @@ final class MarbleClient: @unchecked Sendable {
         return reply.attachment
     }
 
+    /// Ship redacted on-device diagnostics to the host's private journal.
+    @discardableResult
+    func uploadDiagnostics(deviceId: String, records: [[String: Any]]) async throws -> Int {
+        struct Reply: Decodable { let accepted: Int }
+        let body = try JSONSerialization.data(withJSONObject: [
+            "deviceId": deviceId,
+            "records": records,
+        ])
+        let request = try makeRequest(path: "/api/diagnostics/ios", method: "POST", body: body)
+        let reply: Reply = try await withRepin {
+            do {
+                let (data, response) = try await session.data(for: request)
+                try marbleValidate(response, data: data)
+                return try decoder.decode(Reply.self, from: data)
+            } catch let error as MarbleClientError {
+                throw error
+            } catch {
+                throw MarbleClientError.requestError(error)
+            }
+        }
+        return reply.accepted
+    }
+
     func deleteAttachment(scopeId: String, id: String) async throws {
         try await post("/api/attachments/\(encoded(scopeId))/\(encoded(id))/delete")
     }
@@ -488,14 +511,14 @@ final class MarbleClient: @unchecked Sendable {
     func decide(
         requestId: String,
         allow: Bool,
-        remember: Bool = false,
+        grantMode: MarbleApprovalGrantMode = .once,
         credentials: [String: String]? = nil
     ) async throws {
         let encoded = requestId.addingPercentEncoding(
             withAllowedCharacters: .urlPathAllowed
         ) ?? requestId
         if allow {
-            let body = MarbleApprovalDecisionBody(remember: remember, credentials: credentials)
+            let body = MarbleApprovalDecisionBody(grantMode: grantMode, credentials: credentials)
             if body.isEmpty {
                 try await post("/api/approvals/\(encoded)/allow")
             } else {

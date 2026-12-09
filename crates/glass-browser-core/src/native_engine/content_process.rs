@@ -3241,16 +3241,29 @@ fn worker_binary_path() -> Result<PathBuf, NativeEngineError> {
     } else {
         "glass-native-content-worker"
     };
-    // The worker shares the enclosing target or install tree with this
-    // executable, so search every ancestor: cargo's artifact layout has
-    // placed test binaries both two levels below the profile directory
-    // (deps/) and five levels below it (build/<pkg>/<hash>/out/), and an
-    // installed binary sits beside the executable. Closest match wins.
-    for ancestor in current.ancestors().skip(1) {
-        let candidate = ancestor.join(name);
+    // Installed layouts place the worker beside the executable or one or two
+    // directories above it; the search never ascends further, because outside
+    // the install tree a writable shared directory could supply the binary.
+    let mut directory = current.parent();
+    for _ in 0..3 {
+        let Some(parent) = directory else {
+            break;
+        };
+        let candidate = parent.join(name);
         if candidate.is_file() {
             return Ok(candidate);
         }
+        directory = parent.parent();
+    }
+    // Cargo layouts place test executables deeper than the bounded walk
+    // reaches (deps/ in older cargo, build/<pkg>/<hash>/out/ in current
+    // cargo), while cargo writes the worker beside the profile directory the
+    // build itself pinned at compile time. That pinned tree is the build's
+    // own trust domain, so it is safe to consult after the executable's
+    // neighbourhood.
+    let pinned = Path::new(env!("GLASS_NATIVE_WORKER_PROFILE_DIR")).join(name);
+    if pinned.is_file() {
+        return Ok(pinned);
     }
     Err(NativeEngineError::worker_failure(
         "locate content process",

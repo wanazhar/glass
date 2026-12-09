@@ -508,25 +508,28 @@ final class MarbleClient: @unchecked Sendable {
         try await post("/api/routines/quiet", body: quiet)
     }
 
+    /// Approves or denies one approval. Returns whether the host recorded the
+    /// requested grant — at the grant cap it approves the single action only,
+    /// and the phone must not confirm a session grant that does not exist.
     func decide(
         requestId: String,
         allow: Bool,
         grantMode: MarbleApprovalGrantMode = .once,
         credentials: [String: String]? = nil
-    ) async throws {
+    ) async throws -> Bool {
         let encoded = requestId.addingPercentEncoding(
             withAllowedCharacters: .urlPathAllowed
         ) ?? requestId
-        if allow {
-            let body = MarbleApprovalDecisionBody(grantMode: grantMode, credentials: credentials)
-            if body.isEmpty {
-                try await post("/api/approvals/\(encoded)/allow")
-            } else {
-                try await post("/api/approvals/\(encoded)/allow", body: body)
-            }
-        } else {
+        guard allow else {
             try await post("/api/approvals/\(encoded)/deny")
+            return false
         }
+        let body = MarbleApprovalDecisionBody(grantMode: grantMode, credentials: credentials)
+        let encodedBody = body.isEmpty ? nil : try JSONEncoder().encode(body)
+        let request = try makeRequest(path: "/api/approvals/\(encoded)/allow", method: "POST", body: encodedBody)
+        let data = try await fetchData(request)
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return object["grant"] is [String: Any]
     }
 
     // MARK: - Control layer

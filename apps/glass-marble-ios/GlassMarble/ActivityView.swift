@@ -77,6 +77,7 @@ struct ActivityView: View {
                                     let succeeded = await store.decide(
                                         approval, allow: allow, grantMode: grantMode, credentials: credentials
                                     )
+                                    .succeeded
                                     let needsDesktopSignIn = MarbleApprovalFlow.flow(for: approval).takesDesktopControl
                                     if succeeded, allow, needsDesktopSignIn {
                                         try? await store.setDesktopControl(.take)

@@ -184,9 +184,10 @@ struct TranscriptView: View {
                             && approvalResponses[$0.id] == nil
                     }) { approval in
                         ApprovalCard(approval: approval) { allow, grantMode, credentials in
-                            let succeeded = await store.decide(
+                            let decision = await store.decide(
                                 approval, allow: allow, grantMode: grantMode, credentials: credentials
                             )
+                            let succeeded = decision.succeeded
                             if succeeded {
                                 let flow = MarbleApprovalFlow.flow(for: approval)
                                 let needsDesktopSignIn = flow.takesDesktopControl
@@ -226,8 +227,8 @@ struct TranscriptView: View {
                                         outcome = "Denied"
                                     } else {
                                         switch grantMode {
-                                        case .always: outcome = "Always allowed"
-                                        case .session: outcome = "Allowed for this session"
+                                        case .always: outcome = decision.grantCreated ? "Always allowed" : "Allowed"
+                                        case .session: outcome = decision.grantCreated ? "Allowed for this session" : "Allowed"
                                         case .once: outcome = "Allowed"
                                         }
                                     }

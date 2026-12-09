@@ -193,6 +193,13 @@ fn default_tool_rows_survive_success_and_refusal_reload() {
         .unwrap();
         let store = StateStore::in_data_dir(&root);
         store.save(&product.lock().unwrap()).unwrap();
+        // A governed row names its summary argument between the tool and the
+        // status, so the write row carries its path.
+        let expected = if status == "ok" {
+            format!("{tool} · {status}")
+        } else {
+            format!("{tool} · notes.md · {status}")
+        };
         assert!(
             store
                 .load()
@@ -201,7 +208,7 @@ fn default_tool_rows_survive_success_and_refusal_reload() {
                 .iter()
                 .any(|entry| entry.task_id == reply.task_id
                     && entry.kind == "tool"
-                    && entry.text == format!("{tool} · {status}"))
+                    && entry.text == expected)
         );
         conversation.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(root);

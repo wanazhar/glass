@@ -1840,7 +1840,7 @@ impl PrismPool {
             .filter(|context| !context.is_empty());
         for _ in 0..route.map_or(4, |route| route.ids.len() + handoffs_left) {
             if cancel.load(Ordering::Relaxed) {
-                return;
+                break;
             }
             let (agent, context) = {
                 let state = self.lock_state();
@@ -2031,7 +2031,7 @@ impl PrismPool {
                 continue;
             };
             if cancel.load(Ordering::Relaxed) {
-                return;
+                break;
             }
             if reply.cancelled {
                 continue;
@@ -2046,7 +2046,7 @@ impl PrismPool {
             let snapshot = {
                 let mut state = self.lock_state();
                 if cancel.load(Ordering::Relaxed) {
-                    return;
+                    break;
                 }
                 let valid_suggestion = match &reply.group_action {
                     Some(GroupAction::Suggest(id)) => {
@@ -2086,6 +2086,55 @@ impl PrismPool {
             };
             self.persist(&snapshot);
         }
+        if cancel.load(Ordering::Relaxed) {
+            self.note_stopped_round(scope, entry_id);
+        }
+    }
+
+    /// A round stopped before it delivered anything leaves the person's
+    /// message unanswered, and because no member ever produced work there is
+    /// no captured result a resume could continue. Say so plainly in the
+    /// thread rather than leaving a void, unless a member's own row already
+    /// covers the outcome.
+    fn note_stopped_round(&self, scope: &RoundScope, entry_id: &str) {
+        let thread = scope.thread();
+        let (snapshot, entry) = {
+            let mut state = self.lock_state();
+            let after = state
+                .transcript
+                .iter()
+                .position(|entry| entry.id == entry_id)
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            let answered = state.transcript.iter().skip(after).any(|entry| {
+                entry.thread_id.as_deref() == Some(thread)
+                    && matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
+            });
+            if answered {
+                return;
+            }
+            let entry = TranscriptEntry {
+                id: format!("entry-{}", crate::next_request_id()),
+                conversation_id: scope.conversation().into(),
+                kind: "system".into(),
+                text: "This round was stopped before any work finished. Nothing was captured, so there is nothing to resume; send the message again to restart it.".into(),
+                thread_id: Some(thread.into()),
+                speaker: crate::everyone::DEFAULT_SPEAKER.into(),
+                at: now_millis(),
+                ..Default::default()
+            };
+            state.push_transcript(entry.clone());
+            state.refresh_thread(thread);
+            state.bump();
+            (state.clone(), entry)
+        };
+        self.persist(&snapshot);
+        self.events.publish(
+            scope.conversation(),
+            "",
+            "entry",
+            serde_json::to_value(entry).unwrap_or_default(),
+        );
     }
 
     /// Admit a dispatch and start each marble on its own thread.

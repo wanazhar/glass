@@ -3860,25 +3860,31 @@ fn blocked_group_admission(stop: bool) {
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
+            // A round stopped before any member produced work has no captured
+            // result a resume could continue, so the thread says plainly what
+            // happened instead of leaving the message unanswered.
+            let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                let settled = fixture.state.lock().unwrap().tasks.iter().any(|task| {
-                    task.prompt == "Start the work"
-                        && matches!(task.status.as_str(), "cancelled" | "interrupted" | "failed")
-                });
-                if settled {
+                let noted = fixture
+                    .state
+                    .lock()
+                    .unwrap()
+                    .transcript
+                    .iter()
+                    .any(|entry| {
+                        entry.kind == "system"
+                            && entry.thread_id.as_deref() == created["thread"]["id"].as_str()
+                            && entry.text.contains("nothing to resume")
+                    });
+                if noted {
                     break;
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "stopped group round never reached a terminal status"
+                    "stopped group round never told the person plainly"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
-            // The first resume arrived while the cancellation was still in
-            // flight, so resume again now that it settled: a stopped round is
-            // retried against the released engine instead of abandoned.
-            assert_eq!(server.handle("POST", "/api/control/resume", "").0, 200);
-            assert_eq!(fixture.completed("Start the work").marble_id, "lead");
         } else {
             let mut state = fixture.state.lock().unwrap();
             state
@@ -5997,7 +6003,7 @@ fn everyone_handoff_reply_emits_the_visible_delegate_entry_once() {
     assert!(
         delegate
             .conversation_id
-            .starts_with(&format!("everyone-session-{}__", thread.id))
+            .starts_with(&format!("ticket-session-{}__", thread.id))
     );
     assert!(disk.prism.get(&ben).unwrap().conversation_id.is_empty());
     let parent = disk

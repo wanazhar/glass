@@ -1213,6 +1213,28 @@ impl Desktop {
                 && !focus_may_change
                 && !same_desktop_app(focused_app, app)
             {
+                // Focus landing on another application means the input missed
+                // only when the window it was typed into still exists. When
+                // that window is gone, the input itself closed it — Enter on a
+                // confirm dialog hands focus to whatever was underneath — and
+                // reporting failure would induce a blind duplicate retype.
+                let before_window_id = before_focus
+                    .as_ref()
+                    .and_then(|focused| focused["id"].as_str());
+                let target_window_gone = before_window_id.is_some_and(|before_id| {
+                    windows::window_list(&session.display, &xauthority)
+                        .unwrap_or_default()
+                        .iter()
+                        .all(|window| window["id"].as_str() != Some(before_id))
+                });
+                if target_window_gone {
+                    return Ok(json!({
+                        "sent": true,
+                        "lease": session.lease.as_str(),
+                        "focusWarning": format!("the target window closed in response to the input and focus moved to {focused_app}. Verify with a screenshot before sending more input."),
+                        "focusedApp": focused_app,
+                    }));
+                }
                 return Ok(json!({
                     "sent": false,
                     "lease": session.lease.as_str(),

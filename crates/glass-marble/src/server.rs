@@ -5203,10 +5203,17 @@ impl MarbleServer {
                 .iter()
                 .filter_map(|id| {
                     let task = guard.tasks.iter().find(|task| &task.id == id)?;
+                    // A prism turn in a user-visible conversation — including
+                    // the answer synthesis that runs after routed tickets
+                    // finish — exists to answer the person, so a stop must not
+                    // strand it: its captured ticket results ride the retry's
+                    // recovery context. Everyone engine sessions pass too —
+                    // their round retry owns them downstream — and only ticket
+                    // sessions are excluded because a routed child outside its
+                    // batch has no delivery path.
                     let user_initiated = task.owner == "agent"
                         || (task.owner == "prism"
-                            && (crate::everyone::is_session(&task.conversation_id)
-                                || crate::everyone::is_group_session(&task.conversation_id)))
+                            && !crate::everyone::is_ticket_session(&task.conversation_id))
                         || guard
                             .transcript
                             .iter()
@@ -5327,6 +5334,7 @@ impl MarbleServer {
         if !failures.is_empty() || keep.len() != self.lock_state().control.stopped_tasks.len() {
             let mut guard = self.lock_state();
             guard.control.stopped_tasks = keep;
+            let transcript_before = guard.transcript.len();
             for (_, conversation, _, message) in failures {
                 if conversation.is_empty() {
                     continue;
@@ -5341,9 +5349,23 @@ impl MarbleServer {
                     ..Default::default()
                 });
             }
+            guard.ensure_entry_ids();
+            let published: Vec<crate::state::TranscriptEntry> =
+                guard.transcript[transcript_before..].to_vec();
             guard.bump();
             drop(guard);
             self.save_state();
+            // A resume failure the person only sees after a refresh reads as
+            // the resume doing nothing at all — the exact complaint this
+            // message exists to prevent.
+            for entry in published {
+                self.events.publish(
+                    &entry.conversation_id.clone(),
+                    &entry.task_id.clone(),
+                    "entry",
+                    serde_json::to_value(&entry).unwrap_or_default(),
+                );
+            }
         }
         retried
     }

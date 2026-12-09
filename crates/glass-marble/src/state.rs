@@ -129,6 +129,11 @@ pub struct ConversationRecord {
     /// Core session created after rewind, compaction, or fork.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub seed_context: String,
+    /// One-shot recovered routed-work context for retrying the task named in
+    /// `retry_task_id`. Kept separate from rewind/fork seeds so an unrelated
+    /// queued turn can never inherit it while the retry is still waiting.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seed_context_retry: String,
     /// Cumulative summary of compacted earlier turns so repeated compactions
     /// never lose facts preserved by earlier compactions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -347,6 +352,10 @@ pub struct PendingApproval {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Plain-language reason this exact call reached a person instead of an
+    /// existing profile rule or grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default)]
     pub rememberable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -167,15 +167,43 @@ pub fn answer_tool(
     note: Option<&str>,
     cancel: Option<CancelToken<'_>>,
 ) -> Result<ToolAnswer, MarbleError> {
+    let started = std::time::Instant::now();
+    let log_execution = |outcome: &ToolOutcome, status: &str| {
+        crate::diagnostics::log(
+            "tool_execution",
+            serde_json::json!({
+                "tool": &call.name,
+                "callId": &call.call_id,
+                "sessionId": &call.session_id,
+                "turnId": &call.turn_id,
+                "arguments": &call.arguments,
+                "approval": format!("{approval:?}"),
+                "note": note,
+                "status": status,
+                "result": &outcome.text,
+                "isError": outcome.is_error,
+                "refused": outcome.refused,
+                "imageCount": outcome.images.len(),
+                "durationMs": started.elapsed().as_millis(),
+                "cwd": router.root(),
+                "conversationId": &scope.conversation_id,
+                "taskId": &scope.task_id,
+                "pathEnv": std::env::var("PATH").ok(),
+                "env": glass_redaction::redacted_environment(),
+            }),
+        );
+    };
     match approval {
         Approval::Deny => {
             let outcome = refusal(call, note);
             answer(client, request_id, &outcome)?;
+            log_execution(&outcome, "denied");
             return Ok(ToolAnswer::Answered(outcome));
         }
         Approval::CredentialsFilled => {
             let outcome = ToolOutcome::ok("The person signed in.");
             answer(client, request_id, &outcome)?;
+            log_execution(&outcome, "credentials_filled");
             return Ok(ToolAnswer::Answered(outcome));
         }
         Approval::Approve | Approval::SignedIn => {}
@@ -194,6 +222,7 @@ pub fn answer_tool(
                 outcome
             };
             answer(client, request_id, &outcome)?;
+            log_execution(&outcome, "executed");
             Ok(ToolAnswer::Answered(outcome))
         }
         None => {
@@ -208,6 +237,7 @@ pub fn answer_tool(
                 .acknowledge_cancel(&call.session_id, request_id.clone(), "unknown")
                 .map_err(MarbleError::Io)?;
             answer(client, request_id, &outcome)?;
+            log_execution(&outcome, "stopped");
             Ok(ToolAnswer::Stopped(outcome))
         }
     }

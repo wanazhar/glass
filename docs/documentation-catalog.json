@@ -1329,6 +1329,30 @@
       ]
     },
     {
+      "path": "crates/glass-redaction/README.md",
+      "class": "current",
+      "topic": "api",
+      "audience": "api-or-package",
+      "status": "current-source-guidance",
+      "recommendation": "KEEP_PUBLIC",
+      "recommendationReason": "Cargo package documentation is included by package metadata and routes users to the canonical product/API guide.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "docs/INDEX.md",
+        "glass-redaction"
+      ],
+      "dependencies": [],
+      "topicRoute": "docs/INDEX.md#interface-references",
+      "route": "crates/glass-redaction/README.md#glass-redaction",
+      "sections": [
+        {
+          "level": "1",
+          "title": "glass-redaction",
+          "anchor": "glass-redaction"
+        }
+      ]
+    },
+    {
       "path": "crates/glass-runtime-client/README.md",
       "class": "current",
       "topic": "api",
@@ -1419,6 +1443,7 @@
         "crates/glass-dev/README.md",
         "crates/glass-marble/README.md",
         "crates/glass-mod-api/README.md",
+        "crates/glass-redaction/README.md",
         "crates/glass-runtime-client/README.md",
         "crates/glass-tui/README.md",
         "docs/action-contract.md",
@@ -4907,6 +4932,11 @@
           "level": "3",
           "title": "Audit ledger",
           "anchor": "audit-ledger"
+        },
+        {
+          "level": "3",
+          "title": "Diagnostics",
+          "anchor": "diagnostics"
         },
         {
           "level": "2",

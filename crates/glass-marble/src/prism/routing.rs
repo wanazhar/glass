@@ -46,6 +46,22 @@ impl RouteMode {
     }
 }
 
+/// Internal Ask/Delegate work belongs to the ticket that caused it, not to
+/// whatever private chat the target Marble last used. It is keyed by the exact
+/// ticket thread and target, and rows remain visible through their thread ids
+/// without contaminating the target's roster chat or becoming an Everyone round.
+pub(crate) fn ticket_session(
+    mode: RouteMode,
+    marble_id: &str,
+    thread: Option<&str>,
+) -> Option<String> {
+    if matches!(mode, RouteMode::Ask | RouteMode::Delegate) {
+        thread.map(|thread| crate::everyone::ticket_session_id(marble_id, thread))
+    } else {
+        None
+    }
+}
+
 /// One routed turn: who asked, where the answer goes, and the ask chain.
 #[derive(Debug, Clone)]
 pub(crate) struct Ticket {
@@ -59,13 +75,37 @@ pub(crate) struct Ticket {
     pub device_time_zone: Option<String>,
     pub everyone: bool,
     pub everyone_thread: Option<String>,
+    /// The person's request that caused this routed chain, carried verbatim
+    /// through nested asks so a follow-up never loses the task it is answering.
+    pub original_request: String,
+    /// Attachments produced by routed teammates, carried into the follow-up's
+    /// own reply so a screenshot or file is not lost inside a private ticket.
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RoutedBrief {
+    pub target_id: String,
+    pub target_name: String,
+    pub batch_id: String,
+    pub instruction: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RoutedResult {
+    pub target_id: String,
+    pub target_name: String,
+    pub batch_id: String,
+    pub instruction: String,
+    pub text: String,
+    pub attachments: Vec<crate::attachments::AttachmentRecord>,
 }
 
 /// Answers an asker is waiting for before it resumes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Batch {
     pub expected: usize,
-    pub results: Vec<(String, String)>,
+    pub results: Vec<RoutedResult>,
     pub mode: Option<RouteMode>,
     pub asker_id: String,
     pub asker_conversation: String,
@@ -73,6 +113,8 @@ pub(crate) struct Batch {
     pub device_time_zone: Option<String>,
     pub everyone: bool,
     pub everyone_thread: Option<String>,
+    pub original_request: String,
+    pub briefs: Vec<RoutedBrief>,
 }
 
 fn names(list: &[String]) -> String {
@@ -80,6 +122,32 @@ fn names(list: &[String]) -> String {
         [] => String::new(),
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn request_recorded_for_task(state: &crate::state::ProductState, task_id: &str) -> Option<String> {
+    state
+        .transcript
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.task_id == task_id && entry.kind == "user" && !entry.text.trim().is_empty()
+        })
+        .map(|entry| entry.text.clone())
+        .or_else(|| {
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id && !task.prompt.trim().is_empty())
+                .map(|task| task.prompt.clone())
+        })
+}
+
+fn context_block(original_request: &str) -> String {
+    if original_request.trim().is_empty() {
+        "The person's original request is not available in the transcript; use the ticket below as the complete request context.".to_owned()
+    } else {
+        format!("The person's original request, verbatim:\n{original_request}")
     }
 }
 
@@ -302,7 +370,39 @@ impl PrismPool {
     }
 
     fn roster(&self, asker: &PrismMarble) -> ToolOutcome {
-        let marbles: Vec<PrismMarble> = self.lock_state().prism.marbles.clone();
+        let state = self.lock_state();
+        let marbles: Vec<PrismMarble> = state.prism.marbles.clone();
+        let mut latest_tickets: std::collections::BTreeMap<(String, String, String), Value> =
+            std::collections::BTreeMap::new();
+        for entry in &state.transcript {
+            let Some(handoff) = entry.handoff.as_ref() else {
+                continue;
+            };
+            if handoff.from != asker.id {
+                continue;
+            }
+            latest_tickets.insert(
+                (
+                    handoff.batch_id.clone(),
+                    handoff.to.clone(),
+                    handoff.instruction.clone(),
+                ),
+                json!({
+                    "to": handoff.to_name,
+                    "status": handoff.status,
+                    "instruction": handoff.instruction,
+                    "result": handoff.summary,
+                    "conversationId": entry.conversation_id,
+                    "threadId": handoff.thread_id,
+                    "workerTaskId": handoff.worker_task_id,
+                    "at": entry.at,
+                }),
+            );
+        }
+        let mut tickets = latest_tickets.into_values().collect::<Vec<_>>();
+        tickets.sort_by_key(|ticket| ticket["at"].as_u64().unwrap_or_default());
+        tickets.reverse();
+        tickets.truncate(12);
         let rows: Vec<Value> = marbles
             .iter()
             .filter(|marble| marble.id != asker.id)
@@ -322,8 +422,12 @@ impl PrismPool {
             })
             .collect();
         ToolOutcome::ok(
-            json!({ "marbles": rows, "note": "A busy Marble answers after its current turn." })
-                .to_string(),
+            json!({
+                "marbles": rows,
+                "tickets": tickets,
+                "note": "A busy Marble answers after its current turn. Tickets are the authoritative routed-work state: a finished ticket already has its result, so use it instead of asking the same teammate again."
+            })
+            .to_string(),
         )
     }
 
@@ -400,15 +504,24 @@ impl PrismPool {
             return ToolOutcome::error(format!("brief at most {MAX_DELEGATES} Marbles at once"));
         }
         let chain = self.chain_of(&scope.task_id);
-        let (everyone, everyone_thread) = {
+        let (everyone, everyone_thread, recorded_request) = {
             let state = self.lock_state();
             (
                 state
                     .everyone_pending
                     .contains_key(&format!("task:{}", scope.task_id)),
                 state.task_threads.get(&scope.task_id).cloned(),
+                request_recorded_for_task(&state, &scope.task_id),
             )
         };
+        let inherited_request = self
+            .task_tickets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&scope.task_id)
+            .map(|ticket| ticket.original_request.clone())
+            .filter(|request| !request.trim().is_empty());
+        let original_request = inherited_request.or(recorded_request).unwrap_or_default();
         let mut targets = Vec::new();
         for (to, text) in &tasks {
             let Some(target) = self.marble_by_name(to) else {
@@ -466,6 +579,21 @@ impl PrismPool {
             }
             targets.push((target, text.clone()));
         }
+        // Two indistinguishable copies of the same instruction to one Marble
+        // are one ticket, not two workers racing in duplicate isolated
+        // sessions. The batch already counts them once; the spawn list must
+        // follow the same identity or the follow-up can combine a duplicate
+        // outcome while the second copy is still burning a turn.
+        let mut unique_targets: Vec<(PrismMarble, String)> = Vec::new();
+        for (target, text) in targets {
+            if !unique_targets
+                .iter()
+                .any(|(known, instruction)| known.id == target.id && instruction == &text)
+            {
+                unique_targets.push((target, text));
+            }
+        }
+        let targets = unique_targets;
         if mode == RouteMode::Ask {
             let mut counts = self
                 .ask_counts
@@ -513,7 +641,7 @@ impl PrismPool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let batch = batches.entry(scope.task_id.clone()).or_default();
-            batch.expected += targets.len();
+            let briefs_before = batch.briefs.len();
             batch.mode = Some(mode);
             batch.asker_id = asker.id.clone();
             batch.asker_conversation = scope.conversation_id.clone();
@@ -521,6 +649,22 @@ impl PrismPool {
             batch.device_time_zone = scope.device_time_zone.clone();
             batch.everyone = everyone;
             batch.everyone_thread = everyone_thread.clone();
+            batch.original_request = original_request.clone();
+            for (target, text) in &targets {
+                let brief = RoutedBrief {
+                    target_id: target.id.clone(),
+                    target_name: target.name.clone(),
+                    batch_id: batch_id.clone(),
+                    instruction: text.clone(),
+                };
+                if !batch.briefs.contains(&brief) {
+                    batch.briefs.push(brief);
+                }
+            }
+            // Identical repeated instructions to the same target share one
+            // logical ticket. Expecting both copies would make the follow-up
+            // wait forever for a second indistinguishable result.
+            batch.expected += batch.briefs.len() - briefs_before;
         }
         for (target, text) in targets {
             let mut entry = HandoffEntry {
@@ -544,16 +688,20 @@ impl PrismPool {
                 entry.clone(),
             );
             entry.thread_id = thread.clone().unwrap_or_default();
+            let context = context_block(&original_request);
             let prompt = match mode {
                 RouteMode::Handoff => format!(
-                    "{} handed you this request from the person. Reply to them directly.\n\n{text}",
+                    "{context}\n\n{} handed you this request from the person. Reply to them directly.\n\nTicket instruction:\n{text}",
                     asker.name
                 ),
                 RouteMode::Delegate => format!(
-                    "{} needs this part of a larger request; reply with your findings for {} to combine.\n\n{text}",
+                    "{context}\n\n{} needs this part of that larger request; reply with your findings for {} to combine.\n\nTicket instruction:\n{text}",
                     asker.name, asker.name
                 ),
-                _ => format!("{} asks: {text}", asker.name),
+                _ => format!(
+                    "{context}\n\n{} asks you for one part of that work. Use finished teammate findings already present in this ticket instead of repeating their work.\n\nTicket instruction:\n{text}",
+                    asker.name
+                ),
             };
             let ticket = Ticket {
                 mode,
@@ -565,7 +713,25 @@ impl PrismPool {
                 device_time_zone: scope.device_time_zone.clone(),
                 everyone,
                 everyone_thread: everyone_thread.clone(),
+                original_request: original_request.clone(),
+                attachments: Vec::new(),
             };
+            crate::diagnostics::log(
+                "routing_decision",
+                serde_json::json!({
+                    "mode": mode.name(),
+                    "askerId": &asker.id,
+                    "asker": &asker.name,
+                    "targetId": &target.id,
+                    "target": &target.name,
+                    "sourceConversationId": &scope.conversation_id,
+                    "sourceTaskId": &scope.task_id,
+                    "batchId": &batch_id,
+                    "threadId": &thread,
+                    "instruction": &text,
+                    "reason": "the routed ticket was admitted for this target",
+                }),
+            );
             self.spawn_routed(target, prompt, thread, ticket);
         }
         ToolOutcome::ok(match mode {
@@ -608,6 +774,19 @@ impl PrismPool {
             note: format!("{} could not ask {to}: {reason}.", asker.name),
         };
         self.record_ask(&asker.id, &scope.task_id, &scope.conversation_id, entry);
+        crate::diagnostics::log(
+            "routing_refusal",
+            serde_json::json!({
+                "mode": mode.name(),
+                "askerId": &asker.id,
+                "asker": &asker.name,
+                "target": to,
+                "sourceConversationId": &scope.conversation_id,
+                "sourceTaskId": &scope.task_id,
+                "instruction": text,
+                "reason": &reason,
+            }),
+        );
         ToolOutcome::refused(reason)
     }
 
@@ -631,13 +810,41 @@ impl PrismPool {
                     .unwrap_or_else(|error| error.into_inner())
                     .insert(std::thread::current().id(), ticket.clone());
                 let mut target = target;
+                let roster_conversation = target.conversation_id.clone();
+                let isolated_ticket = ticket_session(ticket.mode, &target.id, thread.as_deref());
                 if ticket.mode == RouteMode::FollowUp {
                     target
                         .conversation_id
                         .clone_from(&ticket.asker_conversation);
+                } else if let Some(session) = &isolated_ticket {
+                    target.conversation_id.clone_from(session);
                 } else {
                     pool.open_chat_if_busy(&mut target);
                 }
+                let routing_reason = if ticket.mode == RouteMode::FollowUp {
+                    "follow-up returns to the conversation and ticket that made the ask"
+                } else if isolated_ticket.is_some() {
+                    "target work uses the isolated session for the ticket thread that made the ask"
+                } else if target.conversation_id == roster_conversation {
+                    "target conversation is not busy, so the routed turn uses it"
+                } else {
+                    "target conversation is busy, so the routed turn opened a fresh target chat"
+                };
+                crate::diagnostics::log(
+                    "routed_turn_start",
+                    serde_json::json!({
+                        "mode": ticket.mode.name(),
+                        "targetId": &target.id,
+                        "target": &target.name,
+                        "conversationId": &target.conversation_id,
+                        "rosterConversationId": roster_conversation,
+                        "askerConversationId": &ticket.asker_conversation,
+                        "askerTaskId": &ticket.asker_task,
+                        "batchId": &ticket.entry.batch_id,
+                        "threadId": &ticket.entry.thread_id,
+                        "reason": routing_reason,
+                    }),
+                );
                 pool.run_marble(
                     &target,
                     root,
@@ -689,25 +896,57 @@ impl PrismPool {
         outcome: Result<(String, Vec<AttachmentRecord>), String>,
     ) {
         if ticket.mode == RouteMode::FollowUp {
+            crate::diagnostics::log(
+                "routing_outcome",
+                serde_json::json!({
+                    "mode": ticket.mode.name(),
+                    "targetId": &target.id,
+                    "target": &target.name,
+                    "workerTaskId": task_id,
+                    "status": if outcome.is_ok() { "finished" } else { "failed" },
+                    "summary": outcome.as_ref().map(|(text, _)| text.as_str()).unwrap_or_else(|reason| reason.as_str()),
+                    "askerConversationId": &ticket.asker_conversation,
+                    "askerTaskId": &ticket.asker_task,
+                    "batchId": &ticket.entry.batch_id,
+                }),
+            );
             return;
         }
         let mut entry = ticket.entry.clone();
-        let text = match &outcome {
-            Ok((text, _)) => {
+        let ticket_batch_id = entry.batch_id.clone();
+        let (text, outcome_attachments) = match &outcome {
+            Ok((text, attachments)) => {
                 entry.status = "finished".into();
                 entry.summary = text.clone();
-                text.clone()
+                (text.clone(), attachments.clone())
             }
             Err(reason) => {
                 entry.status = "failed".into();
                 entry.summary = reason.clone();
-                format!("({} could not answer: {reason})", target.name)
+                (
+                    format!("({} could not answer: {reason})", target.name),
+                    Vec::new(),
+                )
             }
         };
         if ticket.mode == RouteMode::Handoff {
             entry.worker_task_id = task_id.to_string();
             entry.note = format!("{} handed this to {}.", entry.from_name, target.name);
         }
+        crate::diagnostics::log(
+            "routing_outcome",
+            serde_json::json!({
+                "mode": ticket.mode.name(),
+                "targetId": &target.id,
+                "target": &target.name,
+                "workerTaskId": task_id,
+                "status": &entry.status,
+                "summary": &entry.summary,
+                "askerConversationId": &ticket.asker_conversation,
+                "askerTaskId": &ticket.asker_task,
+                "batchId": &entry.batch_id,
+            }),
+        );
         self.record_ask(
             &ticket.asker_id,
             &ticket.asker_task,
@@ -763,10 +1002,69 @@ impl PrismPool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let Some(batch) = batches.get_mut(&ticket.asker_task) else {
+                crate::diagnostics::log(
+                    "routing_outcome_ignored",
+                    serde_json::json!({
+                        "targetId": &target.id,
+                        "target": &target.name,
+                        "workerTaskId": task_id,
+                        "askerConversationId": &ticket.asker_conversation,
+                        "askerTaskId": &ticket.asker_task,
+                        "batchId": &ticket_batch_id,
+                        "reason": "no in-memory routed batch remains for the asking turn; it may already have been delivered or the host may have restarted",
+                    }),
+                );
                 return;
             };
-            batch.results.push((target.name.clone(), text));
+            let result = RoutedResult {
+                target_id: target.id.clone(),
+                target_name: target.name.clone(),
+                batch_id: ticket_batch_id.clone(),
+                instruction: ticket.entry.instruction.clone(),
+                text,
+                attachments: outcome_attachments,
+            };
+            let current_ticket = batch.briefs.iter().any(|brief| {
+                brief.target_id == result.target_id
+                    && brief.batch_id == result.batch_id
+                    && brief.instruction == result.instruction
+            });
+            let duplicate = batch.results.iter().any(|known| {
+                known.target_id == result.target_id
+                    && known.batch_id == result.batch_id
+                    && known.instruction == result.instruction
+            });
+            if !current_ticket || duplicate {
+                crate::diagnostics::log(
+                    "routing_outcome_ignored",
+                    serde_json::json!({
+                        "targetId": &result.target_id,
+                        "target": &result.target_name,
+                        "askerConversationId": &batch.asker_conversation,
+                        "askerTaskId": &ticket.asker_task,
+                        "batchId": &result.batch_id,
+                        "reason": if duplicate {
+                            "this routed ticket already has a result"
+                        } else {
+                            "this outcome does not match a currently open routed ticket"
+                        },
+                    }),
+                );
+                return;
+            }
+            batch.results.push(result);
             if batch.results.len() < batch.expected {
+                crate::diagnostics::log(
+                    "routing_followup_waiting",
+                    serde_json::json!({
+                        "askerId": &batch.asker_id,
+                        "askerConversationId": &batch.asker_conversation,
+                        "askerTaskId": &ticket.asker_task,
+                        "finished": batch.results.len(),
+                        "expected": batch.expected,
+                        "reason": "not every routed ticket in the batch has finished",
+                    }),
+                );
                 return;
             }
             batches.remove(&ticket.asker_task)
@@ -778,15 +1076,57 @@ impl PrismPool {
         let replies: String = batch
             .results
             .iter()
-            .map(|(name, text)| format!("### {name}\n{text}\n"))
+            .map(|result| format!("### {}\n{}\n", result.target_name, result.text))
             .collect();
+        let ticket_state: String = batch
+            .briefs
+            .iter()
+            .map(|brief| {
+                let result = batch
+                    .results
+                    .iter()
+                    .find(|result| {
+                        result.target_id == brief.target_id
+                            && result.batch_id == brief.batch_id
+                            && result.instruction == brief.instruction
+                    })
+                    .map(|result| result.text.as_str())
+                    .unwrap_or("no result recorded");
+                format!(
+                    "- {}\n  Instruction: {}\n  Result: {result}",
+                    brief.target_name, brief.instruction
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let context = context_block(&batch.original_request);
+        let mut attachments = Vec::new();
+        for result in &batch.results {
+            for attachment in &result.attachments {
+                if !attachments
+                    .iter()
+                    .any(|known: &crate::attachments::AttachmentRecord| known.id == attachment.id)
+                {
+                    attachments.push(attachment.clone());
+                }
+            }
+        }
+        let attachment_note = if attachments.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n{} attachment(s) produced by teammates are already carried into your reply; mention them naturally and do not attach the same file twice.",
+                attachments.len()
+            )
+        };
+        let ticket_reference = format!("Ticket turn id: {}", ticket.asker_task);
         let prompt = if batch.mode == Some(RouteMode::Delegate) {
             format!(
-                "[Marble follow-up] Every Marble you sent work to has replied:\n\n{replies}\nCombine these into one answer for the person now. Credit each Marble briefly. Do not send the work out again."
+                "[Marble follow-up]\n{context}\n\n{ticket_reference}\n\nTicket state, including every brief and its finished result:\n{ticket_state}\n\nRaw replies:\n\n{replies}{attachment_note}\nCombine these into one answer for the person now. Credit each Marble briefly. Use these finished results; do not repeat a teammate's completed investigation or send the work out again."
             )
         } else {
             format!(
-                "[Marble follow-up] The Marbles you asked replied:\n\n{replies}\nFinish your answer to the person's last message, folding these replies in. Do not ask the same question again."
+                "[Marble follow-up]\n{context}\n\n{ticket_reference}\n\nTicket state, including every brief and its finished result:\n{ticket_state}\n\nRaw replies:\n\n{replies}{attachment_note}\nFinish your answer to the person's original request, folding these replies in. Use these finished results; do not ask the same question again or repeat a teammate's completed investigation."
             )
         };
         let follow = Ticket {
@@ -799,8 +1139,23 @@ impl PrismPool {
             device_time_zone: batch.device_time_zone.clone(),
             everyone: batch.everyone,
             everyone_thread: batch.everyone_thread.clone(),
+            original_request: batch.original_request.clone(),
+            attachments,
         };
-        self.spawn_routed(asker, prompt, None, follow);
+        let follow_thread = follow.everyone_thread.clone();
+        crate::diagnostics::log(
+            "routing_followup_scheduled",
+            serde_json::json!({
+                "askerId": &asker.id,
+                "asker": &asker.name,
+                "conversationId": &follow.asker_conversation,
+                "askerTaskId": &follow.asker_task,
+                "threadId": &follow_thread,
+                "results": batch.results.len(),
+                "reason": "every routed ticket finished, so the follow-up resumes the ticket that made the ask",
+            }),
+        );
+        self.spawn_routed(asker, prompt, follow_thread, follow);
     }
 
     fn data_dir(&self) -> Option<PathBuf> {
@@ -857,11 +1212,25 @@ impl PrismPool {
         scope: &ToolScope,
         arguments: &Value,
     ) -> ToolOutcome {
-        let Some(path) = arguments["path"]
+        let Some(raw_path) = arguments["path"]
             .as_str()
             .filter(|path| !path.trim().is_empty())
         else {
             return ToolOutcome::error("path is required");
+        };
+        let capture_lookup;
+        let path = if !raw_path
+            .chars()
+            .any(|character| matches!(character, '/' | '\\'))
+        {
+            capture_lookup = if raw_path.ends_with(".jpg") {
+                format!(".gc-artifacts/desktop/{raw_path}")
+            } else {
+                format!(".gc-artifacts/desktop/{raw_path}.jpg")
+            };
+            capture_lookup.as_str()
+        } else {
+            raw_path
         };
         let chat_id = crate::everyone::group_session_thread(&scope.conversation_id)
             .unwrap_or(&scope.conversation_id);
@@ -883,8 +1252,37 @@ impl PrismPool {
         let (file, _base) = match target {
             Ok(target) => target,
             Err(AttachError::Missing) => {
+                let capture_dir = Some(
+                    self.desktop_workspace(scope, root)
+                        .join(".gc-artifacts/desktop"),
+                );
+                let captures = capture_dir
+                    .as_ref()
+                    .and_then(|dir| std::fs::read_dir(dir).ok())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        (path.extension().is_some_and(|extension| extension == "jpg"))
+                            .then(|| {
+                                path.file_stem()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                            })
+                            .flatten()
+                    })
+                    .take(3)
+                    .collect::<Vec<_>>();
+                let examples = if captures.is_empty() {
+                    "Use the attachPath or captureId exactly as desktop.screenshot or desktop.wait returned it.".to_owned()
+                } else {
+                    format!(
+                        "Use the attachPath or captureId exactly as desktop.screenshot or desktop.wait returned it; current captures include: {}.",
+                        captures.join(", ")
+                    )
+                };
                 return ToolOutcome::error(format!(
-                    "{path} does not exist in {}'s workspace",
+                    "{raw_path} does not exist in {}'s workspace. {examples}",
                     marble.name
                 ));
             }

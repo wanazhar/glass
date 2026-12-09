@@ -318,6 +318,13 @@ impl ProductState {
         })
     }
 
+    /// Whether this transcript row is the canonical reply row for live reply
+    /// events. Everyone mirrors win over the role-chat copy, using the same
+    /// rule as search, so one task reply produces one notification/event.
+    pub(crate) fn reply_event_visible(&self, entry: &TranscriptEntry) -> bool {
+        self.search_entry_visible(entry, None)
+    }
+
     pub(crate) fn reply_conversation<'a>(&'a self, entry: &'a TranscriptEntry) -> Option<&'a str> {
         let Some(id) = &entry.thread_id else {
             return Some(&entry.conversation_id);

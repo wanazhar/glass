@@ -1,7 +1,7 @@
 use crate::tools::{ToolOutcome, ToolScope};
 use glass_runtime_client::ToolDefinition;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -239,14 +239,117 @@ struct DesktopStreamHub {
     changed: Condvar,
 }
 
+#[derive(Clone, Debug)]
+struct DesktopTargetMetadata {
+    role: String,
+    name: String,
+}
+
+impl DesktopTargetMetadata {
+    fn label(&self) -> String {
+        let role = self.role.trim();
+        let name = self.name.trim();
+        match (role.is_empty(), name.is_empty()) {
+            (false, false) => format!("{role} \"{name}\""),
+            (false, true) => role.to_owned(),
+            (true, false) => format!("control \"{name}\""),
+            (true, true) => String::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct DesktopProxy {
     socket: PathBuf,
     pub arbiter: Arc<DesktopArbiter>,
     stream_hub: Arc<DesktopStreamHub>,
+    launched_apps: Mutex<HashMap<String, Vec<String>>>,
+    target_metadata: Mutex<HashMap<(String, u64, String), DesktopTargetMetadata>>,
+}
+
+fn cache_observation_targets(
+    cache: &mut HashMap<(String, u64, String), DesktopTargetMetadata>,
+    value: &Value,
+    inherited_session: Option<&str>,
+    inherited_revision: Option<u64>,
+) {
+    let session_id = value
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .or(inherited_session);
+    let revision = value
+        .get("revision")
+        .and_then(Value::as_u64)
+        .or(inherited_revision);
+    match value {
+        Value::Object(object) => {
+            if let (Some(session_id), Some(revision), Some(target_id)) = (
+                session_id,
+                revision,
+                object.get("targetId").and_then(Value::as_str),
+            ) {
+                if !target_id.is_empty() {
+                    cache.insert(
+                        (session_id.to_owned(), revision, target_id.to_owned()),
+                        DesktopTargetMetadata {
+                            role: object
+                                .get("role")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            name: object
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        },
+                    );
+                }
+            }
+            for nested in object.values() {
+                cache_observation_targets(cache, nested, session_id, revision);
+            }
+        }
+        Value::Array(values) => {
+            for nested in values {
+                cache_observation_targets(cache, nested, session_id, revision);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl DesktopProxy {
+    fn remember_observation_targets(&self, value: &Value) {
+        let mut cache = self
+            .target_metadata
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Revisions make old entries useless quickly. A hard bound keeps one
+        // long-running host from accumulating accessibility labels forever.
+        if cache.len() >= 2048 {
+            cache.clear();
+        }
+        cache_observation_targets(&mut cache, value, None, None);
+    }
+
+    /// Human-readable accessibility identity for one fresh target. Approval
+    /// classification uses this before an act runs; the act itself remains
+    /// revision-bound inside the desktop manager.
+    pub(crate) fn target_label(
+        &self,
+        session_id: &str,
+        revision: u64,
+        target_id: &str,
+    ) -> Option<String> {
+        self.target_metadata
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(session_id.to_owned(), revision, target_id.to_owned()))
+            .map(DesktopTargetMetadata::label)
+            .filter(|label| !label.is_empty())
+    }
+
     pub(crate) fn focused_app(&self) -> Option<String> {
         let status = self.call("status", json!({})).ok()?;
         if let Some(app) = focused_app_from_status(&status) {
@@ -259,11 +362,120 @@ impl DesktopProxy {
         focused_app_from_status(&windows)
     }
 
+    /// Validate a launch id before an approval card is created. The desktop
+    /// agent already knows the installed catalogue, so the model gets the
+    /// same corrective answer here that a launch would have produced later.
+    pub(crate) fn validate_launch_entry(&self, entry_id: &str) -> Result<(), String> {
+        let session_id = self.current_session_id()?;
+        let listed = self.call(
+            "launch_app",
+            json!({"action":"list","sessionId":session_id}),
+        )?;
+        let entries = listed["applications"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let normalized = entry_id.strip_suffix(".desktop").unwrap_or(entry_id);
+        if entries.iter().any(|entry| {
+            entry["desktopEntryId"].as_str() == Some(normalized)
+                || entry["desktopEntryId"].as_str() == Some(entry_id)
+        }) {
+            return Ok(());
+        }
+        let attempted = normalized.to_lowercase();
+        let mut scored = entries
+            .iter()
+            .filter_map(|entry| entry["desktopEntryId"].as_str())
+            .map(|id| {
+                let lower = id.to_lowercase();
+                let score = if lower == attempted {
+                    0
+                } else if lower.contains(&attempted) || attempted.contains(&lower) {
+                    1
+                } else if lower
+                    .split(['.', '-', '_'])
+                    .any(|part| !part.is_empty() && attempted.contains(part))
+                {
+                    2
+                } else {
+                    3
+                };
+                (score, id)
+            })
+            .collect::<Vec<_>>();
+        scored.sort_unstable();
+        let mut ids = scored
+            .iter()
+            .filter(|(score, _)| *score < 3)
+            .take(5)
+            .map(|(_, id)| *id)
+            .collect::<Vec<_>>();
+        let label = if ids.is_empty() {
+            ids = scored.iter().take(5).map(|(_, id)| *id).collect::<Vec<_>>();
+            "Available installed IDs"
+        } else {
+            "Available matching IDs"
+        };
+        if ids.is_empty() {
+            return Err(
+                "desktopEntryId must name an installed visible application; no visible application IDs were found."
+                    .into(),
+            );
+        }
+        Err(format!(
+            "desktopEntryId must name an installed visible application. {label}: {} (.desktop suffix optional).",
+            ids.join(", ")
+        ))
+    }
+
+    fn remember_launched_app(&self, task_id: &str, ids: Vec<String>) {
+        if task_id.is_empty() {
+            return;
+        }
+        let mut launches = self
+            .launched_apps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Completed tasks normally release their rows. Bound the abnormal
+        // leftover path as well so a host that never releases a task cannot
+        // grow this approval-identity map forever.
+        if launches.len() >= 256 && !launches.contains_key(task_id) {
+            launches.clear();
+        }
+        let known = launches.entry(task_id.to_owned()).or_default();
+        for id in ids {
+            if !id.trim().is_empty()
+                && !known.iter().any(|existing| existing == &id)
+                && known.len() < 16
+            {
+                known.push(id);
+            }
+        }
+    }
+
+    /// Whether this same turn already launched the application it now wants to
+    /// drive. The desktop entry id, launcher alias and WM_CLASS spellings are
+    /// compared as one application identity.
+    pub(crate) fn launched_in_task(&self, task_id: &str, app: &str) -> bool {
+        !app.trim().is_empty()
+            && self
+                .launched_apps
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(task_id)
+                .is_some_and(|ids| {
+                    ids.iter()
+                        .any(|launched| crate::control::same_desktop_app(launched, app))
+                })
+    }
+
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket,
             arbiter: Arc::new(DesktopArbiter::default()),
             stream_hub: Arc::new(DesktopStreamHub::default()),
+            launched_apps: Mutex::new(HashMap::new()),
+            target_metadata: Mutex::new(HashMap::new()),
         }
     }
 
@@ -292,7 +504,7 @@ impl DesktopProxy {
             (
                 DESKTOP_INPUT,
                 "Send one input event to the desktop.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"action":{"type":"string","enum":["pointer-move","pointer-button","pointer-click","pointer-double-click","pointer-triple-click","pointer-drag","key","key-tap","key-chord","text","paste","scroll"]},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"toX":{"type":"number","minimum":0,"maximum":1},"toY":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","middle","right"]},"pressed":{"type":"boolean"},"key":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"deltaX":{"type":"number","minimum":-800,"maximum":800},"deltaY":{"type":"number","minimum":-800,"maximum":800},"app":{"type":"string"}},"required":["sessionId","action"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"action":{"type":"string","enum":["pointer-move","pointer-button","pointer-click","pointer-double-click","pointer-triple-click","pointer-drag","key","key-tap","key-chord","text","paste","scroll"]},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"toX":{"type":"number","minimum":0,"maximum":1},"toY":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","middle","right"]},"pressed":{"type":"boolean"},"key":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"deltaX":{"type":"number","minimum":-800,"maximum":800},"deltaY":{"type":"number","minimum":-800,"maximum":800},"app":{"type":"string"},"thenScreenshot":{"type":"boolean"}},"required":["sessionId","action"],"additionalProperties":false}),
             ),
             (
                 DESKTOP_LAUNCH_APP,
@@ -346,8 +558,12 @@ impl DesktopProxy {
             }
         };
         let mut forwarded = arguments.clone();
+        let mut then_screenshot = false;
         if let Some(object) = forwarded.as_object_mut() {
-            object.remove("app");
+            then_screenshot = object
+                .remove("thenScreenshot")
+                .and_then(|value| value.as_bool())
+                == Some(true);
             if let Some(session_id) = &session_id {
                 object.insert("sessionId".into(), json!(session_id));
             }
@@ -362,7 +578,77 @@ impl DesktopProxy {
                 json!({"sessionId":forwarded["sessionId"],"query":forwarded["query"]}),
             ),
             DESKTOP_ACT => self.call("act", forwarded.clone()),
-            DESKTOP_INPUT => self.call("input", forwarded.clone()),
+            DESKTOP_INPUT => {
+                if forwarded["action"].as_str() == Some("paste") {
+                    let Some(text) = forwarded["text"].as_str().filter(|text| !text.is_empty())
+                    else {
+                        return ToolOutcome::error("paste needs non-empty text");
+                    };
+                    let app_identity = forwarded["app"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| self.focused_app())
+                        .unwrap_or_default();
+                    let terminal = {
+                        let compact = app_identity
+                            .chars()
+                            .filter(|character| character.is_ascii_alphanumeric())
+                            .flat_map(char::to_lowercase)
+                            .collect::<String>();
+                        [
+                            "terminal", "ghostty", "xterm", "alacritty", "wezterm", "kitty",
+                            "konsole", "tilix",
+                        ]
+                        .iter()
+                        .any(|needle| compact.contains(needle))
+                    };
+                    let keys = if terminal {
+                        vec!["Control", "Shift", "v"]
+                    } else {
+                        vec!["Control", "v"]
+                    };
+                    let mut chord = json!({
+                        "action":"key-chord",
+                        "sessionId":forwarded["sessionId"],
+                        "keys":keys,
+                    });
+                    if let Some(app) = forwarded["app"].as_str() {
+                        chord["app"] = json!(app);
+                    }
+                    self.call_in_workspace(
+                        "clipboard",
+                        json!({"action":"write","sessionId":forwarded["sessionId"],"text":text}),
+                        Some(workspace),
+                    )
+                    .and_then(|_| self.call("input", chord))
+                } else {
+                    self.call("input", forwarded.clone())
+                }
+                .map(|mut result| {
+                    if then_screenshot {
+                        // Give short terminal commands time to print their first
+                        // result before the frame is captured. A longer-running
+                        // command still gets an honest intermediate frame, and the
+                        // caller can use desktop.wait for completion.
+                        std::thread::sleep(Duration::from_millis(800));
+                        match self.call("frame", json!({"sessionId":forwarded["sessionId"]})) {
+                            Ok(frame) => {
+                                if let (Some(result), Some(frame)) =
+                                    (result.as_object_mut(), frame.as_object())
+                                {
+                                    for (key, value) in frame {
+                                        result.insert(key.clone(), value.clone());
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                result["screenshotError"] = json!(error);
+                            }
+                        }
+                    }
+                    result
+                })
+            }
             DESKTOP_LAUNCH_APP => self.call(
                 "launch_app",
                 json!({"action":"launch","sessionId":forwarded["sessionId"],"desktopEntryId":forwarded["desktopEntryId"]}),
@@ -376,6 +662,33 @@ impl DesktopProxy {
         };
         match outcome {
             Ok(mut result) => {
+                if matches!(name, DESKTOP_OBSERVE | DESKTOP_ACT) {
+                    self.remember_observation_targets(&result);
+                }
+                if name == DESKTOP_LAUNCH_APP {
+                    let mut ids = Vec::new();
+                    for value in [
+                        arguments.get("desktopEntryId"),
+                        result.get("desktopEntryId"),
+                        result.get("app"),
+                        result.get("focusedApp"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let Some(id) = value.as_str() {
+                            ids.push(id.to_owned());
+                        }
+                    }
+                    match result.get("wmClass") {
+                        Some(Value::String(class)) => ids.push(class.clone()),
+                        Some(Value::Array(classes)) => {
+                            ids.extend(classes.iter().filter_map(Value::as_str).map(str::to_owned));
+                        }
+                        _ => {}
+                    }
+                    self.remember_launched_app(&scope.task_id, ids);
+                }
                 let mut screenshot = None;
                 if result["jpeg"].is_string() {
                     // A frame payload — a screenshot or the frame a wait returns
@@ -398,7 +711,25 @@ impl DesktopProxy {
                             ));
                         }
                     };
-                    result["path"] = json!(path.to_string_lossy().to_string());
+                    let canonical_workspace = workspace
+                        .canonicalize()
+                        .unwrap_or_else(|_| workspace.to_path_buf());
+                    let canonical_path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let attach_path = canonical_path
+                        .strip_prefix(&canonical_workspace)
+                        .unwrap_or(&canonical_path)
+                        .to_string_lossy()
+                        .to_string();
+                    result["path"] = json!(attach_path.clone());
+                    result["attachPath"] = json!(attach_path);
+                    result["absolutePath"] = json!(canonical_path.to_string_lossy().to_string());
+                    result["captureId"] = json!(
+                        path.file_stem()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    );
+                    result["workspaceRoot"] =
+                        json!(canonical_workspace.to_string_lossy().to_string());
                     result.as_object_mut().unwrap().remove("jpeg");
                     screenshot = Some(bytes);
                 }
@@ -422,6 +753,15 @@ impl DesktopProxy {
     }
 
     fn call(&self, action: &str, value: Value) -> Result<Value, String> {
+        self.call_in_workspace(action, value, None)
+    }
+
+    fn call_in_workspace(
+        &self,
+        action: &str,
+        value: Value,
+        workspace: Option<&Path>,
+    ) -> Result<Value, String> {
         #[cfg(target_os = "linux")]
         {
             use std::io::{BufRead, BufReader, Read, Write};
@@ -434,11 +774,14 @@ impl DesktopProxy {
             stream
                 .set_write_timeout(Some(Duration::from_secs(15)))
                 .map_err(|error| error.to_string())?;
-            let request = if action == "frame" {
+            let mut request = if action == "frame" {
                 json!({"action":action,"sessionId":value["sessionId"]})
             } else {
                 json!({"action":action,"value":value})
             };
+            if let Some(workspace) = workspace {
+                request["workspace"] = json!(workspace.to_string_lossy().to_string());
+            }
             serde_json::to_writer(&mut stream, &request).map_err(|error| error.to_string())?;
             stream.write_all(b"\n").map_err(|error| error.to_string())?;
             let mut response = String::new();
@@ -455,7 +798,7 @@ impl DesktopProxy {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (action, value);
+            let _ = (action, value, workspace);
             Err("No desktop on this host.".into())
         }
     }
@@ -475,6 +818,10 @@ impl DesktopProxy {
 
     pub fn release_task(&self, task: &str) {
         self.arbiter.release_task(task);
+        self.launched_apps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(task);
     }
 
     pub fn claim_stream(&self) -> bool {
@@ -591,6 +938,8 @@ fn capture_desktop_stream(hub: Arc<DesktopStreamHub>, socket: PathBuf) {
         socket,
         arbiter: Arc::new(DesktopArbiter::default()),
         stream_hub: Arc::clone(&hub),
+        launched_apps: Mutex::new(HashMap::new()),
+        target_metadata: Mutex::new(HashMap::new()),
     };
     loop {
         {

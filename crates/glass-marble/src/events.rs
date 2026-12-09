@@ -69,9 +69,20 @@ pub struct TurnEvent {
     pub data: Value,
 }
 
+fn reply_dedupe_key(entry: &crate::state::TranscriptEntry) -> String {
+    if entry.task_id.is_empty() {
+        format!("entry\u{0}{}\u{0}{}", entry.id, entry.kind)
+    } else {
+        format!("task\u{0}{}\u{0}{}", entry.task_id, entry.kind)
+    }
+}
+
 #[derive(Debug, Default)]
 struct BusState {
     reply_ids: HashSet<String>,
+    /// task+kind dedupe survives the host writing a role-chat row and an
+    /// Everyone mirror as two entry ids.
+    reply_keys: HashSet<String>,
     pending_ids: std::collections::HashMap<String, String>,
     reply_revision: u64,
     replies_initialized: bool,
@@ -100,6 +111,13 @@ impl EventBus {
                     .filter(|e| matches!(e.kind.as_str(), "assistant" | "failure"))
                     .map(|e| e.id.clone()),
             );
+            bus.reply_keys.extend(
+                state
+                    .transcript
+                    .iter()
+                    .filter(|e| matches!(e.kind.as_str(), "assistant" | "failure"))
+                    .map(reply_dedupe_key),
+            );
             bus.pending_ids.extend(
                 state
                     .transcript
@@ -121,6 +139,14 @@ impl EventBus {
         bus.reply_revision = snapshot.revision;
         let ids: HashSet<_> = snapshot.transcript.iter().map(|e| e.id.as_str()).collect();
         bus.reply_ids.retain(|id| ids.contains(id.as_str()));
+        let current_reply_keys: HashSet<String> = snapshot
+            .transcript
+            .iter()
+            .filter(|entry| matches!(entry.kind.as_str(), "assistant" | "failure"))
+            .map(reply_dedupe_key)
+            .collect();
+        bus.reply_keys
+            .retain(|key| current_reply_keys.contains(key));
         bus.pending_ids.retain(|id, _| ids.contains(id.as_str()));
         for entry in &snapshot.transcript {
             if entry.kind == "pending" {
@@ -146,15 +172,38 @@ impl EventBus {
                     serde_json::to_value(entry).unwrap(),
                 );
             }
+            let reply_key = reply_dedupe_key(entry);
             if !matches!(entry.kind.as_str(), "assistant" | "failure")
-                || !bus.reply_ids.insert(entry.id.clone())
+                || !snapshot.reply_event_visible(entry)
+                || bus.reply_ids.contains(&entry.id)
+                || bus.reply_keys.contains(&reply_key)
             {
                 continue;
             }
             let Some(conversation) = snapshot.reply_conversation(entry) else {
                 continue;
             };
-            let mut data = json!({"id":entry.id, "kind":entry.kind, "text":entry.text, "sender":snapshot.entry_sender(entry), "task_id":entry.task_id});
+            bus.reply_ids.insert(entry.id.clone());
+            bus.reply_keys.insert(reply_key);
+            let task_prompt = snapshot
+                .transcript
+                .iter()
+                .rev()
+                .find(|row| {
+                    row.task_id == entry.task_id
+                        && row.kind == "user"
+                        && !row.text.trim().is_empty()
+                })
+                .map(|row| row.text.clone())
+                .or_else(|| {
+                    snapshot
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == entry.task_id && !task.prompt.trim().is_empty())
+                        .map(|task| task.prompt.clone())
+                })
+                .unwrap_or_default();
+            let mut data = json!({"id":entry.id, "kind":entry.kind, "text":entry.text, "sender":snapshot.entry_sender(entry), "task_id":entry.task_id, "task_prompt":task_prompt});
             if let Some(failure) = &entry.failure {
                 data["failure"] = json!(failure);
             }

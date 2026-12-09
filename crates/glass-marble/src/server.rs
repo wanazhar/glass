@@ -515,6 +515,7 @@ pub struct MarbleServer {
     steer: SteerSink,
     policy: AccessPolicy,
     cancels: CancelRegistry,
+    stopped_resume: Mutex<()>,
     login: LoginThrottle,
     /// The Prism roster and its engines, when the host serves one.
     prism: Option<Arc<PrismPool>>,
@@ -582,6 +583,7 @@ impl MarbleServer {
             steer: SteerSink::single(parts.steer_tx),
             policy: parts.policy,
             cancels: parts.cancels,
+            stopped_resume: Mutex::new(()),
             login: LoginThrottle::default(),
             prism: None,
             desktop: None,
@@ -1231,6 +1233,9 @@ impl MarbleServer {
         }
         if head.method == "POST" && path == "/api/notifications/test" {
             return self.test_notification();
+        }
+        if head.method == "POST" && path == "/api/diagnostics/ios" {
+            return self.upload_ios_diagnostics(body);
         }
         if head.method == "GET" && path == "/api/devices" {
             return self.devices_response();
@@ -3452,7 +3457,7 @@ impl MarbleServer {
     }
 
     fn archive_conversation(&self, id: &str, archived: bool) -> Response {
-        if crate::everyone::is_session(id)
+        if crate::everyone::is_thread_scoped_session(id)
             || id == crate::threads::GROUP_CONVERSATION
             || id == crate::everyone::EVERYONE_CONVERSATION
         {
@@ -3494,7 +3499,8 @@ impl MarbleServer {
         if id == crate::everyone::EVERYONE_CONVERSATION {
             return Response::error(409, "default_everyone_protected");
         }
-        if crate::everyone::is_session(id) || id == crate::threads::GROUP_CONVERSATION {
+        if crate::everyone::is_thread_scoped_session(id) || id == crate::threads::GROUP_CONVERSATION
+        {
             return Response::error(409, "thread_owned_conversation");
         }
         let outcome = {
@@ -4766,6 +4772,38 @@ impl MarbleServer {
         )
     }
 
+    fn upload_ios_diagnostics(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let device_id = parsed
+            .get("deviceId")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown-device");
+        let records = parsed
+            .get("records")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if records.len() > 512 {
+            return Response::error(400, "too_many_diagnostic_records");
+        }
+        match crate::diagnostics::append_ios(device_id, &records) {
+            Ok(accepted) => {
+                crate::diagnostics::log(
+                    "ios_diagnostics_received",
+                    json!({"deviceId": device_id, "records": accepted}),
+                );
+                Response::json(200, json!({"ok": true, "accepted": accepted}))
+            }
+            Err(message) => Response::json(
+                503,
+                json!({"error": "diagnostics_unavailable", "message": message}),
+            ),
+        }
+    }
+
     fn register_device(&self, body: &str) -> Response {
         let parsed: Value = match serde_json::from_str(body) {
             Ok(value) => value,
@@ -5006,10 +5044,30 @@ impl MarbleServer {
             Self::take_held_host_turns(&mut guard, None)
         };
         self.save_state();
+        let held = queued.len();
         let mut dispatched = self.dispatch_held_host_turns(queued);
         if !paused && let Some(pool) = &self.prism {
             dispatched += pool.resume_held();
         }
+        let stopped_resumed = if !paused {
+            self.resume_stopped_turns()
+        } else {
+            0
+        };
+        crate::diagnostics::log(
+            if paused { "stop_pause" } else { "resume" },
+            json!({
+                "paused": paused,
+                "heldTurns": held,
+                "dispatched": dispatched,
+                "stoppedTurnsResumed": stopped_resumed,
+                "reason": if paused {
+                    "admission was paused by the control surface"
+                } else {
+                    "admission resumed; held and stopped user-visible turns were retried"
+                },
+            }),
+        );
         self.events.publish(
             "",
             "",
@@ -5128,6 +5186,168 @@ impl MarbleServer {
         dispatched
     }
 
+    /// Retry the user-visible turns captured by the deliberate stop control.
+    /// Routed child tasks are deliberately not retried one by one: retrying the
+    /// person's turn rebuilds its route, while retrying a child outside its
+    /// ticket would orphan the answer. Children that completed before the stop
+    /// have already delivered their captured result.
+    fn resume_stopped_turns(&self) -> usize {
+        let Ok(_in_progress) = self.stopped_resume.try_lock() else {
+            return 0;
+        };
+        let rows = {
+            let guard = self.lock_state();
+            guard
+                .control
+                .stopped_tasks
+                .iter()
+                .filter_map(|id| {
+                    let task = guard.tasks.iter().find(|task| &task.id == id)?;
+                    let user_initiated = task.owner == "agent"
+                        || (task.owner == "prism"
+                            && (crate::everyone::is_session(&task.conversation_id)
+                                || crate::everyone::is_group_session(&task.conversation_id)))
+                        || guard
+                            .transcript
+                            .iter()
+                            .any(|entry| entry.task_id == task.id && entry.kind == "user");
+                    Some((
+                        id.clone(),
+                        task.status.clone(),
+                        task.owner.clone(),
+                        task.conversation_id.clone(),
+                        task.prompt.clone(),
+                        guard.task_threads.get(&task.id).cloned(),
+                        user_initiated,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut keep = Vec::new();
+        let mut retried = 0_usize;
+        let mut retried_rounds = std::collections::HashSet::new();
+        let mut failures = Vec::new();
+        for (id, status, owner, conversation, prompt, thread, user_initiated) in rows {
+            if matches!(status.as_str(), "queued" | "running") {
+                static SETTLING_LOGS: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::HashMap<String, u64>>,
+                > = std::sync::OnceLock::new();
+                let should_log = {
+                    let now = now_millis();
+                    let mut logged = SETTLING_LOGS
+                        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if logged.len() >= 1024 {
+                        logged.clear();
+                    }
+                    if logged
+                        .get(&id)
+                        .is_none_or(|at| now.saturating_sub(*at) >= 10_000)
+                    {
+                        logged.insert(id.clone(), now);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_log {
+                    crate::diagnostics::log(
+                        "resume_stopped_turn_decision",
+                        json!({
+                            "taskId": id,
+                            "conversationId": conversation,
+                            "status": status,
+                            "decision": "kept",
+                            "reason": "cancellation is still settling; the stopped-resume watcher will retry it when it finishes",
+                        }),
+                    );
+                }
+                keep.push(id);
+                continue;
+            }
+            if !matches!(status.as_str(), "cancelled" | "interrupted" | "failed") || !user_initiated
+            {
+                crate::diagnostics::log(
+                    "resume_stopped_turn_decision",
+                    json!({
+                        "taskId": id,
+                        "conversationId": conversation,
+                        "status": status,
+                        "owner": owner,
+                        "decision": "skipped",
+                        "reason": if user_initiated {
+                            "the task status is not retryable"
+                        } else {
+                            "routed child tasks are rebuilt by retrying the user-visible parent"
+                        },
+                    }),
+                );
+                continue;
+            }
+            if crate::everyone::is_session(&conversation)
+                || crate::everyone::is_group_session(&conversation)
+            {
+                let key = (thread.clone().unwrap_or_default(), prompt.clone());
+                if !retried_rounds.insert(key) {
+                    continue;
+                }
+            }
+            let response = self.retry_turn(&json!({"taskId": id}).to_string(), None);
+            if response.status < 400 {
+                crate::diagnostics::log(
+                    "resume_stopped_turn_decision",
+                    json!({
+                        "taskId": id,
+                        "conversationId": conversation,
+                        "status": status,
+                        "decision": "retried",
+                        "reason": "the stopped user-visible turn accepted a retry",
+                    }),
+                );
+                retried += 1;
+            } else {
+                let message = serde_json::from_str::<Value>(&response.body)
+                    .ok()
+                    .and_then(|body| body["message"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "the stopped turn could not be retried".to_owned());
+                crate::diagnostics::log(
+                    "resume_stopped_turn_decision",
+                    json!({
+                        "taskId": id,
+                        "conversationId": conversation,
+                        "status": status,
+                        "decision": "failed",
+                        "reason": message,
+                    }),
+                );
+                failures.push((id, conversation, owner, message));
+            }
+        }
+        if !failures.is_empty() || keep.len() != self.lock_state().control.stopped_tasks.len() {
+            let mut guard = self.lock_state();
+            guard.control.stopped_tasks = keep;
+            for (_, conversation, _, message) in failures {
+                if conversation.is_empty() {
+                    continue;
+                }
+                guard.push_transcript(crate::state::TranscriptEntry {
+                    conversation_id: conversation,
+                    kind: "system".into(),
+                    text: format!(
+                        "Stopped work could not be resumed automatically: {message}. Use Retry on the cancelled turn."
+                    ),
+                    at: now_millis(),
+                    ..Default::default()
+                });
+            }
+            guard.bump();
+            drop(guard);
+            self.save_state();
+        }
+        retried
+    }
+
     /// `POST /api/routines/quiet` — hold scheduled routines inside a window.
     ///
     /// A routine exists to be useful at a time that suits the person, so the
@@ -5195,6 +5415,11 @@ impl MarbleServer {
                 .note("", "", "", "", "allowed", "stop requested for every task");
             guard.bump();
             let flags = self.cancels.running();
+            for (task_id, _) in &flags {
+                if !guard.control.stopped_tasks.contains(task_id) {
+                    guard.control.stopped_tasks.push(task_id.clone());
+                }
+            }
             for (_, flag) in &flags {
                 flag.store(true, Ordering::Relaxed);
             }
@@ -5213,6 +5438,13 @@ impl MarbleServer {
         }
         self.events
             .publish("", "", "control", json!({ "stopped": cancelled.len() }));
+        crate::diagnostics::log(
+            "stop_all",
+            json!({
+                "cancelledTaskIds": cancelled,
+                "reason": "the control surface stopped every running task and paused admission",
+            }),
+        );
         Response::json(
             200,
             json!({
@@ -5917,6 +6149,22 @@ impl MarbleServer {
         }
     }
 
+    fn clear_stopped_task(&self, task_id: &str) {
+        let changed = {
+            let mut guard = self.lock_state();
+            let before = guard.control.stopped_tasks.len();
+            guard.control.stopped_tasks.retain(|id| id != task_id);
+            let changed = guard.control.stopped_tasks.len() != before;
+            if changed {
+                guard.bump();
+            }
+            changed
+        };
+        if changed {
+            self.save_state();
+        }
+    }
+
     /// `POST /api/turns/retry` — run the last turn that did not finish.
     ///
     /// An interrupted or failed turn is the most likely thing a person wants to
@@ -5970,6 +6218,46 @@ impl MarbleServer {
         }
         let retrying = task.id.clone();
         let retry_conversation = task.conversation_id.clone();
+        let recovery_seed = {
+            let guard = self.lock_state();
+            let followup = crate::prism::followup_recovery_context(&guard, &task);
+            let batch = crate::prism::stopped_retry_context(&guard, &retrying);
+            let mut sections = Vec::new();
+            if let Some(followup) = followup.filter(|text| !text.is_empty()) {
+                sections.push(format!(
+                    "A follow-up answer had already been prepared before the stop. Its captured ticket context and teammate replies are:
+{followup}"
+                ));
+            }
+            if !batch.is_empty() {
+                sections.push(batch);
+            }
+            if sections.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "[Marble recovery context]
+This turn retries stopped work. Use every captured teammate result below instead of repeating finished investigation; only redo work that has no captured result.
+
+{}",
+                    sections.join("
+
+")
+                ))
+            }
+        };
+        if crate::everyone::is_ticket_session(&retry_conversation) {
+            // A routed child outside its ticket has no delivery path: the batch
+            // that would carry its answer back is keyed to the asking turn.
+            // Retrying it would burn a turn whose result nobody can see.
+            return Response::json(
+                409,
+                json!({
+                    "error": "nothing_to_retry",
+                    "message": "that turn is internal ticket work; retry the message that asked for it and the ticket is rebuilt with its captured results",
+                }),
+            );
+        }
         if crate::everyone::is_group_session(&retry_conversation) {
             let thread = self.lock_state().task_threads.get(&retrying).cloned();
             let Some((pool, thread)) = self.prism.as_ref().zip(thread) else {
@@ -5982,10 +6270,13 @@ impl MarbleServer {
                 device_time_zone.map(str::to_owned),
                 Vec::new(),
             ) {
-                Ok(()) => Response::json(
-                    202,
-                    json!({"accepted":true, "requestId":"", "taskId":"", "conversationId": crate::threads::GROUP_CONVERSATION}),
-                ),
+                Ok(()) => {
+                    self.clear_stopped_task(&retrying);
+                    Response::json(
+                        202,
+                        json!({"accepted":true, "requestId":"", "taskId":"", "conversationId": crate::threads::GROUP_CONVERSATION}),
+                    )
+                }
                 Err((status, error)) => Response::error(status, error),
             };
         }
@@ -5997,16 +6288,20 @@ impl MarbleServer {
                     task,
                     device_time_zone.map(str::to_owned),
                 ) {
-                    Ok(()) => Response::json(
-                        202,
-                        json!({
-                            "accepted":true,"retrying":retrying,"conversationId":crate::everyone::EVERYONE_CONVERSATION,
-                        }),
-                    ),
+                    Ok(()) => {
+                        self.clear_stopped_task(&retrying);
+                        Response::json(
+                            202,
+                            json!({
+                                "accepted":true,"retrying":retrying,"conversationId":crate::everyone::EVERYONE_CONVERSATION,
+                            }),
+                        )
+                    }
                     Err((status, error)) => Response::error(status, error),
                 };
             }
         }
+        let previous_recovery_seed;
         let thread = {
             let mut state = self.lock_state();
             let thread = state.task_threads.get(&retrying).cloned();
@@ -6018,7 +6313,20 @@ impl MarbleServer {
             }) {
                 return Response::error(409, "thread_archived");
             }
-            state.conversation_mut(&task.conversation_id).retry_task_id = task.id.clone();
+            let record = state.conversation_mut(&task.conversation_id);
+            record.retry_task_id = task.id.clone();
+            previous_recovery_seed = record.seed_context_retry.clone();
+            if let Some(seed) = recovery_seed.as_ref() {
+                record.seed_context_retry = if previous_recovery_seed.is_empty() {
+                    seed.clone()
+                } else {
+                    format!(
+                        "{previous_recovery_seed}
+
+{seed}"
+                    )
+                };
+            }
             if let Some(speaker) = state
                 .transcript
                 .iter()
@@ -6051,11 +6359,16 @@ impl MarbleServer {
             device_time_zone,
         );
         if response.status >= 400 {
-            self.lock_state()
-                .conversation_mut(&retry_conversation)
-                .retry_task_id
-                .clear();
+            let mut state = self.lock_state();
+            let record = state.conversation_mut(&retry_conversation);
+            record.retry_task_id.clear();
+            if recovery_seed.is_some() {
+                record.seed_context_retry = previous_recovery_seed;
+            }
+            drop(state);
             self.save_state();
+        } else {
+            self.clear_stopped_task(&retrying);
         }
         // Name the turn being repeated, so a surface can say what it restarted.
         if let Ok(mut body) = serde_json::from_str::<Value>(&response.body)
@@ -6305,56 +6618,126 @@ impl MarbleServer {
                 return Response::error(400, "credentials_not_expected");
             }
         }
-        // "Allow and remember" widens one decision into a standing grant for the
-        // directory it was approved in, which the human can revoke later.
-        let remember = parsed_body
-            .get("remember")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // "Allow and remember" widens one decision into a standing grant for
+        // the scope it was approved in. "session" is deliberately time-bounded:
+        // the grant survives a phone reconnect but expires instead of becoming
+        // a standing permission.
+        let remember_mode = match parsed_body.get("remember") {
+            Some(Value::Bool(true)) => Some("standing"),
+            Some(Value::String(scope)) if scope == "session" => Some("session"),
+            Some(Value::String(scope)) if matches!(scope.as_str(), "standing" | "always") => {
+                Some("standing")
+            }
+            _ if parsed_body.get("rememberScope").and_then(Value::as_str) == Some("session")
+                || parsed_body.get("grantScope").and_then(Value::as_str) == Some("session") =>
+            {
+                Some("session")
+            }
+            _ => None,
+        };
+        let session_expiry = (remember_mode == Some("session")).then(|| {
+            let requested = parsed_body
+                .get("expiresInMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(2 * 60 * 60 * 1000);
+            now_millis() + requested.clamp(15 * 60 * 1000, 24 * 60 * 60 * 1000)
+        });
         let mut granted = None;
-        if approval == Approval::Approve
-            && remember
-            && let Some(pending) = self
+        let mut grant_error = None;
+        let mut grant_scope_missing = false;
+        if approval == Approval::Approve && remember_mode.is_some() {
+            if let Some(pending) = self
                 .approvals
                 .pending()
                 .into_iter()
                 .find(|pending| pending.request_id == request_id)
-        {
-            let scope_kind = pending
-                .scope_kind
-                .unwrap_or(crate::control::GrantScopeKind::Path);
-            let scope_value = pending
-                .scope_value
-                .as_deref()
-                .or_else(|| pending.arguments.get("path").and_then(Value::as_str))
-                .unwrap_or_default();
-            let scope = if scope_kind == crate::control::GrantScopeKind::Path {
-                crate::control::directory_scope(scope_value)
-            } else {
-                scope_value.to_owned()
-            };
-            let outcome = {
-                let mut guard = self.lock_state();
-                let outcome = if scope_kind == crate::control::GrantScopeKind::App
-                    && scope.trim().is_empty()
-                {
-                    Err("an app grant requires a resolved focused application".into())
+            {
+                let scope_kind = pending
+                    .scope_kind
+                    .unwrap_or(crate::control::GrantScopeKind::Path);
+                let scope_value = pending
+                    .scope_value
+                    .as_deref()
+                    .or_else(|| pending.arguments.get("path").and_then(Value::as_str))
+                    .unwrap_or_default();
+                let scope = if scope_kind == crate::control::GrantScopeKind::Path {
+                    crate::control::directory_scope(scope_value)
                 } else {
-                    guard
-                        .control
-                        .grant_scoped(&pending.tool, scope_kind, &scope)
+                    scope_value.to_owned()
                 };
-                if outcome.is_ok() {
-                    guard.bump();
+                let outcome = {
+                    let mut guard = self.lock_state();
+                    let outcome = if scope_kind == crate::control::GrantScopeKind::App
+                        && scope.trim().is_empty()
+                    {
+                        Err("an app grant requires a resolved focused application".into())
+                    } else {
+                        guard.control.grant_scoped_with_expiry(
+                            &pending.tool,
+                            scope_kind,
+                            &scope,
+                            session_expiry,
+                        )
+                    };
+                    if outcome.is_ok() {
+                        guard.bump();
+                    }
+                    outcome
+                };
+                match outcome {
+                    Ok(grant) => {
+                        granted = Some(grant);
+                        self.save_state();
+                    }
+                    Err(error) => grant_error = Some(error),
                 }
-                outcome
-            };
-            if let Ok(grant) = outcome {
-                granted = Some(grant);
-                self.save_state();
+            } else {
+                grant_scope_missing = true;
             }
         }
+        let decision_scope = if approval != Approval::Approve || remember_mode.is_none() {
+            "once".to_owned()
+        } else if let Some(grant) = granted.as_ref() {
+            let expiry = grant
+                .expires_at
+                .map(|expires| format!(", expires at Unix millisecond {expires}"))
+                .unwrap_or_default();
+            format!(
+                "{} grant {} for {}{}",
+                remember_mode.unwrap_or("standing"),
+                grant.id,
+                grant.scope_label(),
+                expiry
+            )
+        } else if let Some(error) = grant_error.as_deref() {
+            format!(
+                "once; requested {} grant was not created: {error}",
+                remember_mode.unwrap_or("standing")
+            )
+        } else if grant_scope_missing {
+            format!(
+                "once; requested {} grant was not created because the approval was no longer pending",
+                remember_mode.unwrap_or("standing")
+            )
+        } else {
+            "once".to_owned()
+        };
+        self.approvals
+            .note_decision_scope(request_id, decision_scope.clone());
         let resolved = self.approvals.resolve(request_id, approval);
+        crate::diagnostics::log(
+            "approval_surface_decision",
+            json!({
+                "requestId": request_id,
+                "decision": format!("{approval:?}"),
+                "grantScope": remember_mode.unwrap_or("once"),
+                "decisionScope": decision_scope,
+                "grantExpiresAt": session_expiry,
+                "grant": granted,
+                "credentialsSupplied": parsed_body.get("credentials").is_some(),
+                "resolved": resolved,
+            }),
+        );
         Response::json(
             if resolved { 200 } else { 409 },
             json!({"ok": resolved, "requestId": request_id, "grant": granted}),
@@ -6370,6 +6753,24 @@ impl MarbleServer {
 
     pub fn serve(self) -> std::io::Result<()> {
         let server = Arc::new(self);
+        let stopped_weak = Arc::downgrade(&server);
+        let _ = std::thread::Builder::new()
+            .name("glass-marble-stopped-resume".into())
+            .spawn(move || {
+                loop {
+                    std::thread::park_timeout(Duration::from_millis(250));
+                    let Some(server) = stopped_weak.upgrade() else {
+                        return;
+                    };
+                    let should_retry = {
+                        let state = server.lock_state();
+                        !state.control.paused && !state.control.stopped_tasks.is_empty()
+                    };
+                    if should_retry {
+                        server.resume_stopped_turns();
+                    }
+                }
+            });
         let weak = Arc::downgrade(&server);
         std::thread::spawn(move || {
             loop {
@@ -7381,6 +7782,7 @@ mod tests {
                     detail: "Sign in to the site.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(sign_in.clone()),
                 scope_kind: crate::control::GrantScopeKind::Origin,
@@ -7425,6 +7827,7 @@ mod tests {
                     detail: "Sign in to login.example".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(crate::state::ApprovalSignIn::Browser {
                     origin: "https://login.example".into(),

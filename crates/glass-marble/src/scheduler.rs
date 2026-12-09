@@ -146,7 +146,7 @@ fn run_tick_with_browser(
                     Ok(entry) => {
                         guard.routines.note_run(&routine.id, "", now);
                         guard.routines.note_status(&routine.id, "queued");
-                        events.publish(
+                        let routine_event = events.publish(
                             "",
                             "",
                             "routine",
@@ -158,16 +158,19 @@ fn run_tick_with_browser(
                                 "missed": routine.missed_last_gap,
                             }),
                         );
-                        notifications.push(Notification::new(
-                            "routine",
-                            format!("{} is waiting", routine.title),
-                            format!(
-                                "Marble is paused, so this routine joined the queue: {}",
-                                routine.prompt
-                            ),
-                            routine.conversation_id.as_deref().unwrap_or_default(),
-                            "",
-                        ));
+                        notifications.push(
+                            Notification::new(
+                                "routine",
+                                format!("{} is waiting", routine.title),
+                                format!(
+                                    "Marble is paused, so this routine joined the queue: {}",
+                                    routine.prompt
+                                ),
+                                routine.conversation_id.as_deref().unwrap_or_default(),
+                                "",
+                            )
+                            .with_source_event(routine_event.sequence),
+                        );
                     }
                     Err(reason) => {
                         tracing::warn!(routine = %routine.id, %reason, "routine could not be queued");
@@ -202,7 +205,7 @@ fn run_tick_with_browser(
             {
                 // The worker records the run when the durable task id exists, so
                 // one firing is never counted twice.
-                events.publish(
+                let routine_event = events.publish(
                     "",
                     "",
                     "routine",
@@ -227,13 +230,16 @@ fn run_tick_with_browser(
                 } else {
                     format!("{} started", routine.title)
                 };
-                notifications.push(Notification::new(
-                    "routine",
-                    title,
-                    routine.prompt.clone(),
-                    routine.conversation_id.as_deref().unwrap_or_default(),
-                    "",
-                ));
+                notifications.push(
+                    Notification::new(
+                        "routine",
+                        title,
+                        routine.prompt.clone(),
+                        routine.conversation_id.as_deref().unwrap_or_default(),
+                        "",
+                    )
+                    .with_source_event(routine_event.sequence),
+                );
                 fired += 1;
             } else {
                 guard.tasks.retain(|task| task.id != queued_id);

@@ -13,7 +13,7 @@ struct MarbleChatSwitcherSheet: View {
 
     private var conversations: [MarbleConversation] {
         store.state.conversations
-            .filter { $0.archived != true && !$0.isEveryoneSession }
+            .filter { $0.archived != true && !$0.isInternalSession }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 

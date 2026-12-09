@@ -559,7 +559,7 @@ private struct MarbleThreadView: View {
         let presentation = store.outgoingPresentation(page.entries, to: target, conversationId: conversationId)
         let reserved = Set(presentation.entries.filter { $0.kind == "pending" }.map(\.speaker))
         let runningResponders = store.state.tasks.filter {
-            $0.conversationId.hasPrefix("everyone-session-\(id)__")
+            ($0.conversationId.hasPrefix("everyone-session-\(id)__") || $0.conversationId.hasPrefix("ticket-session-\(id)__"))
                 && store.isRunActive($0, entries: presentation.entries)
         }
         let workingGroupNames = page.thread.group == nil ? [] : runningResponders

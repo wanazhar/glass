@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use super::process;
@@ -43,14 +44,67 @@ struct AppEntry {
 /// Window-class candidates a top-level window of this entry may carry, most
 /// specific first: the declared StartupWMClass, then fallbacks derived from
 /// the entry id and name. Verification accepts a window only when one of
-/// its two WM_CLASS strings matches one of these case-insensitively (exact
-/// or containing), so an unrelated window mapping during the launch can
-/// never verify it.
+/// its two WM_CLASS strings matches one of these case-insensitively as the
+/// same application identity, so an unrelated window mapping during the
+/// launch cannot verify it merely because it shares a reverse-domain prefix.
+fn compact_window_identity(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn window_identity_tokens(value: &str) -> std::collections::BTreeSet<String> {
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter_map(|part| {
+            let part = part.to_ascii_lowercase();
+            (part.len() >= 3
+                && !matches!(
+                    part.as_str(),
+                    "com" | "org" | "net" | "io" | "dev" | "app" | "apps" | "desktop"
+                ))
+            .then_some(part)
+        })
+        .collect()
+}
+
+fn generic_single_window_token(tokens: &std::collections::BTreeSet<String>) -> bool {
+    tokens.len() == 1
+        && tokens.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "terminal"
+                    | "files"
+                    | "filemanager"
+                    | "browser"
+                    | "editor"
+                    | "texteditor"
+                    | "calculator"
+                    | "settings"
+                    | "mail"
+                    | "calendar"
+                    | "photos"
+                    | "music"
+                    | "video"
+                    | "viewer"
+            )
+        })
+}
+
 fn wm_class_candidates(entry: &AppEntry) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     let mut push = |value: String| {
         let value = value.trim().to_lowercase();
-        if value.len() >= 3 && !candidates.contains(&value) {
+        let compact = compact_window_identity(&value);
+        if compact.len() >= 3
+            && !matches!(
+                compact.as_str(),
+                "com" | "org" | "net" | "io" | "dev" | "app"
+            )
+            && !candidates.contains(&value)
+        {
             candidates.push(value);
         }
     };
@@ -60,7 +114,9 @@ fn wm_class_candidates(entry: &AppEntry) -> Vec<String> {
     if let Some((snap, _)) = entry.id.split_once('_') {
         push(snap.to_owned());
     }
-    if let Some((first, _)) = entry.id.split_once('.') {
+    if let Some((first, _)) = entry.id.split_once('.')
+        && !matches!(first, "com" | "org" | "net" | "io" | "dev" | "app")
+    {
         push(first.to_owned());
     }
     if let Some((_, last)) = entry.id.rsplit_once('.') {
@@ -73,12 +129,30 @@ fn wm_class_candidates(entry: &AppEntry) -> Vec<String> {
 
 fn window_class_matches(candidates: &[String], wm_class: &[String]) -> bool {
     wm_class.iter().any(|class| {
-        let class = class.trim().to_lowercase();
-        !class.is_empty()
+        let class_compact = compact_window_identity(class);
+        let class_tokens = window_identity_tokens(class);
+        !class_compact.is_empty()
             && candidates.iter().any(|candidate| {
-                class == *candidate
-                    || class.contains(candidate.as_str())
-                    || candidate.contains(class.as_str())
+                let candidate_compact = compact_window_identity(candidate);
+                if !candidate_compact.is_empty() && class_compact == candidate_compact {
+                    return true;
+                }
+                let candidate_tokens = window_identity_tokens(candidate);
+                if class_tokens.is_empty() || candidate_tokens.is_empty() {
+                    return false;
+                }
+                let (smaller, larger) = if class_tokens.len() <= candidate_tokens.len() {
+                    (&class_tokens, &candidate_tokens)
+                } else {
+                    (&candidate_tokens, &class_tokens)
+                };
+                // A single generic class such as "terminal" is not enough to
+                // attribute a window across vendors, but a distinctive subset
+                // joins snap ids, reverse-domain classes and launcher names.
+                if generic_single_window_token(smaller) && larger.len() > 1 {
+                    return false;
+                }
+                smaller.is_subset(larger)
             })
     })
 }
@@ -135,10 +209,34 @@ fn invalid_entry_message(entries: &[AppEntry], attempted: &str) -> String {
         })
         .collect();
     scored.sort_unstable();
-    let ids: Vec<&str> = scored.iter().take(5).map(|(_, id)| *id).collect();
+    let mut ids: Vec<&str> = scored
+        .iter()
+        .filter(|(score, _)| *score < 3)
+        .take(5)
+        .map(|(_, id)| *id)
+        .collect();
+    let label = if ids.is_empty() {
+        ids = scored.iter().take(5).map(|(_, id)| *id).collect();
+        "Available installed IDs"
+    } else {
+        "Available matching IDs"
+    };
     format!(
-        "desktopEntryId must name an installed visible application. Available IDs: {} (.desktop suffix optional).",
+        "desktopEntryId must name an installed visible application. {label}: {} (.desktop suffix optional).",
         ids.join(", ")
+    )
+}
+
+fn launch_mutex(display: &str, entry_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    Arc::clone(
+        locks
+            .entry(format!("{display}\0{entry_id}"))
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
     )
 }
 
@@ -146,6 +244,14 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
     let entries = discover(&context.home, context.environment);
     let entry = resolve_app_entry(&entries, entry_id)
         .ok_or_else(|| invalid_entry_message(&entries, entry_id))?;
+    // Launch verification is deliberately slow and concurrent tool batches can
+    // otherwise pass the already-running check before either process maps a
+    // window. Serialize one app/display pair so the second caller sees the
+    // first window and focuses it instead of opening a duplicate.
+    let launch_lock = launch_mutex(&context.display, &entry.id);
+    let _launch_guard = launch_lock
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let gtk_launch = Path::new("/usr/bin/gtk-launch");
     let timeout = Path::new("/usr/bin/timeout");
     if !gtk_launch.is_file() || !timeout.is_file() {
@@ -177,6 +283,25 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
     let xauthority = shared_xauthority(context).unwrap_or_else(|| context.xauthority.clone());
 
     let before = client_list(&context.display, &xauthority);
+    let candidates = wm_class_candidates(entry);
+    for window in &before {
+        let info = window_info(&context.display, &xauthority, *window);
+        if window_class_matches(&candidates, &info.wm_class) {
+            let focused =
+                super::windows::focus_window(&context.display, &xauthority, *window).is_ok();
+            return Ok(json!({
+                "desktopEntryId": entry.id,
+                "launchRequested": false,
+                "alreadyRunning": true,
+                "verified": true,
+                "focused": focused,
+                "windowId": format!("0x{window:x}"),
+                "wmClass": info.wm_class,
+                "title": info.title,
+                "sessionTag": "already-running",
+            }));
+        }
+    }
 
     let snap_entry = entry
         .id
@@ -216,7 +341,7 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
     // environment than the child) and mirrored onto Command::env for plain
     // launches.
     let mut child_env: Vec<(String, String)> = vec![
-        ("PATH".into(), process::MANAGED_CHILD_PATH.into()),
+        ("PATH".into(), process::managed_user_path().into()),
         (
             "XDG_CURRENT_DESKTOP".into(),
             match context.environment {
@@ -325,9 +450,19 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_file));
-    let status = command
-        .status()
-        .map_err(|error| format!("Starting installed desktop application: {error}"))?;
+    let mut attempt = 0_u8;
+    let status = loop {
+        match command.status() {
+            Ok(status) => break status,
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) && attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(150 * u64::from(attempt)));
+            }
+            Err(error) => {
+                return Err(format!("Starting installed desktop application: {error}"));
+            }
+        }
+    };
     let stderr_tail = || read_bounded_launch_stderr(&context.session_directory, &context.home);
     if !status.success() {
         let detail = stderr_tail();
@@ -350,7 +485,6 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
     // cost on fast hardware; a healthy launch on fast hardware maps in about
     // a second (measured cold at 0.5s on a real snap host), so well-behaved
     // launches never wait for the deadline.
-    let candidates = wm_class_candidates(entry);
     let poll_deadline = std::time::Instant::now() + std::time::Duration::from_millis(20_000);
     let mut foreign_windows: Vec<String> = Vec::new();
     loop {
@@ -359,10 +493,13 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
         for window in after.iter().filter(|id| !before.contains(id)) {
             let info = window_info(&context.display, &xauthority, *window);
             if window_class_matches(&candidates, &info.wm_class) {
+                let focused =
+                    super::windows::focus_window(&context.display, &xauthority, *window).is_ok();
                 return Ok(json!({
                     "desktopEntryId": entry.id,
                     "launchRequested": true,
                     "verified": true,
+                    "focused": focused,
                     "windowId": format!("0x{window:x}"),
                     "wmClass": info.wm_class,
                     "title": info.title,
@@ -1298,7 +1435,7 @@ mod tests {
         };
         let mut child = match Command::new(binary)
             .env_clear()
-            .env("PATH", super::super::process::MANAGED_CHILD_PATH)
+            .env("PATH", super::super::process::managed_user_path())
             .env("XDG_CURRENT_DESKTOP", current_desktop)
             .env("DESKTOP_SESSION", desktop_session)
             .env("XDG_SESSION_TYPE", "x11")

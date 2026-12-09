@@ -44,6 +44,96 @@ const AGENT_MESSAGE_MAX: u64 = 6 * 1024 * 1024;
 const DEFAULT_PROFILE_ID: &str = "default";
 type VerifiedDesktopFrame = (String, PathBuf, u64, u64, Arc<capture::Frame>);
 
+fn app_tokens(value: &str) -> std::collections::BTreeSet<String> {
+    value
+        .trim()
+        .trim_end_matches(".desktop")
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_ascii_lowercase())
+        .filter(|part| {
+            !matches!(
+                part.as_str(),
+                "com"
+                    | "org"
+                    | "net"
+                    | "io"
+                    | "dev"
+                    | "app"
+                    | "apps"
+                    | "desktop"
+                    | "www"
+                    | "server"
+                    | "service"
+                    | "daemon"
+                    | "bin"
+            )
+        })
+        .collect()
+}
+
+fn compact_app(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a desktop-entry id, window class or focused-app label plausibly
+/// names the same application. Snap ids use `snap_app`, reverse-DNS classes
+/// carry vendor parts, and window managers often use only the binary name.
+pub(super) fn same_desktop_app(left: &str, right: &str) -> bool {
+    let left = left.trim().trim_end_matches(".desktop");
+    let right = right.trim().trim_end_matches(".desktop");
+    if left.eq_ignore_ascii_case(right) {
+        return true;
+    }
+    let left_compact = compact_app(left);
+    let right_compact = compact_app(right);
+    if !left_compact.is_empty() && left_compact == right_compact {
+        return true;
+    }
+    let left_tokens = app_tokens(left);
+    let right_tokens = app_tokens(right);
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return false;
+    }
+    // Snap aliases often carry only the application token while WM_CLASS adds
+    // vendor parts. A subset relation joins those spellings but does not make
+    // unrelated vendors' generic terminal/files applications interchangeable.
+    let (smaller, larger) = if left_tokens.len() <= right_tokens.len() {
+        (&left_tokens, &right_tokens)
+    } else {
+        (&right_tokens, &left_tokens)
+    };
+    if smaller.len() == 1
+        && larger.len() > 1
+        && smaller.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "terminal"
+                    | "files"
+                    | "filemanager"
+                    | "browser"
+                    | "editor"
+                    | "texteditor"
+                    | "calculator"
+                    | "settings"
+                    | "mail"
+                    | "calendar"
+                    | "photos"
+                    | "music"
+                    | "video"
+                    | "viewer"
+            )
+        })
+    {
+        return false;
+    }
+    smaller.is_subset(larger)
+}
+
 /// One streamed frame with its timing: capture sequence and clock, JPEG bytes, encode time, and age at send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimedFrame {
@@ -974,6 +1064,73 @@ impl Desktop {
             .get("action")
             .and_then(Value::as_str)
             .ok_or(InputError::Invalid("Missing action"))?;
+        let xauthority = session.directory.join("Xauthority");
+        let keyboard_input = matches!(action, "key" | "key-tap" | "key-chord" | "text");
+        let requested_app = value.get("app").and_then(Value::as_str).map(str::to_owned);
+        let mut requested_window_id = None;
+        if let Some(app) = requested_app.as_deref() {
+            let windows = windows::window_list(&session.display, &xauthority).unwrap_or_default();
+            requested_window_id = windows
+                .iter()
+                .rev()
+                .find(|window| {
+                    window["visible"].as_bool() != Some(false)
+                        && window["app"]
+                            .as_str()
+                            .is_some_and(|candidate| same_desktop_app(candidate, app))
+                })
+                .and_then(|window| window["id"].as_str().map(str::to_owned));
+            let Some(window_id) = requested_window_id.clone() else {
+                return Ok(json!({
+                    "sent": false,
+                    "lease": session.lease.as_str(),
+                    "reason": format!("no visible window matches app {app}; list windows and use its current app id"),
+                }));
+            };
+            if windows::focused_window(&session.display, &xauthority).is_none_or(|focused| {
+                !same_desktop_app(focused["app"].as_str().unwrap_or_default(), app)
+            }) && let Some(id) = u64::from_str_radix(window_id.trim_start_matches("0x"), 16).ok()
+            {
+                let _ = windows::focus_window(&session.display, &xauthority, id);
+                // Focus activation is asynchronous in the window manager. Give
+                // it a bounded chance to land before deciding input cannot be
+                // targeted, rather than treating one 120 ms scheduling delay as
+                // a permanent focus failure.
+                for _ in 0..6 {
+                    if windows::focused_window(&session.display, &xauthority).is_some_and(
+                        |focused| {
+                            same_desktop_app(focused["app"].as_str().unwrap_or_default(), app)
+                        },
+                    ) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(80));
+                }
+            }
+        }
+        let before_focus = windows::focused_window(&session.display, &xauthority);
+        if keyboard_input {
+            if before_focus.is_none() {
+                return Ok(json!({
+                    "sent": false,
+                    "lease": session.lease.as_str(),
+                    "reason": "no desktop window is focused, so keyboard input was not injected",
+                }));
+            }
+            if let Some(app) = requested_app.as_deref()
+                && !before_focus
+                    .as_ref()
+                    .and_then(|focused| focused["app"].as_str())
+                    .is_some_and(|focused| same_desktop_app(focused, app))
+            {
+                return Ok(json!({
+                    "sent": false,
+                    "lease": session.lease.as_str(),
+                    "reason": format!("the focused window is not {app}, so keyboard input was not injected"),
+                    "focusedApp": before_focus.as_ref().and_then(|focused| focused["app"].as_str()).unwrap_or_default(),
+                }));
+            }
+        }
         if action == "text" {
             let text = value
                 .get("text")
@@ -1021,17 +1178,57 @@ impl Desktop {
                 let key = value["key"]
                     .as_str()
                     .ok_or(InputError::Invalid("key must be a string"))?;
+                let held_key = input::key_name(key).unwrap_or(key);
                 if value["pressed"] == true {
-                    session.held_keys.insert(key.to_owned());
+                    session.held_keys.insert(held_key.to_owned());
                 } else {
-                    session.held_keys.remove(key);
+                    session.held_keys.remove(held_key);
                 }
             }
             _ => {}
         }
         session.accessibility_revision = session.accessibility_revision.saturating_add(1);
         session.accessibility_targets.clear();
-        Ok(json!({"sent":true,"lease":session.lease.as_str()}))
+        if keyboard_input {
+            thread::sleep(Duration::from_millis(80));
+            let focus_may_change = keyboard_input_may_move_focus(action, value);
+            let after_focus = windows::focused_window(&session.display, &xauthority);
+            let focused_app = after_focus
+                .as_ref()
+                .and_then(|focused| focused["app"].as_str())
+                .unwrap_or_default();
+            if after_focus.is_none() && !focus_may_change {
+                // Focus was verified immediately before injection, so the input
+                // reached that window. A window that then vanishes almost always
+                // closed BECAUSE of the input — "exit" in a shell, Enter on a
+                // confirm dialog. Reporting failure here would induce a blind
+                // duplicate retype into whatever window took focus next.
+                return Ok(json!({
+                    "sent": true,
+                    "lease": session.lease.as_str(),
+                    "focusWarning": "no window held focus afterwards; the target window likely closed in response to the input. Verify with a screenshot before sending more input.",
+                }));
+            }
+            if let Some(app) = requested_app.as_deref()
+                && !focus_may_change
+                && !same_desktop_app(focused_app, app)
+            {
+                return Ok(json!({
+                    "sent": false,
+                    "lease": session.lease.as_str(),
+                    "reason": format!("focus moved to {focused_app} during input, so part of it may not have reached {app}. Do not blindly retype the whole input: take a screenshot and resend only what is missing."),
+                    "focusedApp": focused_app,
+                }));
+            }
+        }
+        let focused = windows::focused_window(&session.display, &xauthority);
+        Ok(json!({
+            "sent": true,
+            "lease": session.lease.as_str(),
+            "focusedApp": focused.as_ref().and_then(|window| window["app"].as_str()).unwrap_or_default(),
+            "focusedWindowId": focused.as_ref().and_then(|window| window["id"].as_str()).unwrap_or_default(),
+            "targetWindowId": requested_window_id.as_deref().unwrap_or_default(),
+        }))
     }
 
     #[cfg(test)]
@@ -1716,11 +1913,44 @@ fn scroll_ticks(delta_pixels: f64, remainder: f64) -> Result<(i64, f64), InputEr
     Ok((ticks, next))
 }
 
+/// Some keyboard input is meant to close a window or move focus (Alt+F4,
+/// Ctrl+Q, Ctrl+W). For those chords the post-injection focus cannot prove
+/// delivery: the target disappearing is a successful outcome, not evidence
+/// that the input landed nowhere. Text and ordinary keys still use the strict
+/// focus check because they should never move focus by themselves.
+fn keyboard_input_may_move_focus(action: &str, value: &Value) -> bool {
+    if action != "key-chord" {
+        return false;
+    }
+    let Some(keys) = value["keys"].as_array() else {
+        return false;
+    };
+    let names = keys
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|key| {
+            input::key_name(key)
+                .unwrap_or(key)
+                .chars()
+                .filter(|character| character.is_ascii_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    let has = |wanted: &str| names.iter().any(|key| key == wanted);
+    let target = names.last().map(String::as_str).unwrap_or_default();
+    (has("altl") || has("altr")) && target == "f4"
+        || (has("controll") || has("controlr")) && matches!(target, "q" | "w")
+}
+
 fn unicode_text_conflicts_with_held_modifiers(text: &str, held_keys: &HashSet<String>) -> bool {
     !text.is_ascii()
-        && held_keys
-            .iter()
-            .any(|key| matches!(key.as_str(), "Control" | "Shift"))
+        && held_keys.iter().any(|key| {
+            matches!(
+                key.as_str(),
+                "Control" | "Control_L" | "Control_R" | "Shift" | "Shift_L" | "Shift_R"
+            )
+        })
 }
 
 fn require_lease(caller: Lease, owner: Lease) -> Result<(), InputError> {

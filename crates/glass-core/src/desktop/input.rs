@@ -386,7 +386,17 @@ fn validate_key_chord(keys: &[Value]) -> Result<Vec<&str>, InputError> {
             .as_str()
             .ok_or(InputError::Invalid("chord keys must be strings"))?;
         let name = key_name(key).ok_or(InputError::Invalid(KEY_UNSUPPORTED))?;
-        let modifier = matches!(key, "Control" | "Alt" | "Shift" | "Meta");
+        let modifier = matches!(
+            name,
+            "Control_L"
+                | "Control_R"
+                | "Alt_L"
+                | "Alt_R"
+                | "Shift_L"
+                | "Shift_R"
+                | "Super_L"
+                | "Super_R"
+        );
         if modifier != (index + 1 < keys.len()) {
             return Err(InputError::Invalid(
                 "key chord must list modifiers first and one non-modifier key last",
@@ -409,40 +419,49 @@ fn tap_key(api: &XTest, display: *mut c_void, key: &str) -> Result<(), InputErro
     Ok(())
 }
 
-const KEY_UNSUPPORTED: &str = "key is not supported; use Enter, Escape, Tab, BackSpace, Delete, Home, End, PageUp, PageDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Shift, Control, Alt, Meta, Space, F1-F12 or a single character";
+const KEY_UNSUPPORTED: &str = "key is not supported; use Enter/Return, Escape/Esc, Tab, BackSpace, Delete, Home, End, PageUp, PageDown, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Shift, Control/Ctrl, Alt/Option, Meta/Command, Space, F1-F12 or a single character";
 
-fn key_name(key: &str) -> Option<&str> {
-    Some(match key {
-        "Enter" => "Return",
-        "Escape" => "Escape",
-        "Tab" => "Tab",
-        "BackSpace" => "BackSpace",
-        "Delete" => "Delete",
-        "Home" => "Home",
-        "End" => "End",
-        "PageUp" => "Page_Up",
-        "PageDown" => "Page_Down",
-        "ArrowUp" => "Up",
-        "ArrowDown" => "Down",
-        "ArrowLeft" => "Left",
-        "ArrowRight" => "Right",
-        "Shift" => "Shift_L",
-        "Control" => "Control_L",
-        "Alt" => "Alt_L",
-        "Meta" => "Super_L",
-        "Space" => "space",
-        "F1" => "F1",
-        "F2" => "F2",
-        "F3" => "F3",
-        "F4" => "F4",
-        "F5" => "F5",
-        "F6" => "F6",
-        "F7" => "F7",
-        "F8" => "F8",
-        "F9" => "F9",
-        "F10" => "F10",
-        "F11" => "F11",
-        "F12" => "F12",
+pub(super) fn key_name(key: &str) -> Option<&str> {
+    let compact = key
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    Some(match compact.as_str() {
+        "enter" | "return" => "Return",
+        "escape" | "esc" => "Escape",
+        "tab" => "Tab",
+        "backspace" => "BackSpace",
+        "delete" | "del" => "Delete",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "arrowup" | "up" => "Up",
+        "arrowdown" | "down" => "Down",
+        "arrowleft" | "left" => "Left",
+        "arrowright" | "right" => "Right",
+        "shift" | "shiftl" => "Shift_L",
+        "shiftr" => "Shift_R",
+        "control" | "ctrl" | "controll" => "Control_L",
+        "controlr" | "ctrlr" => "Control_R",
+        "alt" | "option" | "altl" => "Alt_L",
+        "altr" | "optionr" => "Alt_R",
+        "meta" | "super" | "cmd" | "command" | "superl" => "Super_L",
+        "metar" | "superr" | "cmdr" | "commandr" => "Super_R",
+        "space" | "spacebar" => "space",
+        "f1" => "F1",
+        "f2" => "F2",
+        "f3" => "F3",
+        "f4" => "F4",
+        "f5" => "F5",
+        "f6" => "F6",
+        "f7" => "F7",
+        "f8" => "F8",
+        "f9" => "F9",
+        "f10" => "F10",
+        "f11" => "F11",
+        "f12" => "F12",
         _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => key,
         _ => return None,
     })

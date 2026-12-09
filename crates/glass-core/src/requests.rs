@@ -1,4 +1,6 @@
-//! Request diagnostics: bounded metadata, one write per request, no prompt copies.
+//! Request diagnostics: one metadata row per request plus a redacted full
+//! request/tool journal for local debugging. Text is complete; image bytes are
+//! represented by metadata because pixels cannot be redacted reliably.
 use crate::{
     provider::{Event, Request},
     session::Session,
@@ -254,6 +256,7 @@ impl Trace {
         runtime_turn_hash: Option<String>,
     ) -> Self {
         let snapshot = Snapshot::capture(req);
+        log_full_request(path, req, workflow, trace_id);
         let previous = bounded(&path.with_extension("request-last.json"), 256 * 1024)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok());
@@ -462,6 +465,33 @@ pub fn bounded_optional(path: &Path, cap: usize) -> Result<Option<Vec<u8>>, Stri
     Ok(Some(bytes))
 }
 fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+    const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
+    const LOG_BACKUPS: usize = 2;
+    static WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _write = WRITE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if path
+        .metadata()
+        .map(|metadata| metadata.is_file() && metadata.len() >= MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
+        for index in (1..=LOG_BACKUPS).rev() {
+            let from = if index == 1 {
+                path.to_path_buf()
+            } else {
+                PathBuf::from(format!("{}.{}", path.display(), index - 1))
+            };
+            let to = PathBuf::from(format!("{}.{}", path.display(), index));
+            if index == LOG_BACKUPS {
+                let _ = std::fs::remove_file(&to);
+            }
+            if from.is_file() {
+                let _ = std::fs::rename(&from, &to);
+            }
+        }
+    }
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
@@ -478,6 +508,202 @@ fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     file.write_all(&bytes).map_err(|e| e.to_string())
+}
+
+fn tool_child_environments()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>> {
+    static ENVIRONMENTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
+    > = std::sync::OnceLock::new();
+    ENVIRONMENTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Remember the exact environment a tool child was spawned with until the
+/// central tool-finishing path writes the call's diagnostic row. Keyed by call
+/// id because shell commands finish on worker threads; thread-local state
+/// never makes it back to the agent thread that writes the row.
+pub(crate) fn note_tool_child_environment(call_id: &str, entries: Vec<(String, String)>) {
+    let path = entries
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| glass_redaction::redact_text(value));
+    let env = glass_redaction::redacted_environment_entries(&entries);
+    let mut environments = tool_child_environments()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    // Extension-nested calls do not reach the central finishing path. Bound
+    // the map so those internal executions cannot grow it forever.
+    if environments.len() >= 256 {
+        environments.clear();
+    }
+    environments.insert(
+        call_id.to_owned(),
+        serde_json::json!({
+            "env": env,
+            "pathEnv": path,
+        }),
+    );
+}
+
+pub(crate) fn take_tool_child_environment(call_id: &str) -> Option<serde_json::Value> {
+    tool_child_environments()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(call_id)
+}
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn logged_message(message: &glass_mod_api::Message) -> serde_json::Value {
+    use glass_mod_api::Message;
+    match message {
+        Message::User(text) => serde_json::json!({
+            "role": "user",
+            "type": "text",
+            "text": glass_redaction::redact_text(text),
+        }),
+        Message::Assistant(text) => serde_json::json!({
+            "role": "assistant",
+            "type": "text",
+            "text": glass_redaction::redact_text(text),
+        }),
+        Message::System(text) => serde_json::json!({
+            "role": "system",
+            "type": "text",
+            "text": glass_redaction::redact_text(text),
+        }),
+        Message::ChatReasoning {
+            content,
+            assistant_hash,
+            tool_call_ids,
+        } => serde_json::json!({
+            "role": "assistant",
+            "type": "chat_reasoning",
+            "content": content.as_deref().map(glass_redaction::redact_text),
+            "assistantHash": assistant_hash,
+            "toolCallIds": tool_call_ids,
+        }),
+        Message::ToolCall {
+            id,
+            name,
+            arguments,
+        } => serde_json::json!({
+            "role": "assistant",
+            "type": "tool_call",
+            "id": id,
+            "name": name,
+            "arguments": glass_redaction::redact_text(arguments),
+        }),
+        Message::ToolResult {
+            call_id,
+            name,
+            body,
+        } => serde_json::json!({
+            "role": "user",
+            "type": "tool_result",
+            "callId": call_id,
+            "name": name,
+            "body": glass_redaction::redact_text(body),
+        }),
+        Message::Image { media_type, data } => serde_json::json!({
+            "role": "user",
+            "type": "image",
+            "mediaType": media_type,
+            "base64Bytes": data.len(),
+            "sha256": hash(data.as_bytes()),
+            "data": "[omitted: image pixels cannot be redacted reliably]",
+        }),
+    }
+}
+
+/// Write the exact redacted model request, including every tool schema the
+/// model was offered. This is intentionally separate from the bounded summary
+/// rows: debugging routing and tool-use failures requires the real catalogue,
+/// not a fingerprint of it.
+fn log_full_request(path: &Path, req: &Request<'_>, workflow: &str, trace_id: u64) {
+    let record = serde_json::json!({
+        "kind": "model_request",
+        "timestampUnixMs": unix_millis(),
+        "traceId": trace_id,
+        "workflow": workflow,
+        "role": std::env::var("GLASS_MARBLE_ROLE").ok(),
+        "marbleId": std::env::var("GLASS_MARBLE_ID").ok(),
+        "lane": std::env::var("GLASS_MARBLE_LANE").ok(),
+        "sessionPath": path,
+        "cwd": std::env::current_dir().ok(),
+        "model": req.model,
+        "maxTokens": req.max_tokens,
+        "reasoningBudget": req.reasoning,
+        "system": glass_redaction::redact_text(req.system),
+        "messages": req.messages.iter().map(logged_message).collect::<Vec<_>>(),
+        "tools": req.tools.iter().map(|(name, description, schema)| {
+            serde_json::json!({
+                "name": name,
+                "description": glass_redaction::redact_text(description),
+                "schema": glass_redaction::redact_text(schema),
+            })
+        }).collect::<Vec<_>>(),
+    });
+    let _ = append(&path.with_extension("model-requests.jsonl"), &record);
+}
+
+/// Log one finished tool call with the execution context that explains PATH,
+/// cwd and environment-sensitive failures. Host-mediated tools are also logged
+/// by the Marble host with the narrower host execution context; the duplicate
+/// correlation id is the tool call id.
+pub(crate) fn log_tool_call(
+    session_path: &Path,
+    session_id: &str,
+    workspace: &Path,
+    call: &glass_mod_api::ToolCall,
+    outcome: &crate::tools::Outcome,
+    duration_ms: Option<u128>,
+    child_environment: Option<serde_json::Value>,
+) {
+    let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .map(|value| glass_redaction::redact_value(&value))
+        .unwrap_or_else(|_| serde_json::json!(glass_redaction::redact_text(&call.arguments)));
+    let child_environment = child_environment.or_else(|| take_tool_child_environment(&call.id));
+    let process_env = glass_redaction::redacted_environment();
+    let env = child_environment
+        .as_ref()
+        .and_then(|value| value.get("env").cloned())
+        .unwrap_or(process_env);
+    let path_env = child_environment
+        .as_ref()
+        .and_then(|value| value.get("pathEnv").cloned())
+        .filter(|value| !value.is_null())
+        .unwrap_or_else(|| {
+            std::env::var("PATH")
+                .ok()
+                .map(|value| serde_json::json!(glass_redaction::redact_text(&value)))
+                .unwrap_or(serde_json::Value::Null)
+        });
+    let record = serde_json::json!({
+        "kind": "tool_call",
+        "timestampUnixMs": unix_millis(),
+        "sessionId": session_id,
+        "sessionPath": session_path,
+        "role": std::env::var("GLASS_MARBLE_ROLE").ok(),
+        "marbleId": std::env::var("GLASS_MARBLE_ID").ok(),
+        "lane": std::env::var("GLASS_MARBLE_LANE").ok(),
+        "callId": call.id,
+        "tool": call.name,
+        "arguments": arguments,
+        "result": glass_redaction::redact_text(&outcome.body),
+        "truncated": outcome.truncated,
+        "exitCode": outcome.exit_code,
+        "durationMs": duration_ms,
+        "cwd": workspace,
+        "pathEnv": path_env,
+        "env": env,
+    });
+    let _ = append(&session_path.with_extension("tool-calls.jsonl"), &record);
 }
 pub fn reports(path: &Path) -> Result<Vec<serde_json::Value>, String> {
     tail(&path.with_extension("requests.jsonl"))

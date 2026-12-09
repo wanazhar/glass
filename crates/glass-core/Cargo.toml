@@ -17,6 +17,7 @@ path = "src/main.rs"
 libc = "0.2"
 httpdate = "1"
 glass-mod-api.workspace = true
+glass-redaction.workspace = true
 glass-tui.workspace = true
 zeroize.workspace = true
 serde = { version = "1", features = ["derive"] }

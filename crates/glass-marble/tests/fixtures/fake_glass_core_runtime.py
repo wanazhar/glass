@@ -353,17 +353,23 @@ def run_turn(identifier, task, text, conversation, request):
     tool_name = TOOL_NAME
     tool_args = TOOL_ARGUMENTS
     stripped = str(text).strip()
+    # Marble prepends member and ticket context to the operative instruction,
+    # so the directive a model would act on is always the prompt's last line:
+    # the sent message, the ticket brief, or the follow-up's closing order.
+    # Quoted context above it — the verbatim original request, raw replies —
+    # must never re-fire a tool the turn already used.
+    last_line = stripped.rsplit("\n", 1)[-1].strip()
     trigger = argument("--tool-trigger")
-    if trigger and trigger not in stripped:
+    if trigger and trigger not in last_line:
         tool_name = "glass.workspace.list"
         tool_args = {}
-    ask_at = stripped.find("ASK ")
+    ask_at = last_line.find("ASK ")
     if ask_at >= 0:
-        ask_text = stripped[ask_at + 4:]
+        ask_text = last_line[ask_at + 4:]
         target, _, instruction = ask_text.partition(":")
         tool_name = "glass.marble.ask"
         tool_args = {"to": target.strip(), "instruction": instruction.strip() or "help"}
-    elif "CHART" in stripped.upper():
+    elif "CHART" in last_line.upper():
         tool_name = "glass.chart.create"
         tool_args = {
             "kind": "bar",

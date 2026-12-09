@@ -6099,12 +6099,10 @@ fn durable_reply_events_match_visible_entries_for_default_named_and_everyone_tur
                     };
                     let (status, body) = fixture.post(path, json!({"text":text("seed"), "marbleId":named.then_some(&fixture.marble_id)}));
                     assert_eq!(status, 202, "{body}");
-                    let mut seed = next_reply();
+                    let seed = next_reply();
                     if everyone {
-                        let other = next_reply();
-                        if other.conversation_id == "everyone" {
-                            seed = other;
-                        }
+                        // One canonical reply event per task reply: the Everyone
+                        // mirror is the surviving copy, not the role chat's.
                         assert_eq!(seed.conversation_id, "everyone");
                     }
                     let thread = if threaded {
@@ -6117,7 +6115,9 @@ fn durable_reply_events_match_visible_entries_for_default_named_and_everyone_tur
                     let cursor = fixture.events.sequence();
                     let (status, body) = fixture.post(path, json!({"text":text(if failed { "FAIL reply" } else { "next reply" }), "marbleId":named.then_some(&fixture.marble_id), "conversationId":seed.conversation_id, "thread_id":thread}));
                     assert_eq!(status, 202, "{body}");
-                    let count = if everyone && !threaded { 2 } else { 1 };
+                    // One canonical reply event per task reply, even in
+                    // Everyone where the transcript keeps a mirror copy.
+                    let count = 1;
                     let mut ids = std::collections::HashSet::new();
                     for _ in 0..count {
                         let event = next_reply();

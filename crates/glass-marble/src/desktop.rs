@@ -3,7 +3,10 @@ use glass_runtime_client::ToolDefinition;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 pub const DESKTOP_STATUS: &str = "glass.desktop.status";
@@ -265,6 +268,16 @@ pub struct DesktopProxy {
     stream_hub: Arc<DesktopStreamHub>,
     launched_apps: Mutex<HashMap<String, Vec<String>>>,
     target_metadata: Mutex<HashMap<(String, u64, String), DesktopTargetMetadata>>,
+    manager: Option<DesktopManager>,
+    ensure_lock: Mutex<()>,
+    ensure_in_progress: AtomicBool,
+    status_cache: Mutex<Option<Value>>,
+}
+
+#[derive(Clone, Debug)]
+struct DesktopManager {
+    core_binary: PathBuf,
+    workspace: PathBuf,
 }
 
 fn cache_observation_targets(
@@ -319,6 +332,181 @@ fn cache_observation_targets(
 }
 
 impl DesktopProxy {
+    pub fn ensure_background(self: &Arc<Self>) {
+        if self.manager.is_none() {
+            return;
+        }
+        if self.ensure_in_progress.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let proxy = Arc::clone(self);
+        std::thread::spawn(move || {
+            let _ = proxy.ensure_ready();
+            proxy.ensure_in_progress.store(false, Ordering::Release);
+        });
+    }
+
+    pub fn ensure_ready(&self) -> Result<(), String> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("No desktop on this host".into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Some(manager) = self.manager.clone() else {
+                return Err("Desktop automation is not configured on this host".into());
+            };
+            let _ensure = self
+                .ensure_lock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match self.call("status", json!({})) {
+                Ok(status) if self.agent_is_current(&status, &manager) => {}
+                Ok(_) | Err(_) => self.replace_agent(&manager)?,
+            }
+            let deadline = Instant::now() + Duration::from_secs(90);
+            let mut launch_requested = false;
+            let mut last_error = None;
+            while Instant::now() < deadline {
+                match self.call("status", json!({})) {
+                    Ok(status) => {
+                        if status["sessionId"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty())
+                        {
+                            return Ok(());
+                        }
+                        if status["starting"].as_bool() != Some(true) && !launch_requested {
+                            match self.call(
+                                "start_selected",
+                                json!({"environment":"gnome","lifecycle":"reusable"}),
+                            ) {
+                                Ok(_) => return Ok(()),
+                                Err(error) => {
+                                    let still_starting = error.contains("already running")
+                                        || error.contains("still starting")
+                                        || self.call("status", json!({})).is_ok_and(|status| {
+                                            status["starting"].as_bool() == Some(true)
+                                        });
+                                    if !still_starting {
+                                        return Err(format!(
+                                            "The managed desktop could not start automatically: {error}"
+                                        ));
+                                    }
+                                    last_error = Some(error);
+                                }
+                            }
+                            launch_requested = true;
+                        }
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            return Err(format!(
+                "The managed desktop did not become ready{}",
+                last_error
+                    .map(|error| format!(": {error}"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn agent_is_current(&self, status: &Value, manager: &DesktopManager) -> bool {
+        if status["agentProtocol"].as_u64().unwrap_or(0) < 2 {
+            return false;
+        }
+        let Some(pid) = status["agentPid"].as_u64().filter(|pid| *pid > 0) else {
+            return false;
+        };
+        process_matches_binary(pid as u32, &manager.core_binary)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn replace_agent(&self, manager: &DesktopManager) -> Result<(), String> {
+        if let Some((pid, started)) = desktop_socket_peer(&self.socket) {
+            terminate_process(pid, started);
+        }
+        match self.spawn_agent(manager) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Ok(status) = self.call("status", json!({}))
+                    && self.agent_is_current(&status, manager)
+                {
+                    return Ok(());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_agent(&self, manager: &DesktopManager) -> Result<(), String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::process::CommandExt;
+        let Some(directory) = self.socket.parent() else {
+            return Err("Desktop agent socket path is invalid".into());
+        };
+        std::fs::create_dir_all(directory)
+            .map_err(|error| format!("Creating desktop agent directory: {error}"))?;
+        let log_path = directory.join("desktop-agent.log");
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let stderr = options
+            .open(&log_path)
+            .map_err(|error| format!("Opening desktop agent log: {error}"))?;
+        let stdout = stderr
+            .try_clone()
+            .map_err(|error| format!("Opening desktop agent log: {error}"))?;
+        let mut command = std::process::Command::new(&manager.core_binary);
+        command
+            .arg("connect")
+            .arg("_desktop-agent")
+            .arg(&manager.workspace)
+            .arg(&self.socket)
+            .stdin(std::process::Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr);
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Starting the desktop agent: {error}"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|error| format!("Checking the desktop agent: {error}"))?
+            {
+                return Err(format!(
+                    "The desktop agent exited during startup ({status}){}",
+                    desktop_agent_log_tail(&log_path)
+                ));
+            }
+            if self.call("status", json!({})).is_ok() {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err("The desktop agent did not answer its socket".into())
+    }
+
     fn remember_observation_targets(&self, value: &Value) {
         let mut cache = self
             .target_metadata
@@ -365,6 +553,7 @@ impl DesktopProxy {
     /// agent already knows the installed catalogue, so the model gets the
     /// same corrective answer here that a launch would have produced later.
     pub(crate) fn validate_launch_entry(&self, entry_id: &str) -> Result<(), String> {
+        self.ensure_ready()?;
         let session_id = self.current_session_id()?;
         let listed = self.call(
             "launch_app",
@@ -475,7 +664,19 @@ impl DesktopProxy {
             stream_hub: Arc::new(DesktopStreamHub::default()),
             launched_apps: Mutex::new(HashMap::new()),
             target_metadata: Mutex::new(HashMap::new()),
+            manager: None,
+            ensure_lock: Mutex::new(()),
+            ensure_in_progress: AtomicBool::new(false),
+            status_cache: Mutex::new(None),
         }
+    }
+
+    pub fn with_manager(mut self, core_binary: PathBuf, workspace: PathBuf) -> Self {
+        self.manager = Some(DesktopManager {
+            core_binary,
+            workspace,
+        });
+        self
     }
 
     pub fn definitions() -> Vec<ToolDefinition> {
@@ -507,8 +708,8 @@ impl DesktopProxy {
             ),
             (
                 DESKTOP_LAUNCH_APP,
-                "Launch an installed desktop application.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"desktopEntryId":{"type":"string"}},"required":["sessionId","desktopEntryId"],"additionalProperties":false}),
+                "Launch an installed desktop application, or launch a command in the desktop.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","launch"]},"sessionId":{"type":"string"},"desktopEntryId":{"type":"string"},"command":{"type":"string","maxLength":2048}},"required":["sessionId"],"additionalProperties":false}),
             ),
             (
                 DESKTOP_WINDOWS,
@@ -541,6 +742,9 @@ impl DesktopProxy {
     ) -> ToolOutcome {
         if !cfg!(target_os = "linux") {
             return ToolOutcome::error("No desktop on this host.");
+        }
+        if let Err(error) = self.ensure_ready() {
+            return ToolOutcome::error(error);
         }
         if !self
             .arbiter
@@ -595,8 +799,14 @@ impl DesktopProxy {
                             .flat_map(char::to_lowercase)
                             .collect::<String>();
                         [
-                            "terminal", "ghostty", "xterm", "alacritty", "wezterm", "kitty",
-                            "konsole", "tilix",
+                            "terminal",
+                            "ghostty",
+                            "xterm",
+                            "alacritty",
+                            "wezterm",
+                            "kitty",
+                            "konsole",
+                            "tilix",
                         ]
                         .iter()
                         .any(|needle| compact.contains(needle))
@@ -648,10 +858,19 @@ impl DesktopProxy {
                     result
                 })
             }
-            DESKTOP_LAUNCH_APP => self.call(
-                "launch_app",
-                json!({"action":"launch","sessionId":forwarded["sessionId"],"desktopEntryId":forwarded["desktopEntryId"]}),
-            ),
+            DESKTOP_LAUNCH_APP => {
+                let mut launch = json!({
+                    "action":forwarded["action"].as_str().unwrap_or("launch"),
+                    "sessionId":forwarded["sessionId"],
+                });
+                if let Some(entry_id) = forwarded.get("desktopEntryId") {
+                    launch["desktopEntryId"] = entry_id.clone();
+                }
+                if let Some(command) = forwarded.get("command") {
+                    launch["command"] = command.clone();
+                }
+                self.call("launch_app", launch)
+            }
             DESKTOP_WINDOWS => self.call(
                 "windows",
                 json!({"action":"list","sessionId":forwarded["sessionId"]}),
@@ -668,9 +887,11 @@ impl DesktopProxy {
                     let mut ids = Vec::new();
                     for value in [
                         arguments.get("desktopEntryId"),
+                        arguments.get("command"),
                         result.get("desktopEntryId"),
                         result.get("app"),
                         result.get("focusedApp"),
+                        result.get("program"),
                     ]
                     .into_iter()
                     .flatten()
@@ -764,20 +985,47 @@ impl DesktopProxy {
         value: Value,
         workspace: Option<&Path>,
     ) -> Result<Value, String> {
+        self.call_in_workspace_timed(action, value, workspace, None)
+    }
+
+    fn call_in_workspace_timed(
+        &self,
+        action: &str,
+        value: Value,
+        workspace: Option<&Path>,
+        timeout_override: Option<Duration>,
+    ) -> Result<Value, String> {
         #[cfg(target_os = "linux")]
         {
             use std::io::{BufRead, BufReader, Read, Write};
             use std::os::unix::net::UnixStream;
             let mut stream = UnixStream::connect(&self.socket)
                 .map_err(|error| format!("Desktop agent unavailable: {error}"))?;
+            let timeout = timeout_override.unwrap_or_else(|| {
+                if matches!(action, "start" | "start_selected") {
+                    Duration::from_secs(75)
+                } else {
+                    Duration::from_secs(15)
+                }
+            });
             stream
-                .set_read_timeout(Some(Duration::from_secs(15)))
+                .set_read_timeout(Some(timeout))
                 .map_err(|error| error.to_string())?;
             stream
-                .set_write_timeout(Some(Duration::from_secs(15)))
+                .set_write_timeout(Some(timeout))
                 .map_err(|error| error.to_string())?;
             let mut request = if action == "frame" {
                 json!({"action":action,"sessionId":value["sessionId"]})
+            } else if action == "start_selected" {
+                let mut request = json!({"action":action});
+                if let Some(fields) = value.as_object()
+                    && let Some(request_object) = request.as_object_mut()
+                {
+                    for (key, value) in fields {
+                        request_object.insert(key.clone(), value.clone());
+                    }
+                }
+                request
             } else {
                 json!({"action":action,"value":value})
             };
@@ -812,6 +1060,59 @@ impl DesktopProxy {
             .filter(|session_id| !session_id.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| "desktop session is unavailable".into())
+    }
+
+    pub fn api_status(&self) -> Value {
+        match self.call_in_workspace_timed(
+            "status",
+            json!({}),
+            None,
+            Some(Duration::from_millis(500)),
+        ) {
+            Ok(status) => {
+                *self
+                    .status_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(status.clone());
+                status
+            }
+            Err(error) => {
+                let cached = self
+                    .status_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                match cached {
+                    Some(mut status) => {
+                        if let Some(object) = status.as_object_mut() {
+                            object.insert("statusStale".into(), json!(true));
+                            object.insert("statusError".into(), json!(error));
+                        }
+                        status
+                    }
+                    None => json!({
+                        "available": false,
+                        "captureAvailable": false,
+                        "sessionAvailable": false,
+                        "starting": self.manager.is_some(),
+                        "sessionId": null,
+                        "reason": error,
+                    }),
+                }
+            }
+        }
+    }
+
+    pub fn capture_screen(&self) -> Result<(Vec<u8>, &'static str), String> {
+        self.ensure_ready()?;
+        let session_id = self.current_session_id()?;
+        let frame = self.call("frame", json!({"sessionId":session_id}))?;
+        let encoded = frame["jpeg"]
+            .as_str()
+            .ok_or("Desktop capture returned no frame")?;
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .map_err(|_| "Desktop capture returned an invalid JPEG frame".to_owned())?;
+        Ok((bytes, "image/jpeg"))
     }
 
     pub fn request(&self, action: &str, value: Value) -> Result<Value, String> {
@@ -936,13 +1237,8 @@ impl DesktopProxy {
 }
 
 fn capture_desktop_stream(hub: Arc<DesktopStreamHub>, socket: PathBuf) {
-    let desktop = DesktopProxy {
-        socket,
-        arbiter: Arc::new(DesktopArbiter::default()),
-        stream_hub: Arc::clone(&hub),
-        launched_apps: Mutex::new(HashMap::new()),
-        target_metadata: Mutex::new(HashMap::new()),
-    };
+    let mut desktop = DesktopProxy::new(socket);
+    desktop.stream_hub = Arc::clone(&hub);
     loop {
         {
             let mut state = hub.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1040,6 +1336,139 @@ pub fn default_socket() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".local/share/glass-core/desktop-agent.sock")
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_executable(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() || path.components().count() > 1 {
+        return path.canonicalize().ok().filter(|path| path.is_file());
+    }
+    let name = path.as_os_str();
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).find_map(|directory| {
+            let candidate = directory.join(name);
+            candidate
+                .canonicalize()
+                .ok()
+                .filter(|candidate| candidate.is_file())
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(left), std::fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_matches_binary(pid: u32, binary: &Path) -> bool {
+    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    if exe.to_string_lossy().ends_with(" (deleted)") {
+        return false;
+    }
+    resolve_executable(binary).is_some_and(|expected| same_file(&exe, &expected))
+}
+
+#[cfg(target_os = "linux")]
+fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_socket_peer(socket: &Path) -> Option<(u32, u64)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    let stream = UnixStream::connect(socket).ok()?;
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut credentials as *mut libc::ucred as *mut libc::c_void,
+            &mut length,
+        )
+    };
+    if result != 0 || credentials.pid <= 0 {
+        return None;
+    }
+    let pid = credentials.pid as u32;
+    process_start_time(pid).map(|started| (pid, started))
+}
+
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.split_whitespace().next() == Some("Z"))
+    {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(target_os = "linux")]
+fn process_matches(pid: u32, started: u64) -> bool {
+    process_start_time(pid) == Some(started) && process_alive(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn terminate_process(pid: u32, started: u64) {
+    if !process_matches(pid, started) {
+        return;
+    }
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline && process_matches(pid, started) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if process_matches(pid, started) {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && process_matches(pid, started) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_agent_log_tail(path: &Path) -> String {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let tail = contents
+        .lines()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if tail.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; agent log: {}",
+            tail.chars().take(500).collect::<String>()
+        )
+    }
 }
 
 #[cfg(test)]

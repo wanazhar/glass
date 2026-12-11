@@ -39,6 +39,7 @@ struct AppEntry {
     id: String,
     name: String,
     startup_wm_class: Option<String>,
+    source: PathBuf,
 }
 
 /// Window-class candidates a top-level window of this entry may carry, most
@@ -240,10 +241,162 @@ fn launch_mutex(display: &str, entry_id: &str) -> Arc<Mutex<()>> {
     )
 }
 
+fn command_program(command_line: &str) -> String {
+    let mut words = command_line.split_whitespace();
+    let mut program = words.next().unwrap_or("application");
+    if program == "env" {
+        for word in words.by_ref() {
+            if word.contains('=') && !word.starts_with('/') {
+                continue;
+            }
+            program = word;
+            break;
+        }
+    }
+    Path::new(program.trim_matches(['\'', '"']))
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("application")
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+        .take(80)
+        .collect()
+}
+
+fn command_entry_id(command_line: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in command_line.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("glass-command-{hash:016x}")
+}
+
+fn desktop_exec_quoted(command_line: &str) -> String {
+    command_line
+        .chars()
+        .flat_map(|character| match character {
+            '%' => "%%".chars().collect::<Vec<_>>(),
+            '\\' => "\\\\".chars().collect::<Vec<_>>(),
+            '"' => "\\\"".chars().collect::<Vec<_>>(),
+            other => vec![other],
+        })
+        .collect()
+}
+
+pub(super) fn launch_command(context: &LaunchContext, command_line: &str) -> Result<Value, String> {
+    let command_line = command_line.trim();
+    if command_line.is_empty()
+        || command_line.len() > 2048
+        || command_line
+            .chars()
+            .any(|character| character.is_control() && character != '\t')
+    {
+        return Err("command must be one non-empty command line of at most 2048 bytes".into());
+    }
+    let id = command_entry_id(command_line);
+    let program = command_program(command_line);
+    let launch_lock = launch_mutex(&context.display, &program);
+    let _launch_guard = launch_lock
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let directory = context.home.join(".local/share/applications");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("Creating managed application directory: {error}"))?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("Securing managed application directory: {error}"))?;
+    let path = directory.join(format!("{id}.desktop"));
+    let temporary = directory.join(format!(".{id}.{}.tmp", std::process::id()));
+    let contents = format!(
+        "[Desktop Entry]\nType=Application\nName={program}\nExec=/bin/sh -lc \"{}\"\nTerminal=false\nStartupWMClass={program}\n",
+        desktop_exec_quoted(command_line)
+    );
+    {
+        let mut options = fs::OpenOptions::new();
+        options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("Writing managed command launcher: {error}"))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|error| format!("Writing managed command launcher: {error}"))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("Securing managed command launcher: {error}"))?;
+    }
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("Installing managed command launcher: {error}"))?;
+    let entry = AppEntry {
+        id: id.clone(),
+        name: program.clone(),
+        startup_wm_class: Some(program.clone()),
+        source: path.clone(),
+    };
+    let outcome = launch_serialized(context, &entry);
+    let _ = fs::remove_file(&path);
+    let mut outcome = outcome?;
+    if let Some(object) = outcome.as_object_mut() {
+        object.insert("command".into(), json!(command_line));
+        object.insert("program".into(), json!(program));
+    }
+    Ok(outcome)
+}
+
+fn entry_visible_to_managed_launcher(home: &Path, source: &Path) -> bool {
+    let Some(parent) = source.parent() else {
+        return false;
+    };
+    parent == home.join(".local/share/applications")
+        || parent == Path::new("/usr/local/share/applications")
+        || parent == Path::new("/usr/share/applications")
+        || parent == Path::new("/var/lib/snapd/desktop/applications")
+}
+
+fn bridge_entry_into_managed_home(home: &Path, entry: &AppEntry) -> Result<(), String> {
+    if entry_visible_to_managed_launcher(home, &entry.source) {
+        return Ok(());
+    }
+    let directory = home.join(".local/share/applications");
+    fs::create_dir_all(&directory)
+        .map_err(|error| format!("Creating managed application directory: {error}"))?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("Securing managed application directory: {error}"))?;
+    let contents = fs::read(&entry.source)
+        .map_err(|error| format!("Reading desktop application entry {}: {error}", entry.id))?;
+    let path = directory.join(format!("{}.desktop", entry.id));
+    let temporary = directory.join(format!(".{}.{}.tmp", entry.id, std::process::id()));
+    {
+        let mut options = fs::OpenOptions::new();
+        options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("Writing managed application entry: {error}"))?;
+        file.write_all(&contents)
+            .map_err(|error| format!("Writing managed application entry: {error}"))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("Securing managed application entry: {error}"))?;
+    }
+    fs::rename(&temporary, &path)
+        .map_err(|error| format!("Installing managed application entry: {error}"))?;
+    Ok(())
+}
+
 pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, String> {
     let entries = discover(&context.home, context.environment);
     let entry = resolve_app_entry(&entries, entry_id)
         .ok_or_else(|| invalid_entry_message(&entries, entry_id))?;
+    bridge_entry_into_managed_home(&context.home, entry)?;
     // Launch verification is deliberately slow and concurrent tool batches can
     // otherwise pass the already-running check before either process maps a
     // window. Serialize one app/display pair so the second caller sees the
@@ -252,6 +405,10 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
     let _launch_guard = launch_lock
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    launch_serialized(context, entry)
+}
+
+fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value, String> {
     let gtk_launch = Path::new("/usr/bin/gtk-launch");
     let timeout = Path::new("/usr/bin/timeout");
     if !gtk_launch.is_file() || !timeout.is_file() {
@@ -284,7 +441,11 @@ pub(super) fn launch(context: &LaunchContext, entry_id: &str) -> Result<Value, S
 
     let before = client_list(&context.display, &xauthority);
     let candidates = wm_class_candidates(entry);
+    let command_launch = entry.id.starts_with("glass-command-");
     for window in &before {
+        if command_launch {
+            break;
+        }
         let info = window_info(&context.display, &xauthority, *window);
         if window_class_matches(&candidates, &info.wm_class) {
             let focused =
@@ -776,7 +937,7 @@ fn read_bounded_launch_stderr(session_directory: &Path, home: &Path) -> String {
         }
     }
     stderr = stderr.replace("unix:path=", "unix:path=<redacted>");
-    stderr
+    glass_redaction::redact_text(&stderr)
         .chars()
         .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
         .take(1024)
@@ -855,6 +1016,7 @@ fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
                         id: id.to_owned(),
                         name,
                         startup_wm_class,
+                        source: path.clone(),
                     },
                 );
             }
@@ -866,13 +1028,34 @@ fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
     entries.into_values().collect()
 }
 
-fn application_roots(home: &Path) -> [PathBuf; 4] {
-    [
-        home.join(".local/share/applications"),
-        PathBuf::from("/usr/local/share/applications"),
-        PathBuf::from("/usr/share/applications"),
-        PathBuf::from("/var/lib/snapd/desktop/applications"),
-    ]
+fn application_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !roots.iter().any(|known| known == &path) {
+            roots.push(path);
+        }
+    };
+    push(home.join(".local/share/applications"));
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        push(PathBuf::from(data_home).join("applications"));
+    } else if let Some(real_home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        push(PathBuf::from(real_home).join(".local/share/applications"));
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| process::MANAGED_XDG_DATA_DIRS.into());
+    for root in data_dirs.split(':').filter(|root| !root.is_empty()) {
+        push(PathBuf::from(root).join("applications"));
+    }
+    for root in [
+        "/usr/local/share/applications",
+        "/usr/share/applications",
+        "/var/lib/snapd/desktop/applications",
+    ] {
+        push(PathBuf::from(root));
+    }
+    roots
 }
 
 fn desktop_identifiers(environment: process::Environment) -> &'static [&'static str] {
@@ -1634,6 +1817,7 @@ mod tests {
             id: "ghostty_ghostty".into(),
             name: "Ghostty".into(),
             startup_wm_class: Some("com.mitchellh.ghostty".into()),
+            source: PathBuf::from("ghostty_ghostty.desktop"),
         };
         let candidates = wm_class_candidates(&ghostty);
         assert!(window_class_matches(
@@ -1650,6 +1834,7 @@ mod tests {
             id: "chromium_chromium".into(),
             name: "Chromium Web Browser".into(),
             startup_wm_class: None,
+            source: PathBuf::from("chromium_chromium.desktop"),
         };
         let candidates = wm_class_candidates(&chromium);
         assert!(window_class_matches(
@@ -1666,6 +1851,7 @@ mod tests {
             id: "org.gnome.Terminal".into(),
             name: "Terminal".into(),
             startup_wm_class: None,
+            source: PathBuf::from("org.gnome.Terminal.desktop"),
         };
         let candidates = wm_class_candidates(&terminal);
         assert!(window_class_matches(

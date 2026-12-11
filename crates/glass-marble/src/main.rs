@@ -364,9 +364,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let _ = desktop_socket;
     let token = read_token(token_file.as_deref())?;
     #[cfg(target_os = "linux")]
-    let desktop = Some(Arc::new(glass_marble::desktop::DesktopProxy::new(
-        desktop_socket.unwrap_or_else(glass_marble::desktop::default_socket),
-    )));
+    let desktop = Some(Arc::new(
+        glass_marble::desktop::DesktopProxy::new(
+            desktop_socket.unwrap_or_else(glass_marble::desktop::default_socket),
+        )
+        .with_manager(core_binary(cli), cwd.to_path_buf()),
+    ));
     #[cfg(not(target_os = "linux"))]
     let desktop: Option<Arc<glass_marble::desktop::DesktopProxy>> = None;
     if !is_loopback(host) && token.is_none() {
@@ -399,10 +402,10 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         .memory
         .expire_deleted(glass_marble::worker::now_millis());
     let expired_chats = loaded.expire_deleted_chats(glass_marble::worker::now_millis());
-    if loaded.prism.install_template()
-        || expired_chats
-        || loaded.memory.recently_deleted.len() != recently_deleted
-    {
+    let template_changed = loaded.prism.install_template();
+    let memory_changed = loaded.memory.recently_deleted.len() != recently_deleted;
+    let retired_tips = loaded.retire_session_management_tool_tips();
+    if template_changed || expired_chats || memory_changed || retired_tips {
         loaded.bump();
         store.save(&loaded)?;
     }
@@ -615,7 +618,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     })
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
-    .with_desktop(desktop)
+    .with_desktop(desktop.clone())
     .with_crates(crate_map)
     .with_core_binary(core_binary(cli));
     prism.resume_held();
@@ -678,6 +681,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         println!(
             "tailnet:  bind --host to this machine's Tailscale address to share it over Tailscale"
         );
+    }
+    if let Some(desktop) = &desktop {
+        desktop.ensure_background();
     }
     server.serve().map_err(MarbleError::Io)
 }

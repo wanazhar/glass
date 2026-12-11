@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
 pub const STATIC_HTML: &str = include_str!("static/index.html");
@@ -507,6 +507,8 @@ pub struct MarbleServer {
     client_send_lock: Mutex<()>,
     listener: TcpListener,
     state: Arc<Mutex<ProductState>>,
+    state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
+    storage_cache: Arc<RwLock<Value>>,
     store: Option<Arc<StateStore>>,
     approvals: ApprovalInbox,
     events: EventBus,
@@ -560,7 +562,7 @@ fn valid_device_time_zone(zone: &str) -> bool {
 
 impl MarbleServer {
     pub fn new(parts: MarbleServerParts) -> Self {
-        {
+        let (initial_revision, initial_snapshot) = {
             let mut state = parts.state.lock().unwrap_or_else(|e| e.into_inner());
             state.ensure_entry_ids();
             crate::turn::separate_stored_reasoning(&mut state);
@@ -571,11 +573,14 @@ impl MarbleServer {
                     .events
                     .bind_thread(task, thread, state.thread_chat(thread).as_deref());
             }
-        }
+            (state.revision, Arc::new(state.clone()))
+        };
         Self {
             client_send_lock: Mutex::new(()),
             listener: parts.listener,
             state: parts.state,
+            state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
+            storage_cache: Arc::new(RwLock::new(Value::Null)),
             store: parts.store,
             approvals: parts.approvals,
             events: parts.events,
@@ -672,8 +677,62 @@ impl MarbleServer {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    fn cached_state(&self) -> Arc<ProductState> {
+        self.state_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .1
+            .clone()
+    }
+
+    fn refresh_state_cache(&self) {
+        let guard = match self.state.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let revision = guard.revision;
+        let current = self
+            .state_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .0;
+        if current != revision {
+            let snapshot = Arc::new(guard.clone());
+            drop(guard);
+            *self
+                .state_cache
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = (revision, snapshot);
+        }
+    }
+
+    fn refresh_storage_cache(&self) {
+        let storage = match self.store.as_deref() {
+            Some(store) => json!({
+                "path": store.data_dir().map(|dir| dir.display().to_string()),
+                "document": store.document_exists(),
+                "backup": store.backup_status(),
+                "quarantined": store.quarantined_count(),
+            }),
+            None => Value::Null,
+        };
+        *self
+            .storage_cache
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = storage;
+    }
+
+    fn cached_storage(&self) -> Value {
+        self.storage_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
     /// Route one request without transport, used by tests.
     pub fn handle(&self, method: &str, target: &str, body: &str) -> (u16, String) {
+        self.refresh_state_cache();
         self.handle_request(&RequestHead::new(method, target), body)
             .into_parts()
     }
@@ -722,28 +781,18 @@ impl MarbleServer {
             // backup that is not months stale. Reporting `ok` unconditionally is
             // worse than reporting nothing, because it hides the one failure a
             // person would want to be told about.
-            let (revision, control, presence, recovered) = {
-                let guard = self.lock_state();
-                (
-                    guard.revision,
-                    guard.control.clone(),
-                    guard.presence.document(&guard),
-                    guard.presence.recovered_tasks,
-                )
-            };
+            let snapshot = self.cached_state();
+            let (revision, control, presence, recovered) = (
+                snapshot.revision,
+                snapshot.control.clone(),
+                snapshot.presence.document(&snapshot),
+                snapshot.presence.recovered_tasks,
+            );
             let runtime = presence.get("runtime").cloned().unwrap_or(Value::Null);
             let runtime_ok = runtime.get("health").and_then(Value::as_str) == Some("ok");
             let persist_error = crate::store::last_persist_error();
             let healthy = runtime_ok && persist_error.is_none();
-            let storage = match self.store.as_deref() {
-                Some(store) => json!({
-                    "path": store.data_dir().map(|dir| dir.display().to_string()),
-                    "document": store.document_exists(),
-                    "backup": store.backup_status(),
-                    "quarantined": store.quarantined_count(),
-                }),
-                None => Value::Null,
-            };
+            let storage = self.cached_storage();
             return Response::json(
                 if healthy { 200 } else { 503 },
                 json!({
@@ -800,9 +849,8 @@ impl MarbleServer {
                     }),
                 );
             };
-            let mut status = desktop
-                .request("status", json!({}))
-                .unwrap_or_else(|error| json!({"available":false,"reason":error}));
+            desktop.ensure_background();
+            let mut status = desktop.api_status();
             if !status.is_object() {
                 status = json!({"available":false,"reason":"Desktop status unavailable"});
             }
@@ -961,7 +1009,7 @@ impl MarbleServer {
         if head.method == "GET"
             && let Some(id) = path.strip_prefix("/api/threads/")
         {
-            let state = self.lock_state();
+            let state = self.cached_state();
             return match state
                 .threads
                 .iter()
@@ -986,7 +1034,7 @@ impl MarbleServer {
                 .unwrap_or(30);
             return Response::json(
                 200,
-                json!({"hits":self.lock_state().search_messages(&query, thread.as_deref(), limit)}),
+                json!({"hits":self.cached_state().search_messages(&query, thread.as_deref(), limit)}),
             );
         }
         if head.method == "GET" && path == "/api/transcript/search" {
@@ -1324,7 +1372,7 @@ impl MarbleServer {
     /// do has to show both, and say which one asked permission first.
     fn tools_response(&self) -> Response {
         let (profile, observed) = {
-            let guard = self.lock_state();
+            let guard = self.cached_state();
             (guard.control.profile, guard.engine_tools.clone())
         };
         let governed = crate::tools::document();
@@ -1368,7 +1416,7 @@ impl MarbleServer {
     /// `GET /api/prism` — the marble roster and what it has done.
     fn prism_response(&self) -> Response {
         let (mut document, tips) = {
-            let state = self.lock_state();
+            let state = self.cached_state();
             (state.prism_document(), json!(state.tool_tips))
         };
         if let Value::Object(map) = &mut document {
@@ -1707,7 +1755,7 @@ impl MarbleServer {
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
         let main = head.query_param("main").as_deref() == Some("1");
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         let entries = guard
             .transcript
             .iter()
@@ -1728,6 +1776,9 @@ impl MarbleServer {
     }
 
     fn client_send(&self, path: &str, body: &str, device_time_zone: Option<&str>) -> Response {
+        if let Some(desktop) = &self.desktop {
+            desktop.ensure_background();
+        }
         let send = |client| match path {
             "/api/everyone" => self.post_everyone(body, client, device_time_zone),
             "/api/prism/dispatch" => self.dispatch_swarm(body, client, device_time_zone),
@@ -1866,7 +1917,7 @@ impl MarbleServer {
             id: id.into(),
             entry_id: format!("entry-{}", crate::next_request_id()),
         };
-        {
+        let snapshot = {
             let mut state = self.lock_state();
             state.client_sends.push(crate::state::ClientSend {
                 message: client.clone(),
@@ -1875,14 +1926,17 @@ impl MarbleServer {
                 response: None,
             });
             state.bump();
-            if let Some(store) = &self.store
-                && store.save(&state).is_err()
-            {
-                state
-                    .client_sends
-                    .retain(|send| send.message.entry_id != client.entry_id);
-                return Response::error(503, "state_save_failed");
-            }
+            state.clone()
+        };
+        if let Some(store) = &self.store
+            && store.save(&snapshot).is_err()
+        {
+            let mut state = self.lock_state();
+            state
+                .client_sends
+                .retain(|send| send.message.entry_id != client.entry_id);
+            state.bump();
+            return Response::error(503, "state_save_failed");
         }
         let mut response = send(Some(client.clone()));
         if response.status >= 400 {
@@ -1960,8 +2014,10 @@ impl MarbleServer {
             receipt.status = response.status;
             receipt.response = Some(document.clone());
             state.bump();
+            let snapshot = state.clone();
+            drop(state);
             if let Some(store) = &self.store
-                && store.save(&state).is_err()
+                && store.save(&snapshot).is_err()
             {
                 return Response::error(503, "state_save_failed");
             }
@@ -2421,31 +2477,37 @@ impl MarbleServer {
         // bump, so an unchanged poll can be answered without encoding a copy.
         // Pending approvals arrive from the runtime rather than the document, so
         // their count is part of the identity too.
-        let revision = self.lock_state().revision;
-        let approvals = self.approvals.pending().len();
+        let cached = self.cached_state();
+        let revision = cached.revision;
+        let pending_approvals = self.approvals.pending();
+        let approvals = pending_approvals.len();
+        let mut approval_hash = 0xcbf2_9ce4_8422_2325_u64;
+        for approval in &pending_approvals {
+            for byte in approval.request_id.as_bytes() {
+                approval_hash ^= u64::from(*byte);
+                approval_hash = approval_hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
         let etag = format!(
-            "\"{revision}-{approvals}{}\"",
+            "\"{revision}-{approvals}-{approval_hash:08x}{}\"",
             if lean { "-lean" } else { "" }
         );
         if etag_matches(head, &etag) {
             return Response::not_modified(&etag);
         }
-        let mut guard = self.lock_state();
-        guard.approvals = self.approvals.pending();
-        let transcript_count = guard.transcript.len();
-        // A lean poll omits the transcript, so drop it before the clone: copying
-        // thousands of entries only to encode an empty array is the most
-        // expensive thing a polling surface asks this host to do.
+        let owned_snapshot;
         let snapshot = if lean {
-            let mut snapshot = guard.clone();
+            let mut snapshot = cached.as_ref().clone();
             snapshot.transcript.clear();
-            snapshot
+            owned_snapshot = snapshot;
+            &owned_snapshot
         } else {
-            guard.clone()
+            cached.as_ref()
         };
-        drop(guard);
+        let transcript_count = cached.transcript.len();
         let mut value = snapshot.encode();
         if let Value::Object(ref mut map) = value {
+            map.insert("approvals".into(), json!(pending_approvals));
             map.insert(
                 "deletedChats".into(),
                 json!(
@@ -2488,7 +2550,7 @@ impl MarbleServer {
                 map.insert("transcriptOmitted".into(), json!(true));
             }
             // Derived documents: the raw counters are not the whole story.
-            map.insert("presence".into(), snapshot.presence.document(&snapshot));
+            map.insert("presence".into(), snapshot.presence.document(snapshot));
             map.insert("prism".into(), snapshot.prism_document());
             map.insert("memory".into(), snapshot.memory.document());
             map.insert("routines".into(), snapshot.routines.document());
@@ -2525,7 +2587,7 @@ impl MarbleServer {
         if !conversation_id.is_empty() && !valid_conversation_id(&conversation_id) {
             return Response::error(400, "invalid_conversation_id");
         }
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         if conversation_id.is_empty() {
             return Response::json(
                 200,
@@ -2585,7 +2647,7 @@ impl MarbleServer {
             .query_param("limit")
             .and_then(|raw| raw.parse::<usize>().ok())
             .unwrap_or(30);
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         let hits: Vec<Value> = guard
             .search_transcript(&query, limit)
             .into_iter()
@@ -2638,7 +2700,8 @@ impl MarbleServer {
 
     fn activity_response(&self, head: &RequestHead) -> Response {
         let filter = crate::activity::ActivityFilter::parse(head.query_param("filter").as_deref());
-        let snapshot = crate::activity::build_snapshot(&self.lock_state(), filter);
+        let state = self.cached_state();
+        let snapshot = crate::activity::build_snapshot(state.as_ref(), filter);
         Response::json(200, json!(snapshot))
     }
 
@@ -2754,7 +2817,7 @@ impl MarbleServer {
 
     fn get_attachment(&self, scope: &str, id: &str) -> Response {
         let record = {
-            let state = self.lock_state();
+            let state = self.cached_state();
             state
                 .attachments
                 .iter()
@@ -2840,7 +2903,7 @@ impl MarbleServer {
         // Core reports the session's model and window; token counts come from
         // the `usage` events Core sent for this chat's turns.
         let session = self.core_session_call("session/validate");
-        let state = self.lock_state();
+        let state = self.cached_state();
         let Some(conv) = state.conversations.iter().find(|c| c.id == id) else {
             return Response::error(404, "unknown_conversation");
         };
@@ -3204,7 +3267,7 @@ impl MarbleServer {
 
     fn models_response(&self) -> Response {
         let core = self.core_call("models/list", json!({}));
-        let state = self.lock_state();
+        let state = self.cached_state();
         let active = if !state.model.trim().is_empty() {
             state.model.trim().to_string()
         } else {
@@ -3631,7 +3694,7 @@ impl MarbleServer {
     fn threads_route(&self, head: &RequestHead, body: &str) -> Response {
         if head.method == "GET" {
             let conversation = head.query_param("conversation_id").unwrap_or_default();
-            let state = self.lock_state();
+            let state = self.cached_state();
             let mut threads: Vec<_> = state
                 .threads
                 .iter()
@@ -3945,7 +4008,7 @@ impl MarbleServer {
             },
             _ => None,
         };
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         if !conversation_id.is_empty()
             && !guard
                 .conversations
@@ -3991,12 +4054,12 @@ impl MarbleServer {
     }
 
     fn presence_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         Response::json(200, guard.presence.document(&guard))
     }
 
     fn memory_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         Response::json(200, guard.memory.document())
     }
 
@@ -4337,7 +4400,7 @@ impl MarbleServer {
     }
 
     fn routines_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         Response::json(200, guard.routines.document())
     }
 
@@ -4597,7 +4660,7 @@ impl MarbleServer {
     }
 
     fn notifications_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         let mut document = guard.notifications.document();
         if let Value::Object(ref mut map) = document {
             map.insert("recent".into(), json!(notify::recent_deliveries()));
@@ -4749,7 +4812,7 @@ impl MarbleServer {
     }
 
     fn devices_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         Response::json(
             200,
             json!({
@@ -4864,7 +4927,7 @@ impl MarbleServer {
     }
 
     fn voice_response(&self) -> Response {
-        let guard = self.lock_state();
+        let guard = self.cached_state();
         Response::json(200, guard.voice.document())
     }
 
@@ -4914,12 +4977,12 @@ impl MarbleServer {
         // The crate map is a workspace scan, not a control fact, so it is served
         // at `/api/crates` and fetched when a surface shows it. Padding every
         // state poll with it made each poll pay for a document nobody read.
-        self.lock_state().control.document()
+        self.cached_state().control.document()
     }
 
     fn desktop_control_data(&self, desktop: &DesktopProxy) -> Value {
         let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
-        let state = self.lock_state();
+        let state = self.cached_state();
         let marble_name = |id: &str| {
             if id == "marble" {
                 state.prism.default_marble().name
@@ -4950,7 +5013,7 @@ impl MarbleServer {
     }
 
     fn settings_document(&self) -> Value {
-        let state = self.lock_state();
+        let state = self.cached_state();
         let mut autonomy = state.control.autonomy.clone();
         autonomy.normalize();
         json!({
@@ -6766,15 +6829,91 @@ This turn retries stopped work. Use every captured teammate result below instead
         )
     }
 
+    fn publish_state_snapshot(&self, snapshot: &Arc<ProductState>) {
+        *self
+            .state_cache
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = (snapshot.revision, Arc::clone(snapshot));
+    }
+
     fn save_state(&self) {
-        // Persist straight from the borrowed document: a full clone per mutation
-        // is the most expensive part of a write that is otherwise bounded.
-        let guard = self.lock_state();
-        crate::store::persist_optional(self.store.as_deref(), &guard)
+        let snapshot = Arc::new(self.lock_state().clone());
+        self.publish_state_snapshot(&snapshot);
+        crate::store::persist_optional(self.store.as_deref(), &snapshot)
+    }
+
+    fn retry_everyone_cleanup_unlocked(&self) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let pending = {
+            let state = self.lock_state();
+            state
+                .pending_everyone_cleanup
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for id in pending {
+            let root = store.conversation_root(&id).filter(|_| {
+                crate::everyone::is_thread_scoped_session(&id)
+                    || id.starts_with("group-thread-")
+                    || id.starts_with("chat-")
+            });
+            let invalid = root.is_none();
+            let result = root.as_ref().map_or(Ok(()), |root| {
+                let browser_home = if cfg!(target_os = "linux") {
+                    root.join("workspace")
+                        .canonicalize()
+                        .ok()
+                        .map(|workspace| crate::browser::browser_home_for(&workspace))
+                } else {
+                    None
+                };
+                let workspace = crate::store::remove_conversation_root(&root);
+                if let Some(browser_home) = browser_home.filter(|path| path.exists()) {
+                    let _ = std::fs::remove_dir_all(&browser_home);
+                }
+                let live = crate::live::LiveStore::for_store(store);
+                workspace.and(live.cleanup_conversation(&id))
+            });
+            let snapshot = {
+                let mut state = self.lock_state();
+                if result.is_ok() || invalid {
+                    state.pending_everyone_cleanup.remove(&id);
+                    state.bump();
+                } else {
+                    tracing::warn!(
+                        error = %result.err().unwrap_or_else(|| std::io::Error::other("cleanup failed")),
+                        conversation = %id,
+                        "could not remove deleted thread or session files"
+                    );
+                }
+                state.clone()
+            };
+            crate::store::persist_optional(self.store.as_deref(), &snapshot);
+        }
     }
 
     pub fn serve(self) -> std::io::Result<()> {
         let server = Arc::new(self);
+        let cache_weak = Arc::downgrade(&server);
+        let _ = std::thread::Builder::new()
+            .name("glass-marble-read-cache".into())
+            .spawn(move || {
+                let mut tick = 0u32;
+                loop {
+                    let Some(server) = cache_weak.upgrade() else {
+                        return;
+                    };
+                    server.refresh_state_cache();
+                    if tick.is_multiple_of(100) {
+                        server.refresh_storage_cache();
+                    }
+                    tick = tick.wrapping_add(1);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
         let stopped_weak = Arc::downgrade(&server);
         let _ = std::thread::Builder::new()
             .name("glass-marble-stopped-resume".into())
@@ -6810,14 +6949,18 @@ This turn retries stopped work. Use every captured teammate result below instead
                         false
                     }
                 };
-                if let Some(store) = &server.store {
-                    let mut state = server.lock_state();
-                    if (!changed && state.pending_everyone_cleanup.is_empty())
-                        || store.save(&state).is_err()
-                    {
+                if server.store.is_some() {
+                    let (has_cleanup, snapshot) = {
+                        let state = server.lock_state();
+                        (!state.pending_everyone_cleanup.is_empty(), state.clone())
+                    };
+                    if !changed && !has_cleanup {
                         continue;
                     }
-                    store.retry_everyone_cleanup(&mut state);
+                    if changed {
+                        crate::store::persist_optional(server.store.as_deref(), &snapshot);
+                    }
+                    server.retry_everyone_cleanup_unlocked();
                 }
             }
         });

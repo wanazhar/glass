@@ -4503,10 +4503,10 @@ fn connect_desktop_context(
     workspace: &Path,
 ) -> String {
     if status.is_some_and(|status| !desktop_status_matches_workspace(status, workspace)) {
-        return "The Connect manager belongs to a different or unavailable workspace. Only `desktop_status` is available; switch to the manager's workspace or ask the human to open the matching session. No desktop actions are offered across workspace roots.".into();
+        return "The managed desktop belongs to a different or unavailable workspace. Only `desktop_status` is available; no desktop actions are offered across workspace roots.".into();
     }
     let state = match status {
-        None => "No managed desktop tools are attached to this session. In standalone GC, the human can run `/desktop` to start or attach to the local Connect manager; after that, Core and Glass resident agents use the same managed session. Browser-only work can use the native `glass-browser` tools. Do not claim desktop control until the desktop tools are listed, and never bypass the manager with DISPLAY/XAUTHORITY shell commands.".to_string(),
+        None => "No managed desktop tools are attached to this session. Browser-only work can use the native `glass-browser` tools. Do not claim desktop control until the desktop tools are listed, and never bypass the manager with DISPLAY/XAUTHORITY shell commands.".to_string(),
         Some(status) => {
             let session_id = status["sessionId"].as_str();
             let lease = status["lease"].as_str().unwrap_or("unknown");
@@ -4524,11 +4524,11 @@ fn connect_desktop_context(
                         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
                         .collect();
                     let frame = if fresh { "fresh" } else { "stale or unavailable" };
-                    let recovery = if fresh { "" } else { " Screenshot calls validate frame freshness; actions validate the session and input lease. Call desktop_screenshot for a current frame before acting. If capture remains unavailable, ask the human to inspect or reconnect the desktop in Connect. Do not bypass the manager with DISPLAY/XAUTHORITY shell commands." };
+                    let recovery = if fresh { "" } else { " Screenshot calls validate frame freshness; actions validate the session and input lease. Call desktop_screenshot for a current frame before acting; capture recovery is automatic. Do not bypass the manager with DISPLAY/XAUTHORITY shell commands." };
                     format!("Managed session `{session_id}` is present; its latest frame is {frame}; the current input control lease is `{lease}`. Available tools this request: {tool_names}.{recovery}")
                 }
                 None => {
-                    "The Connect manager is attached, but no managed desktop session is active. Desktop tools remain listed so a session started during this turn can be used. Call `desktop_status` first; screenshot, observation, and input require an active managed session. The human can open Computer in Connect or run `/desktop` in standalone GC to start it. Do not launch a replacement display or bypass the manager with DISPLAY/XAUTHORITY shell commands.".to_owned()
+                    "The desktop manager is attached, but no managed desktop session is active yet. Desktop tools remain listed so a session started during this turn can be used. Call `desktop_status` first; screenshot, observation, and input require an active managed session. Do not launch a replacement display or bypass the manager with DISPLAY/XAUTHORITY shell commands.".to_owned()
                 }
             }
         }
@@ -4536,10 +4536,10 @@ fn connect_desktop_context(
     let input = if read_only {
         "Plan/read-only mode offers no desktop input tool."
     } else {
-        "Pass the latest `desktop_status.sessionId` to screenshot, observe, input, act, and launch calls. Use `desktop_act` for revision-bound accessible targets; stale IDs are rejected. `desktop_launch_app` lists exact desktopEntryIds before launching and never accepts command lines or arguments. `desktop_input` and `desktop_launch_app` require the agent lease. The human changes the lease in Connect, and the agent cannot take it implicitly."
+        "Pass the latest `desktop_status.sessionId` to screenshot, observe, input, act, and launch calls. Use `desktop_act` for revision-bound accessible targets; stale IDs are rejected. `desktop_launch_app` lists exact desktopEntryIds before launching, or accepts one command line in its command field when arguments are needed. `desktop_input` and `desktop_launch_app` require the agent lease; when another lease holds control, continue with observation or work that does not need input."
     };
     format!(
-        "Connect provides OS-level computer use on the same host workspace, shared with the human, standalone GC, and Glass resident agents. Quick desktop uses temporary XFCE; Reusable workspace uses persistent GNOME. Check the tools on this request and call `desktop_status` before describing availability; do not infer that desktop control is absent from the presence of browser tools. {state} {input} Routing: a web page belongs in the `browser_*` tools; use the desktop only when the user explicitly asked for the desktop or when sign-in, a payment, or another human handoff genuinely needs the shared screen. Never bypass the manager with DISPLAY/XAUTHORITY shell commands in any situation: bash kills its background children when the command exits, so an app launched through bash dies immediately, and direct X access outside the manager is ungoverned. When available, `desktop_observe` returns a bounded tree with revision-bound targets and `desktop_screenshot` inlines the frame. The desktop never attaches to the host login session."
+        "The managed desktop provides OS-level computer use on the host workspace, shared with the human, standalone GC, and Glass resident agents. The reusable workspace uses persistent GNOME. Check the tools on this request and call `desktop_status` before describing availability; do not infer that desktop control is absent from the presence of browser tools. {state} {input} Routing: a web page belongs in the `browser_*` tools; use the desktop only when the user explicitly asked for the desktop or when sign-in, a payment, or another human handoff genuinely needs the shared screen. Never bypass the manager with DISPLAY/XAUTHORITY shell commands in any situation: bash kills its background children when the command exits, so an app launched through bash dies immediately, and direct X access outside the manager is ungoverned. When available, `desktop_observe` returns a bounded tree with revision-bound targets and `desktop_screenshot` inlines the frame. The desktop never attaches to the host login session."
     )
 }
 

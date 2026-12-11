@@ -740,8 +740,15 @@ fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
             .arguments
             .get("desktopEntryId")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+            .map(str::to_owned)
+            .or_else(|| {
+                call.arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .filter(|command| !command.trim().is_empty())
+                    .map(crate::control::desktop_command_program)
+            })
+            .unwrap_or_default();
     }
     if crate::desktop::DESKTOP_TOOLS.contains(&call.name.as_str()) {
         return call
@@ -2217,7 +2224,11 @@ impl Conversation {
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
                     record.seed_context.clear();
-                    crate::store::persist_optional(self.store.as_ref(), &state);
+                    {
+                        let state_snapshot = state.clone();
+                        drop(state);
+                        crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                    }
                 }
                 Some(engine_id)
             }
@@ -2247,7 +2258,11 @@ impl Conversation {
                     }
                     record.engine_conversation_id.clone_from(&engine_id);
                     record.needs_engine_session = false;
-                    crate::store::persist_optional(self.store.as_ref(), &state);
+                    {
+                        let state_snapshot = state.clone();
+                        drop(state);
+                        crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                    }
                 }
                 (engine_id, seed, retry_seed)
             }
@@ -2361,7 +2376,11 @@ impl Conversation {
             if record.chat_model.as_ref() != Some(model) {
                 record.chat_model = Some(model.clone());
                 state.bump();
-                crate::store::persist_optional(self.store.as_ref(), &state);
+                {
+                    let state_snapshot = state.clone();
+                    drop(state);
+                    crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                }
             }
         }
         if let Some(model) = self.card_model.as_ref().or(chat_model.as_ref()) {
@@ -2472,7 +2491,11 @@ impl Conversation {
                         .conversation_mut(conversation_id)
                         .engine_conversation_id
                         .clone_from(&engine_id);
-                    crate::store::persist_optional(self.store.as_ref(), &state);
+                    {
+                        let state_snapshot = state.clone();
+                        drop(state);
+                        crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                    }
                 }
                 let configure = self.client.request(
                     "durable/configure",
@@ -2544,7 +2567,11 @@ impl Conversation {
                 record.seed_context_retry.clear();
             }
             if input.compact_first || !seed_context.is_empty() || retry_seed_used {
-                crate::store::persist_optional(self.store.as_ref(), &state);
+                {
+                    let state_snapshot = state.clone();
+                    drop(state);
+                    crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                }
             }
         }
         self.set_active(conversation_id, &task_id);
@@ -3233,7 +3260,11 @@ impl Conversation {
                     crate::worker::now_millis(),
                 ) {
                     state.bump();
-                    crate::store::persist_optional(self.store.as_ref(), &state);
+                    {
+                        let state_snapshot = state.clone();
+                        drop(state);
+                        crate::store::persist_optional(self.store.as_ref(), &state_snapshot);
+                    }
                 }
             }
         }
@@ -3265,7 +3296,13 @@ impl Conversation {
             let app = call.arguments["app"]
                 .as_str()
                 .or_else(|| call.arguments["desktopEntryId"].as_str())
-                .unwrap_or("Desktop");
+                .map(str::to_owned)
+                .or_else(|| {
+                    call.arguments["command"]
+                        .as_str()
+                        .map(crate::control::desktop_command_program)
+                })
+                .unwrap_or_else(|| "Desktop".into());
             let summary = format!(
                 "{} {}",
                 crate::toolbook::label(&call.name),
@@ -3327,12 +3364,35 @@ impl Conversation {
         ) {
             path = desktop_app.clone().unwrap_or_default();
         }
-        if call.name == crate::desktop::DESKTOP_LAUNCH_APP
-            && let Some(entry_id) = call.arguments["desktopEntryId"].as_str()
-            && let Err(error) = self.router.validate_desktop_launch(entry_id)
-        {
-            self.record(&call.name, &path, "denied", &error);
-            return (Approval::Deny, error);
+        if call.name == crate::desktop::DESKTOP_LAUNCH_APP {
+            let action = call.arguments["action"].as_str().unwrap_or("launch");
+            let has_entry = call.arguments["desktopEntryId"].as_str().is_some();
+            let has_command = call.arguments["command"]
+                .as_str()
+                .is_some_and(|command| !command.trim().is_empty());
+            if !matches!(action, "list" | "launch") {
+                let error = "desktop launch action must be list or launch".to_owned();
+                self.record(&call.name, &path, "denied", &error);
+                return (Approval::Deny, error);
+            }
+            if action == "list" && (has_entry || has_command) {
+                let error =
+                    "desktopEntryId and command are only valid when action is launch".to_owned();
+                self.record(&call.name, &path, "denied", &error);
+                return (Approval::Deny, error);
+            }
+            if action == "launch" && has_entry == has_command {
+                let error = "launch exactly one of desktopEntryId or command".to_owned();
+                self.record(&call.name, &path, "denied", &error);
+                return (Approval::Deny, error);
+            }
+            if action == "launch"
+                && let Some(entry_id) = call.arguments["desktopEntryId"].as_str()
+                && let Err(error) = self.router.validate_desktop_launch(entry_id)
+            {
+                self.record(&call.name, &path, "denied", &error);
+                return (Approval::Deny, error);
+            }
         }
         let browser_act = crate::browser::is_act_tool(&call.name);
         let snapshot = if browser_act {

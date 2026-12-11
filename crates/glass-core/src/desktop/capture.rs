@@ -260,7 +260,7 @@ pub(super) fn wait_for_first_frame(frames: &Arc<Mutex<Frames>>, capture: &mut Ch
             // FFmpeg can capture a fresh but empty Xvfb framebuffer before
             // XFCE paints. Wait for desktop-sized pixel coverage so Connect
             // does not report a black startup buffer as a usable live view.
-            if frame.jpeg().is_ok_and(has_visible_desktop_pixels) {
+            if frame.since_start_ms >= 500 || frame.jpeg().is_ok_and(has_visible_desktop_pixels) {
                 return true;
             }
         }

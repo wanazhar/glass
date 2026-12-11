@@ -73,7 +73,8 @@ pub fn validate(call: &ToolCall, tools: &[(String, Value)]) -> Result<(), String
 }
 
 /// The one advertised tool a call meant when it only swapped `.` and `_` in
-/// the name (`glass_marble.ask` for `glass.marble.ask`).
+/// the name (`glass_marble.ask` for `glass.marble.ask`), or when it reused a
+/// stable provider-safe hash alias advertised by an older catalog.
 pub fn separator_match(name: &str, tools: &[(String, Value)]) -> Option<String> {
     if tools.iter().any(|(tool, _)| tool == name) {
         return None;
@@ -81,6 +82,47 @@ pub fn separator_match(name: &str, tools: &[(String, Value)]) -> Option<String> 
     let fold = |name: &str| name.replace('_', ".");
     let wanted = fold(name);
     let mut matches = tools.iter().filter(|(tool, _)| fold(tool) == wanted);
+    if let Some(only) = matches.next()
+        && matches.next().is_none()
+    {
+        return Some(only.0.clone());
+    }
+    legacy_wire_match(name, tools)
+}
+
+fn stable_wire_alias(original: &str, collision: u64) -> String {
+    let readable = original
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in original.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let suffix = if collision == 0 {
+        format!("_{hash:08x}")
+    } else {
+        format!("_{hash:08x}_{collision:x}")
+    };
+    let base_len = 64usize.saturating_sub(suffix.len());
+    let mut base = readable.chars().take(base_len).collect::<String>();
+    if base.is_empty() {
+        base.push_str("glass_route");
+    }
+    format!("{base}{suffix}")
+}
+
+fn legacy_wire_match(name: &str, tools: &[(String, Value)]) -> Option<String> {
+    let mut matches = tools
+        .iter()
+        .filter(|(tool, _)| (0..8).any(|collision| stable_wire_alias(tool, collision) == name));
     let only = matches.next()?;
     matches.next().is_none().then(|| only.0.clone())
 }

@@ -331,6 +331,8 @@ struct ManagedSession {
     xvfb: Option<Child>,
     desktop: Option<Child>,
     capture: Option<Child>,
+    capture_started_at: Option<Instant>,
+    capture_retry_at: Option<Instant>,
     frames: Arc<Mutex<Frames>>,
     session_bus_address: String,
     /// A process-wide lock keeps one Connect gateway authoritative for the
@@ -515,6 +517,11 @@ fn render_and_portal_probes(present: impl Fn(&str) -> bool) -> Vec<String> {
     warnings
 }
 
+fn cached_desktop_doctor_warnings() -> Vec<String> {
+    static WARNINGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    WARNINGS.get_or_init(desktop_doctor_warnings).clone()
+}
+
 impl Desktop {
     pub fn new(workspace: PathBuf) -> Self {
         Self {
@@ -528,12 +535,23 @@ impl Desktop {
     }
 
     pub fn status(&self) -> Value {
-        let restore_error = self.restore_reusable_session().err();
         let capabilities = self.capabilities();
+        let control = match self.control.try_lock() {
+            Ok(control) => control,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return self.busy_status(capabilities);
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let restore_error = self.restore_reusable_session_locked().err();
+        drop(control);
         let session = self.session.lock().unwrap();
         let Some(session) = session.as_ref() else {
             return json!({
                 "available": false,
+                "captureAvailable": false,
+                "sessionAvailable": false,
+                "starting": false,
                 "lastLaunchError": null,
                 "sessionId": null,
                 "mode": null,
@@ -549,10 +567,12 @@ impl Desktop {
                 "frameAgeMs": null,
                 "frameTimeMs": null,
                 "error": restore_error,
+                "captureError": null,
                 "regionUpdates": 1,
                 "displayServer": "x11",
                 "hostSession": host_session(),
-                "capabilities": capabilities
+                "capabilities": capabilities,
+                "warnings": cached_desktop_doctor_warnings()
             });
         };
         let frames = session.frames.lock().unwrap();
@@ -561,8 +581,19 @@ impl Desktop {
             .as_ref()
             .map(|frame| frame.captured_at.elapsed());
         let fresh = age.is_some_and(|age| age <= FRAME_STALE_AFTER);
+        let capture_error = if fresh {
+            None
+        } else {
+            frames
+                .error
+                .clone()
+                .or_else(|| Some("Desktop frame source is stale".into()))
+        };
         json!({
-            "available": fresh,
+            "available": true,
+            "captureAvailable": fresh,
+            "sessionAvailable": true,
+            "starting": false,
             "lastLaunchError": session.last_launch_error.clone(),
             "sessionId": session.id,
             "mode": "managedVirtualSession",
@@ -577,17 +608,63 @@ impl Desktop {
             "frameSeq": frames.current.as_ref().map(|frame| frame.seq),
             "frameAgeMs": age.map(|age| age.as_millis()),
             "frameTimeMs": frames.current.as_ref().map(|frame| frame.since_start_ms),
-            "error": if !fresh {
-                frames.error.as_deref().or(Some("Desktop frame source is stale"))
-            } else {
-                restore_error.as_deref()
-            },
+            "error": restore_error,
+            "captureError": capture_error,
             "regionUpdates": 1,
             "displayServer": "x11",
             "hostSession": host_session(),
-                "capabilities": capabilities,
-                "warnings": desktop_doctor_warnings()
+            "capabilities": capabilities,
+            "warnings": cached_desktop_doctor_warnings()
         })
+    }
+
+    fn busy_status(&self, capabilities: Value) -> Value {
+        let mut value = json!({
+            "available": false,
+            "captureAvailable": false,
+            "sessionAvailable": false,
+            "starting": true,
+            "lastLaunchError": null,
+            "sessionId": null,
+            "mode": null,
+            "environment": null,
+            "lifecycle": null,
+            "profileId": null,
+            "displayId": null,
+            "workspaceRoot": self.workspace,
+            "lease": "agent",
+            "width": null,
+            "height": null,
+            "frameSeq": null,
+            "frameAgeMs": null,
+            "frameTimeMs": null,
+            "error": "The managed desktop is starting or changing state",
+            "captureError": null,
+            "regionUpdates": 1,
+            "displayServer": "x11",
+            "hostSession": host_session(),
+            "capabilities": capabilities,
+            "warnings": cached_desktop_doctor_warnings()
+        });
+        if let Ok(session) = self.session.try_lock()
+            && let Some(session) = session.as_ref()
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert("available".into(), json!(true));
+            object.insert("sessionAvailable".into(), json!(true));
+            object.insert("sessionId".into(), json!(session.id));
+            object.insert("mode".into(), json!("managedVirtualSession"));
+            object.insert("environment".into(), json!(session.environment.as_str()));
+            object.insert("lifecycle".into(), json!(session.lifecycle.as_str()));
+            object.insert("profileId".into(), json!(session.profile_id));
+            object.insert("displayId".into(), json!(session.display));
+            object.insert("workspaceRoot".into(), json!(session.workspace));
+            object.insert("lease".into(), json!(session.lease.as_str()));
+            object.insert("width".into(), json!(WIDTH));
+            object.insert("height".into(), json!(HEIGHT));
+            object.insert("error".into(), Value::Null);
+        }
+        value
     }
 
     fn capabilities(&self) -> Value {
@@ -756,6 +833,10 @@ impl Desktop {
             .control
             .lock()
             .map_err(|_| "Desktop control unavailable")?;
+        self.restore_reusable_session_locked()
+    }
+
+    fn restore_reusable_session_locked(&self) -> Result<(), String> {
         {
             let guard = self
                 .session
@@ -767,18 +848,90 @@ impl Desktop {
         }
         let profile = self.profile_dir();
         let profile_lock = self.lock_managed_profile()?;
-        if let Some(descriptor) = supervisor::status(&profile)? {
-            let session = self.attach_reusable_session(&descriptor, profile_lock)?;
-            let mut guard = self
-                .session
-                .lock()
-                .map_err(|_| "Desktop state unavailable")?;
-            if guard.is_none() {
-                *guard = Some(session);
+        let descriptor = match supervisor::status(&profile) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                let reset = supervisor::reset_stale(&profile);
+                return Err(match reset {
+                    Ok(()) => format!(
+                        "The previous reusable desktop supervisor was incompatible and is being replaced: {error}"
+                    ),
+                    Err(reset) => format!(
+                        "The previous reusable desktop supervisor is incompatible and could not be replaced: {error}; {reset}"
+                    ),
+                });
+            }
+        };
+        if let Some(descriptor) = descriptor {
+            match self.attach_reusable_session(&descriptor, profile_lock) {
+                Ok(session) => {
+                    let mut guard = self
+                        .session
+                        .lock()
+                        .map_err(|_| "Desktop state unavailable")?;
+                    if guard.is_none() {
+                        *guard = Some(session);
+                    }
+                }
+                Err(error) => {
+                    let reset = supervisor::reset_stale(&profile);
+                    return Err(match reset {
+                        Ok(()) => format!(
+                            "The previous reusable desktop session was stale and is being replaced: {error}"
+                        ),
+                        Err(reset) => format!(
+                            "The previous reusable desktop session is stale and could not be replaced: {error}; {reset}"
+                        ),
+                    });
+                }
             }
         }
         Ok(())
     }
+
+    #[cfg(target_os = "linux")]
+    fn terminate_orphaned_capture(display: &str) {
+        let target = format!("{display}.0");
+        let mut matched = Vec::new();
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                if pid == std::process::id() {
+                    continue;
+                }
+                let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+                    continue;
+                };
+                let arguments: Vec<&str> = cmdline
+                    .split(|byte| *byte == 0)
+                    .filter_map(|part| std::str::from_utf8(part).ok())
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                let is_capture = arguments
+                    .first()
+                    .is_some_and(|program| program.ends_with("ffmpeg"))
+                    && arguments.iter().any(|argument| *argument == "x11grab")
+                    && arguments.iter().any(|argument| *argument == target);
+                if is_capture {
+                    matched.push(pid);
+                }
+            }
+        }
+        for pid in matched {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn terminate_orphaned_capture(_display: &str) {}
 
     fn attach_reusable_session(
         &self,
@@ -830,7 +983,15 @@ impl Desktop {
             .map_err(|error| format!("Releasing stale desktop input state: {}", error.message()))?;
         let frames = Arc::new(Mutex::new(Frames::default()));
         let auth_file = directory.join("Xauthority");
-        let capture = process::start_capture(&display, &auth_file, &frames)?;
+        Self::terminate_orphaned_capture(&display);
+        let capture = match process::start_capture(&display, &auth_file, &frames) {
+            Ok(capture) => Some(capture),
+            Err(error) => {
+                frames.lock().unwrap().error = Some(error);
+                None
+            }
+        };
+        let capture_started_at = capture.as_ref().map(|_| Instant::now());
         Ok(ManagedSession {
             id: session_id,
             display,
@@ -843,7 +1004,9 @@ impl Desktop {
             directory,
             xvfb: None,
             desktop: None,
-            capture: Some(capture),
+            capture,
+            capture_started_at,
+            capture_retry_at: None,
             frames,
             session_bus_address,
             _profile_lock: Some(profile_lock),
@@ -1572,6 +1735,68 @@ impl Desktop {
             })
     }
 
+    fn ensure_capture(&self) -> Result<(), String> {
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| "Desktop control unavailable")?;
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| "Desktop state unavailable")?;
+        let Some(session) = guard.as_mut() else {
+            return Err("No managed desktop session is running".into());
+        };
+        let capture_exited = session
+            .capture
+            .as_mut()
+            .and_then(|capture| capture.try_wait().ok().flatten())
+            .is_some();
+        let capture_bad = capture_exited || {
+            let frames = session
+                .frames
+                .lock()
+                .map_err(|_| "Desktop frame state unavailable")?;
+            frames.error.is_some()
+                || frames
+                    .current
+                    .as_ref()
+                    .is_some_and(|frame| frame.captured_at.elapsed() > FRAME_STALE_AFTER)
+                || (frames.current.is_none()
+                    && session
+                        .capture_started_at
+                        .is_some_and(|started| started.elapsed() > Duration::from_secs(10)))
+        };
+        if !capture_bad {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if session
+            .capture_retry_at
+            .is_some_and(|retry_at| retry_at > now)
+        {
+            return Err("Desktop capture is restarting".into());
+        }
+        if let Some(mut capture) = session.capture.take() {
+            capture::stop_child(&mut capture);
+        }
+        session.frames.lock().unwrap().error = None;
+        let auth_file = session.directory.join("Xauthority");
+        match process::start_capture(&session.display.clone(), &auth_file, &session.frames) {
+            Ok(capture) => {
+                session.capture = Some(capture);
+                session.capture_started_at = Some(Instant::now());
+                session.capture_retry_at = None;
+                Ok(())
+            }
+            Err(error) => {
+                session.capture_retry_at = Some(now + Duration::from_secs(5));
+                session.frames.lock().unwrap().error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     fn frame_after_for_session(
         &self,
         expected_session_id: Option<&str>,
@@ -1579,6 +1804,7 @@ impl Desktop {
         timeout: Duration,
     ) -> Result<Option<VerifiedDesktopFrame>, String> {
         self.restore_reusable_session()?;
+        self.ensure_capture()?;
         let (session_id, frame_state) = {
             let guard = self
                 .session
@@ -1644,7 +1870,29 @@ impl Desktop {
     /// listens on TCP and exposes only input and status operations.
     pub fn serve_agent_socket(self: Arc<Self>) -> Result<(), String> {
         let path = crate::config::data_dir().join(LEASE_SOCKET);
-        std::fs::create_dir_all(crate::config::data_dir()).map_err(|e| e.to_string())?;
+        self.serve_agent_socket_at(path)
+    }
+
+    pub fn serve_agent_socket_at(self: Arc<Self>, path: PathBuf) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let lock_path = crate::config::data_dir().join("desktop-agent.lock");
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let agent_lock = options
+            .open(&lock_path)
+            .map_err(|error| format!("Opening desktop agent lock: {error}"))?;
+        fs2::FileExt::try_lock_exclusive(&agent_lock)
+            .map_err(|_| "Another desktop agent already serves this host".to_owned())?;
+        if UnixStream::connect(&path).is_ok() {
+            return Err("Desktop agent socket is already served".into());
+        }
         if let Ok(meta) = std::fs::symlink_metadata(&path) {
             if !meta.file_type().is_socket() {
                 return Err("Desktop agent socket path is occupied by a non-socket".into());
@@ -1726,10 +1974,12 @@ impl Desktop {
         let object = value
             .as_object()
             .ok_or("desktop_launch_app arguments must be an object")?;
-        if object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "action" | "sessionId" | "desktopEntryId"))
-        {
+        if object.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "action" | "sessionId" | "desktopEntryId" | "command"
+            )
+        }) {
             return Err("desktop_launch_app does not accept extra arguments".into());
         }
         let action = value
@@ -1741,16 +1991,22 @@ impl Desktop {
             .and_then(Value::as_str)
             .ok_or("sessionId is required from desktop_status")?;
         match action {
-            "list" if value.get("desktopEntryId").is_some() => {
-                return Err("desktopEntryId is only valid when action is launch".into());
+            "list" if value.get("desktopEntryId").is_some() || value.get("command").is_some() => {
+                return Err(
+                    "desktopEntryId and command are only valid when action is launch".into(),
+                );
             }
             "launch"
                 if value
                     .get("desktopEntryId")
                     .and_then(Value::as_str)
-                    .is_none() =>
+                    .is_some()
+                    == value.get("command").and_then(Value::as_str).is_some() =>
             {
-                return Err("desktopEntryId is required when action is launch".into());
+                return Err(
+                    "exactly one of desktopEntryId or command is required when action is launch"
+                        .into(),
+                );
             }
             "list" | "launch" => {}
             other => {
@@ -1823,11 +2079,15 @@ impl Desktop {
             }
             "launch" => {
                 require_lease(Lease::Agent, lease).map_err(|error| error.message().to_owned())?;
-                let entry_id = value
-                    .get("desktopEntryId")
-                    .and_then(Value::as_str)
-                    .ok_or("desktopEntryId is required when action is launch")?;
-                let outcome = apps::launch(&context, entry_id);
+                let outcome = if let Some(command) = value.get("command").and_then(Value::as_str) {
+                    apps::launch_command(&context, command)
+                } else {
+                    let entry_id = value
+                        .get("desktopEntryId")
+                        .and_then(Value::as_str)
+                        .ok_or("desktopEntryId is required when action is launch")?;
+                    apps::launch(&context, entry_id)
+                };
                 if let Ok(mut guard) = self.session.lock()
                     && let Some(session) = guard.as_mut()
                     && session.id == session_id
@@ -2359,7 +2619,7 @@ fn with_next_step(error: String) -> String {
     let next = if lower.contains("desktop service is unavailable")
         || lower.contains("no managed desktop session")
     {
-        "no managed desktop is running. Ask the human to start one (`gc desktop quick`, or /desktop quick in the TUI); for web pages use the browser_* tools instead."
+        "the managed desktop is unavailable or still starting. Call desktop_status again; for web pages use the browser_* tools instead."
     } else if lower.contains("held by the other participant") {
         "the human has desktop control. Wait, then call desktop_status until lease is \"agent\" before sending input."
     } else if lower.contains("read-only") {
@@ -2932,7 +3192,15 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
                 .map_err(|error| error.message().to_owned()),
             None => Err("sessionId is required from desktop_status".into()),
         },
-        Some("status") => Ok(desktop.status()),
+        Some("status") => {
+            let mut status = desktop.status();
+            if let Some(object) = status.as_object_mut() {
+                object.insert("agentPid".into(), json!(std::process::id()));
+                object.insert("agentProtocol".into(), json!(2));
+                object.insert("agentVersion".into(), json!(env!("CARGO_PKG_VERSION")));
+            }
+            Ok(status)
+        }
         Some("start") => desktop.start(),
         Some("start_selected") => match (
             request["environment"].as_str(),
@@ -3008,9 +3276,7 @@ mod tests {
     #[test]
     fn desktop_errors_name_the_next_call() {
         let next = |error: &str| super::with_next_step(error.to_owned());
-        assert!(
-            next("Connect desktop service is unavailable: refused").contains("gc desktop quick")
-        );
+        assert!(next("Connect desktop service is unavailable: refused").contains("desktop_status"));
         assert!(
             next("Desktop input lease is held by the other participant")
                 .contains("lease is \"agent\"")
@@ -3976,6 +4242,8 @@ mod tests {
             xvfb: None,
             desktop: None,
             capture: None,
+            capture_started_at: None,
+            capture_retry_at: None,
             frames: Arc::new(Mutex::new(Frames::default())),
             session_bus_address: String::new(),
             _profile_lock: None,

@@ -589,6 +589,55 @@ fn read_state(profile: &Path) -> Result<Value, String> {
     Ok(state)
 }
 
+fn supervisor_pid_matches(pid: u32, started: u64) -> bool {
+    pid > 1 && process_start_time(pid) == Some(started)
+}
+
+/// Remove a supervisor that answers with an incompatible descriptor or can no
+/// longer be attached. This is deliberately limited to the recorded pid and
+/// start time, so a recycled process id is never signalled.
+pub(super) fn reset_stale(profile: &Path) -> Result<(), String> {
+    if !valid_profile_path(profile)? {
+        return Ok(());
+    }
+    let _ = stop(profile);
+    if let Ok(state) = read_state(profile)
+        && let (Some(pid), Some(started)) = (
+            state["supervisorPid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok()),
+            state["supervisorStartTime"].as_u64(),
+        )
+        && supervisor_pid_matches(pid, started)
+    {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && supervisor_pid_matches(pid, started) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if supervisor_pid_matches(pid, started) {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && supervisor_pid_matches(pid, started) {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    if supervisor_process_alive(profile) {
+        return Err("stale reusable desktop supervisor did not stop".into());
+    }
+    discard_stale_state(profile);
+    let socket = profile.join(SOCKET_NAME);
+    if std::fs::symlink_metadata(&socket).is_ok_and(|metadata| metadata.file_type().is_socket()) {
+        let _ = std::fs::remove_file(socket);
+    }
+    Ok(())
+}
+
 fn discard_stale_state(profile: &Path) {
     if !valid_profile_path(profile).unwrap_or(false) {
         return;

@@ -78,14 +78,17 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| "diagnostics.jsonl".into())
 }
 
-fn append_jsonl(path: &Path, value: &Value) -> std::io::Result<()> {
+fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {
     static WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let mut bytes = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut bytes, value)?;
+        bytes.push(b'\n');
+    }
     let _write = WRITE_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
     rotate_if_needed(path, bytes.len())?;
     let mut options = fs::OpenOptions::new();
     options.create(true).append(true);
@@ -104,6 +107,10 @@ fn append_jsonl(path: &Path, value: &Value) -> std::io::Result<()> {
         let _ = file.set_permissions(permissions);
     }
     Ok(())
+}
+
+fn append_jsonl(path: &Path, value: &Value) -> std::io::Result<()> {
+    append_jsonl_batch(path, std::slice::from_ref(value))
 }
 
 /// Append one redacted host diagnostic event. Logging must never break the
@@ -152,18 +159,22 @@ pub fn append_ios(device_id: &str, records: &[Value]) -> Result<usize, String> {
         })
     }
     .ok_or_else(|| "diagnostic logging is not configured".to_owned())?;
-    let mut accepted = 0;
-    for record in records.iter().take(512) {
-        let value = json!({
-            "kind": "ios_diagnostic",
-            "component": "ios",
-            "hostReceivedUnixMs": unix_millis(),
-            "deviceId": safe_device_id(device_id),
-            "record": glass_redaction::redact_value(record),
-        });
-        append_jsonl(&path, &value).map_err(|error| error.to_string())?;
-        accepted += 1;
-    }
+    let device_id = safe_device_id(device_id);
+    let values = records
+        .iter()
+        .take(512)
+        .map(|record| {
+            json!({
+                "kind": "ios_diagnostic",
+                "component": "ios",
+                "hostReceivedUnixMs": unix_millis(),
+                "deviceId": device_id,
+                "record": glass_redaction::redact_value(record),
+            })
+        })
+        .collect::<Vec<_>>();
+    let accepted = values.len();
+    append_jsonl_batch(&path, &values).map_err(|error| error.to_string())?;
     Ok(accepted)
 }
 

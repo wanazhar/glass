@@ -505,6 +505,27 @@ fn assets() -> Result<PathBuf, String> {
 pub fn command(cfg: crate::config::Config, args: &[String]) -> Result<(), String> {
     if args
         .first()
+        .is_some_and(|argument| argument == "_desktop-agent")
+    {
+        if !(2..=3).contains(&args.len()) {
+            return Err("usage: connect _desktop-agent WORKSPACE [SOCKET]".into());
+        }
+        crate::desktop::arm_shutdown();
+        let desktop = Arc::new(crate::desktop::Desktop::new(PathBuf::from(&args[1])));
+        let warming = Arc::clone(&desktop);
+        std::thread::spawn(move || {
+            if warming.status()["sessionId"].is_null() {
+                let _ = warming.start_selected("gnome", "reusable");
+            }
+        });
+        return if let Some(socket) = args.get(2) {
+            desktop.serve_agent_socket_at(PathBuf::from(socket))
+        } else {
+            desktop.serve_agent_socket()
+        };
+    }
+    if args
+        .first()
         .is_some_and(|argument| argument == "_desktop-supervisor")
     {
         if args.len() != 4 {

@@ -641,17 +641,18 @@ pub fn desktop_tool_schemas(include_input: bool) -> Vec<(String, String, String)
         ));
         tools.push((
             "desktop_launch_app".to_string(),
-            "List installed desktop applications with their exact desktopEntryId, then launch one by that ID in the same managed session. The ID must come from the current list and the sessionId from desktop_status. This does not accept command lines, URIs, or arguments. A launch is verified: the result carries verified=true with the new window id and title, or the call fails with the launcher exit status, its stderr tail, or `no window after 5 s`. Pass waitForWindow=true to also receive the settled screen inline in the same call. Launch requires the agent input lease.".to_string(),
+            "List installed desktop applications with their exact desktopEntryId, then launch one by that ID in the same managed session; or launch a command with `command` (for example `ghostty -e codex`) when the task needs arguments or a shell program. Use exactly one of desktopEntryId or command, with sessionId from desktop_status. A launch is verified: the result carries verified=true with the new window id and title, or the call fails with the launcher exit status, its stderr tail, or `no window after 20 s`. Pass waitForWindow=true to also receive the settled screen inline in the same call. Launch requires the agent input lease.".to_string(),
             serde_json::json!({
                 "type":"object",
                 "properties":{
                     "action":{"type":"string","enum":["list","launch"]},
                     "sessionId":{"type":"string","maxLength":64},
-                    "desktopEntryId":{"type":"string","maxLength":128},"waitForWindow":{"type":"boolean","description":"When true, waits for the new window and the screen to settle, returning the frame inline in the same call."}
+                    "desktopEntryId":{"type":"string","maxLength":128},
+                    "command":{"type":"string","maxLength":2048,"description":"Launch only: one desktop command line, used instead of desktopEntryId when arguments or a shell program are needed."},
+                    "waitForWindow":{"type":"boolean","description":"When true, waits for the new window and the screen to settle, returning the frame inline in the same call."}
                 },
                 "required":["action","sessionId"],
-                "additionalProperties":false,
-                "allOf":[{"if":{"properties":{"action":{"const":"launch"}}},"then":{"required":["desktopEntryId"]}}]
+                "additionalProperties":false
             }).to_string(),
         ));
         tools.push((

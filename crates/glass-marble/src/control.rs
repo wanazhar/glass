@@ -523,6 +523,30 @@ fn browser_target_label_text(tool: &str, arguments: &Value, snapshot: &str) -> S
     labels.join(" ")
 }
 
+pub fn desktop_command_program(command_line: &str) -> String {
+    let mut words = command_line.split_whitespace();
+    let mut program = words.next().unwrap_or_default();
+    if program == "env" {
+        for word in words.by_ref() {
+            if word.contains('=') && !word.starts_with('/') {
+                continue;
+            }
+            program = word;
+            break;
+        }
+    }
+    std::path::Path::new(program.trim_matches(['\'', '"']))
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+        .take(80)
+        .collect()
+}
+
 /// Classify a desktop write in enough detail for an approval card. Ordinary
 /// local control is `desktop_control` (not itself a mandatory-approval
 /// autonomy category); command text that is destructive or reaches outside the
@@ -549,12 +573,26 @@ pub fn classify_desktop_action_with_target(
     ) {
         return None;
     }
+    if tool == crate::desktop::DESKTOP_LAUNCH_APP
+        && arguments.get("action").and_then(Value::as_str) == Some("list")
+    {
+        return None;
+    }
+    let command_line = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let app = arguments
         .get("app")
         .and_then(Value::as_str)
         .or_else(|| arguments.get("desktopEntryId").and_then(Value::as_str))
         .filter(|app| !app.trim().is_empty())
-        .unwrap_or("the desktop");
+        .map(str::to_owned)
+        .or_else(|| {
+            (!command_line.trim().is_empty()).then(|| desktop_command_program(command_line))
+        })
+        .filter(|app| !app.trim().is_empty())
+        .unwrap_or_else(|| "the desktop".into());
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
@@ -582,6 +620,8 @@ pub fn classify_desktop_action_with_target(
     let interface_label = target_label.unwrap_or_default().trim();
     let target = if !text.is_empty() {
         text
+    } else if tool == crate::desktop::DESKTOP_LAUNCH_APP && !command_line.is_empty() {
+        command_line
     } else if !keys.is_empty() {
         &keys
     } else if !interface_label.is_empty() {
@@ -597,7 +637,11 @@ pub fn classify_desktop_action_with_target(
     if target.chars().count() > 96 {
         shown.push('…');
     }
-    let lower = text.to_ascii_lowercase();
+    let lower = if tool == crate::desktop::DESKTOP_LAUNCH_APP {
+        command_line.to_ascii_lowercase()
+    } else {
+        text.to_ascii_lowercase()
+    };
     let tokens: Vec<&str> = lower
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|token| !token.is_empty())
@@ -664,7 +708,40 @@ pub fn classify_desktop_action_with_target(
         || interface_token("tweet")
         || interface_lower.contains("push changes")
         || interface_lower.contains("message as");
-    let (category, detail) = if tool == crate::desktop::DESKTOP_LAUNCH_APP {
+    let command_sign_in = lower.contains("log in")
+        || lower.contains("sign in")
+        || lower.contains("signin")
+        || lower.contains("gh auth")
+        || lower.contains("aws sso login")
+        || lower.contains("gcloud auth login");
+    let command_payment = has_token("pay") || has_token("payment") || has_token("purchase");
+    let (category, detail) = if tool == crate::desktop::DESKTOP_LAUNCH_APP
+        && !command_line.is_empty()
+    {
+        if destructive {
+            (
+                "delete",
+                format!("run a destructive command in {app}: {shown}"),
+            )
+        } else if command_payment {
+            (
+                "payment",
+                format!("run a payment or purchase command in {app}: {shown}"),
+            )
+        } else if command_sign_in {
+            (
+                "sign_in",
+                format!("run a sign-in command in {app}: {shown}"),
+            )
+        } else if external {
+            (
+                "send_as_user",
+                format!("run a command in {app} that reaches outside this computer: {shown}"),
+            )
+        } else {
+            ("desktop_control", format!("run {shown} on the computer"))
+        }
+    } else if tool == crate::desktop::DESKTOP_LAUNCH_APP {
         ("desktop_control", format!("open {app} on the computer"))
     } else if destructive || destructive_control {
         (

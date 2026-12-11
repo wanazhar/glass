@@ -368,6 +368,11 @@ impl PrismPool {
         if tool.is_empty() || tip.is_empty() {
             return ToolOutcome::error("tool and tip are required");
         }
+        if crate::state::session_management_tip(tip) {
+            return ToolOutcome::error(
+                "That tip asks a person to manage a desktop or browser session. Marble starts, attaches, and reuses those sessions itself, so the tip was not saved.",
+            );
+        }
         let snapshot = {
             let mut state = self.lock_state();
             if !state.add_tool_tip(&marble.id, tool, tip, now_millis()) {
@@ -435,6 +440,8 @@ impl PrismPool {
                     "role": marble.role,
                     "busy": marble.is_working(),
                     "tools": tools,
+                    "browserTools": marble.card.as_ref().map_or(true, |card| card.tools.browser()),
+                    "desktopTools": Self::marble_has_desktop_tools(marble),
                 })
             })
             .collect();
@@ -446,6 +453,38 @@ impl PrismPool {
             })
             .to_string(),
         )
+    }
+
+    fn requires_desktop_tools(text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        if [
+            "desktop",
+            "computer screen",
+            "use the computer",
+            "on the computer",
+            "go on computer",
+            "managed screen",
+            "application window",
+            "terminal window",
+            "ghostty",
+            "x11",
+            "mouse",
+            "keyboard",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+        (lower.contains("screenshot") || lower.contains("screen capture"))
+            && (lower.contains("screen") || lower.contains("computer"))
+    }
+
+    fn marble_has_desktop_tools(marble: &PrismMarble) -> bool {
+        marble
+            .card
+            .as_ref()
+            .map_or(true, |card| card.tools.desktop())
     }
 
     /// The upstream chain for one task: the Marbles waiting on it.
@@ -570,6 +609,21 @@ impl PrismPool {
                     &target.name,
                     text,
                     "you cannot ask yourself; answer directly".into(),
+                );
+            }
+            if Self::requires_desktop_tools(text) && !Self::marble_has_desktop_tools(&target) {
+                let remedy = if Self::marble_has_desktop_tools(asker) {
+                    "you hold the desktop tools, so do the desktop part yourself instead of routing it"
+                } else {
+                    "choose a Marble whose desktopTools field is true"
+                };
+                return self.refuse(
+                    asker,
+                    scope,
+                    mode,
+                    &target.name,
+                    text,
+                    format!("{} does not hold desktop tools; {}", target.name, remedy),
                 );
             }
             if chain.contains(&target.id) {
@@ -1369,17 +1423,29 @@ impl PrismPool {
         let Some(dir) = self.data_dir().map(|dir| dir.join("captures")) else {
             return ToolOutcome::error("this host keeps no attachments");
         };
-        let bytes = match crate::capture::screenshot(&dir) {
-            Ok(bytes) => bytes,
-            Err(error) => return ToolOutcome::error(error),
+        let (bytes, mime, extension) = match self
+            .desktop
+            .as_ref()
+            .map(|desktop| desktop.capture_screen())
+        {
+            Some(Ok((bytes, mime))) => (bytes, mime, "jpg"),
+            Some(Err(error)) => return ToolOutcome::error(error),
+            None => match crate::capture::screenshot(&dir) {
+                Ok(bytes) => (bytes, "image/png", "png"),
+                Err(error) => return ToolOutcome::error(error),
+            },
         };
         let caption = arguments["caption"].as_str().unwrap_or("Screenshot");
-        let name = format!("{}.png", crate::attachments::sanitize_filename(caption));
-        match self.keep_attachment(scope, &name, Some("image/png"), &bytes) {
+        let name = format!(
+            "{}.{}",
+            crate::attachments::sanitize_filename(caption),
+            extension
+        );
+        match self.keep_attachment(scope, &name, Some(mime), &bytes) {
             Ok(_) => ToolOutcome::ok(
                 "Captured the screen. It is attached to your reply and shows inline in the chat, so do not paste a path or say \"attached above\". If the image is in this result, describe what it shows in a line; if it is not, say it is the current screen without describing it.",
             )
-            .with_image("image/png", &bytes),
+            .with_image(mime, &bytes),
             Err(error) => ToolOutcome::error(error),
         }
     }

@@ -470,11 +470,58 @@ pub struct ToolTip {
     pub at: u64,
 }
 
+pub fn session_management_tip(tip: &str) -> bool {
+    let lower = tip.to_ascii_lowercase();
+    let desktop_or_browser = [
+        "desktop",
+        "browser",
+        "computer",
+        "screen",
+        "managed session",
+        "desktop session",
+        "browser session",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    let manual_management = [
+        "/desktop",
+        "connect",
+        "human start",
+        "person start",
+        "user start",
+        "human open",
+        "person open",
+        "user open",
+        "ask the human",
+        "ask the user",
+        "ask a human",
+        "ask a person",
+        "have the human",
+        "have the user",
+        "manually start",
+        "manually open",
+        "start the desktop",
+        "restart the desktop",
+        "start the browser",
+        "restart the browser",
+        "grant a lease",
+        "grant the lease",
+        "change the lease",
+        "manage the session",
+        "manage sessions",
+        "configure the session",
+        "link the session",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    desktop_or_browser && manual_management
+}
+
 impl ProductState {
     /// Keep a tool tip for one Marble, dropping a duplicate and the oldest.
     pub fn add_tool_tip(&mut self, marble: &str, tool: &str, tip: &str, at: u64) -> bool {
         let tip = tip.trim();
-        if tip.is_empty() || marble.is_empty() {
+        if tip.is_empty() || marble.is_empty() || session_management_tip(tip) {
             return false;
         }
         let tip: String = tip.chars().take(200).collect();
@@ -495,6 +542,15 @@ impl ProductState {
             tips.drain(..extra);
         }
         true
+    }
+
+    pub fn retire_session_management_tool_tips(&mut self) -> bool {
+        let before: usize = self.tool_tips.values().map(Vec::len).sum();
+        self.tool_tips.retain(|_, tips| {
+            tips.retain(|tip| !session_management_tip(&tip.tip));
+            !tips.is_empty()
+        });
+        self.tool_tips.values().map(Vec::len).sum::<usize>() != before
     }
 }
 

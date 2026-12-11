@@ -141,9 +141,9 @@ pub fn desktop_info(name: &str) -> ToolInfo {
         ),
         crate::desktop::DESKTOP_LAUNCH_APP => (
             "Launch application",
-            "Launch an installed application through the desktop agent.",
-            "Use when the person asks to open an application. Never explore the open windows or the screen first: launch, then look at what came up.",
-            json!({"sessionId":"from glass.desktop.status","desktopEntryId":"org.gnome.Calculator"}),
+            "List or launch installed applications, or launch one desktop command through the desktop agent.",
+            "Use action list when you need exact desktopEntryIds. When opening an app, use desktopEntryId for a listed app, or command when arguments are needed, such as ghostty -e codex. Never explore the open windows or the screen first: launch, then look at what came up.",
+            json!({"sessionId":"from glass.desktop.status","command":"ghostty -e codex"}),
             IN_REPLY,
         ),
         crate::desktop::DESKTOP_WINDOWS => (
@@ -566,6 +566,8 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
             names.push(tool.name);
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
     names
         .iter()
         .map(|name| {
@@ -749,7 +751,7 @@ pub fn manual(input: &ManualInput<'_>) -> String {
         } else {
             "Opening, browsing or reading a web page belongs to a Marble holding browser tools such as Researcher, even when the person only wants the page shown, because you hold no browser tools yourself."
         };
-        out.push_str(&format!("Routing, pick one mode per request: orchestrate (glass.marble.delegate) when the person asked you something and another Marble has the skills or tools to find it, for example \"find today's reverse-split ex-dates\": delegate to Researcher, end your turn, and when you resume write the final answer yourself from Researcher's findings, citing its sources; also orchestrate when you need several Marbles' results. Hand off (glass.marble.handoff) only when the person wants another Marble to take over the conversation or own an ongoing job, such as \"let Engineer fix this bug\" or \"have Shopper handle my order\"; that Marble then replies directly. Answer directly only when no other Marble owns the work, such as a quick question you can settle yourself. Anything needing web research, citations or several lookups belongs to Researcher. {page_routing} Use the desktop only when the person explicitly asks for the desktop, an application window, or OS-level control. When you hold the desktop tools needed for that desktop task, do it yourself; never delegate merely because the work is on the desktop. Opening a website is never a desktop task, even when the person says open or show me: it goes to your browser tools or the browser Marble, and the page reaches the person as a capture attached in the chat. Never type a URL into a desktop browser by hand. To run a shell command in a desktop terminal and show the result, follow this exact play: launch the terminal with the launch tool, then one input action whose text is the command ending in a newline, app set to the launched desktopEntryId, and thenScreenshot true, then call glass.reply.attach exactly as `glass_reply_attach` with the attachPath or captureId that input returns. Do not screenshot the desktop before launching, do not type the command and the enter key in separate calls, do not take a separate screenshot after the input, and do not rebuild the path from workspaceRoot. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n"));
+        out.push_str(&format!("Routing, pick one mode per request: orchestrate (glass.marble.delegate) when the person asked you something and another Marble has the skills or tools to find it, for example \"find today's reverse-split ex-dates\": delegate to Researcher, end your turn, and when you resume write the final answer yourself from Researcher's findings, citing its sources; also orchestrate when you need several Marbles' results. Hand off (glass.marble.handoff) only when the person wants another Marble to take over the conversation or own an ongoing job, such as \"let Engineer fix this bug\" or \"have Shopper handle my order\"; that Marble then replies directly. Answer directly only when no other Marble owns the work, such as a quick question you can settle yourself. Anything needing web research, citations or several lookups belongs to Researcher. {page_routing} Use the desktop only when the person explicitly asks for the desktop, an application window, or OS-level control. When you hold the desktop tools needed for that desktop task, do it yourself; never delegate merely because the work is on the desktop. Opening a website is never a desktop task, even when the person says open or show me: it goes to your browser tools or the browser Marble, and the page reaches the person as a capture attached in the chat. Never type a URL into a desktop browser by hand. To run a shell command in a desktop terminal and show the result, follow this exact play: launch the terminal with the launch tool's command field, for example ghostty -e codex when the terminal command itself should start immediately; otherwise launch the terminal, then one input action whose text is the command ending in a newline, app set to the launched desktopEntryId, and thenScreenshot true, then call glass.reply.attach exactly as `glass_reply_attach` with the attachPath or captureId that input returns. Do not screenshot the desktop before launching, do not type the command and the enter key in separate calls, do not take a separate screenshot after the input, and do not rebuild the path from workspaceRoot. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n"));
     } else if held(MARBLE_ASK) {
         out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
     }
@@ -809,7 +811,11 @@ pub fn describe_answer(tools: &[ToolInfo], name: &str) -> Result<String, String>
     let wire_names = wire_names_for(tools);
     tools
         .iter()
-        .find(|tool| tool.name == name || tool.label.eq_ignore_ascii_case(name))
+        .find(|tool| {
+            tool.name == name
+                || tool.label.eq_ignore_ascii_case(name)
+                || provider_wire_name_lookup(&wire_names, &tool.name) == name
+        })
         .map(|tool| {
             serde_json::to_string(&tool_json(
                 tool,

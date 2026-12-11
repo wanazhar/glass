@@ -217,7 +217,7 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
                     .iter()
                     .map(|name| (*name).to_string())
                     .collect(),
-                &[crate::tools::BROWSER_TOOLS],
+                &[crate::tools::BROWSER_TOOLS, crate::tools::DESKTOP_CONTROL],
             ),
             WRITE_TOOLS.to_vec(),
         ),
@@ -236,7 +236,7 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 
 /// Build 20 replaced all-or-nothing native access and fixed 8 tool / 120 s
 /// budgets; this brings saved built-in cards to the new role access.
-const TOOLS_VERSION: u8 = 22;
+const TOOLS_VERSION: u8 = 23;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {

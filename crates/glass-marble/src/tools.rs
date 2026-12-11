@@ -134,7 +134,7 @@ pub fn all_native_tools() -> Vec<String> {
     CORE_TOOLS
         .iter()
         .copied()
-        .chain([BROWSER_TOOLS])
+        .chain([BROWSER_TOOLS, DESKTOP_CONTROL])
         .map(str::to_owned)
         .collect()
 }
@@ -1012,6 +1012,8 @@ impl ToolRouter {
         if !allow_desktop || !cfg!(target_os = "linux") || self.desktop.is_none() {
             tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
         }
+        let mut seen = std::collections::HashSet::new();
+        tools.retain(|tool| seen.insert(tool.name.clone()));
         tools
     }
 

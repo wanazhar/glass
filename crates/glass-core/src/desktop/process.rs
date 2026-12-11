@@ -13,7 +13,7 @@ use std::{
 use super::{Frames, Lease, ManagedSession};
 
 pub(super) const MANAGED_CHILD_PATH: &str =
-    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin";
 pub(super) const MANAGED_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share:/var/lib/snapd/desktop";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,7 +379,7 @@ fn start_session_impl(
     }
     let frames = Arc::new(Mutex::new(Frames::default()));
     let capture = if capture_frames {
-        match start_capture(&display, &auth_file, &frames) {
+        match start_capture_checked(&display, &auth_file, &frames) {
             Ok(capture) => Some(capture),
             Err(error) => {
                 let diagnostic = startup_diagnostic(&startup_log, &directory);
@@ -389,6 +389,7 @@ fn start_session_impl(
     } else {
         None
     };
+    let capture_started_at = capture.as_ref().map(|_| Instant::now());
     let _ = std::fs::remove_file(&startup_log);
     let session = ManagedSession {
         id,
@@ -404,6 +405,8 @@ fn start_session_impl(
         xvfb: Some(xvfb.take()),
         desktop: Some(desktop.take()),
         capture,
+        capture_started_at,
+        capture_retry_at: None,
         frames,
         session_bus_address,
         _profile_lock: None,
@@ -537,6 +540,19 @@ fn ffmpeg_frame_rate_mode_flag(version_output: &str) -> &'static str {
     }
 }
 
+fn start_capture_checked(
+    display: &str,
+    auth_file: &Path,
+    frames: &Arc<Mutex<Frames>>,
+) -> Result<Child, String> {
+    let mut capture = start_capture(display, auth_file, frames)?;
+    if !super::capture::wait_for_first_frame(frames, &mut capture) {
+        super::capture::stop_child(&mut capture);
+        return Err("Desktop capture did not produce a fresh frame".into());
+    }
+    Ok(capture)
+}
+
 pub(super) fn start_capture(
     display: &str,
     auth_file: &Path,
@@ -591,10 +607,6 @@ pub(super) fn start_capture(
     let frame_sink = frames.clone();
     let started = Instant::now();
     thread::spawn(move || super::capture::read_frames(stdout, frame_sink, started));
-    if !super::capture::wait_for_first_frame(frames, &mut capture) {
-        super::capture::stop_child(&mut capture);
-        return Err("Desktop capture did not produce a fresh frame".into());
-    }
     Ok(capture)
 }
 

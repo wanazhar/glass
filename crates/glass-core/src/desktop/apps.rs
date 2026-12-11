@@ -287,6 +287,31 @@ fn desktop_exec_quoted(command_line: &str) -> String {
         .collect()
 }
 
+fn command_program_is_snap(program: &str) -> bool {
+    if program.is_empty() || program == "application" {
+        return false;
+    }
+    for directory in std::env::split_paths(process::managed_user_path()) {
+        let candidate = directory.join(program);
+        if !candidate.is_file() {
+            continue;
+        }
+        if candidate.starts_with("/snap/") {
+            return true;
+        }
+        if let Ok(target) = fs::read_link(&candidate) {
+            let target = if target.is_absolute() {
+                target
+            } else {
+                directory.join(target)
+            };
+            return target.starts_with("/snap/") || target == Path::new("/usr/bin/snap");
+        }
+        return false;
+    }
+    false
+}
+
 pub(super) fn launch_command(context: &LaunchContext, command_line: &str) -> Result<Value, String> {
     let command_line = command_line.trim();
     if command_line.is_empty()
@@ -311,7 +336,7 @@ pub(super) fn launch_command(context: &LaunchContext, command_line: &str) -> Res
     let path = directory.join(format!("{id}.desktop"));
     let temporary = directory.join(format!(".{id}.{}.tmp", std::process::id()));
     let contents = format!(
-        "[Desktop Entry]\nType=Application\nName={program}\nExec=/bin/sh -lc \"{}\"\nTerminal=false\nStartupWMClass={program}\n",
+        "[Desktop Entry]\nType=Application\nName={program}\nExec=/bin/sh -c \"{}\"\nTerminal=false\nStartupWMClass={program}\n",
         desktop_exec_quoted(command_line)
     );
     {
@@ -464,14 +489,15 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
         }
     }
 
-    let snap_entry = entry
+    let snap_entry = (entry
         .id
         .split_once('_')
         .map(|(snap, _)| !snap.is_empty())
         .unwrap_or(false)
         && std::path::Path::new("/var/lib/snapd/desktop/applications")
             .join(format!("{}.desktop", entry.id))
-            .is_file();
+            .is_file())
+        || (command_launch && command_program_is_snap(&entry.name));
 
     // Snap confinement tracking needs a systemd user instance, so snap
     // entries are launched through `systemd-run --user --scope` against the

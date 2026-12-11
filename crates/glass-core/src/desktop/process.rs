@@ -571,8 +571,6 @@ pub(super) fn start_capture(
             "0",
             "-fflags",
             "nobuffer",
-            "-thread_queue_size",
-            "1",
             "-f",
             "x11grab",
             "-framerate",

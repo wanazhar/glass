@@ -420,6 +420,14 @@ impl DesktopProxy {
         let Some(pid) = status["agentPid"].as_u64().filter(|pid| *pid > 0) else {
             return false;
         };
+        // A general Connect daemon may be built with a different size profile
+        // from Marble's embedded engine even when both come from one source
+        // revision; protocol compatibility is the version boundary there.
+        // Marble-managed private agents, by contrast, must be replaced after
+        // the exact manager binary is updated.
+        if !process_is_private_desktop_agent(pid as u32) {
+            return true;
+        }
         process_matches_binary(pid as u32, &manager.core_binary)
     }
 
@@ -1373,6 +1381,17 @@ fn process_matches_binary(pid: u32, binary: &Path) -> bool {
         return false;
     }
     resolve_executable(binary).is_some_and(|expected| same_file(&exe, &expected))
+}
+
+#[cfg(target_os = "linux")]
+fn process_is_private_desktop_agent(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|bytes| {
+            bytes
+                .split(|byte| *byte == 0)
+                .any(|part| part == b"_desktop-agent")
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]

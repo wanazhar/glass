@@ -508,7 +508,6 @@ pub struct MarbleServer {
     listener: TcpListener,
     state: Arc<Mutex<ProductState>>,
     state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
-    storage_cache: Arc<RwLock<Value>>,
     store: Option<Arc<StateStore>>,
     approvals: ApprovalInbox,
     events: EventBus,
@@ -580,7 +579,6 @@ impl MarbleServer {
             listener: parts.listener,
             state: parts.state,
             state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
-            storage_cache: Arc::new(RwLock::new(Value::Null)),
             store: parts.store,
             approvals: parts.approvals,
             events: parts.events,
@@ -678,6 +676,29 @@ impl MarbleServer {
     }
 
     fn cached_state(&self) -> Arc<ProductState> {
+        // Read APIs owe the caller a document that is both non-blocking and
+        // truthful. The revision counter cannot witness every mutation —
+        // transcript pushes, in-place settlement of a pending entry, and
+        // wholesale document replacement all leave it unchanged — so whenever
+        // the document lock is free the snapshot is rebuilt unconditionally.
+        // Only a contended lock, held by turn-time writes, falls back to the
+        // last snapshot; that staleness is bounded by the write itself rather
+        // than by whether every mutation remembered to bump the revision.
+        let guard = match self.state.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(guard) = guard {
+            let snapshot = Arc::new(guard.clone());
+            let revision = guard.revision;
+            drop(guard);
+            *self
+                .state_cache
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = (revision, Arc::clone(&snapshot));
+            return snapshot;
+        }
         self.state_cache
             .read()
             .unwrap_or_else(|error| error.into_inner())
@@ -707,32 +728,8 @@ impl MarbleServer {
         }
     }
 
-    fn refresh_storage_cache(&self) {
-        let storage = match self.store.as_deref() {
-            Some(store) => json!({
-                "path": store.data_dir().map(|dir| dir.display().to_string()),
-                "document": store.document_exists(),
-                "backup": store.backup_status(),
-                "quarantined": store.quarantined_count(),
-            }),
-            None => Value::Null,
-        };
-        *self
-            .storage_cache
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = storage;
-    }
-
-    fn cached_storage(&self) -> Value {
-        self.storage_cache
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
     /// Route one request without transport, used by tests.
     pub fn handle(&self, method: &str, target: &str, body: &str) -> (u16, String) {
-        self.refresh_state_cache();
         self.handle_request(&RequestHead::new(method, target), body)
             .into_parts()
     }
@@ -792,7 +789,20 @@ impl MarbleServer {
             let runtime_ok = runtime.get("health").and_then(Value::as_str) == Some("ok");
             let persist_error = crate::store::last_persist_error();
             let healthy = runtime_ok && persist_error.is_none();
-            let storage = self.cached_storage();
+            // Storage health is probed where it is reported: a cached answer
+            // can neither show a write failure promptly nor ever witness the
+            // recovery that makes the host healthy again. These are plain
+            // filesystem metadata reads on the local data directory — they share
+            // no lock with turn work, so they cannot stall behind a turn.
+            let storage = match self.store.as_deref() {
+                Some(store) => json!({
+                    "path": store.data_dir().map(|dir| dir.display().to_string()),
+                    "document": store.document_exists(),
+                    "backup": store.backup_status(),
+                    "quarantined": store.quarantined_count(),
+                }),
+                None => Value::Null,
+            };
             return Response::json(
                 if healthy { 200 } else { 503 },
                 json!({
@@ -6901,16 +6911,11 @@ This turn retries stopped work. Use every captured teammate result below instead
         let _ = std::thread::Builder::new()
             .name("glass-marble-read-cache".into())
             .spawn(move || {
-                let mut tick = 0u32;
                 loop {
                     let Some(server) = cache_weak.upgrade() else {
                         return;
                     };
                     server.refresh_state_cache();
-                    if tick.is_multiple_of(100) {
-                        server.refresh_storage_cache();
-                    }
-                    tick = tick.wrapping_add(1);
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });

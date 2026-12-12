@@ -237,7 +237,7 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n",
         )
         .unwrap();
-        let apps = installed_app_names_from_roots(&[root.clone()], 8);
+        let apps = installed_app_names_from_roots(std::slice::from_ref(&root), 8);
         assert_eq!(apps, vec!["Text Editor"]);
         let facts = HostFacts {
             os: "Ubuntu 24.04 LTS".into(),

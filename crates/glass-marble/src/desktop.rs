@@ -403,12 +403,12 @@ impl DesktopProxy {
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
-            return Err(format!(
+            Err(format!(
                 "The managed desktop did not become ready{}",
                 last_error
                     .map(|error| format!(": {error}"))
                     .unwrap_or_default()
-            ));
+            ))
         }
     }
 

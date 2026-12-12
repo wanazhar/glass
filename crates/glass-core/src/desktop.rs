@@ -916,7 +916,7 @@ impl Desktop {
                 let is_capture = arguments
                     .first()
                     .is_some_and(|program| program.ends_with("ffmpeg"))
-                    && arguments.iter().any(|argument| *argument == "x11grab")
+                    && arguments.contains(&"x11grab")
                     && arguments.iter().any(|argument| *argument == target);
                 if is_capture {
                     matched.push(pid);

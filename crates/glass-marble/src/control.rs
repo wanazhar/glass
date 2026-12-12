@@ -582,9 +582,22 @@ pub fn classify_desktop_action_with_target(
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let steps = arguments
+        .get("steps")
+        .or_else(|| arguments.get("actions"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let step_value = |key: &str| {
+        steps
+            .iter()
+            .filter_map(|step| step.get(key).and_then(Value::as_str))
+            .collect::<Vec<_>>()
+    };
     let app = arguments
         .get("app")
         .and_then(Value::as_str)
+        .or_else(|| step_value("app").first().copied())
         .or_else(|| arguments.get("desktopEntryId").and_then(Value::as_str))
         .filter(|app| !app.trim().is_empty())
         .map(str::to_owned)
@@ -596,11 +609,18 @@ pub fn classify_desktop_action_with_target(
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
+        .or_else(|| step_value("action").first().copied())
         .unwrap_or_default();
-    let text = arguments
+    let top_text = arguments
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let batched_text = step_value("text").join("\n");
+    let text = if top_text.is_empty() {
+        batched_text.as_str()
+    } else {
+        top_text
+    };
     let keys = arguments
         .get("keys")
         .and_then(Value::as_array)
@@ -616,7 +636,25 @@ pub fn classify_desktop_action_with_target(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            steps
+                .iter()
+                .map(|step| {
+                    step.get("keys")
+                        .and_then(Value::as_array)
+                        .map(|keys| {
+                            keys.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("+")
+                        })
+                        .or_else(|| step.get("key").and_then(Value::as_str).map(str::to_owned))
+                        .unwrap_or_default()
+                })
+                .filter(|keys| !keys.is_empty())
+                .collect::<Vec<_>>()
+                .join("+")
+        });
     let interface_label = target_label.unwrap_or_default().trim();
     let target = if !text.is_empty() {
         text
@@ -2248,8 +2286,42 @@ pub(crate) fn low_risk_read_tool(tool: &str) -> bool {
             | crate::desktop::DESKTOP_STATUS
             | crate::desktop::DESKTOP_WINDOWS
             | crate::desktop::DESKTOP_SCREENSHOT
+            | crate::desktop::DESKTOP_OBSERVE
             | crate::desktop::DESKTOP_WAIT
     )
+}
+
+/// Low-risk desktop actions that Marble may perform in its own isolated
+/// virtual session without bothering the owner. Mandatory-risk categories are
+/// never reduced here: those checks run before this allowance.
+pub(crate) fn managed_desktop_allow_reason(
+    tool: &str,
+    arguments: &Value,
+    risk: Option<&BrowserActionRisk>,
+    profile: ControlProfile,
+    ask_before_everything: bool,
+    managed_virtual_agent_session: bool,
+) -> Option<&'static str> {
+    if profile != ControlProfile::Workspace || ask_before_everything {
+        return None;
+    }
+    if tool == crate::desktop::DESKTOP_LAUNCH_APP
+        && arguments.get("action").and_then(Value::as_str) == Some("list")
+    {
+        return Some("listing applications in the managed virtual desktop is read-only");
+    }
+    if managed_virtual_agent_session
+        && matches!(
+            tool,
+            crate::desktop::DESKTOP_ACT
+                | crate::desktop::DESKTOP_INPUT
+                | crate::desktop::DESKTOP_LAUNCH_APP
+        )
+        && risk.is_some_and(|risk| risk.category == "desktop_control")
+    {
+        return Some("ordinary control of Marble's managed virtual desktop does not need approval");
+    }
+    None
 }
 
 impl ControlState {
@@ -2711,6 +2783,119 @@ mod tests {
             control.classify("glass.workspace.write", "docs/a.md"),
             Verdict::Ask
         );
+    }
+
+    #[test]
+    fn desktop_observe_and_app_listing_are_low_risk_in_workspace() {
+        let control = ControlState {
+            profile: ControlProfile::Workspace,
+            ..ControlState::default()
+        };
+        assert!(matches!(
+            control.classify(crate::desktop::DESKTOP_OBSERVE, ""),
+            Verdict::Allow { .. }
+        ));
+        assert!(low_risk_read_tool(crate::desktop::DESKTOP_OBSERVE));
+        assert_eq!(
+            managed_desktop_allow_reason(
+                crate::desktop::DESKTOP_LAUNCH_APP,
+                &serde_json::json!({"action":"list"}),
+                None,
+                ControlProfile::Workspace,
+                false,
+                true,
+            ),
+            Some("listing applications in the managed virtual desktop is read-only")
+        );
+    }
+
+    #[test]
+    fn ordinary_virtual_desktop_control_is_allowed_but_mandatory_risks_still_ask() {
+        let ordinary = BrowserActionRisk {
+            category: "desktop_control".into(),
+            detail: "open Text Editor".into(),
+            sign_in_mode: None,
+        };
+        for (tool, arguments) in [
+            (
+                crate::desktop::DESKTOP_LAUNCH_APP,
+                serde_json::json!({"action":"launch","app":"text editor"}),
+            ),
+            (
+                crate::desktop::DESKTOP_INPUT,
+                serde_json::json!({"steps":[{"action":"text","text":"hello"}]}),
+            ),
+            (
+                crate::desktop::DESKTOP_ACT,
+                serde_json::json!({"revision":1,"targetId":"t","action":"click"}),
+            ),
+        ] {
+            assert!(
+                managed_desktop_allow_reason(
+                    tool,
+                    &arguments,
+                    Some(&ordinary),
+                    ControlProfile::Workspace,
+                    false,
+                    true,
+                )
+                .is_some(),
+                "{tool} should be ordinary managed-desktop control"
+            );
+        }
+        for category in [
+            "delete",
+            "send_as_user",
+            "irreversible",
+            "payment",
+            "sign_in",
+        ] {
+            let risky = BrowserActionRisk {
+                category: category.into(),
+                detail: "risky".into(),
+                sign_in_mode: None,
+            };
+            assert_eq!(
+                managed_desktop_allow_reason(
+                    crate::desktop::DESKTOP_INPUT,
+                    &serde_json::json!({"action":"text","text":"rm -rf important"}),
+                    Some(&risky),
+                    ControlProfile::Workspace,
+                    false,
+                    true,
+                ),
+                None,
+                "{category} must keep the mandatory approval path"
+            );
+        }
+        assert_eq!(
+            managed_desktop_allow_reason(
+                crate::desktop::DESKTOP_INPUT,
+                &serde_json::json!({"action":"text","text":"hello"}),
+                Some(&ordinary),
+                ControlProfile::Workspace,
+                true,
+                true,
+            ),
+            None,
+            "ask-before-everything still wins"
+        );
+    }
+
+    #[test]
+    fn batched_desktop_input_is_classified_for_risk() {
+        let risk = classify_desktop_action(
+            crate::desktop::DESKTOP_INPUT,
+            &serde_json::json!({"steps":[{"action":"text","text":"rm -rf important"},{"action":"key","key":"Enter"}]}),
+        )
+        .expect("batched input has a risk classification");
+        assert_eq!(risk.category, "delete");
+        let ordinary = classify_desktop_action(
+            crate::desktop::DESKTOP_INPUT,
+            &serde_json::json!({"steps":[{"action":"text","text":"hello"},{"action":"key","key":"Enter"}]}),
+        )
+        .expect("ordinary batched input has a classification");
+        assert_eq!(ordinary.category, "desktop_control");
     }
 
     #[test]

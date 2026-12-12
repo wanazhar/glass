@@ -331,6 +331,166 @@ fn cache_observation_targets(
     }
 }
 
+fn compact_identity(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn identity_tokens(value: &str) -> std::collections::BTreeSet<String> {
+    let mut tokens = std::collections::BTreeSet::new();
+    for part in value.split(|character: char| !character.is_ascii_alphanumeric()) {
+        let mut start = 0;
+        let chars: Vec<(usize, char)> = part.char_indices().collect();
+        for (index, (byte, character)) in chars.iter().enumerate() {
+            let boundary =
+                index > 0 && character.is_uppercase() && chars[index - 1].1.is_lowercase();
+            if boundary {
+                tokens.insert(part[start..*byte].to_ascii_lowercase());
+                start = *byte;
+            }
+        }
+        if start < part.len() {
+            tokens.insert(part[start..].to_ascii_lowercase());
+        }
+    }
+    tokens.retain(|token| {
+        token.len() >= 2
+            && !matches!(
+                token.as_str(),
+                "com" | "org" | "net" | "io" | "dev" | "app" | "desktop"
+            )
+    });
+    tokens
+}
+
+fn expanded_launch_tokens(
+    tokens: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut expanded = tokens.clone();
+    let mut add = |values: &[&str]| {
+        for value in values {
+            expanded.insert((*value).to_owned());
+        }
+    };
+    if tokens.contains("terminal") {
+        add(&[
+            "terminal",
+            "xfce4",
+            "xterm",
+            "ghostty",
+            "konsole",
+            "alacritty",
+            "kitty",
+            "wezterm",
+        ]);
+    }
+    if tokens.contains("text") || tokens.contains("editor") {
+        add(&["text", "editor", "texteditor", "gedit", "mousepad", "kate"]);
+    }
+    if tokens.contains("chromium") || tokens.contains("chrome") {
+        add(&["chromium", "chrome", "google"]);
+    }
+    if tokens.contains("browser") {
+        add(&["browser", "firefox", "chromium", "chrome"]);
+    }
+    if tokens.contains("files") || tokens.contains("file") || tokens.contains("manager") {
+        add(&["files", "file", "manager", "nautilus", "thunar", "dolphin"]);
+    }
+    expanded
+}
+
+fn choose_launch_entry(entries: &[(String, String)], query: &str) -> Option<String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let query_lower = query.to_ascii_lowercase();
+    let query_compact = compact_identity(query);
+    let query_tokens = identity_tokens(query);
+    let expanded_query = expanded_launch_tokens(&query_tokens);
+    let mut best: Option<(u8, usize, String)> = None;
+    for (id, name) in entries {
+        let id_plain = id.strip_suffix(".desktop").unwrap_or(id);
+        let id_lower = id_plain.to_ascii_lowercase();
+        let name_lower = name.to_ascii_lowercase();
+        let compact = compact_identity(&format!("{id_plain} {name}"));
+        let candidate_tokens = identity_tokens(&format!("{id_plain} {name}"));
+        let overlap = expanded_query.intersection(&candidate_tokens).count();
+        let score = if id_lower == query_lower || name_lower == query_lower {
+            0
+        } else if !query_compact.is_empty() && compact == query_compact {
+            1
+        } else if !name_lower.is_empty()
+            && (name_lower.contains(&query_lower) || query_lower.contains(&name_lower))
+        {
+            2
+        } else if !query_compact.is_empty()
+            && (compact.contains(&query_compact) || query_compact.contains(&compact))
+        {
+            3
+        } else if !query_tokens.is_empty() && query_tokens.is_subset(&candidate_tokens) {
+            4
+        } else if overlap > 0 {
+            5
+        } else {
+            continue;
+        };
+        let key = (score, usize::MAX - overlap, id_plain.to_owned());
+        if best.as_ref().is_none_or(|current| key < *current) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, id)| id)
+}
+
+fn normalize_input_action(value: &mut Value) -> Result<(), String> {
+    let Some(object) = value.as_object_mut() else {
+        return Err("input action must be an object".into());
+    };
+    let mut action = object
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if action.is_empty() {
+        action = if object.get("keys").is_some() {
+            "key-chord".into()
+        } else if object.get("key").is_some() {
+            "key-tap".into()
+        } else if object.get("text").is_some() {
+            "text".into()
+        } else {
+            return Err("input step needs an action".into());
+        };
+    }
+    let compressed = action
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect::<String>();
+    let canonical = match compressed.as_str() {
+        "click" | "tap" | "pointerclick" => "pointer-click",
+        "doubleclick" | "pointerdoubleclick" => "pointer-double-click",
+        "tripleclick" | "pointertripleclick" => "pointer-triple-click",
+        "move" | "pointermove" => "pointer-move",
+        "drag" | "pointerdrag" => "pointer-drag",
+        "type" => "text",
+        "press" | "keypress" | "keytap" => "key-tap",
+        "chord" | "keychord" => "key-chord",
+        "key" if object.get("pressed").is_none() => "key-tap",
+        "pointerbutton" => "pointer-button",
+        "key" => "key",
+        "text" => "text",
+        "paste" => "paste",
+        "scroll" => "scroll",
+        _ => return Err(format!("unsupported input action {action:?}")),
+    };
+    object.insert("action".into(), json!(canonical));
+    Ok(())
+}
+
 impl DesktopProxy {
     pub fn ensure_background(self: &Arc<Self>) {
         if self.manager.is_none() {
@@ -697,37 +857,37 @@ impl DesktopProxy {
             (
                 DESKTOP_SCREENSHOT,
                 "Capture the current desktop frame.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"attach":{"type":"boolean"}},"additionalProperties":false}),
             ),
             (
                 DESKTOP_OBSERVE,
                 "Read visible desktop controls and text.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"query":{"type":"string"}},"required":["sessionId"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"query":{"type":"string"}},"additionalProperties":false}),
             ),
             (
                 DESKTOP_ACT,
                 "Act on a visible desktop control.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"revision":{"type":"integer","minimum":1},"targetId":{"type":"string"},"action":{"type":"string","enum":["click","focus","set_text"]},"text":{"type":"string"},"app":{"type":"string"}},"required":["sessionId","revision","targetId","action"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"revision":{"type":"integer","minimum":1},"targetId":{"type":"string"},"action":{"type":"string","enum":["click","focus","set_text"]},"text":{"type":"string"},"app":{"type":"string"}},"required":["revision","targetId","action"],"additionalProperties":false}),
             ),
             (
                 DESKTOP_INPUT,
-                "Send one input event to the desktop.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"action":{"type":"string","enum":["pointer-move","pointer-button","pointer-click","pointer-double-click","pointer-triple-click","pointer-drag","key","key-tap","key-chord","text","paste","scroll"]},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"toX":{"type":"number","minimum":0,"maximum":1},"toY":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","middle","right"]},"pressed":{"type":"boolean"},"key":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"deltaX":{"type":"number","minimum":-800,"maximum":800},"deltaY":{"type":"number","minimum":-800,"maximum":800},"app":{"type":"string"},"thenScreenshot":{"type":"boolean"}},"required":["sessionId","action"],"additionalProperties":false}),
+                "Send one input event, or an ordered batch of click/text/key steps, to the desktop.",
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"action":{"type":"string","enum":["pointer-move","pointer-button","pointer-click","pointer-double-click","pointer-triple-click","pointer-drag","key","key-tap","key-chord","text","paste","scroll","click","type","press"]},"steps":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"action":{"type":"string"},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"toX":{"type":"number","minimum":0,"maximum":1},"toY":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","middle","right"]},"pressed":{"type":"boolean"},"key":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"deltaX":{"type":"number","minimum":-800,"maximum":800},"deltaY":{"type":"number","minimum":-800,"maximum":800},"app":{"type":"string"}},"additionalProperties":false}},"actions":{"type":"array","maxItems":32,"items":{"type":"object"}},"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"toX":{"type":"number","minimum":0,"maximum":1},"toY":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","middle","right"]},"pressed":{"type":"boolean"},"key":{"type":"string"},"keys":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"deltaX":{"type":"number","minimum":-800,"maximum":800},"deltaY":{"type":"number","minimum":-800,"maximum":800},"app":{"type":"string"},"thenScreenshot":{"type":"boolean"},"attach":{"type":"boolean"}},"additionalProperties":false}),
             ),
             (
                 DESKTOP_LAUNCH_APP,
-                "Launch an installed desktop application, or launch a command in the desktop.",
-                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","launch"]},"sessionId":{"type":"string"},"desktopEntryId":{"type":"string"},"command":{"type":"string","maxLength":2048}},"required":["sessionId"],"additionalProperties":false}),
+                "Launch an installed desktop application by plain name or exact id, list applications, or launch a command in the desktop.",
+                json!({"type":"object","properties":{"action":{"type":"string","enum":["list","launch"]},"sessionId":{"type":"string"},"app":{"type":"string","description":"Plain application name such as text editor, terminal, or chromium."},"desktopEntryId":{"type":"string"},"command":{"type":"string","maxLength":2048},"attach":{"type":"boolean"}},"additionalProperties":false}),
             ),
             (
                 DESKTOP_WINDOWS,
                 "List visible desktop windows.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"}},"additionalProperties":false}),
             ),
             (
                 DESKTOP_WAIT,
                 "Wait for a desktop frame to change.",
-                json!({"type":"object","properties":{"sessionId":{"type":"string"},"timeoutMs":{"type":"integer"}},"required":["sessionId"],"additionalProperties":false}),
+                json!({"type":"object","properties":{"sessionId":{"type":"string"},"timeoutMs":{"type":"integer"}},"additionalProperties":false}),
             ),
         ];
         entries
@@ -775,6 +935,7 @@ impl DesktopProxy {
                 .remove("thenScreenshot")
                 .and_then(|value| value.as_bool())
                 == Some(true);
+            object.remove("attach");
             if let Some(session_id) = &session_id {
                 object.insert("sessionId".into(), json!(session_id));
             }
@@ -789,66 +950,28 @@ impl DesktopProxy {
                 json!({"sessionId":forwarded["sessionId"],"query":forwarded["query"]}),
             ),
             DESKTOP_ACT => self.call("act", forwarded.clone()),
-            DESKTOP_INPUT => {
-                if forwarded["action"].as_str() == Some("paste") {
-                    let Some(text) = forwarded["text"].as_str().filter(|text| !text.is_empty())
-                    else {
-                        return ToolOutcome::error("paste needs non-empty text");
-                    };
-                    let app_identity = forwarded["app"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .or_else(|| self.focused_app())
-                        .unwrap_or_default();
-                    let terminal = {
-                        let compact = app_identity
-                            .chars()
-                            .filter(|character| character.is_ascii_alphanumeric())
-                            .flat_map(char::to_lowercase)
-                            .collect::<String>();
-                        [
-                            "terminal",
-                            "ghostty",
-                            "xterm",
-                            "alacritty",
-                            "wezterm",
-                            "kitty",
-                            "konsole",
-                            "tilix",
-                        ]
-                        .iter()
-                        .any(|needle| compact.contains(needle))
-                    };
-                    let keys = if terminal {
-                        vec!["Control", "Shift", "v"]
-                    } else {
-                        vec!["Control", "v"]
-                    };
-                    let mut chord = json!({
-                        "action":"key-chord",
-                        "sessionId":forwarded["sessionId"],
-                        "keys":keys,
-                    });
-                    if let Some(app) = forwarded["app"].as_str() {
-                        chord["app"] = json!(app);
-                    }
-                    self.call_in_workspace(
-                        "clipboard",
-                        json!({"action":"write","sessionId":forwarded["sessionId"],"text":text}),
-                        Some(workspace),
-                    )
-                    .and_then(|_| self.call("input", chord))
-                } else {
-                    self.call("input", forwarded.clone())
+            DESKTOP_INPUT => self.execute_input(&forwarded, workspace, then_screenshot),
+            DESKTOP_LAUNCH_APP => {
+                let mut forwarded = forwarded.clone();
+                if let Err(error) = self.resolve_launch_entry(&mut forwarded) {
+                    return ToolOutcome::error(error);
                 }
-                .map(|mut result| {
-                    if then_screenshot {
-                        // Give short terminal commands time to print their first
-                        // result before the frame is captured. A longer-running
-                        // command still gets an honest intermediate frame, and the
-                        // caller can use desktop.wait for completion.
-                        std::thread::sleep(Duration::from_millis(800));
-                        match self.call("frame", json!({"sessionId":forwarded["sessionId"]})) {
+                let action = forwarded["action"].as_str().unwrap_or("launch").to_owned();
+                let mut launch = json!({
+                    "action":action,
+                    "sessionId":forwarded["sessionId"],
+                });
+                if let Some(entry_id) = forwarded.get("desktopEntryId") {
+                    launch["desktopEntryId"] = entry_id.clone();
+                }
+                if let Some(command) = forwarded.get("command") {
+                    launch["command"] = command.clone();
+                }
+                self.call("launch_app", launch).map(|mut result| {
+                    if action == "launch" {
+                        match self.capture_frame_after_input(
+                            forwarded["sessionId"].as_str().unwrap_or_default(),
+                        ) {
                             Ok(frame) => {
                                 if let (Some(result), Some(frame)) =
                                     (result.as_object_mut(), frame.as_object())
@@ -865,19 +988,6 @@ impl DesktopProxy {
                     }
                     result
                 })
-            }
-            DESKTOP_LAUNCH_APP => {
-                let mut launch = json!({
-                    "action":forwarded["action"].as_str().unwrap_or("launch"),
-                    "sessionId":forwarded["sessionId"],
-                });
-                if let Some(entry_id) = forwarded.get("desktopEntryId") {
-                    launch["desktopEntryId"] = entry_id.clone();
-                }
-                if let Some(command) = forwarded.get("command") {
-                    launch["command"] = command.clone();
-                }
-                self.call("launch_app", launch)
             }
             DESKTOP_WINDOWS => self.call(
                 "windows",
@@ -983,6 +1093,254 @@ impl DesktopProxy {
         }
     }
 
+    fn launch_applications(&self, session_id: &str) -> Result<Vec<(String, String)>, String> {
+        let listed = self.call(
+            "launch_app",
+            json!({"action":"list","sessionId":session_id}),
+        )?;
+        Ok(listed["applications"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                Some((
+                    entry["desktopEntryId"].as_str()?.to_owned(),
+                    entry["name"].as_str().unwrap_or_default().to_owned(),
+                ))
+            })
+            .collect())
+    }
+
+    fn resolve_launch_entry(&self, forwarded: &mut Value) -> Result<(), String> {
+        if forwarded["action"].as_str().unwrap_or("launch") != "launch"
+            || forwarded.get("desktopEntryId").is_some()
+            || forwarded
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| !command.trim().is_empty())
+        {
+            return Ok(());
+        }
+        let query = forwarded["app"]
+            .as_str()
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+            .ok_or("launch needs one of app, desktopEntryId, or command")?;
+        let session_id = forwarded["sessionId"]
+            .as_str()
+            .ok_or("desktop session is unavailable")?;
+        let entries = self.launch_applications(session_id)?;
+        let Some(entry_id) = choose_launch_entry(&entries, query) else {
+            let available = entries
+                .iter()
+                .take(8)
+                .map(|(id, name)| format!("{name} ({id})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "no installed application matches {query:?}. Available applications include: {available}"
+            ));
+        };
+        forwarded["desktopEntryId"] = json!(entry_id);
+        Ok(())
+    }
+
+    fn capture_frame_after_input(&self, session_id: &str) -> Result<Value, String> {
+        if session_id.is_empty() {
+            return Err("desktop session is unavailable".into());
+        }
+        let status = self.call("status", json!({}))?;
+        let watermark = status["frameSeq"].as_u64().unwrap_or_default();
+        match self.call(
+            "frame",
+            json!({"sessionId":session_id,"after":watermark,"timeoutMs":300}),
+        ) {
+            Ok(mut frame) => {
+                frame["frameAfterInput"] = json!(true);
+                frame["frameWatermark"] = json!(watermark);
+                Ok(frame)
+            }
+            Err(wait_error) => {
+                let mut frame = self.call("frame", json!({"sessionId":session_id}))?;
+                frame["frameAfterInput"] = json!(false);
+                frame["frameWatermark"] = json!(watermark);
+                frame["frameWaitError"] = json!(wait_error);
+                Ok(frame)
+            }
+        }
+    }
+
+    fn execute_input(
+        &self,
+        forwarded: &Value,
+        workspace: &Path,
+        then_screenshot: bool,
+    ) -> Result<Value, String> {
+        let has_steps = forwarded["steps"].is_array();
+        let has_actions = forwarded["actions"].is_array();
+        if has_steps && has_actions {
+            return Err("use either steps or actions, not both".into());
+        }
+        let steps = if has_steps {
+            forwarded["steps"].as_array()
+        } else {
+            forwarded["actions"].as_array()
+        };
+        let mut result = if let Some(steps) = steps {
+            if forwarded.get("action").is_some() {
+                return Err("use either action or steps, not both".into());
+            }
+            if steps.is_empty() || steps.len() > 32 {
+                return Err("steps must contain 1 to 32 input actions".into());
+            }
+            let mut step_results = Vec::new();
+            let mut last = Value::Null;
+            let mut stopped_at = None;
+            for (index, step) in steps.iter().enumerate() {
+                if !step.is_object() {
+                    return Err(format!("steps[{index}] must be an object"));
+                }
+                let mut normalized = step.clone();
+                {
+                    let Some(object) = normalized.as_object_mut() else {
+                        return Err(format!("steps[{index}] must be an object"));
+                    };
+                    object.insert("sessionId".into(), forwarded["sessionId"].clone());
+                    if object.get("app").is_none() && forwarded.get("app").is_some() {
+                        object.insert("app".into(), forwarded["app"].clone());
+                    }
+                    object.remove("thenScreenshot");
+                    object.remove("attach");
+                    object.remove("steps");
+                    object.remove("actions");
+                }
+                normalize_input_action(&mut normalized)
+                    .map_err(|error| format!("steps[{index}]: {error}"))?;
+                let outcome = self.execute_single_input(&normalized, workspace)?;
+                let sent = outcome["sent"].as_bool().unwrap_or(true);
+                step_results.push(json!({
+                    "index": index,
+                    "action": normalized["action"].clone(),
+                    "result": outcome,
+                }));
+                last = step_results
+                    .last()
+                    .map(|step| step["result"].clone())
+                    .unwrap_or_default();
+                if !sent {
+                    stopped_at = Some(index);
+                    break;
+                }
+            }
+            let completed = step_results.len();
+            let mut batch = json!({
+                "sent": stopped_at.is_none() && completed == steps.len(),
+                "steps": step_results,
+                "stepCount": completed,
+                "requestedStepCount": steps.len(),
+            });
+            if let Some(index) = stopped_at {
+                batch["stoppedAtStep"] = json!(index);
+                if let Some(reason) = last.get("reason") {
+                    batch["reason"] = reason.clone();
+                }
+            }
+            if let Some(object) = batch.as_object_mut() {
+                for key in [
+                    "lease",
+                    "focusedApp",
+                    "focusedWindowId",
+                    "targetWindowId",
+                    "focusWarning",
+                ] {
+                    if let Some(value) = last.get(key) {
+                        object.insert(key.into(), value.clone());
+                    }
+                }
+            }
+            batch
+        } else {
+            let mut normalized = forwarded.clone();
+            if let Some(object) = normalized.as_object_mut() {
+                object.remove("steps");
+                object.remove("actions");
+            }
+            normalize_input_action(&mut normalized)?;
+            self.execute_single_input(&normalized, workspace)?
+        };
+        if then_screenshot {
+            match self
+                .capture_frame_after_input(forwarded["sessionId"].as_str().unwrap_or_default())
+            {
+                Ok(frame) => {
+                    if let (Some(result), Some(frame)) = (result.as_object_mut(), frame.as_object())
+                    {
+                        for (key, value) in frame {
+                            result.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                Err(error) => {
+                    result["screenshotError"] = json!(error);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn execute_single_input(&self, forwarded: &Value, workspace: &Path) -> Result<Value, String> {
+        if forwarded["action"].as_str() == Some("paste") {
+            let Some(text) = forwarded["text"].as_str().filter(|text| !text.is_empty()) else {
+                return Err("paste needs non-empty text".into());
+            };
+            let app_identity = forwarded["app"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| self.focused_app())
+                .unwrap_or_default();
+            let terminal = {
+                let compact = app_identity
+                    .chars()
+                    .filter(|character| character.is_ascii_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>();
+                [
+                    "terminal",
+                    "ghostty",
+                    "xterm",
+                    "alacritty",
+                    "wezterm",
+                    "kitty",
+                    "konsole",
+                    "tilix",
+                ]
+                .iter()
+                .any(|needle| compact.contains(needle))
+            };
+            let keys = if terminal {
+                vec!["Control", "Shift", "v"]
+            } else {
+                vec!["Control", "v"]
+            };
+            let mut chord = json!({
+                "action":"key-chord",
+                "sessionId":forwarded["sessionId"],
+                "keys":keys,
+            });
+            if let Some(app) = forwarded["app"].as_str() {
+                chord["app"] = json!(app);
+            }
+            self.call_in_workspace(
+                "clipboard",
+                json!({"action":"write","sessionId":forwarded["sessionId"],"text":text}),
+                Some(workspace),
+            )
+            .and_then(|_| self.call("input", chord))
+        } else {
+            self.call("input", forwarded.clone())
+        }
+    }
+
     fn call(&self, action: &str, value: Value) -> Result<Value, String> {
         self.call_in_workspace(action, value, None)
     }
@@ -1023,7 +1381,13 @@ impl DesktopProxy {
                 .set_write_timeout(Some(timeout))
                 .map_err(|error| error.to_string())?;
             let mut request = if action == "frame" {
-                json!({"action":action,"sessionId":value["sessionId"]})
+                let mut request = json!({"action":action,"sessionId":value["sessionId"]});
+                for key in ["after", "timeoutMs", "labels", "region"] {
+                    if !value[key].is_null() {
+                        request[key] = value[key].clone();
+                    }
+                }
+                request
             } else if action == "start_selected" {
                 let mut request = json!({"action":action});
                 if let Some(fields) = value.as_object()
@@ -1061,13 +1425,22 @@ impl DesktopProxy {
         }
     }
 
-    fn current_session_id(&self) -> Result<String, String> {
+    pub(crate) fn current_session_id(&self) -> Result<String, String> {
         let status = self.call("status", json!({}))?;
         status["sessionId"]
             .as_str()
             .filter(|session_id| !session_id.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| "desktop session is unavailable".into())
+    }
+
+    pub(crate) fn managed_virtual_agent_desktop(&self) -> bool {
+        let status = self.api_status();
+        self.manager.is_some()
+            && status["lease"].as_str().unwrap_or("agent") == "agent"
+            && status["mode"]
+                .as_str()
+                .is_none_or(|mode| mode == "managedVirtualSession")
     }
 
     pub fn api_status(&self) -> Value {
@@ -2105,6 +2478,266 @@ mod tests {
         if let Err(payload) = outcome {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    #[test]
+    fn desktop_session_id_is_optional_in_every_tool_schema() {
+        for tool in DesktopProxy::definitions() {
+            let required = tool.input_schema["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !required.iter().any(|key| key == "sessionId"),
+                "{} still requires sessionId",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn launch_app_names_resolve_by_plain_language() {
+        let entries = vec![
+            (
+                "org.gnome.TextEditor".to_string(),
+                "Text Editor".to_string(),
+            ),
+            ("ghostty_ghostty".to_string(), "Ghostty".to_string()),
+            ("chromium_chromium".to_string(), "Chromium".to_string()),
+            ("firefox_firefox".to_string(), "Firefox".to_string()),
+        ];
+        assert_eq!(
+            choose_launch_entry(&entries, "text editor").as_deref(),
+            Some("org.gnome.TextEditor")
+        );
+        assert_eq!(
+            choose_launch_entry(&entries, "terminal").as_deref(),
+            Some("ghostty_ghostty")
+        );
+        assert_eq!(
+            choose_launch_entry(&entries, "chromium").as_deref(),
+            Some("chromium_chromium")
+        );
+        assert_eq!(choose_launch_entry(&entries, "not installed"), None);
+    }
+
+    #[test]
+    fn input_step_aliases_normalize_to_wire_actions() {
+        for (alias, expected) in [
+            ("click", "pointer-click"),
+            ("type", "text"),
+            ("press", "key-tap"),
+            ("key", "key-tap"),
+        ] {
+            let mut step = json!({"action":alias,"key":"Enter","text":"hello"});
+            normalize_input_action(&mut step).unwrap();
+            assert_eq!(step["action"], expected);
+        }
+        let mut chord = json!({"keys":["Control","t"]});
+        normalize_input_action(&mut chord).unwrap();
+        assert_eq!(chord["action"], "key-chord");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn batched_input_executes_in_order_and_waits_for_a_frame_watermark() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-desktop-batch-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let server_requests = Arc::clone(&requests);
+        let server = std::thread::spawn(move || {
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-batch\",\"frameSeq\":41}}\n",
+                std::process::id()
+            );
+            for _ in 0..24 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                match request["action"].as_str().unwrap_or_default() {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "input" => {
+                        server_requests
+                            .lock()
+                            .unwrap()
+                            .push(request["value"].clone());
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(b"{\"sent\":true,\"lease\":\"agent\",\"focusedApp\":\"Text Editor\"}\n")
+                            .unwrap();
+                    }
+                    "frame" => {
+                        server_requests.lock().unwrap().push(request.clone());
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(b"{\"seq\":42,\"jpeg\":\"/9j/2Q==\"}\n")
+                            .unwrap();
+                        return;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the frame action never reached the agent");
+        });
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
+        let outcome = proxy.execute(
+            "lead",
+            &ToolScope::new("conversation", "task"),
+            &root,
+            DESKTOP_INPUT,
+            &json!({
+                "steps":[
+                    {"action":"click","x":0.4,"y":0.5},
+                    {"action":"type","text":"hello"},
+                    {"action":"press","key":"Enter"}
+                ],
+                "thenScreenshot":true
+            }),
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(outcome.images.len(), 1);
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        let inputs = requests
+            .iter()
+            .filter(|request| request.get("action").is_some() && request["action"] != "frame")
+            .collect::<Vec<_>>();
+        assert_eq!(inputs.len(), 3, "{requests:?}");
+        assert_eq!(inputs[0]["action"], "pointer-click");
+        assert_eq!(inputs[1]["action"], "text");
+        assert_eq!(inputs[2]["action"], "key-tap");
+        assert!(
+            inputs
+                .iter()
+                .all(|input| input["sessionId"] == "session-batch")
+        );
+        let frame = requests
+            .iter()
+            .find(|request| request.get("after").is_some())
+            .expect("frame watermark request");
+        assert_eq!(frame["after"], 41);
+        assert_eq!(frame["timeoutMs"], 300);
+        let text: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(text["stepCount"], 3);
+        assert!(text["attachPath"].as_str().is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plain_language_launch_resolves_and_returns_a_fresh_frame() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-desktop-launch-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let server_requests = Arc::clone(&requests);
+        let server = std::thread::spawn(move || {
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-launch\",\"frameSeq\":50}}\n",
+                std::process::id()
+            );
+            for _ in 0..24 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                match request["action"].as_str().unwrap_or_default() {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "launch_app" => {
+                        server_requests
+                            .lock()
+                            .unwrap()
+                            .push(request["value"].clone());
+                        let response = if request["value"]["action"] == "list" {
+                            json!({"applications":[
+                                {"desktopEntryId":"org.gnome.TextEditor","name":"Text Editor"},
+                                {"desktopEntryId":"ghostty_ghostty","name":"Ghostty"}
+                            ]})
+                        } else {
+                            json!({"desktopEntryId":"org.gnome.TextEditor","verified":true,"focused":true,"windowId":"0x2000004"})
+                        };
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(format!("{response}\n").as_bytes())
+                            .unwrap();
+                    }
+                    "frame" => {
+                        server_requests.lock().unwrap().push(request.clone());
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(b"{\"seq\":51,\"jpeg\":\"/9j/2Q==\"}\n")
+                            .unwrap();
+                        return;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the frame action never reached the agent");
+        });
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
+        let outcome = proxy.execute(
+            "lead",
+            &ToolScope::new("conversation", "task"),
+            &root,
+            DESKTOP_LAUNCH_APP,
+            &json!({"app":"text editor"}),
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(outcome.images.len(), 1);
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        let launch = requests
+            .iter()
+            .find(|request| request["action"] == "launch")
+            .expect("launch request");
+        assert_eq!(launch["desktopEntryId"], "org.gnome.TextEditor");
+        assert!(launch.get("app").is_none());
+        let frame = requests
+            .iter()
+            .find(|request| request.get("after").is_some())
+            .expect("fresh frame request");
+        assert_eq!(frame["after"], 50);
+        let text: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(text["focused"], true);
+        assert_eq!(text["windowId"], "0x2000004");
+        assert!(text["attachPath"].as_str().is_some());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

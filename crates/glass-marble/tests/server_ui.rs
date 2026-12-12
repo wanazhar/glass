@@ -8555,7 +8555,7 @@ fn private_small_talk_disables_tools_without_changing_the_conversation() {
     );
     assert_eq!(
         configured,
-        json!({"toolMode":"host","tools":[],"model":"fixture-default-model"})
+        json!({"toolMode":"host","tools":[],"model":"fixture-default-model","reasoningBudget":0})
     );
     assert_eq!(
         fixture_json("fixture-tool-outcome.json"),

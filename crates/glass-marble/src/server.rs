@@ -6870,7 +6870,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                 } else {
                     None
                 };
-                let workspace = crate::store::remove_conversation_root(&root);
+                let workspace = crate::store::remove_conversation_root(root);
                 if let Some(browser_home) = browser_home.filter(|path| path.exists()) {
                     let _ = std::fs::remove_dir_all(&browser_home);
                 }

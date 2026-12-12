@@ -5010,8 +5010,16 @@ mod warm_integration {
         assert!(writable.contains("input control lease is `human`"));
         assert!(writable.contains("`desktop_status`, `desktop_screenshot`, `desktop_observe`, `desktop_act`, `desktop_input`, `desktop_launch_app`"));
         assert!(writable.contains("revision-bound accessible targets"));
-        assert!(writable.contains("never accepts command lines"));
-        assert!(writable.contains("cannot take it implicitly"));
+        assert!(
+            writable.contains(
+                "accepts one command line in its command field when arguments are needed"
+            )
+        );
+        assert!(
+            writable.contains(
+                "when another lease holds control, continue with observation or work that does not need input"
+            )
+        );
 
         let readonly = connect_desktop_context(Some(&status), true, &workspace);
         assert!(readonly.contains("`desktop_status`, `desktop_screenshot`, `desktop_observe`"));

@@ -440,7 +440,7 @@ impl PrismPool {
                     "role": marble.role,
                     "busy": marble.is_working(),
                     "tools": tools,
-                    "browserTools": marble.card.as_ref().map_or(true, |card| card.tools.browser()),
+                    "browserTools": marble.card.as_ref().is_none_or(|card| card.tools.browser()),
                     "desktopTools": Self::marble_has_desktop_tools(marble),
                 })
             })
@@ -481,10 +481,7 @@ impl PrismPool {
     }
 
     fn marble_has_desktop_tools(marble: &PrismMarble) -> bool {
-        marble
-            .card
-            .as_ref()
-            .map_or(true, |card| card.tools.desktop())
+        marble.card.as_ref().is_none_or(|card| card.tools.desktop())
     }
 
     /// The upstream chain for one task: the Marbles waiting on it.

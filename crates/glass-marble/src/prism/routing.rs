@@ -1733,37 +1733,45 @@ mod tests {
         let jpeg = [0xff, 0xd8, 0xff, 0xd9];
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
         let server = std::thread::spawn(move || {
-            let (status, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(status.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).unwrap()["action"],
-                "status"
+            // The proxy attaches to the managed desktop before dispatching, so
+            // answer the attach-time status probes as a current protocol-2
+            // agent until the frame request arrives.
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-1\"}}\n",
+                std::process::id()
             );
-            status
-                .try_clone()
-                .unwrap()
-                .write_all(b"{\"sessionId\":\"session-1\"}\n")
-                .unwrap();
-            drop(status);
-            let (stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).unwrap()["action"],
-                "frame"
-            );
-            stream
-                .try_clone()
-                .unwrap()
-                .write_all(format!("{{\"jpeg\":\"{encoded}\"}}\n").as_bytes())
-                .unwrap();
+            for _ in 0..8 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                match serde_json::from_str::<Value>(&line).unwrap()["action"]
+                    .as_str()
+                    .unwrap_or_default()
+                {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "frame" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(format!("{{\"jpeg\":\"{encoded}\"}}\n").as_bytes())
+                            .unwrap();
+                        return;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the frame action never reached the agent");
         });
-        let desktop = crate::desktop::DesktopProxy::new(socket);
+        let desktop = crate::desktop::DesktopProxy::new(socket)
+            .with_manager(std::env::current_exe().unwrap(), workspace.clone());
         let outcome = desktop.execute(
             "lead",
             &scope,

@@ -1610,32 +1610,42 @@ mod tests {
         let socket = root.join("desktop-agent.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut status = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut status)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&status).unwrap()["action"],
-                "status"
+            // The proxy now attaches to the managed desktop before dispatching:
+            // it probes agent status until the session id appears, then sends
+            // the action. Answer every status probe as a current protocol-2
+            // agent (the test process is not a private agent binary, so the
+            // proxy treats it as adoptable) and return the input request.
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-current\"}}\n",
+                std::process::id()
             );
-            stream
-                .try_clone()
-                .unwrap()
-                .write_all(b"{\"sessionId\":\"session-current\"}\n")
-                .unwrap();
-            drop(stream);
-            let (stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(request["value"]["sessionId"], "session-current");
-            stream.try_clone().unwrap().write_all(b"{}\n").unwrap();
-            request
+            for _ in 0..8 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                match request["action"].as_str().unwrap_or_default() {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "input" => {
+                        assert_eq!(request["value"]["sessionId"], "session-current");
+                        stream.try_clone().unwrap().write_all(b"{}\n").unwrap();
+                        return request;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the input action never reached the agent");
         });
-        let proxy = DesktopProxy::new(socket.clone());
+        let proxy = DesktopProxy::new(socket.clone())
+            .with_manager(std::env::current_exe().unwrap(), root.clone());
         let scope = ToolScope::new("conversation", "task");
         let result = proxy.execute(
             "lead",
@@ -1672,33 +1682,44 @@ mod tests {
         let socket = root.join("desktop-agent.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut status = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut status)
-                .unwrap();
-            stream
-                .try_clone()
-                .unwrap()
-                .write_all(b"{\"sessionId\":\"session-7\"}\n")
-                .unwrap();
-            drop(stream);
-            let (stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).unwrap()["action"],
-                "frame"
+            // Answer the attach-time status probes as a current protocol-2
+            // agent until the screenshot's frame request arrives.
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-7\"}}\n",
+                std::process::id()
             );
-            stream
-                .try_clone()
-                .unwrap()
-                .write_all(b"{\"jpeg\":\"/9j/2Q==\"}\n")
-                .unwrap();
+            for _ in 0..8 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                match serde_json::from_str::<Value>(&line).unwrap()["action"]
+                    .as_str()
+                    .unwrap_or_default()
+                {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "frame" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(b"{\"jpeg\":\"/9j/2Q==\"}\n")
+                            .unwrap();
+                        return;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the frame action never reached the agent");
         });
-        let proxy = DesktopProxy::new(socket);
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
         let outcome = proxy.execute(
             "lead",
             &ToolScope::new("conversation", "task"),
@@ -1731,7 +1752,14 @@ mod tests {
         let socket = root.join("desktop-agent.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
-            for _ in 0..4 {
+            // The attach path probes status before the wait itself reads the
+            // pre-frame sequence, so answer every status probe as a current
+            // protocol-2 agent until the frame request arrives.
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-9\",\"frameSeq\":1}}\n",
+                std::process::id()
+            );
+            for _ in 0..8 {
                 let Ok((stream, _)) = listener.accept() else {
                     return;
                 };
@@ -1747,7 +1775,7 @@ mod tests {
                     .unwrap_or_default()
                     .to_owned();
                 let response = match action.as_str() {
-                    "status" => b"{\"sessionId\":\"session-9\",\"frameSeq\":1}\n".to_vec(),
+                    "status" => status.clone().into_bytes(),
                     "frame" => b"{\"seq\":2,\"jpeg\":\"/9j/2Q==\"}\n".to_vec(),
                     other => panic!("unexpected desktop action {other}"),
                 };
@@ -1759,7 +1787,8 @@ mod tests {
                 }
             }
         });
-        let proxy = DesktopProxy::new(socket);
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
         let outcome = proxy.execute(
             "lead",
             &ToolScope::new("conversation", "task"),

@@ -341,6 +341,11 @@ impl PrismPool {
                 .unwrap_or_else(|| ToolOutcome::error("No desktop on this host.")),
             _ => ToolOutcome::error(format!("{name} is not a Marble tool")),
         };
+        let outcome = if crate::desktop::DESKTOP_TOOLS.contains(&name) {
+            self.maybe_attach_desktop_capture(scope, name, arguments, outcome)
+        } else {
+            outcome
+        };
         if crate::desktop::DESKTOP_TOOLS.contains(&name) {
             let app = arguments["app"]
                 .as_str()
@@ -1394,6 +1399,79 @@ impl PrismPool {
         }
     }
 
+    fn maybe_attach_desktop_capture(
+        &self,
+        scope: &ToolScope,
+        name: &str,
+        arguments: &Value,
+        mut outcome: ToolOutcome,
+    ) -> ToolOutcome {
+        if outcome.is_error || outcome.images.is_empty() {
+            return outcome;
+        }
+        let prompt = self
+            .lock_state()
+            .tasks
+            .iter()
+            .find(|task| task.id == scope.task_id)
+            .map(|task| task.prompt.clone())
+            .unwrap_or_default();
+        let explicit = arguments["attach"].as_bool() == Some(true);
+        if !explicit && !prompt_requests_desktop_capture(&prompt) {
+            return outcome;
+        }
+        let Some((media, encoded)) = outcome.images.first().cloned() else {
+            return outcome;
+        };
+        let bytes =
+            match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded) {
+                Ok(bytes) => bytes,
+                Err(_) => return outcome,
+            };
+        let mut result_json = serde_json::from_str::<Value>(&outcome.text).ok();
+        let capture_name = result_json
+            .as_ref()
+            .and_then(|value| value["captureId"].as_str().map(str::to_owned))
+            .map(|id| format!("{id}.jpg"))
+            .or_else(|| {
+                result_json
+                    .as_ref()
+                    .and_then(|value| value["path"].as_str().map(str::to_owned))
+                    .and_then(|path| {
+                        std::path::Path::new(&path)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+            })
+            .unwrap_or_else(|| format!("desktop-{}.jpg", crate::next_request_id()));
+        match self.keep_attachment(scope, &capture_name, Some(&media), &bytes) {
+            Ok(_) => {
+                if let Some(value) = result_json.as_mut()
+                    && let Some(object) = value.as_object_mut()
+                {
+                    object.insert("attachedToReply".into(), json!(true));
+                    object.insert("autoAttached".into(), json!(true));
+                    outcome.text = value.to_string();
+                } else {
+                    outcome
+                        .text
+                        .push_str("\nAttached to your reply automatically.");
+                }
+            }
+            Err(error) if explicit => {
+                if let Some(value) = result_json.as_mut()
+                    && let Some(object) = value.as_object_mut()
+                {
+                    object.insert("autoAttachError".into(), json!(error));
+                    outcome.text = value.to_string();
+                }
+            }
+            Err(_) => {}
+        }
+        let _ = name;
+        outcome
+    }
+
     fn chart(&self, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
         let spec = match crate::chart::validate(arguments) {
             Ok(spec) => spec,
@@ -1446,6 +1524,14 @@ impl PrismPool {
             Err(error) => ToolOutcome::error(error),
         }
     }
+}
+
+fn prompt_requests_desktop_capture(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    lower.contains("screenshot")
+        || lower.contains("screen shot")
+        || (lower.contains("show") && (lower.contains("screen") || lower.contains("desktop")))
+        || (lower.contains("capture") && (lower.contains("screen") || lower.contains("desktop")))
 }
 
 fn desktop_step_event_data(marble: &str, tool: &str, app: &str, failed: bool) -> Value {
@@ -1797,6 +1883,124 @@ mod tests {
         assert!(attach_target(Some(&chat_root), None, None, screenshot.to_str().unwrap()).is_ok());
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn screenshot_requests_are_detected_for_desktop_auto_attach() {
+        assert!(prompt_requests_desktop_capture(
+            "open text editor, type hello, take a screenshot and send it in chat"
+        ));
+        assert!(prompt_requests_desktop_capture("show me my screen"));
+        assert!(!prompt_requests_desktop_capture("type hello in the editor"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn requested_desktop_screenshots_are_attached_without_a_second_tool_turn() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-auto-attach-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let jpeg = [0xff, 0xd8, 0xff, 0xd9];
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
+        let server = std::thread::spawn(move || {
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-attach\",\"frameSeq\":7}}\n",
+                std::process::id()
+            );
+            for _ in 0..8 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                match serde_json::from_str::<Value>(&line).unwrap()["action"]
+                    .as_str()
+                    .unwrap_or_default()
+                {
+                    "status" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "frame" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(format!("{{\"jpeg\":\"{encoded}\"}}\n").as_bytes())
+                            .unwrap();
+                        return;
+                    }
+                    other => panic!("unexpected desktop action {other}"),
+                }
+            }
+            panic!("the frame action never reached the agent");
+        });
+
+        let mut state = crate::state::ProductState::default();
+        state.prism.install_template();
+        state.tasks.push(crate::state::TaskRecord {
+            id: "task-attach".into(),
+            conversation_id: "chat-attach".into(),
+            marble_id: "lead".into(),
+            status: "running".into(),
+            owner: "agent".into(),
+            prompt: "open text editor, type hello, take a screenshot and send it in chat".into(),
+            at: 0,
+            routine_id: String::new(),
+        });
+        let store = crate::store::StateStore::in_data_dir(&root);
+        let desktop = Arc::new(
+            crate::desktop::DesktopProxy::new(socket)
+                .with_manager(std::env::current_exe().unwrap(), workspace.clone()),
+        );
+        let pool = PrismPool::new(crate::prism::PrismPoolParts {
+            factory: Arc::new(|| -> std::process::Command {
+                panic!("tool routing must not start an engine")
+            }),
+            cwd: workspace.clone(),
+            sessions: root.join("sessions"),
+            state: Arc::new(Mutex::new(state)),
+            store: Some(Arc::new(store)),
+            live: crate::live::LiveStore::in_data_dir(&root),
+            events: crate::events::EventBus::default(),
+            cancels: crate::worker::CancelRegistry::default(),
+            approvals: crate::conversation::ApprovalInbox::default(),
+            timeout: Duration::from_secs(1),
+        })
+        .with_desktop_proxy(Some(desktop));
+        let pool = Arc::new(pool);
+        let scope = ToolScope::new("chat-attach", "task-attach");
+        let outcome = pool.marble_tool(
+            "lead",
+            &workspace,
+            &scope,
+            crate::desktop::DESKTOP_SCREENSHOT,
+            &json!({}),
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        server.join().unwrap();
+        let result: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(result["autoAttached"], true);
+        assert_eq!(result["attachedToReply"], true);
+        assert_eq!(
+            pool.reply_attachments
+                .lock()
+                .unwrap()
+                .get("task-attach")
+                .map(Vec::len),
+            Some(1)
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

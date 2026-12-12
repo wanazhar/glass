@@ -3239,7 +3239,13 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
         Some("record") => desktop.record(&request["value"]),
         Some("frame") => match request["sessionId"].as_str() {
             Some(session_id) => desktop
-                .frame_after_for_session(Some(session_id), 0, Duration::from_secs(2))
+                .frame_after_for_session(
+                    Some(session_id),
+                    request["after"].as_u64().unwrap_or(0),
+                    Duration::from_millis(
+                        request["timeoutMs"].as_u64().unwrap_or(2_000).clamp(1, 2_000),
+                    ),
+                )
                 .and_then(|frame| match frame {
                     Some((session_id, workspace_root, seq, captured, frame)) => {
                         let mut value = if !request["labels"].is_null() {

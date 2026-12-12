@@ -88,7 +88,6 @@ fn session_instructions(cwd: &Path) -> String {
     instructions.push_str(CONVERSATIONAL_GUIDANCE);
     instructions.push('\n');
     instructions.push_str(REPLY_PRIVACY_GUIDANCE);
-    instructions.push_str("\nBefore a tool starts a new step, you may emit a separate line like <working>Reading the report…</working>. Use your own words, at most six, end with …, and only describe the step about to start. Never put a working line in the final reply.");
     if let Some(briefing) = crate::crates::CrateMap::load(cwd).briefing() {
         instructions.push('\n');
         instructions.push_str(&briefing);
@@ -1376,6 +1375,15 @@ fn restore_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) 
         .is_ok()
 }
 
+/// Marble turns default to provider-supported low/no reasoning. A positive
+/// card budget is explicit operator intent and is preserved exactly.
+fn marble_reasoning_budget(configured: Option<u32>) -> Option<u32> {
+    Some(match configured {
+        Some(budget) if budget > 0 => budget,
+        _ => 0,
+    })
+}
+
 impl Conversation {
     /// Add a settled turn's token usage to its task, for chat stats.
     pub(crate) fn record_usage(&self, task_id: &str, usage: Option<&serde_json::Value>) {
@@ -1786,7 +1794,7 @@ impl Conversation {
     fn finish_options(&self, mut options: SessionOptions) -> SessionOptions {
         options.image_input = Some(self.image_input);
         options.max_tokens = self.max_tokens;
-        options.reasoning_budget = self.reasoning_budget;
+        options.reasoning_budget = marble_reasoning_budget(self.reasoning_budget);
         options
     }
 
@@ -1943,12 +1951,10 @@ impl Conversation {
 
     /// The manual generated from this Marble's real tools, rebuilt every turn
     /// so a roster or settings edit reaches an existing chat.
-    fn tool_manual(
+    fn effective_tool_infos(
         &self,
-        state: &crate::state::ProductState,
         card: Option<&crate::prism::AgentCard>,
-        conversation_id: &str,
-    ) -> String {
+    ) -> Vec<crate::toolbook::ToolInfo> {
         let all = AgentTools {
             native: crate::tools::all_native_tools(),
             allowed: ToolRouter::catalog()
@@ -1973,7 +1979,6 @@ impl Conversation {
                 *existing = entry;
             }
         }
-        let group_round = crate::everyone::is_group_session(conversation_id);
         if self.roster.is_empty() {
             tools.retain(|tool| {
                 !matches!(
@@ -1990,6 +1995,27 @@ impl Conversation {
                     && !crate::tools::is_write_tool(&tool.name)
             });
         }
+        tools
+    }
+
+    fn host_context_block(&self, card: Option<&crate::prism::AgentCard>) -> String {
+        let tools = self.effective_tool_infos(card);
+        let facts = crate::host_context::gather(
+            self.router.root(),
+            self.router.desktop_status(),
+            self.router.browser_available(),
+        );
+        crate::host_context::block(&self.speaker, &tools, &facts)
+    }
+
+    fn tool_manual(
+        &self,
+        state: &crate::state::ProductState,
+        card: Option<&crate::prism::AgentCard>,
+        conversation_id: &str,
+    ) -> String {
+        let tools = self.effective_tool_infos(card);
+        let group_round = crate::everyone::is_group_session(conversation_id);
         let others: Vec<(String, String)> = state
             .prism
             .marbles
@@ -2014,7 +2040,9 @@ impl Conversation {
             tips: &tips,
             budget: &crate::turn::budget_note(),
             group_round,
-            pebbles: policy.pebble_limit(),
+            pebbles: card
+                .map(|card| card.tools.pebble_limit())
+                .unwrap_or(crate::tools::DEFAULT_PEBBLES),
         })
     }
 
@@ -2349,6 +2377,9 @@ impl Conversation {
         self.suppress_tools = suppress_tools;
         let options = self.tool_options(suppress_tools);
         let mut agent = value!({"toolMode":options.tool_mode, "tools":options.tools});
+        if let Some(reasoning) = options.reasoning_budget {
+            agent["reasoningBudget"] = value!(reasoning);
+        }
         if let Some(native) = &options.native_tools {
             agent["nativeTools"] = value!(native);
         }
@@ -2418,6 +2449,7 @@ impl Conversation {
             instructions.push_str(&format!(
                 "\nCasual voice: {voice}. Stay professional for serious work.\n"
             ));
+            instructions.push_str(&self.host_context_block(card.as_ref()));
             instructions.push_str(&self.tool_manual(&state, card.as_ref(), conversation_id));
             instructions.push('\n');
             let shared_chat = crate::everyone::is_session(conversation_id);
@@ -3367,6 +3399,9 @@ impl Conversation {
         if call.name == crate::desktop::DESKTOP_LAUNCH_APP {
             let action = call.arguments["action"].as_str().unwrap_or("launch");
             let has_entry = call.arguments["desktopEntryId"].as_str().is_some();
+            let has_app = call.arguments["app"]
+                .as_str()
+                .is_some_and(|app| !app.trim().is_empty());
             let has_command = call.arguments["command"]
                 .as_str()
                 .is_some_and(|command| !command.trim().is_empty());
@@ -3375,14 +3410,16 @@ impl Conversation {
                 self.record(&call.name, &path, "denied", &error);
                 return (Approval::Deny, error);
             }
-            if action == "list" && (has_entry || has_command) {
-                let error =
-                    "desktopEntryId and command are only valid when action is launch".to_owned();
+            if action == "list" && (has_entry || has_app || has_command) {
+                let error = "app, desktopEntryId and command are only valid when action is launch"
+                    .to_owned();
                 self.record(&call.name, &path, "denied", &error);
                 return (Approval::Deny, error);
             }
-            if action == "launch" && has_entry == has_command {
-                let error = "launch exactly one of desktopEntryId or command".to_owned();
+            let launch_forms =
+                usize::from(has_entry) + usize::from(has_app) + usize::from(has_command);
+            if action == "launch" && launch_forms != 1 {
+                let error = "launch exactly one of app, desktopEntryId or command".to_owned();
                 self.record(&call.name, &path, "denied", &error);
                 return (Approval::Deny, error);
             }
@@ -3403,13 +3440,17 @@ impl Conversation {
         let browser_snapshot_failed = browser_act && snapshot.is_none();
         let desktop_target_label = if call.name == crate::desktop::DESKTOP_ACT {
             match (
-                call.arguments.get("sessionId").and_then(Value::as_str),
+                call.arguments
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.router.current_desktop_session_id()),
                 call.arguments.get("revision").and_then(Value::as_u64),
                 call.arguments.get("targetId").and_then(Value::as_str),
             ) {
                 (Some(session_id), Some(revision), Some(target_id)) => self
                     .router
-                    .desktop_target_label(session_id, revision, target_id),
+                    .desktop_target_label(&session_id, revision, target_id),
                 _ => None,
             }
         } else {
@@ -3738,18 +3779,23 @@ impl Conversation {
         &self,
         tool: &str,
         path: &str,
-        _arguments: &Value,
+        arguments: &Value,
         risk: Option<&crate::control::BrowserActionRisk>,
     ) -> Verdict {
-        let (verdict, default_autonomy) = match &self.product {
+        let (verdict, default_autonomy, profile) = match &self.product {
             Some(product) => {
                 let state = product.lock().unwrap_or_else(|error| error.into_inner());
                 (
                     state.control.classify(tool, path),
                     state.control.autonomy.clone(),
+                    state.control.profile,
                 )
             }
-            None => (Verdict::Ask, crate::control::AutonomySettings::default()),
+            None => (
+                Verdict::Ask,
+                crate::control::AutonomySettings::default(),
+                crate::control::ControlProfile::Workspace,
+            ),
         };
         if matches!(verdict, Verdict::Deny { .. }) {
             return verdict;
@@ -3764,6 +3810,19 @@ impl Conversation {
         }
         if risk.is_some_and(|risk| autonomy.asks_for(&risk.category)) {
             return Verdict::Ask;
+        }
+
+        if let Some(reason) = crate::control::managed_desktop_allow_reason(
+            tool,
+            arguments,
+            risk,
+            profile,
+            autonomy.ask_before_everything,
+            self.router.desktop_is_managed_virtual_agent_session(),
+        ) {
+            return Verdict::Allow {
+                reason: reason.into(),
+            };
         }
         if matches!(
             tool,
@@ -4774,6 +4833,20 @@ mod tests {
             "resume": resume,
             "mixedTools": mixed,
         })
+    }
+
+    #[test]
+    fn marble_reasoning_defaults_off_and_positive_card_budget_wins() {
+        assert_eq!(marble_reasoning_budget(None), Some(0));
+        assert_eq!(marble_reasoning_budget(Some(0)), Some(0));
+        assert_eq!(marble_reasoning_budget(Some(2_048)), Some(2_048));
+    }
+
+    #[test]
+    fn session_instructions_do_not_request_working_narration() {
+        let prompt = default_assistant_instructions("", Path::new("."));
+        assert!(!prompt.contains("<working>"));
+        assert!(prompt.contains(REPLY_PRIVACY_GUIDANCE));
     }
 
     #[test]

@@ -21,6 +21,7 @@ use super::process;
 const MAX_APP_FILES: usize = 2048;
 const MAX_VISIBLE_APPS: usize = 256;
 const MAX_DESKTOP_FILE_BYTES: u64 = 64 * 1024;
+const LAUNCH_WINDOW_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub(super) struct LaunchContext {
     pub(super) environment: process::Environment,
@@ -675,7 +676,7 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
     let poll_deadline = std::time::Instant::now() + std::time::Duration::from_millis(20_000);
     let mut foreign_windows: Vec<String> = Vec::new();
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(LAUNCH_WINDOW_POLL_INTERVAL);
         let after = client_list(&context.display, &xauthority);
         for window in after.iter().filter(|id| !before.contains(id)) {
             let info = window_info(&context.display, &xauthority, *window);
@@ -1179,6 +1180,14 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Opt
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn launch_window_polling_is_fast_but_bounded() {
+        assert_eq!(
+            LAUNCH_WINDOW_POLL_INTERVAL,
+            std::time::Duration::from_millis(50)
+        );
+    }
     use super::*;
     use std::{
         fs,

@@ -24,6 +24,7 @@ pub mod events;
 pub mod everyone;
 pub mod failure;
 pub mod host;
+pub mod host_context;
 pub mod human;
 pub mod link_preview;
 pub mod live;

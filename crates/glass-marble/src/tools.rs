@@ -926,6 +926,31 @@ impl ToolRouter {
             .workflow_risk(&self.root, arguments, snapshot)
     }
 
+    pub(crate) fn browser_available(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_some_and(|browser| !browser.tools().is_empty())
+    }
+
+    pub(crate) fn desktop_status(&self) -> Value {
+        self.desktop
+            .as_ref()
+            .map(|desktop| desktop.api_status())
+            .unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn current_desktop_session_id(&self) -> Option<String> {
+        self.desktop
+            .as_ref()
+            .and_then(|desktop| desktop.current_session_id().ok())
+    }
+
+    pub(crate) fn desktop_is_managed_virtual_agent_session(&self) -> bool {
+        self.desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.managed_virtual_agent_desktop())
+    }
+
     pub(crate) fn focused_desktop_app(&self) -> Option<String> {
         self.desktop.as_ref()?.focused_app()
     }

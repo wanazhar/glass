@@ -298,37 +298,8 @@ fn build_tools(tools: &[(String, String, String)]) -> Value {
     )
 }
 
-impl Provider for OpenAiCompat {
-    fn set_session_identity(&mut self, identity: Option<&str>) {
-        self.session_identity = identity.map(str::to_owned);
-    }
-    fn set_context_window(&mut self, tokens: Option<u32>) {
-        self.context_override = tokens.filter(|tokens| *tokens > 0);
-    }
-    fn model(&self) -> &str {
-        &self.model
-    }
-    fn id(&self) -> &str {
-        "openai"
-    }
-
-    fn estimate_tokens(&self, messages: &[glass_mod_api::Message]) -> u32 {
-        super::default_estimate_for(messages, self.flavour == Flavour::ChatCompletions)
-    }
-    fn context_window(&self) -> u32 {
-        self.context_override
-            .unwrap_or_else(|| Self::window_for(&self.model))
-    }
-
-    fn stream(&self, req: &Request<'_>) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {
-        self.stream_text_blocks(req, false)
-    }
-
-    fn stream_text_blocks(
-        &self,
-        req: &Request<'_>,
-        enabled: bool,
-    ) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {
+impl OpenAiCompat {
+    fn request_body(&self, req: &Request<'_>) -> Value {
         let mut body = match self.flavour {
             Flavour::ChatCompletions => json!({
                 "model": self.model,
@@ -386,7 +357,42 @@ impl Provider for OpenAiCompat {
                 };
             }
         }
+        body
+    }
+}
 
+impl Provider for OpenAiCompat {
+    fn set_session_identity(&mut self, identity: Option<&str>) {
+        self.session_identity = identity.map(str::to_owned);
+    }
+    fn set_context_window(&mut self, tokens: Option<u32>) {
+        self.context_override = tokens.filter(|tokens| *tokens > 0);
+    }
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn id(&self) -> &str {
+        "openai"
+    }
+
+    fn estimate_tokens(&self, messages: &[glass_mod_api::Message]) -> u32 {
+        super::default_estimate_for(messages, self.flavour == Flavour::ChatCompletions)
+    }
+    fn context_window(&self) -> u32 {
+        self.context_override
+            .unwrap_or_else(|| Self::window_for(&self.model))
+    }
+
+    fn stream(&self, req: &Request<'_>) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {
+        self.stream_text_blocks(req, false)
+    }
+
+    fn stream_text_blocks(
+        &self,
+        req: &Request<'_>,
+        enabled: bool,
+    ) -> Result<Box<dyn Iterator<Item = Event> + '_>, Error> {
+        let mut body = self.request_body(req);
         let mut rb = http_agent().post(self.endpoint());
         if let Some(identity) = &self.session_identity {
             rb = rb
@@ -1415,6 +1421,42 @@ mod shape_tests {
         assert_eq!(arr.len(), 9);
         assert!(arr.iter().all(|t| t["function"]["name"].is_string()));
         let _ = p;
+    }
+
+    #[test]
+    fn reasoning_budget_reaches_the_openai_request_body() {
+        let messages = [glass_mod_api::Message::User("hi".into())];
+        let request = |reasoning| Request {
+            model: "ignored",
+            system: "system",
+            messages: &messages,
+            tools: &[],
+            max_tokens: 512,
+            reasoning,
+        };
+
+        let deepseek = OpenAiCompat::new("https://x", None, "deepseek/deepseek-v4.1-flash");
+        let body = deepseek.request_body(&request(Some(0)));
+        assert_eq!(body["thinking"], json!({"type":"disabled"}));
+        assert!(body.get("reasoning_effort").is_none());
+        let body = deepseek.request_body(&request(Some(2_048)));
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"enabled","budget_tokens":2_048})
+        );
+
+        let gpt = OpenAiCompat::new("https://x", None, "gpt-5-mini");
+        let body = gpt.request_body(&request(Some(0)));
+        assert_eq!(body["reasoning_effort"], "low");
+        let responses = gpt.with_flavour(Flavour::Responses);
+        let body = responses.request_body(&request(Some(0)));
+        assert_eq!(body["reasoning"]["effort"], "low");
+
+        let glm = OpenAiCompat::new("https://x", None, "glm-4.6");
+        assert_eq!(
+            glm.request_body(&request(Some(0)))["thinking"],
+            json!({"type":"disabled"})
+        );
     }
 
     #[test]

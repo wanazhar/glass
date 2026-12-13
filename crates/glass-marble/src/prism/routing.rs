@@ -357,12 +357,8 @@ impl PrismPool {
                 "desktop.step",
                 desktop_step_event_data(&marble.id, name, app, outcome.is_error),
             );
-            self.events.publish(
-                "",
-                "",
-                "desktop.control",
-                self.desktop_control_payload(),
-            );
+            self.events
+                .publish("", "", "desktop.control", self.desktop_control_payload());
         }
         teach(name, outcome)
     }

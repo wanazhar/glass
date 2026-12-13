@@ -3110,8 +3110,10 @@ fn rejecting_lead_removal_does_not_stop_its_turn() {
     if !python3_available() {
         return;
     }
-    let fixture =
-        NamedTurnFixture::with_args("lead-remove-rejected", vec!["--group-rounds".into()]);
+    let fixture = NamedTurnFixture::with_args(
+        "lead-remove-rejected",
+        vec!["--group-rounds".into(), "--record-shutdown".into()],
+    );
     fixture.state.lock().unwrap().prism.install_template();
     let (status, thread) = fixture.post(
         "/api/threads",

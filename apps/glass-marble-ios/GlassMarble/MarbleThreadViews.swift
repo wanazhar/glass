@@ -835,7 +835,13 @@ private struct MarbleHistoryView: View {
         } else {
             Group {
                 if let entries {
-                    MarbleJumpTimeline(entries: entries, jump: jump)
+                    MarbleJumpTimeline(
+                        entries: entries,
+                        jump: jump,
+                        footer: {
+                            AnyView(MarbleInlineNeedsYou(conversationId: conversationId, entries: entries))
+                        }
+                    )
                 } else if failed {
                     MarbleEmptyState(title: Text("Couldn’t find that message"), systemImage: "magnifyingglass") {
                         MarbleInlineButton(title: "Retry") { Task { await load() } }

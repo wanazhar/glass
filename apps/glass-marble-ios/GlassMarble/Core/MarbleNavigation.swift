@@ -116,7 +116,7 @@ public struct MarbleNavigation: Sendable, Equatable {
         case .everyoneLive: return everyoneConversationId
         case .marbleChat(let id): return namedConversation(id)
         case .conversation(let id): return id
-        case .searchHit(let id, nil, nil): return id
+        case .searchHit(let id, nil, _): return id
         case .thread(let id), .searchHit(_, let id?, _): return threadConversation(id)
         default: return nil
         }

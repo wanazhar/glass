@@ -42,12 +42,12 @@ enum MarbleChatActionMatching {
         }
         guard rawItemConversation != nil else { return true }
         guard !itemConversation.isEmpty else { return true }
-        guard !surfaceConversation.isEmpty else { return false }
-        if itemConversation == surfaceConversation { return true }
         if let hintedThread, !hintedThread.isEmpty, hintedThread == surfaceThread,
-           itemConversation.hasPrefix("everyone-session-") || itemConversation.hasPrefix("ticket-session-") {
+           explicitThread || itemConversation.hasPrefix("everyone-session-") || itemConversation.hasPrefix("ticket-session-") {
             return true
         }
+        guard !surfaceConversation.isEmpty else { return false }
+        if itemConversation == surfaceConversation { return true }
         if surfaceConversation == everyoneConversationId,
            itemConversation.hasPrefix("everyone-session-") || itemConversation.hasPrefix("ticket-session-") {
             return true

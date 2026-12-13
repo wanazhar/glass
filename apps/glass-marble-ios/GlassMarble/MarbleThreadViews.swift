@@ -536,6 +536,14 @@ private struct MarbleThreadView: View {
             ? .everyone(thread: id) : .conversation(conversationId, thread: id)
     }
 
+    private var needsYouScrollTarget: String? {
+        guard let target = navigation.state.pendingNeedsYou,
+              target.threadId == id,
+              (store.state.approvals.contains(where: { $0.id == target.approvalId })
+                || store.humanInputRequests.contains(where: { $0.ticket == target.approvalId })) else { return nil }
+        return "approval-\(target.approvalId)"
+    }
+
     private func timeline(_ page: MarbleThreadPage) -> some View {
         let target = target(for: page)
         let conversationId = page.thread.conversationId
@@ -563,7 +571,9 @@ private struct MarbleThreadView: View {
             })).sorted().filter { !workingGroupNames.contains($0) },
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
-            footer: footer
+            footer: footer,
+            scrollTargetID: needsYouScrollTarget,
+            onScrollTarget: { navigation.clearPendingNeedsYou() }
         )
     }
 
@@ -752,6 +762,8 @@ private struct MarbleJumpTimeline: View {
     var runningResponders: [MarbleTask] = []
     var loadOlder: MarbleOlderHistoryLoader? = nil
     var footer: (() -> AnyView)? = nil
+    var scrollTargetID: String? = nil
+    var onScrollTarget: (() -> Void)? = nil
     @State private var highlight: String?
 
     var body: some View {
@@ -804,7 +816,12 @@ private struct MarbleJumpTimeline: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .marbleFollowsLatest(
-                hasMessages: !entries.isEmpty, searchJump: jump?.requestId, outgoing: outgoing, loadOlder: loadOlder
+                hasMessages: !entries.isEmpty,
+                searchJump: jump?.requestId,
+                outgoing: outgoing,
+                scrollTargetID: scrollTargetID,
+                onScrollTarget: onScrollTarget,
+                loadOlder: loadOlder
             )
             .task(id: jump.flatMap { target in entries.contains { $0.id == target.entryId } ? target : nil }) {
                 guard let jump, let row = transcript.standalone.first(where: { $0.id == jump.entryId }) else { return }

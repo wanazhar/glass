@@ -38,6 +38,7 @@ PARKED_RUN = {}
 STALE_TASK = {}
 WAIT_FOR_STEER = "--wait-for-steer" in sys.argv or os.environ.get("MARBLE_FIXTURE_WAIT_FOR_STEER") == "1"
 PAUSE_FOR_HUMAN = "--pause-for-human" in sys.argv
+RECORD_SHUTDOWN = "--record-shutdown" in sys.argv
 
 SESSION_ID = "fixture-session"
 STORAGE_DIR = None
@@ -679,7 +680,7 @@ def main():
                 event("turn-1", "settled", {"reason": "completed"})
                 reply(running, {"sessionId": SESSION_ID, "settled": True})
         elif method == "shutdown":
-            if STORAGE_DIR:
+            if RECORD_SHUTDOWN and STORAGE_DIR:
                 with open(os.path.join(STORAGE_DIR, "fixture-shutdown"), "w", encoding="utf-8") as handle:
                     handle.write("shutdown")
             reply(identifier, {})

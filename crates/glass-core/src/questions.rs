@@ -16,6 +16,19 @@ struct Question {
     options: Vec<OptionItem>,
     #[serde(default, rename = "multiSelect")]
     multi_select: bool,
+    #[serde(default)]
+    secret: bool,
+    #[serde(default)]
+    masked: bool,
+}
+
+impl Question {
+    fn is_secret(&self) -> bool {
+        self.secret
+            || self.masked
+            || glass_redaction::asks_for_credential(&self.question)
+            || glass_redaction::asks_for_credential(&self.header)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +39,19 @@ struct OptionItem {
     #[serde(default)]
     recommended: bool,
 }
+fn parse_normalized(value: &Value) -> Result<(Request, Value), String> {
+    let request = parse(value)?;
+    let mut normalized = value.clone();
+    if let Some(questions) = normalized["questions"].as_array_mut() {
+        for (question, normalized_question) in request.questions.iter().zip(questions.iter_mut()) {
+            if question.is_secret() {
+                normalized_question["secret"] = json!(true);
+            }
+        }
+    }
+    Ok((request, normalized))
+}
+
 fn parse(value: &Value) -> Result<Request, String> {
     let request: Request = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
     if request.questions.is_empty() || request.questions.len() > 4 {
@@ -54,7 +80,7 @@ fn parse(value: &Value) -> Result<Request, String> {
     Ok(request)
 }
 pub fn schema() -> (String, String, String) {
-    ("ask_user_question".into(),"Pause the turn to ask 1–4 questions when a user decision materially affects the task. Choices and free text are supported. Call this tool alone; the host defers other calls until you process the answer. Never use this to grant tool permissions; use permission=require_escalated on the actual operation. Cancellation is not consent.".into(),json!({"type":"object","additionalProperties":false,"required":["questions"],"properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"header":{"type":"string","maxLength":80},"multiSelect":{"type":"boolean"},"options":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1,"maxLength":160},"description":{"type":"string","maxLength":1024},"recommended":{"type":"boolean"}}}}}}}}}).to_string())
+    ("ask_user_question".into(),"Pause the turn to ask 1–4 questions when a user decision materially affects the task. Choices and free text are supported. Call this tool alone; the host defers other calls until you process the answer. Never use this to grant tool permissions; use permission=require_escalated on the actual operation. Cancellation is not consent. For passwords, tokens, keys, PINs, or other credentials needed by a tool, use request_secret instead. If a question is marked secret or is detected as credential-related, its answer is masked and redacted rather than returned to you.".into(),json!({"type":"object","additionalProperties":false,"required":["questions"],"properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["question"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"header":{"type":"string","maxLength":80},"multiSelect":{"type":"boolean"},"secret":{"type":"boolean"},"masked":{"type":"boolean"},"options":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1,"maxLength":160},"description":{"type":"string","maxLength":1024},"recommended":{"type":"boolean"}}}}}}}}}).to_string())
 }
 pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Value, String> {
     let request = parse(value)?;
@@ -115,15 +141,19 @@ pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Valu
                 break;
             }
             if choice == q.options.len() {
-                let Some(text) =
-                    crate::modal::validated_field(keys, &title, &q.question, "", false, |text| {
-                        if text.trim().is_empty() || text.len() > 4096 {
-                            Err("Enter 1–4096 bytes".into())
-                        } else {
-                            Ok(())
-                        }
-                    })
-                else {
+                let validate = |text: &str| {
+                    if text.trim().is_empty() || text.len() > 4096 {
+                        Err("Enter 1–4096 bytes".into())
+                    } else {
+                        Ok(())
+                    }
+                };
+                let Some(text) = (if q.is_secret() {
+                    crate::modal::validated_secret_field(keys, &title, &q.question, "", validate)
+                        .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
+                } else {
+                    crate::modal::validated_field(keys, &title, &q.question, "", false, validate)
+                }) else {
                     continue;
                 };
                 selected.push(text);
@@ -133,17 +163,31 @@ pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Valu
                 break;
             }
         }
+        if q.is_secret() {
+            selected = selected
+                .iter()
+                .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
+                .collect();
+        }
         answers.push(json!({"question":q.question,"answers":selected}));
     }
-    Ok(json!({"status":"answered","answers":answers}))
+    let redacted = request.questions.iter().any(Question::is_secret);
+    let mut result = json!({"status":"answered","answers":answers});
+    if redacted {
+        result["secretAnswersRedacted"] = json!(true);
+        result["secretGuidance"] = json!(
+            "Credential-shaped answers are masked and are not returned. Use request_secret when a credential must authorize a host tool operation."
+        );
+    }
+    Ok(result)
 }
 /// Validate the question and the frontend answer before returning it to the model.
 pub fn remote(
     value: &Value,
     ask: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let request = parse(value)?;
-    let result = ask(value)?;
+    let (request, normalized) = parse_normalized(value)?;
+    let result = ask(&normalized)?;
     if result["status"] == "cancelled" {
         return Ok(json!({"status":"cancelled","answers":[]}));
     }
@@ -164,9 +208,25 @@ pub fn remote(
         {
             return Err("Invalid answer text".into());
         }
-        output.push(json!({"question":question.question,"answers":selected}));
+        let presented: Vec<Value> = if question.is_secret() {
+            selected
+                .iter()
+                .map(|_| json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER))
+                .collect()
+        } else {
+            selected.clone()
+        };
+        output.push(json!({"question":question.question,"answers":presented}));
     }
-    Ok(json!({"status":"answered","answers":output}))
+    let redacted = request.questions.iter().any(Question::is_secret);
+    let mut result = json!({"status":"answered","answers":output});
+    if redacted {
+        result["secretAnswersRedacted"] = json!(true);
+        result["secretGuidance"] = json!(
+            "Credential-shaped answers are masked and are not returned. Use request_secret when a credential must authorize a host tool operation."
+        );
+    }
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {
@@ -208,6 +268,39 @@ mod remote_tests {
                 json!({"status":"answered","answers":[{"answers":["A","B"]}]})
             ))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn credential_questions_are_normalized_and_answers_are_redacted() {
+        let question = json!({"questions":[{"question":"What is the API key?"}]});
+        let output = remote(&question, |shown| {
+            assert_eq!(shown["questions"][0]["secret"], true);
+            Ok(json!({"status":"answered","answers":[{"answers":["sk-live-plaintext"]}]}))
+        })
+        .unwrap();
+        assert_eq!(output["secretAnswersRedacted"], true);
+        assert!(
+            output["secretGuidance"]
+                .as_str()
+                .unwrap()
+                .contains("request_secret")
+        );
+        assert_eq!(
+            output["answers"][0]["answers"][0],
+            glass_redaction::SECRET_ANSWER_PLACEHOLDER
+        );
+        assert!(!output.to_string().contains("sk-live-plaintext"));
+
+        let marked = json!({"questions":[{"question":"Enter it","masked":true}]});
+        let output = remote(&marked, |shown| {
+            assert_eq!(shown["questions"][0]["secret"], true);
+            Ok(json!({"status":"answered","answers":[{"answers":["hunter2"]}]}))
+        })
+        .unwrap();
+        assert_eq!(
+            output["answers"][0]["answers"][0],
+            glass_redaction::SECRET_ANSWER_PLACEHOLDER
         );
     }
 }

@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 
@@ -345,6 +346,11 @@ fn apply_stack_metadata(
 /// Minimal libX11 client for EWMH client messages, following the input
 /// injection loader. Only what focus/close need: intern atoms, send a client
 /// message to the root window, flush.
+fn x11_client_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 struct X11Client {
     _x11: *mut std::ffi::c_void,
     open_display: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void,
@@ -352,6 +358,16 @@ struct X11Client {
     flush: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
     intern_atom: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char, i32) -> u64,
     send_event: unsafe extern "C" fn(*mut std::ffi::c_void, u64, i32, i64, *const u64) -> i32,
+    get_input_focus: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u64, *mut i32) -> i32,
+    query_tree: unsafe extern "C" fn(
+        *mut std::ffi::c_void,
+        u64,
+        *mut u64,
+        *mut u64,
+        *mut *mut u64,
+        *mut u32,
+    ) -> i32,
+    free: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
     set_authorization:
         unsafe extern "C" fn(*const std::ffi::c_char, i32, *const std::ffi::c_char, i32),
     default_root_window: unsafe extern "C" fn(*mut std::ffi::c_void) -> u64,
@@ -383,6 +399,9 @@ impl X11Client {
                 flush: symbol(x11, c"XFlush")?,
                 intern_atom: symbol(x11, c"XInternAtom")?,
                 send_event: symbol(x11, c"XSendEvent")?,
+                get_input_focus: symbol(x11, c"XGetInputFocus")?,
+                query_tree: symbol(x11, c"XQueryTree")?,
+                free: symbol(x11, c"XFree")?,
                 set_authorization: symbol(x11, c"XSetAuthorization")?,
                 default_root_window: symbol(x11, c"XDefaultRootWindow")?,
             })
@@ -402,6 +421,12 @@ impl X11Client {
         use std::ffi::CString;
         let name = CString::new(display_name).map_err(|_| "invalid display name".to_owned())?;
         let protocol = c"MIT-MAGIC-COOKIE-1";
+        // XSetAuthorization is process-global Xlib state, so the cookie must
+        // stay installed across XOpenDisplay without another request path
+        // replacing it in between.
+        let _x11_lock = x11_client_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         unsafe {
             (self.set_authorization)(
                 protocol.as_ptr(),
@@ -505,6 +530,122 @@ fn xauthority_cookie(path: &Path, display: &str) -> Option<[u8; 16]> {
         cursor = here;
     }
     None
+}
+
+/// The X input focus followed up its parent chain. `_NET_ACTIVE_WINDOW` is
+/// a window-manager hint and can be absent or point at the wrong owner for a
+/// modal system dialog, while this lineage is what XTest keyboard input will
+/// actually reach.
+fn x11_input_focus_lineage(
+    display_name: &str,
+    xauthority: &Path,
+    candidates: &[u64],
+) -> Option<Vec<u64>> {
+    use std::ffi::CString;
+    let client = X11Client::load().ok()?;
+    let cookie = xauthority_cookie(xauthority, display_name)?;
+    let name = CString::new(display_name).ok()?;
+    let protocol = c"MIT-MAGIC-COOKIE-1";
+    // See client_message: authorization selection is process-global Xlib
+    // state and must cover the open call atomically within this process.
+    let _x11_lock = x11_client_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    unsafe {
+        (client.set_authorization)(
+            protocol.as_ptr(),
+            protocol.to_bytes().len() as i32,
+            cookie.as_ptr().cast(),
+            cookie.len() as i32,
+        );
+        let display = (client.open_display)(name.as_ptr());
+        (client.set_authorization)(
+            protocol.as_ptr(),
+            protocol.to_bytes().len() as i32,
+            std::ptr::null(),
+            0,
+        );
+        if display.is_null() {
+            return None;
+        }
+        struct DisplayGuard(
+            *mut std::ffi::c_void,
+            unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
+        );
+        impl Drop for DisplayGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    (self.1)(self.0);
+                }
+            }
+        }
+        let _guard = DisplayGuard(display, client.close_display);
+        let mut focus = 0u64;
+        let mut revert_to = 0i32;
+        if (client.get_input_focus)(display, &mut focus, &mut revert_to) == 0 {
+            return None;
+        }
+        if focus <= 1 {
+            return Some(Vec::new());
+        }
+        let query_parent = |window: u64| -> Option<(u64, u64)> {
+            let mut root = 0u64;
+            let mut parent = 0u64;
+            let mut children = std::ptr::null_mut();
+            let mut child_count = 0u32;
+            let status = (client.query_tree)(
+                display,
+                window,
+                &mut root,
+                &mut parent,
+                &mut children,
+                &mut child_count,
+            );
+            if !children.is_null() {
+                (client.free)(children.cast());
+            }
+            (status != 0).then_some((parent, root))
+        };
+        let mut lineage = vec![focus];
+        let mut current = focus;
+        for _ in 0..32 {
+            let Some((parent, root)) = query_parent(current) else {
+                break;
+            };
+            if parent == 0 || parent == current || parent == root {
+                break;
+            }
+            lineage.push(parent);
+            current = parent;
+        }
+        // Window managers often move input focus to a reparenting frame
+        // rather than to the client window itself. In that layout the client
+        // is a descendant of the focused frame, not an ancestor of it, so
+        // walk each candidate's parent chain in the opposite direction as
+        // well. This keeps ordinary managed windows attributed while still
+        // allowing an otherwise unlisted focused modal to win below.
+        if !candidates
+            .iter()
+            .any(|candidate| lineage.contains(candidate))
+        {
+            'candidates: for candidate in candidates {
+                let mut current = *candidate;
+                for _ in 0..32 {
+                    let Some((parent, root)) = query_parent(current) else {
+                        break;
+                    };
+                    if lineage.contains(&parent) {
+                        return Some(vec![*candidate]);
+                    }
+                    if parent == 0 || parent == current || parent == root {
+                        continue 'candidates;
+                    }
+                    current = parent;
+                }
+            }
+        }
+        Some(lineage)
+    }
 }
 
 fn focus_or_close(display: &str, xauthority: &Path, id: &str, close: bool) -> Result<(), String> {
@@ -705,8 +846,102 @@ pub(super) fn window_list(display: &str, xauthority: &Path) -> Option<Vec<Value>
     Some(windows)
 }
 
+fn unmanaged_focus_snapshot(display: &str, xauthority: &Path, id: u64) -> Option<Value> {
+    let hex = format!("0x{id:x}");
+    let properties = x11_command(
+        "xprop",
+        display,
+        xauthority,
+        &[
+            "-id",
+            &hex,
+            "WM_CLASS",
+            "_NET_WM_NAME",
+            "WM_NAME",
+            "_NET_WM_WINDOW_TYPE",
+        ],
+    )
+    .ok()?;
+    if properties
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '='))
+        .any(|atom| {
+            matches!(
+                atom,
+                "_NET_WM_WINDOW_TYPE_DOCK" | "_NET_WM_WINDOW_TYPE_DESKTOP"
+            )
+        })
+    {
+        return None;
+    }
+    let mut app = String::new();
+    let mut title = String::new();
+    for line in properties.lines() {
+        let Some((_, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        if line.starts_with("WM_CLASS") {
+            let quoted: Vec<&str> = line.split('"').collect();
+            let instance = quoted.get(1).copied().unwrap_or_default();
+            let class = quoted.get(3).copied().unwrap_or(instance);
+            app = if instance.is_empty() {
+                class.to_owned()
+            } else {
+                format!("{instance}.{class}")
+            };
+        } else if (line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME"))
+            && title.is_empty()
+            && !value.is_empty()
+        {
+            title = value.chars().take(200).collect();
+        }
+    }
+    // Anonymous child controls are only implementation details of their
+    // top-level window. A standalone focused dialog, by contrast, carries a
+    // class or title even when the window manager omitted it from the client
+    // list or failed to update `_NET_ACTIVE_WINDOW`.
+    if app.is_empty() && title.is_empty() {
+        return None;
+    }
+    let mut window = json!({"id":hex,"title":title,"app":app,"x":0,"y":0,"width":0,"height":0});
+    fill_geometry(display, xauthority, std::slice::from_mut(&mut window));
+    Some(window)
+}
+
+enum InputFocus {
+    Window(Value),
+    None,
+    Unavailable,
+}
+
+fn input_focus(display: &str, xauthority: &Path, windows: &[Value]) -> InputFocus {
+    let candidates: Vec<u64> = windows.iter().filter_map(window_number).collect();
+    let Some(lineage) = x11_input_focus_lineage(display, xauthority, &candidates) else {
+        return InputFocus::Unavailable;
+    };
+    if lineage.is_empty() {
+        return InputFocus::None;
+    }
+    for focused in &lineage {
+        if let Some(window) = windows
+            .iter()
+            .find(|window| window_number(window) == Some(*focused))
+        {
+            return InputFocus::Window(window.clone());
+        }
+    }
+    lineage
+        .iter()
+        .find_map(|focused| unmanaged_focus_snapshot(display, xauthority, *focused))
+        .map(InputFocus::Window)
+        .unwrap_or(InputFocus::None)
+}
+
 /// The window the X server currently reports active, with the same app,
-/// title and geometry fields as a window-list row.
+/// title and geometry fields as a window-list row. Modal system dialogs do
+/// not always update `_NET_ACTIVE_WINDOW` even when the user has clicked them
+/// and X owns their keyboard focus, so the X input-focus lineage is
+/// authoritative whenever it can be read.
 pub(super) fn focused_window(display: &str, xauthority: &Path) -> Option<Value> {
     let mut windows = application_windows(enumerate_windows(display, xauthority).ok()?, |id| {
         x11_command(
@@ -718,6 +953,15 @@ pub(super) fn focused_window(display: &str, xauthority: &Path) -> Option<Value> 
     })
     .ok()?;
     fill_geometry(display, xauthority, &mut windows);
+    // XTest input follows the server's input focus, not the window manager's
+    // active-window hint. Prefer the real focus whenever it can be attributed;
+    // a clicked modal can own it while `_NET_ACTIVE_WINDOW` still names the
+    // owner browser window or no window at all.
+    match input_focus(display, xauthority, &windows) {
+        InputFocus::Window(window) => return Some(window),
+        InputFocus::None => return None,
+        InputFocus::Unavailable => {}
+    }
     let focused = x11_command(
         "xprop",
         display,
@@ -725,10 +969,13 @@ pub(super) fn focused_window(display: &str, xauthority: &Path) -> Option<Value> 
         &["-root", "_NET_ACTIVE_WINDOW"],
     )
     .ok()
-    .and_then(|output| active_window_id(&output))?;
-    windows
-        .into_iter()
-        .find(|window| window_number(window) == Some(focused))
+    .and_then(|output| active_window_id(&output));
+    focused.and_then(|focused| {
+        windows
+            .iter()
+            .find(|window| window_number(window) == Some(focused))
+            .cloned()
+    })
 }
 
 impl Desktop {
@@ -849,14 +1096,26 @@ fn run(
         )
     })?;
     fill_geometry(display, xauthority, &mut windows);
-    let focused = x11_command(
-        "xprop",
-        display,
-        xauthority,
-        &["-root", "_NET_ACTIVE_WINDOW"],
-    )
-    .ok()
-    .and_then(|output| active_window_id(&output));
+    // A successful input-focus query is authoritative even when it says the
+    // root/no window owns keyboard focus; only an unavailable query leaves
+    // `_NET_ACTIVE_WINDOW` as the best source.
+    let focused = match input_focus(display, xauthority, &windows) {
+        InputFocus::Window(window) => window_number(&window),
+        InputFocus::None => None,
+        InputFocus::Unavailable => x11_command(
+            "xprop",
+            display,
+            xauthority,
+            &["-root", "_NET_ACTIVE_WINDOW"],
+        )
+        .ok()
+        .and_then(|output| active_window_id(&output))
+        .filter(|active| {
+            windows
+                .iter()
+                .any(|window| window_number(window) == Some(*active))
+        }),
+    };
     for window in &mut windows {
         let is_focused = focused.is_some_and(|id| window_number(window) == Some(id));
         window["focused"] = json!(is_focused);

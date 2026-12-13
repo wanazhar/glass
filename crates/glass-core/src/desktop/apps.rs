@@ -1,7 +1,9 @@
 //! Bounded discovery and launch of installed desktop entries.
 //!
-//! App launches use GTK's desktop-entry resolver with an exact installed ID;
-//! callers never supply a command line or URI.
+//! Most app launches use GTK's desktop-entry resolver with an exact installed
+//! ID; callers never supply a command line or URI. Chromium-family entries are
+//! executed directly so their startup flags and snap confinement constraints
+//! can be handled deliberately.
 
 use serde_json::{Value, json};
 use std::io::Write;
@@ -40,6 +42,7 @@ struct AppEntry {
     id: String,
     name: String,
     startup_wm_class: Option<String>,
+    exec: Option<String>,
     source: PathBuf,
 }
 
@@ -313,6 +316,373 @@ fn command_program_is_snap(program: &str) -> bool {
     false
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedExec {
+    program: String,
+    args: Vec<String>,
+    assignments: Vec<(String, String)>,
+}
+
+fn desktop_exec_words(exec: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for character in exec.chars() {
+        if escaped {
+            word.push(character);
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if character.is_whitespace() && !quoted {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push(character);
+        }
+    }
+    if escaped {
+        word.push('\\');
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+fn desktop_arg_without_field_codes(argument: &str) -> String {
+    let mut result = String::new();
+    let mut characters = argument.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            result.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('%') => result.push('%'),
+            Some('f' | 'F' | 'u' | 'U' | 'i' | 'c' | 'k') => {}
+            Some(other) => {
+                result.push('%');
+                result.push(other);
+            }
+            None => result.push('%'),
+        }
+    }
+    result
+}
+
+fn valid_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
+        && characters.all(|character| character == '_' || character.is_ascii_alphanumeric())
+}
+
+fn parse_desktop_exec(exec: &str) -> Option<ParsedExec> {
+    let words = desktop_exec_words(exec);
+    let mut index = 0usize;
+    let mut assignments = Vec::new();
+    if words
+        .first()
+        .and_then(|program| Path::new(program).file_name())
+        .and_then(|program| program.to_str())
+        == Some("env")
+    {
+        index = 1;
+        while index < words.len() {
+            let word = &words[index];
+            if matches!(
+                word.as_str(),
+                "-i" | "--ignore-environment" | "-0" | "--null"
+            ) {
+                index += 1;
+            } else if matches!(word.as_str(), "-u" | "--unset") {
+                index += 2;
+            } else if word.starts_with("--unset=") {
+                index += 1;
+            } else if valid_env_assignment(word) {
+                let (name, value) = word.split_once('=')?;
+                assignments.push((name.to_owned(), value.to_owned()));
+                index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let program = words.get(index)?.clone();
+    let args = words[index + 1..]
+        .iter()
+        .map(|argument| desktop_arg_without_field_codes(argument))
+        .filter(|argument| !argument.is_empty())
+        .collect();
+    Some(ParsedExec {
+        program,
+        args,
+        assignments,
+    })
+}
+
+fn executable_in_managed_path(program: &str) -> Option<PathBuf> {
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    for directory in std::env::split_paths(process::managed_user_path()) {
+        let candidate = directory.join(program);
+        if candidate.is_file()
+            && candidate
+                .metadata()
+                .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn snap_backed_program(program: &str) -> bool {
+    let snap_path = |path: &Path| {
+        if path.starts_with("/snap/") {
+            return true;
+        }
+        if fs::canonicalize(path)
+            .map(|canonical| {
+                canonical.starts_with("/snap/") || canonical == Path::new("/usr/bin/snap")
+            })
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        // Ubuntu's transitional chromium-browser is a small shell script rather
+        // than a symlink. Treat a wrapper that delegates into snapd as snap-
+        // backed; otherwise the fallback logic can mistake it for a working
+        // non-snap browser and re-enter the same confinement failure.
+        path.metadata()
+            .ok()
+            .filter(|metadata| metadata.len() <= 16 * 1024)
+            .and_then(|_| fs::read(path).ok())
+            .is_some_and(|bytes| {
+                bytes.starts_with(b"#!") && {
+                    let text = String::from_utf8_lossy(&bytes);
+                    text.contains("/snap/")
+                        || text.contains("snap run")
+                        || text.contains("snap-confine")
+                }
+            })
+    };
+    if Path::new(program).components().count() > 1 {
+        return snap_path(Path::new(program));
+    }
+    executable_in_managed_path(program).is_some_and(|path| snap_path(&path))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrowserLaunch {
+    program: PathBuf,
+    args: Vec<String>,
+    assignments: Vec<(String, String)>,
+    snap_inner_binary: bool,
+}
+
+fn non_snap_browser_fallback() -> Option<PathBuf> {
+    [
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+    ]
+    .iter()
+    .filter_map(|program| executable_in_managed_path(program))
+    .find(|path| !snap_backed_program(&path.display().to_string()))
+}
+
+fn chromium_browser_launch(entry: &AppEntry, command_launch: bool) -> Option<BrowserLaunch> {
+    if command_launch {
+        return None;
+    }
+    let parsed = parse_desktop_exec(entry.exec.as_deref()?)?;
+    let executable_name = Path::new(&parsed.program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&parsed.program)
+        .to_lowercase();
+    let identity = format!(
+        "{} {} {} {}",
+        entry.id,
+        entry.name,
+        entry.startup_wm_class.as_deref().unwrap_or_default(),
+        executable_name
+    )
+    .to_lowercase();
+    let chromium_like = identity.contains("chromium")
+        || identity.contains("google-chrome")
+        || matches!(
+            executable_name.as_str(),
+            "chrome" | "google-chrome" | "google-chrome-stable"
+        );
+    if !chromium_like {
+        return None;
+    }
+
+    let mut snap_inner_binary = false;
+    let program = if snap_backed_program(&parsed.program) {
+        let inner = Path::new("/snap/chromium/current/usr/lib/chromium-browser/chrome");
+        if identity.contains("chromium") && inner.is_file() {
+            snap_inner_binary = true;
+            inner.to_path_buf()
+        } else {
+            non_snap_browser_fallback()?
+        }
+    } else {
+        executable_in_managed_path(&parsed.program)?
+    };
+
+    let mut args = parsed.args.clone();
+    fn has_flag(args: &[String], name: &str, value: bool) -> bool {
+        args.iter().any(|argument| {
+            if value {
+                argument.starts_with(&format!("{name}="))
+            } else {
+                argument == name
+            }
+        })
+    }
+    if !has_flag(&args, "--password-store", true) {
+        args.push("--password-store=basic".into());
+    }
+    if !has_flag(&args, "--no-first-run", false) {
+        args.push("--no-first-run".into());
+    }
+    if !has_flag(&args, "--no-default-browser-check", false) {
+        args.push("--no-default-browser-check".into());
+    }
+    if !has_flag(&args, "--disable-dev-shm-usage", false) {
+        args.push("--disable-dev-shm-usage".into());
+    }
+    // Starting the payload directly cannot enter snapd's confinement: that is
+    // the snap-confine transition the managed desktop cannot perform. The
+    // payload is already isolated by the managed desktop's throwaway HOME and
+    // X server, so run it without Chromium's own setuid sandbox layer.
+    if snap_inner_binary && !has_flag(&args, "--no-sandbox", false) {
+        args.insert(0, "--no-sandbox".into());
+    }
+
+    Some(BrowserLaunch {
+        program,
+        args,
+        assignments: parsed.assignments,
+        snap_inner_binary,
+    })
+}
+
+fn upsert_environment(environment: &mut Vec<(String, String)>, key: &str, value: String) {
+    if let Some((_, existing)) = environment.iter_mut().find(|(name, _)| name == key) {
+        *existing = value;
+    } else {
+        environment.push((key.into(), value));
+    }
+}
+
+fn apply_snap_payload_environment(environment: &mut Vec<(String, String)>, program: &Path) {
+    let Some(root) = program.ancestors().nth(4) else {
+        return;
+    };
+    if !root.starts_with("/snap/") {
+        return;
+    }
+    let name = root
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("chromium")
+        .to_owned();
+    let revision = fs::canonicalize(root)
+        .ok()
+        .and_then(|canonical| {
+            canonical
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "current".into());
+    upsert_environment(environment, "SNAP", root.display().to_string());
+    upsert_environment(environment, "SNAP_NAME", name.clone());
+    upsert_environment(environment, "SNAP_INSTANCE_NAME", name);
+    upsert_environment(environment, "SNAP_REVISION", revision);
+
+    let triplet = match std::env::consts::ARCH {
+        "x86_64" => "x86_64-linux-gnu",
+        "aarch64" => "aarch64-linux-gnu",
+        "arm" => "arm-linux-gnueabihf",
+        _ => "",
+    };
+    let mut candidates = vec![root.join("usr/lib"), root.join("lib")];
+    if let Some(program_directory) = program.parent() {
+        candidates.insert(0, program_directory.to_path_buf());
+    }
+    if !triplet.is_empty() {
+        candidates.insert(0, root.join("usr/lib").join(triplet));
+        candidates.insert(1, root.join("lib").join(triplet));
+    }
+    let mut libraries: Vec<String> = candidates
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .map(|path| path.display().to_string())
+        .collect();
+    if let Some(existing) = environment
+        .iter()
+        .find(|(key, _)| key == "LD_LIBRARY_PATH")
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty())
+    {
+        libraries.push(existing);
+    }
+    if !libraries.is_empty() {
+        upsert_environment(environment, "LD_LIBRARY_PATH", libraries.join(":"));
+    }
+}
+
+fn spawn_detached_browser(
+    launch: &BrowserLaunch,
+    environment: &[(String, String)],
+    stderr: fs::File,
+) -> Result<(), String> {
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .env_clear()
+        .envs(environment.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr))
+        .arg("-c")
+        .arg("\"$@\" &")
+        .arg("glass-managed-browser")
+        .arg(&launch.program)
+        .args(&launch.args);
+    let mut attempt = 0_u8;
+    let status = loop {
+        match shell.status() {
+            Ok(status) => break status,
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) && attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(150 * u64::from(attempt)));
+            }
+            Err(error) => return Err(format!("Starting managed browser process: {error}")),
+        }
+    };
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("Starting managed browser process returned status {status}"))
+}
+
 pub(super) fn launch_command(context: &LaunchContext, command_line: &str) -> Result<Value, String> {
     let command_line = command_line.trim();
     if command_line.is_empty()
@@ -362,6 +732,7 @@ pub(super) fn launch_command(context: &LaunchContext, command_line: &str) -> Res
         id: id.clone(),
         name: program.clone(),
         startup_wm_class: Some(program.clone()),
+        exec: None,
         source: path.clone(),
     };
     let outcome = launch_serialized(context, &entry);
@@ -523,6 +894,7 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
         .as_ref()
         .filter(|(runtime, _)| snap_entry && user_bus_portal_healthy(runtime))
         .map(|(_, bus)| bus.clone());
+    let browser_launch = chromium_browser_launch(entry, command_launch);
 
     // The environment the application itself runs with. Built as `env -i`
     // arguments for scope launches (the scope wrapper needs a different
@@ -585,7 +957,7 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
         ),
         ("GTK_A11Y".into(), "atspi".into()),
     ];
-    if snap_entry {
+    if snap_entry && browser_launch.is_none() {
         if let Some(bus) = &snap_user_bus {
             child_env.push(("DBUS_SESSION_BUS_ADDRESS".into(), bus.clone()));
         }
@@ -594,6 +966,25 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
             "DBUS_SESSION_BUS_ADDRESS".into(),
             context.session_bus_address.clone(),
         ));
+    }
+
+    if let Some(browser_launch) = browser_launch {
+        for (key, value) in &browser_launch.assignments {
+            upsert_environment(&mut child_env, key, value.clone());
+        }
+        if browser_launch.snap_inner_binary {
+            apply_snap_payload_environment(&mut child_env, &browser_launch.program);
+        }
+        spawn_detached_browser(&browser_launch, &child_env, stderr_file)?;
+        return wait_for_launch_window(
+            context,
+            &xauthority,
+            &before,
+            &candidates,
+            entry,
+            Some(&browser_launch),
+            "The browser process was started but no window of the application appeared within 20 seconds; the application very likely failed to start",
+        );
     }
 
     let mut command = if use_scope {
@@ -664,26 +1055,45 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
         ));
     }
 
+    wait_for_launch_window(
+        context,
+        &xauthority,
+        &before,
+        &candidates,
+        entry,
+        None,
+        "The launcher exited successfully but no window of the application appeared within 20 seconds; the application very likely failed to start",
+    )
+}
+
+/// Poll until the newly launched application owns a newly mapped window. This
+/// covers both gtk-launch and the direct browser path: process acceptance is
+/// not a successful application launch until the user can see a window.
+fn wait_for_launch_window(
+    context: &LaunchContext,
+    xauthority: &Path,
+    before: &[u64],
+    candidates: &[String],
+    entry: &AppEntry,
+    browser_launch: Option<&BrowserLaunch>,
+    timeout_error: &str,
+) -> Result<Value, String> {
     // gtk-launch exits after handing the entry to the session, long before
-    // the application maps a window — or dies trying. An honest answer polls
-    // for a window that belongs to the launched entry instead of reporting
-    // acceptance. Twenty seconds covers a cold first start of a classic snap
-    // on a slow virtualized host, where llvmpipe shader compilation and the
-    // first fontconfig scan are CPU-bound and cost several times what they
-    // cost on fast hardware; a healthy launch on fast hardware maps in about
-    // a second (measured cold at 0.5s on a real snap host), so well-behaved
-    // launches never wait for the deadline.
+    // the application maps a window — or dies trying. Twenty seconds covers a
+    // cold first start of a classic snap on a slow virtualized host, where
+    // llvmpipe shader compilation and the first fontconfig scan are CPU-bound;
+    // healthy launches map in about a second and never wait for the deadline.
     let poll_deadline = std::time::Instant::now() + std::time::Duration::from_millis(20_000);
     let mut foreign_windows: Vec<String> = Vec::new();
     loop {
         std::thread::sleep(LAUNCH_WINDOW_POLL_INTERVAL);
-        let after = client_list(&context.display, &xauthority);
+        let after = client_list(&context.display, xauthority);
         for window in after.iter().filter(|id| !before.contains(id)) {
-            let info = window_info(&context.display, &xauthority, *window);
-            if window_class_matches(&candidates, &info.wm_class) {
+            let info = window_info(&context.display, xauthority, *window);
+            if window_class_matches(candidates, &info.wm_class) {
                 let focused =
-                    super::windows::focus_window(&context.display, &xauthority, *window).is_ok();
-                return Ok(json!({
+                    super::windows::focus_window(&context.display, xauthority, *window).is_ok();
+                let mut result = json!({
                     "desktopEntryId": entry.id,
                     "launchRequested": true,
                     "verified": true,
@@ -692,7 +1102,22 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
                     "wmClass": info.wm_class,
                     "title": info.title,
                     "sessionTag": "window-mapped",
-                }));
+                });
+                if let Some(browser_launch) = browser_launch
+                    && let Some(object) = result.as_object_mut()
+                {
+                    object.insert("directLaunch".into(), json!(true));
+                    object.insert(
+                        "program".into(),
+                        json!(browser_launch.program.display().to_string()),
+                    );
+                    object.insert(
+                        "snapInnerBinary".into(),
+                        json!(browser_launch.snap_inner_binary),
+                    );
+                    object.insert("passwordStore".into(), json!("basic"));
+                }
+                return Ok(result);
             }
             let label = if info.wm_class.is_empty() {
                 format!("0x{window:x} with no WM_CLASS")
@@ -704,10 +1129,8 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
             }
         }
         if std::time::Instant::now() >= poll_deadline {
-            let detail = stderr_tail();
-            let mut error =
-                "The launcher exited successfully but no window of the application appeared within 20 seconds; the application very likely failed to start."
-                    .to_owned();
+            let detail = read_bounded_launch_stderr(&context.session_directory, &context.home);
+            let mut error = format!("{timeout_error}.");
             if !foreign_windows.is_empty() {
                 error.push_str(&format!(
                     " Unrelated windows that appeared meanwhile and were not attributed to it: {}",
@@ -1034,7 +1457,7 @@ fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
             {
                 continue;
             }
-            if let Some((name, startup_wm_class)) =
+            if let Some((name, startup_wm_class, exec)) =
                 parse_desktop_entry(&contents, desktop_identifiers(environment))
             {
                 entries.insert(
@@ -1043,6 +1466,7 @@ fn discover(home: &Path, environment: process::Environment) -> Vec<AppEntry> {
                         id: id.to_owned(),
                         name,
                         startup_wm_class,
+                        exec,
                         source: path.clone(),
                     },
                 );
@@ -1121,7 +1545,10 @@ fn desktop_entry_visible_in(contents: &str, desktops: &[&str]) -> bool {
         && not_show_in.is_none_or(|value| !includes_desktop(value))
 }
 
-fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Option<String>)> {
+fn parse_desktop_entry(
+    contents: &str,
+    desktops: &[&str],
+) -> Option<(String, Option<String>, Option<String>)> {
     if contents.len() > MAX_DESKTOP_FILE_BYTES as usize {
         return None;
     }
@@ -1129,6 +1556,7 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Opt
     let mut entry_type = None;
     let mut name = None;
     let mut startup_wm_class = None;
+    let mut exec = None;
     let mut hidden = false;
     let mut no_display = false;
     for line in contents.lines() {
@@ -1149,6 +1577,15 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Opt
                     .chars()
                     .filter(|character| !character.is_control())
                     .take(160)
+                    .collect()
+            });
+        } else if let Some(value) = line.strip_prefix("Exec=") {
+            exec.get_or_insert_with(|| {
+                value
+                    .trim()
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(2048)
                     .collect()
             });
         } else if let Some(value) = line.strip_prefix("StartupWMClass=") {
@@ -1175,7 +1612,7 @@ fn parse_desktop_entry(contents: &str, desktops: &[&str]) -> Option<(String, Opt
         return None;
     }
     name.filter(|name: &String| !name.trim().is_empty())
-        .map(|name| (name, startup_wm_class))
+        .map(|name| (name, startup_wm_class, exec))
 }
 
 #[cfg(test)]
@@ -1196,6 +1633,27 @@ mod tests {
     };
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn desktop_exec_parser_preserves_environment_and_drops_field_codes() {
+        let parsed = parse_desktop_exec(
+            "/usr/bin/env ACCESSIBILITY_ENABLED=1 /opt/google/chrome/google-chrome --hide-crash-restore-bubble %U",
+        )
+        .unwrap();
+        assert_eq!(parsed.program, "/opt/google/chrome/google-chrome");
+        assert_eq!(parsed.args, vec!["--hide-crash-restore-bubble"]);
+        assert_eq!(
+            parsed.assignments,
+            vec![("ACCESSIBILITY_ENABLED".to_owned(), "1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn desktop_exec_parser_unquotes_the_program() {
+        let parsed = parse_desktop_exec("\"/opt/chrome path/chrome\" --flag=\"a b\"").unwrap();
+        assert_eq!(parsed.program, "/opt/chrome path/chrome");
+        assert_eq!(parsed.args, vec!["--flag=a b"]);
+    }
 
     fn private_busctl(address: &str, args: &[&str]) -> Option<std::process::Output> {
         Command::new("/usr/bin/timeout")
@@ -1852,6 +2310,7 @@ mod tests {
             id: "ghostty_ghostty".into(),
             name: "Ghostty".into(),
             startup_wm_class: Some("com.mitchellh.ghostty".into()),
+            exec: None,
             source: PathBuf::from("ghostty_ghostty.desktop"),
         };
         let candidates = wm_class_candidates(&ghostty);
@@ -1869,6 +2328,7 @@ mod tests {
             id: "chromium_chromium".into(),
             name: "Chromium Web Browser".into(),
             startup_wm_class: None,
+            exec: None,
             source: PathBuf::from("chromium_chromium.desktop"),
         };
         let candidates = wm_class_candidates(&chromium);
@@ -1886,6 +2346,7 @@ mod tests {
             id: "org.gnome.Terminal".into(),
             name: "Terminal".into(),
             startup_wm_class: None,
+            exec: None,
             source: PathBuf::from("org.gnome.Terminal.desktop"),
         };
         let candidates = wm_class_candidates(&terminal);

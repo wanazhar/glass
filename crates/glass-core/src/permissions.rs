@@ -12,7 +12,7 @@ pub fn model_context(system: String, interactive: bool) -> String {
         sandbox::permission_profile_label(),
         sandbox::policy(),
         if interactive {
-            "Ask consequential missing decisions with ask_user_question; answers grant no permissions."
+            "Ask consequential missing decisions with ask_user_question; answers grant no permissions. Never request a password, token, key, PIN or other credential there; use request_secret so the value stays out of model context."
         } else {
             "No interactive human: never invent answers or approval; report blockers."
         }

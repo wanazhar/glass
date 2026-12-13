@@ -293,7 +293,25 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     var question: String
     var header: String?
     var multiSelect: Bool?
+    var secret: Bool?
+    var masked: Bool?
     var options: [Option]?
+
+    /// Secret answers are write-only: the host acknowledges them without
+    /// returning or persisting the value in transcripts or model context.
+    var isSecret: Bool {
+        secret == true
+            || masked == true
+            || Self.asksForCredential(question)
+            || Self.asksForCredential(header ?? "")
+    }
+
+    private static func asksForCredential(_ text: String) -> Bool {
+        text.range(
+            of: #"(?i)(?:^|[^A-Za-z0-9])(password|passphrase|passwd|secret|token|pin|key|apikey|credential|otp|2fa)(?:$|[^A-Za-z0-9])|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code"#,
+            options: .regularExpression
+        ) != nil
+    }
 
     /// The answers to send: chosen options, then any typed answer.
     func answers(chosen: Set<String>, typed: String) -> [String] {

@@ -789,17 +789,20 @@ struct MarbleHumanQuestionCard: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    TextField(
-                        (question.options ?? []).isEmpty ? "Your answer" : "Something else",
-                        text: Binding(
-                            get: { typed[index] ?? "" },
-                            set: { value in
-                                typed[index] = value
-                                if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
-                            }
-                        ),
-                        axis: .vertical
-                    )
+                    Group {
+                        if question.isSecret {
+                            SecureField(
+                                (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                                text: answerBinding(for: index, question: question)
+                            )
+                        } else {
+                            TextField(
+                                (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                                text: answerBinding(for: index, question: question),
+                                axis: .vertical
+                            )
+                        }
+                    }
                     .font(.footnote)
                     .padding(8)
                     .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 9))
@@ -825,6 +828,16 @@ struct MarbleHumanQuestionCard: View {
         .accessibilityIdentifier("chat.question.card")
     }
 
+    private func answerBinding(for index: Int, question: MarbleHumanQuestion) -> Binding<String> {
+        Binding(
+            get: { typed[index] ?? "" },
+            set: { value in
+                typed[index] = value
+                if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
+            }
+        )
+    }
+
     private func toggle(_ label: String, in index: Int, multiple: Bool) {
         var selected = chosen[index] ?? []
         if selected.contains(label) {
@@ -836,6 +849,21 @@ struct MarbleHumanQuestionCard: View {
         chosen[index] = selected
     }
 
+    private func maskedResponse(_ value: [[String]]?) -> String {
+        guard let value else { return "Skipped" }
+        let response = value.enumerated().flatMap { index, answers in
+            guard index < questions.count, questions[index].isSecret else { return answers }
+            return answers.map { _ in "••••••••" }
+        }.joined(separator: ", ")
+        return response.isEmpty ? "Skipped" : response
+    }
+
+    private func clearSecretAnswers() {
+        for index in questions.indices where questions[index].isSecret {
+            typed[index] = ""
+        }
+    }
+
     private func answer(_ value: [[String]]?) {
         guard !sending else { return }
         sending = true
@@ -844,8 +872,8 @@ struct MarbleHumanQuestionCard: View {
             problem = issue
             sending = false
             if issue == nil {
-                let response = value?.flatMap { $0 }.joined(separator: ", ")
-                onAnswered(response?.isEmpty == false ? response ?? "Skipped" : "Skipped")
+                clearSecretAnswers()
+                onAnswered(maskedResponse(value))
             }
         }
     }
@@ -907,17 +935,20 @@ struct MarbleHumanQuestionSheet: View {
                                 chosen[index]?.contains(option.label) == true ? .isSelected : []
                             )
                         }
-                        TextField(
-                            (question.options ?? []).isEmpty ? "Your answer" : "Something else",
-                            text: Binding(
-                                get: { typed[index] ?? "" },
-                                set: { value in
-                                    typed[index] = value
-                                    if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
-                                }
-                            ),
-                            axis: .vertical
-                        )
+                        Group {
+                            if question.isSecret {
+                                SecureField(
+                                    (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                                    text: answerBinding(for: index, question: question)
+                                )
+                            } else {
+                                TextField(
+                                    (question.options ?? []).isEmpty ? "Your answer" : "Something else",
+                                    text: answerBinding(for: index, question: question),
+                                    axis: .vertical
+                                )
+                            }
+                        }
                     } header: {
                         if let header = question.header, !header.isEmpty { Text(header) }
                     } footer: {
@@ -949,6 +980,16 @@ struct MarbleHumanQuestionSheet: View {
         .interactiveDismissDisabled()
     }
 
+    private func answerBinding(for index: Int, question: MarbleHumanQuestion) -> Binding<String> {
+        Binding(
+            get: { typed[index] ?? "" },
+            set: { value in
+                typed[index] = value
+                if question.multiSelect != true, !value.isEmpty { chosen[index] = [] }
+            }
+        )
+    }
+
     private func toggle(_ label: String, in index: Int, multiple: Bool) {
         var set = chosen[index] ?? []
         if set.contains(label) {
@@ -963,8 +1004,14 @@ struct MarbleHumanQuestionSheet: View {
     private func answer(_ value: [[String]]?) {
         sending = true
         Task {
-            problem = await store.answerHumanInput(request, secret: nil, answers: value)
+            let issue = await store.answerHumanInput(request, secret: nil, answers: value)
+            problem = issue
             sending = false
+            if issue == nil {
+                for index in questions.indices where questions[index].isSecret {
+                    typed[index] = ""
+                }
+            }
         }
     }
 }

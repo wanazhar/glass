@@ -2504,11 +2504,13 @@ private struct MarbleAttachmentPreviewItem: View {
     @State private var showsImage = false
     @State private var loading = false
     @State private var imageLoading = false
+    @State private var imageLoadGeneration = 0
     @State private var imageUnavailable = false
     @State private var quickLookTask: Task<Void, Never>?
     let attachment: MarbleAttachment
 
     var body: some View {
+        let displayImage = image ?? (attachment.isImage ? store.cachedAttachmentImage(id: attachment.id) : nil)
         Group {
             if attachment.isChart {
                 MarbleChartAttachment(attachment: attachment) { fileChip }
@@ -2516,9 +2518,9 @@ private struct MarbleAttachmentPreviewItem: View {
                 // The Retry button must not sit inside the thumbnail button: a
                 // disabled outer button swallows every tap in its label.
                 Group {
-                    if let image {
+                    if let displayImage {
                         Button { showsImage = true } label: {
-                            Image(uiImage: image)
+                            Image(uiImage: displayImage)
                                 .resizable()
                                 .scaledToFill()
                                 .frame(maxWidth: .infinity)
@@ -2548,9 +2550,9 @@ private struct MarbleAttachmentPreviewItem: View {
                 }
                 .accessibilityLabel("Open image \(attachment.name)")
                 .fullScreenCover(isPresented: $showsImage) {
-                    if let image {
+                    if let displayImage {
                         NavigationStack {
-                            MagnifiableAttachmentImage(image: image)
+                            MagnifiableAttachmentImage(image: displayImage)
                                 .background(.black)
                                 .toolbar {
                                     ToolbarItem(placement: .confirmationAction) {
@@ -2647,20 +2649,34 @@ private struct MarbleAttachmentPreviewItem: View {
     }
 
     private func loadImage() async {
-        guard !imageLoading else { return }
+        if image == nil {
+            image = store.cachedAttachmentImage(id: attachment.id)
+        }
+        guard image == nil else {
+            imageLoading = false
+            imageUnavailable = false
+            return
+        }
+        imageLoadGeneration += 1
+        let generation = imageLoadGeneration
         imageLoading = true
         imageUnavailable = false
-        defer { imageLoading = false }
+        defer {
+            if imageLoadGeneration == generation { imageLoading = false }
+        }
         do {
             let loaded = try await store.loadAttachmentImage(attachment)
-            guard !Task.isCancelled else { return }
-            image = loaded
-            imageUnavailable = loaded == nil
+            // A cancelled layout task must not throw away the shared completed
+            // fetch: if this cell is still visible, the image applies now; if it
+            // is gone, the cache hands the same image to the next appearance.
+            image = loaded ?? store.cachedAttachmentImage(id: attachment.id)
+            imageUnavailable = image == nil
         } catch is CancellationError {
+            // The shared store fetch continues independently. A restarted task
+            // joins it; this cancelled waiter simply leaves the current state as-is.
         } catch {
-            guard !Task.isCancelled else { return }
-            image = nil
-            imageUnavailable = true
+            image = store.cachedAttachmentImage(id: attachment.id)
+            imageUnavailable = image == nil
         }
     }
 
@@ -2787,7 +2803,11 @@ private struct MarbleAttachmentThumbnail<Fallback: View>: View {
             }
         }
         .task(id: attachment.id) {
-            if let loaded = try? await store.loadAttachmentImage(attachment), !Task.isCancelled {
+            if image == nil {
+                image = store.cachedAttachmentImage(id: attachment.id)
+            }
+            guard image == nil else { return }
+            if let loaded = try? await store.loadAttachmentImage(attachment) {
                 image = loaded
             }
         }

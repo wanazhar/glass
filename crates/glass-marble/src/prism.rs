@@ -854,11 +854,22 @@ impl PrismState {
         }
     }
 
-    /// Remove one marble; returns the conversation it owned, if any.
-    pub fn remove(&mut self, id: &str) -> Result<String, String> {
+    /// Whether one marble may leave the roster. The server checks this before
+    /// stopping engines so a rejected removal cannot interrupt work it then
+    /// refuses to remove.
+    pub(crate) fn check_removal(&self, id: &str) -> Result<(), String> {
         if id == "lead" {
             return Err("Lead is required in group chats".into());
         }
+        if !self.marbles.iter().any(|marble| marble.id == id) {
+            return Err("unknown marble".into());
+        }
+        Ok(())
+    }
+
+    /// Remove one marble; returns the conversation it owned, if any.
+    pub fn remove(&mut self, id: &str) -> Result<String, String> {
+        self.check_removal(id)?;
         let index = self
             .marbles
             .iter()

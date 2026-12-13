@@ -679,6 +679,9 @@ def main():
                 event("turn-1", "settled", {"reason": "completed"})
                 reply(running, {"sessionId": SESSION_ID, "settled": True})
         elif method == "shutdown":
+            if STORAGE_DIR:
+                with open(os.path.join(STORAGE_DIR, "fixture-shutdown"), "w", encoding="utf-8") as handle:
+                    handle.write("shutdown")
             reply(identifier, {})
             return
         else:

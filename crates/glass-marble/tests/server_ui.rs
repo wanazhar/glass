@@ -3106,6 +3106,75 @@ fn assert_single_responder_stop_preserves_round(everyone: bool) {
 }
 
 #[test]
+fn rejecting_lead_removal_does_not_stop_its_turn() {
+    if !python3_available() {
+        return;
+    }
+    let fixture =
+        NamedTurnFixture::with_args("lead-remove-rejected", vec!["--group-rounds".into()]);
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, thread) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"group-chats","title":"Keep Lead","group":{"members":["engineer"]}}),
+    );
+    assert_eq!(status, 201);
+    let prompt = "@Lead @Engineer Pause Lead";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"threadId":thread["thread"]["id"],"text":prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let lead = loop {
+        if let Some(task) = fixture.state.lock().unwrap().tasks.iter().find(|task| {
+            task.prompt == prompt && task.marble_id == "lead" && task.status == "running"
+        }) {
+            break task.clone();
+        }
+        assert!(Instant::now() < deadline, "Lead never started");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let (status, body) = fixture.post("/api/prism/marbles/lead/remove", json!({}));
+    assert_eq!(status, 404, "{body}");
+
+    let lane = fixture
+        .state
+        .lock()
+        .unwrap()
+        .conversations
+        .iter()
+        .find(|record| record.id == lead.conversation_id)
+        .map(|record| record.lane)
+        .unwrap_or(0);
+    let sessions = if lane == 0 {
+        fixture.root.join("prism-sessions").join("lead")
+    } else {
+        fixture
+            .root
+            .join("prism-sessions")
+            .join("lead")
+            .join("lanes")
+            .join(lane.to_string())
+    };
+    assert!(
+        !sessions.join("fixture-shutdown").exists(),
+        "a rejected removal shut down Lead's engine"
+    );
+    assert_eq!(
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .tasks
+            .iter()
+            .find(|task| task.id == lead.id)
+            .map(|task| task.status.as_str()),
+        Some("running")
+    );
+}
+
+#[test]
 fn everyone_pass_retracts_the_announced_pending_reply() {
     if !python3_available() {
         return;

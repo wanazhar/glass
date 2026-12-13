@@ -146,11 +146,14 @@ final class MarbleNotificationTests: XCTestCase {
         XCTAssertEqual(navigation.pendingNeedsYou, target)
     }
 
-    func testSpecificMessageSearchIsNotAnInlineTranscriptSurface() {
+    func testSpecificMessageSearchIsAnInlineTranscriptSurface() {
         var navigation = MarbleNavigation()
         navigation.everyonePath = [.searchHit(conversationId: "chat", threadId: nil, entryId: "message")]
 
-        XCTAssertNil(navigation.visibleTranscriptConversation(namedConversation: { _ in nil }, threadConversation: { _ in nil }))
+        XCTAssertEqual(
+            navigation.visibleTranscriptConversation(namedConversation: { _ in nil }, threadConversation: { _ in nil }),
+            "chat"
+        )
     }
 
     func testPrivateCopyOfEveryoneReplyIsMutedWhenEitherChatIsVisible() throws {

@@ -662,15 +662,10 @@ fn question_secret_flags(questions: &Value) -> Vec<bool> {
                 .map(|question| {
                     question["secret"].as_bool() == Some(true)
                         || question["masked"].as_bool() == Some(true)
-                        || question["question"]
-                            .as_str()
-                            .is_some_and(glass_redaction::asks_for_credential)
-                        || (question["question"]
-                            .as_str()
-                            .is_none_or(|text| !glass_redaction::decision_question_opening(text))
-                            && question["header"]
-                                .as_str()
-                                .is_some_and(glass_redaction::asks_for_credential))
+                        || glass_redaction::credential_prompt_present(
+                            question["question"].as_str().unwrap_or_default(),
+                            question["header"].as_str().unwrap_or_default(),
+                        )
                 })
                 .collect()
         })

@@ -26,9 +26,7 @@ fn credential_decision_pattern() -> &'static regex::Regex {
     })
 }
 
-/// Whether this wording opens as a choice or decision rather than a direct
-/// request for a value.
-pub fn decision_question_opening(text: &str) -> bool {
+fn decision_question_opening(text: &str) -> bool {
     credential_decision_pattern().is_match(text)
 }
 
@@ -37,6 +35,17 @@ fn credential_clause_pattern() -> &'static regex::Regex {
     PATTERN.get_or_init(|| {
         regex::Regex::new(r"(?i)[.?!\n;]+|\b(?:then|if so)\b")
             .expect("credential-clause pattern compiles")
+    })
+}
+
+fn credential_label_pattern() -> &'static regex::Regex {
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        let term = CREDENTIAL_TERM;
+        regex::Regex::new(&format!(
+            r"(?i)^\s*(?:(?:your|the|this|that|new|current)\s+){{0,2}}{term}\s*[?.!,:]*\s*$"
+        ))
+        .expect("credential-label pattern compiles")
     })
 }
 
@@ -76,6 +85,17 @@ pub fn asks_for_credential(text: &str) -> bool {
                 .iter()
                 .any(|pattern| pattern.is_match(clause))
     })
+}
+
+/// Whether a question/header pair asks for credential material. A bare
+/// credential label in the header often names the subject of a decision rather
+/// than requesting the value, so a decision-form question takes precedence
+/// over that label. Explicit request wording in either field still counts.
+pub fn credential_prompt_present(question: &str, header: &str) -> bool {
+    asks_for_credential(question)
+        || (asks_for_credential(header)
+            && !(decision_question_opening(question)
+                && credential_label_pattern().is_match(header)))
 }
 
 fn sensitive_key(key: &str) -> bool {
@@ -266,6 +286,23 @@ mod tests {
         ] {
             assert!(!asks_for_credential(text), "{text}");
         }
+    }
+
+    #[test]
+    fn credential_headers_are_read_with_question_context() {
+        assert!(!credential_prompt_present(
+            "Should I reset the password?",
+            "Password"
+        ));
+        assert!(credential_prompt_present(
+            "Should I continue?",
+            "Enter your password"
+        ));
+        assert!(credential_prompt_present(
+            "Should I continue?",
+            "Password, please"
+        ));
+        assert!(credential_prompt_present("Enter it", "Password"));
     }
 
     #[test]

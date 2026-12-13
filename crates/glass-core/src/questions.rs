@@ -26,9 +26,7 @@ impl Question {
     fn is_secret(&self) -> bool {
         self.secret
             || self.masked
-            || glass_redaction::asks_for_credential(&self.question)
-            || (!glass_redaction::decision_question_opening(&self.question)
-                && glass_redaction::asks_for_credential(&self.header))
+            || glass_redaction::credential_prompt_present(&self.question, &self.header)
     }
 }
 #[derive(Deserialize)]
@@ -311,5 +309,17 @@ mod remote_tests {
         })
         .unwrap();
         assert_eq!(output["answers"][0]["answers"][0], "Yes");
+
+        let explicit_header =
+            json!({"questions":[{"question":"Should I continue?","header":"Enter your password"}]});
+        let output = remote(&explicit_header, |shown| {
+            assert_eq!(shown["questions"][0]["secret"], true);
+            Ok(json!({"status":"answered","answers":[{"answers":["hunter2"]}]}))
+        })
+        .unwrap();
+        assert_eq!(
+            output["answers"][0]["answers"][0],
+            glass_redaction::SECRET_ANSWER_PLACEHOLDER
+        );
     }
 }

@@ -878,6 +878,10 @@ pub struct Conversation {
     /// Set when the engine stopped answering; the next turn restarts it first.
     transport_failed: bool,
     stopped: bool,
+    /// Cross-thread stop signal shared with the engine owner. The conversation
+    /// mutex serialises turns, so shutdown cannot wait for that mutex just to
+    /// ask a turn that is waiting for the person to leave its pump loop.
+    shutdown_requested: Arc<AtomicBool>,
     restarts: u64,
     /// Request ids this conversation issued and has not consumed yet.
     ///
@@ -1531,6 +1535,7 @@ impl Conversation {
             device_time_zone: None,
             transport_failed: false,
             stopped: false,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
             restarts: 0,
             instructions: None,
             instructions_fn: None,
@@ -1693,6 +1698,7 @@ impl Conversation {
         )?;
         scoped.product = self.product.clone();
         scoped.store = self.store.clone();
+        scoped.shutdown_requested = Arc::clone(&self.shutdown_requested);
         scoped.model = self.model.clone();
         scoped.card_model.clone_from(&self.card_model);
         scoped.speaker.clone_from(&self.speaker);
@@ -2829,6 +2835,11 @@ impl Conversation {
         let mut tools = ToolRows::default();
         let mut reasoning_started = None;
         loop {
+            if self.shutdown_requested.load(Ordering::Relaxed) {
+                return Err(MarbleError::Protocol(
+                    "host shutdown interrupted the turn".into(),
+                ));
+            }
             let now = Instant::now();
             if let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel) {
                 if let Some((_, grace)) = budget.stop {
@@ -3184,10 +3195,11 @@ impl Conversation {
                     return;
                 }
                 let surface = self.action_surface(&self.active_conversation, &self.active_task);
-                let prompt = crate::human::open_with_surface(
+                let prompt = crate::human::open_with_surface_for_owner(
                     frame["id"].clone(),
                     params,
                     &self.active_conversation,
+                    self.engine_id,
                     &surface,
                 );
                 self.publish_action("human_input", prompt, &surface);
@@ -3212,7 +3224,9 @@ impl Conversation {
     }
 
     fn answer_human_input(&mut self) {
-        for (ticket, request_id, answer) in crate::human::take_answered(&self.active_conversation) {
+        for (ticket, request_id, answer) in
+            crate::human::take_answered_for_owner(&self.active_conversation, self.engine_id)
+        {
             if let crate::human::Answer::DeclinedSecret(turn_id) = &answer
                 && !turn_id.is_empty()
             {
@@ -3235,6 +3249,11 @@ impl Conversation {
             .as_ref()
             .and_then(|channel| channel.try_recv().ok())
         {
+            // The answer endpoint completes before the client can submit a
+            // correction, but this pump may already be between its answer and
+            // steering drains. Re-check at the point of delivery so that
+            // causally earlier answer can never be overtaken by the steer.
+            self.answer_human_input();
             if let Err(reason) = steer_allowed(
                 &request.conversation_id,
                 &request.task_id,
@@ -3952,7 +3971,12 @@ impl Conversation {
         state.control.use_grants(tool, path);
     }
 
+    pub(crate) fn shutdown_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown_requested)
+    }
+
     pub fn shutdown(&mut self) -> Result<(), MarbleError> {
+        self.shutdown_requested.store(true, Ordering::Relaxed);
         self.stopped = true;
         self.clear_runtime_failure();
         let shutdown_id = self
@@ -5133,14 +5157,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn browser_control_conversation(
+    fn control_test_conversation(
         root: &Path,
         workspace: &Path,
-        browser: Arc<crate::browser::BrowserPool>,
         approvals: ApprovalInbox,
         events: EventBus,
     ) -> Conversation {
-        let router = ToolRouter::new(workspace).unwrap().with_browser(browser);
+        let router = ToolRouter::new(workspace).unwrap();
         let mut state = ProductState::default();
         state.control.profile = crate::control::ControlProfile::Workspace;
         let product = Arc::new(Mutex::new(state));
@@ -5183,12 +5206,91 @@ mod tests {
             device_time_zone: None,
             transport_failed: false,
             stopped: false,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
             restarts: 0,
             outstanding: Vec::new(),
             buffered: VecDeque::new(),
             instructions: None,
             instructions_fn: None,
         }
+    }
+
+    #[cfg(unix)]
+    fn browser_control_conversation(
+        root: &Path,
+        workspace: &Path,
+        browser: Arc<crate::browser::BrowserPool>,
+        approvals: ApprovalInbox,
+        events: EventBus,
+    ) -> Conversation {
+        let mut conversation = control_test_conversation(root, workspace, approvals, events);
+        conversation.router = conversation.router.clone().with_browser(browser);
+        conversation
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn steering_delivery_rechecks_answers_so_an_answer_cannot_be_overtaken() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-answer-steer-order-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let writes = root.join("runtime-writes.jsonl");
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        conversation.client = {
+            let mut command = std::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg("cat > \"$0\"")
+                .arg(&writes)
+                .current_dir(&workspace)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            RuntimeClient::spawn_command(command).unwrap()
+        };
+        let surface = crate::state::ActionSurface::direct("chat-1");
+        let prompt = crate::human::open_with_surface_for_owner(
+            json!("human-ordered"),
+            &json!({
+                "sessionId": "session-ordered",
+                "turnId": "task-1",
+                "kind": "question",
+                "questions": [{"question": "Continue?", "options": [{"label": "Yes"}]}]
+            }),
+            "chat-1",
+            conversation.engine_id,
+            &surface,
+        );
+        crate::human::answer_questions(
+            prompt["ticket"].as_str().unwrap(),
+            vec![vec!["Yes".into()]],
+        )
+        .unwrap();
+        let (steer_tx, steer_rx) = mpsc::channel();
+        steer_tx
+            .send(SteerRequest {
+                conversation_id: "chat-1".into(),
+                task_id: "task-1".into(),
+                text: "finish with that answer".into(),
+            })
+            .unwrap();
+        conversation.steering = Some(steer_rx);
+
+        conversation.drain_steering(&mut Vec::new());
+        drop(conversation);
+
+        let written = std::fs::read_to_string(&writes).unwrap();
+        let answer_at = written.find("human-ordered").expect("answer was written");
+        let steer_at = written.find("turn/steer").expect("steer was written");
+        assert!(answer_at < steer_at, "{written}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -5505,6 +5607,7 @@ for line in sys.stdin:
             device_time_zone: None,
             transport_failed: false,
             stopped: false,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
             restarts: 0,
             outstanding: Vec::new(),
             buffered: VecDeque::new(),

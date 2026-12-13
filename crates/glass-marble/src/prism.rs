@@ -1305,6 +1305,7 @@ pub struct PrismPool {
 
 struct PrismEngine {
     conversation: Arc<Mutex<Conversation>>,
+    shutdown: Arc<AtomicBool>,
     steer: mpsc::Sender<SteerRequest>,
 }
 
@@ -2599,6 +2600,7 @@ impl PrismPool {
                 tag_runtime_command(&mut command, &respawn_marble, slot);
                 command
             });
+        let shutdown = conversation.shutdown_handle();
         let engine = Arc::new(Mutex::new(conversation));
         let watched = Arc::downgrade(&engine);
         let state = Arc::downgrade(&self.state);
@@ -2632,6 +2634,7 @@ impl PrismPool {
         }
         slots[slot] = Some(PrismEngine {
             conversation: Arc::clone(&engine),
+            shutdown,
             steer,
         });
         tracing::info!(marble = %marble.name, slot, workspace = %root.display(), "started a prism engine");
@@ -3497,6 +3500,7 @@ impl PrismPool {
             .unwrap_or_else(|error| error.into_inner())
             .remove(id);
         for engine in engine.into_iter().flatten().flatten() {
+            engine.shutdown.store(true, Ordering::Relaxed);
             let mut guard = engine
                 .conversation
                 .lock()
@@ -3518,6 +3522,7 @@ impl PrismPool {
             .into_iter()
             .flat_map(|(id, slots)| slots.into_iter().flatten().map(move |e| (id.clone(), e)))
         {
+            engine.shutdown.store(true, Ordering::Relaxed);
             let mut guard = engine
                 .conversation
                 .lock()

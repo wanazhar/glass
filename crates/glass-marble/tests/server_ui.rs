@@ -11559,3 +11559,36 @@ fn answer_then_steer_and_follow_up_are_accepted_while_the_turn_resumes() {
     let steer_at = order.find("steer").expect("steer was delivered");
     assert!(answer_at < steer_at, "{order}");
 }
+
+#[test]
+fn shutdown_releases_a_turn_waiting_for_human_input() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_persistence(
+        "human-shutdown",
+        vec!["--pause-for-human".into()],
+        true,
+    );
+    let events = fixture.events.subscribe();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": "Wait for an answer"}),
+    );
+    assert_eq!(status, 202, "{body}");
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the question reaches the product event stream");
+        if event.kind == "human_input" {
+            break;
+        }
+    }
+
+    let started = Instant::now();
+    drop(fixture);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown waited for an unanswered human-input turn"
+    );
+}

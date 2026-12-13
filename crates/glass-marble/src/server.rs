@@ -8100,7 +8100,7 @@ mod tests {
     fn human_input_prompts_and_memory_items_use_the_visible_everyone_chat() {
         let mut snapshot = everyone_action_surface_fixture();
         let surface = snapshot.action_surface("everyone-session-thread-1__lead", "task-1");
-        let prompt = crate::human::open_with_surface(
+        let prompt = crate::human::open_with_surface_for_owner(
             json!("request-1"),
             &json!({
                 "sessionId": "everyone-session-thread-1__lead",
@@ -8108,6 +8108,7 @@ mod tests {
                 "questions": [{"question": "Continue?"}],
             }),
             "everyone-session-thread-1__lead",
+            0,
             &surface,
         );
         assert_eq!(prompt["conversationId"], "everyone");

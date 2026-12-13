@@ -22,6 +22,7 @@ pub enum Answer {
 struct Pending {
     request_id: Value,
     conversation_id: String,
+    owner_key: u64,
     turn_id: String,
     prompt: Value,
     answer: Option<Answer>,
@@ -98,24 +99,35 @@ pub fn ticket_has_secret_answers(ticket: &str) -> bool {
 
 /// Hold Core's request and return the prompt the app shows.
 pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
-    open_inner(request_id, params, conversation_id, None)
+    open_inner(request_id, params, conversation_id, 0, None)
 }
 
-/// Hold Core's request while presenting it in the user-facing chat surface.
-/// The engine session remains the owner that may consume the answer.
-pub(crate) fn open_with_surface(
+/// Hold Core's request for one exact host conversation object. Conversation
+/// ids are product routing keys, not object identities: tests and embedded
+/// hosts can run independent engines whose runtimes reuse the same durable id.
+/// Without this key, whichever engine pumps first can consume another owner's
+/// answer and leave the question's real owner waiting forever.
+pub(crate) fn open_with_surface_for_owner(
     request_id: Value,
     params: &Value,
     owner_conversation_id: &str,
+    owner_key: u64,
     surface: &crate::state::ActionSurface,
 ) -> Value {
-    open_inner(request_id, params, owner_conversation_id, Some(surface))
+    open_inner(
+        request_id,
+        params,
+        owner_conversation_id,
+        owner_key,
+        Some(surface),
+    )
 }
 
 fn open_inner(
     request_id: Value,
     params: &Value,
     owner_conversation_id: &str,
+    owner_key: u64,
     surface: Option<&crate::state::ActionSurface>,
 ) -> Value {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
@@ -146,6 +158,7 @@ fn open_inner(
         Pending {
             request_id,
             conversation_id: owner_conversation_id.to_owned(),
+            owner_key,
             turn_id,
             prompt: prompt.clone(),
             answer: None,
@@ -254,11 +267,23 @@ pub fn answer_questions(ticket: &str, answers: Vec<Vec<String>>) -> Result<(), &
 
 /// Answered requests that belong to `conversation_id`, removed from the queue.
 pub fn take_answered(conversation_id: &str) -> Vec<(String, Value, Answer)> {
+    take_answered_for_owner(conversation_id, 0)
+}
+
+/// Answered requests owned by one exact conversation object, removed from the
+/// queue. The conversation id remains part of the key because owner `0` is
+/// shared by direct registry users in tests and diagnostics.
+pub(crate) fn take_answered_for_owner(
+    conversation_id: &str,
+    owner_key: u64,
+) -> Vec<(String, Value, Answer)> {
     let mut map = pending_map();
     let ready: Vec<String> = map
         .iter()
         .filter(|(_, pending)| {
-            pending.conversation_id == conversation_id && pending.answer.is_some()
+            pending.conversation_id == conversation_id
+                && pending.owner_key == owner_key
+                && pending.answer.is_some()
         })
         .map(|(ticket, _)| ticket.clone())
         .collect();
@@ -410,6 +435,28 @@ mod tests {
         );
         assert_eq!(frame["result"]["answers"][1]["answers"][0], "Staging");
         assert_eq!(frame["result"]["answers"][2]["answers"][0], "Yes");
+    }
+
+    #[test]
+    fn one_engine_cannot_take_an_answer_for_a_shared_conversation_id() {
+        let params = json!({
+            "sessionId": "s-owner-key", "turnId": "t-owner-key", "kind": "question",
+            "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
+            "questions": [{"question": "Continue?", "options": [{"label": "Yes"}]}]
+        });
+        let surface = crate::state::ActionSurface::direct("chat-owner-key");
+        let prompt = open_with_surface_for_owner(
+            json!("human-owner-key"),
+            &params,
+            "chat-owner-key",
+            42,
+            &surface,
+        );
+        let ticket = prompt["ticket"].as_str().unwrap().to_owned();
+        answer_questions(&ticket, vec![vec!["Yes".into()]]).unwrap();
+        assert!(take_answered_for_owner("chat-owner-key", 43).is_empty());
+        assert!(take_answered_for_owner("chat-owner-key", 0).is_empty());
+        assert_eq!(take_answered_for_owner("chat-owner-key", 42).len(), 1);
     }
 
     #[test]

@@ -296,6 +296,24 @@ pub(crate) fn take_answered_for_owner(
         .collect()
 }
 
+/// Drop every request owned by one conversation object, returning their
+/// tickets. Shutdown uses this because no pump remains to deliver even an
+/// answer that races with the stop.
+pub(crate) fn close_for_owner(conversation_id: &str, owner_key: u64) -> Vec<String> {
+    let mut map = pending_map();
+    let tickets: Vec<String> = map
+        .iter()
+        .filter(|(_, pending)| {
+            pending.conversation_id == conversation_id && pending.owner_key == owner_key
+        })
+        .map(|(ticket, _)| ticket.clone())
+        .collect();
+    tickets
+        .into_iter()
+        .filter_map(|ticket| map.remove(&ticket).map(|_| ticket))
+        .collect()
+}
+
 /// Drop a request Core withdrew. Returns whether it was still open.
 pub fn close(ticket: &str) -> bool {
     pending_map().remove(ticket).is_some()

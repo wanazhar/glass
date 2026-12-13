@@ -29,6 +29,10 @@ impl Question {
             || glass_redaction::asks_for_credential(&self.question)
             || glass_redaction::asks_for_credential(&self.header)
     }
+
+    fn redacts_answer(&self, answer: &str) -> bool {
+        self.is_secret() && !self.options.iter().any(|option| option.label == answer)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,7 +170,13 @@ pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Valu
         if q.is_secret() {
             selected = selected
                 .iter()
-                .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
+                .map(|answer| {
+                    if q.redacts_answer(answer) {
+                        glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned()
+                    } else {
+                        answer.clone()
+                    }
+                })
                 .collect();
         }
         answers.push(json!({"question":q.question,"answers":selected}));
@@ -211,7 +221,16 @@ pub fn remote(
         let presented: Vec<Value> = if question.is_secret() {
             selected
                 .iter()
-                .map(|_| json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER))
+                .map(|answer| {
+                    if answer
+                        .as_str()
+                        .is_some_and(|answer| !question.redacts_answer(answer))
+                    {
+                        answer.clone()
+                    } else {
+                        json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER)
+                    }
+                })
                 .collect()
         } else {
             selected.clone()
@@ -302,5 +321,12 @@ mod remote_tests {
             output["answers"][0]["answers"][0],
             glass_redaction::SECRET_ANSWER_PLACEHOLDER
         );
+
+        let decision = json!({"questions":[{"question":"Should I reset the password?","options":[{"label":"Yes"},{"label":"No"}]}]});
+        let output = remote(&decision, |_| {
+            Ok(json!({"status":"answered","answers":[{"answers":["Yes"]}]}))
+        })
+        .unwrap();
+        assert_eq!(output["answers"][0]["answers"][0], "Yes");
     }
 }

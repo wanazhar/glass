@@ -1692,6 +1692,9 @@ impl MarbleServer {
     ///
     /// Remove its registered chat and recovered history targeting it.
     fn remove_marble(&self, id: &str) -> Response {
+        if let Err(message) = self.lock_state().prism.check_removal(id) {
+            return Response::json(404, json!({"error": "unknown_marble", "message": message}));
+        }
         if let Some(pool) = &self.prism {
             pool.shutdown_marble(id);
         }

@@ -351,6 +351,19 @@ fn x11_client_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+type X11ErrorHandler = unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32;
+
+/// Xlib reports asynchronous stale-window races through a process-wide error
+/// callback whose default can terminate the desktop service. The synchronous
+/// callers already inspect their status returns, so X errors only need to be
+/// absorbed rather than treated as process-fatal.
+unsafe extern "C" fn ignore_x11_error(
+    _display: *mut std::ffi::c_void,
+    _event: *mut std::ffi::c_void,
+) -> i32 {
+    0
+}
+
 struct X11Client {
     _x11: *mut std::ffi::c_void,
     open_display: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void,
@@ -370,6 +383,7 @@ struct X11Client {
     free: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
     set_authorization:
         unsafe extern "C" fn(*const std::ffi::c_char, i32, *const std::ffi::c_char, i32),
+    set_error_handler: unsafe extern "C" fn(Option<X11ErrorHandler>) -> Option<X11ErrorHandler>,
     default_root_window: unsafe extern "C" fn(*mut std::ffi::c_void) -> u64,
 }
 
@@ -392,7 +406,7 @@ impl X11Client {
                 return Err("libX11 is unavailable".into());
             }
             let _ = c_char::default;
-            Ok(Self {
+            let client = Self {
                 _x11: x11,
                 open_display: symbol(x11, c"XOpenDisplay")?,
                 close_display: symbol(x11, c"XCloseDisplay")?,
@@ -403,8 +417,11 @@ impl X11Client {
                 query_tree: symbol(x11, c"XQueryTree")?,
                 free: symbol(x11, c"XFree")?,
                 set_authorization: symbol(x11, c"XSetAuthorization")?,
+                set_error_handler: symbol(x11, c"XSetErrorHandler")?,
                 default_root_window: symbol(x11, c"XDefaultRootWindow")?,
-            })
+            };
+            (client.set_error_handler)(Some(ignore_x11_error));
+            Ok(client)
         }
     }
 

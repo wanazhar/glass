@@ -302,8 +302,24 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     var isSecret: Bool {
         secret == true
             || masked == true
-            || Self.asksForCredential(question)
-            || (!Self.decisionQuestionOpening(question) && Self.asksForCredential(header ?? ""))
+            || Self.credentialPromptPresent(question: question, header: header ?? "")
+    }
+
+    private static var credentialTerm: String {
+        #"(?:password|passphrase|passwd|passcode|secret|token|pin|key|api[-_ ]?key|credential|otp|2fa|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code)"#
+    }
+
+    private static func credentialPromptPresent(question: String, header: String) -> Bool {
+        asksForCredential(question)
+            || (asksForCredential(header)
+                && !(decisionQuestionOpening(question) && credentialLabelOnly(header)))
+    }
+
+    private static func credentialLabelOnly(_ text: String) -> Bool {
+        let pattern = #"(?i)^\s*(?:(?:your|the|this|that|new|current)\s+){0,2}"#
+            + credentialTerm
+            + #"\s*[?.!,:]*\s*$"#
+        return text.range(of: pattern, options: .regularExpression) != nil
     }
 
     private static func decisionQuestionOpening(_ text: String) -> Bool {
@@ -314,7 +330,7 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     }
 
     private static func asksForCredential(_ text: String) -> Bool {
-        let term = #"(?:password|passphrase|passwd|passcode|secret|token|pin|key|api[-_ ]?key|credential|otp|2fa|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code)"#
+        let term = credentialTerm
         let requests = [
             #"(?i)\b(?:enter|type|provide|paste|input|supply|share|send|give|submit|confirm)\b[^?.!\n]{0,80}\b"# + term + #"\b"#,
             #"(?i)\bwhat(?:['’]s|s|\s+is)\s+(?:(?:your|the|this|that)\s+)?(?:[\w-]+\s+){0,2}\b"# + term + #"\b"#,

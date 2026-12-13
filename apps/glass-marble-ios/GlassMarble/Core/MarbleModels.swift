@@ -94,8 +94,13 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var arguments: MarbleJSON
     /// Set when another chat also has work in this call's path.
     var conflict: String?
-    /// The chat whose turn waits on this decision.
+    /// The user-facing chat whose turn waits on this decision.
     var conversationId: String? = nil
+    var taskId: String? = nil
+    var threadId: String? = nil
+    var agentId: String? = nil
+    var agentName: String? = nil
+    var engineConversationId: String? = nil
     var category: MarbleNeedsYouCategory? = nil
     var detail: String? = nil
     var reason: String? = nil
@@ -105,7 +110,8 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var id: String { requestId }
 
     private enum CodingKeys: String, CodingKey {
-        case requestId, callId, tool, arguments, conflict, conversationId, category, detail, reason, signIn, rememberable
+        case requestId, callId, tool, arguments, conflict, conversationId, taskId, threadId, agentId, agentName,
+             engineConversationId, category, detail, reason, signIn, rememberable
     }
 
     init(
@@ -119,6 +125,11 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         detail: String? = nil,
         reason: String? = nil,
         signIn: MarbleApprovalSignIn? = nil,
+        taskId: String? = nil,
+        threadId: String? = nil,
+        agentId: String? = nil,
+        agentName: String? = nil,
+        engineConversationId: String? = nil,
         rememberable: Bool = true
     ) {
         self.requestId = requestId
@@ -131,6 +142,11 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         self.detail = detail
         self.reason = reason
         self.signIn = signIn
+        self.taskId = taskId
+        self.threadId = threadId
+        self.agentId = agentId
+        self.agentName = agentName
+        self.engineConversationId = engineConversationId
         self.rememberable = rememberable
     }
 
@@ -142,6 +158,11 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         arguments = try container.decode(MarbleJSON.self, forKey: .arguments)
         conflict = try container.decodeIfPresent(String.self, forKey: .conflict)
         conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId)
+        taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
+        threadId = try container.decodeIfPresent(String.self, forKey: .threadId)
+        agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
+        agentName = try container.decodeIfPresent(String.self, forKey: .agentName)
+        engineConversationId = try container.decodeIfPresent(String.self, forKey: .engineConversationId)
         category = try container.decodeIfPresent(MarbleNeedsYouCategory.self, forKey: .category)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
@@ -277,6 +298,9 @@ struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var operation: String?
     var expiresAtMs: Double?
     var maxBytes: Int?
+    var agentId: String?
+    var agentName: String?
+    var engineConversationId: String?
     var questions: [MarbleHumanQuestion]?
     var id: String { ticket }
     var host: String { URLComponents(string: destination)?.host ?? destination }
@@ -1056,13 +1080,14 @@ struct MarbleDeletedChat: Decodable, Identifiable, Equatable {
 
 struct MarbleEventTimestamp: Decodable, Equatable {
     var iso8601: String?
+    var milliseconds: UInt64?
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
         if let string = try? value.decode(String.self) {
             iso8601 = string
-        } else if (try? value.decode(Double.self)) != nil {
-            iso8601 = nil
+        } else if let number = try? value.decode(Double.self) {
+            milliseconds = UInt64(max(0, number))
         } else {
             throw DecodingError.typeMismatch(
                 String.self,
@@ -1541,6 +1566,10 @@ struct MarblePruningProposal: Decodable, Identifiable, Equatable {
     var owner: String
     var taskId: String
     var itemIds: [String]
+    var conversationId: String?
+    var threadId: String?
+    var agentId: String?
+    var agentName: String?
 }
 
 struct MarbleMemoryConsent: Decodable, Identifiable, Equatable {
@@ -1548,6 +1577,9 @@ struct MarbleMemoryConsent: Decodable, Identifiable, Equatable {
     var owner: String
     var threadId: String
     var taskId: String
+    var conversationId: String?
+    var agentId: String?
+    var agentName: String?
 }
 
 /// Something Marble noticed and wants permission to keep.
@@ -1557,6 +1589,9 @@ struct MarbleMemorySuggestion: Decodable, Identifiable, Equatable {
     var kind: String
     var reason: String
     var conversationId: String? = nil
+    var threadId: String? = nil
+    var agentId: String? = nil
+    var agentName: String? = nil
 }
 
 struct MarbleMemory: Decodable, Equatable {

@@ -342,6 +342,12 @@ pub struct MemorySuggestion {
     pub created_at: u64,
     #[serde(default)]
     pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 /// Durable memory document.
@@ -908,6 +914,38 @@ impl MemoryState {
         reason: &str,
         conversation_id: &str,
     ) -> Option<MemorySuggestion> {
+        self.suggest_with_metadata(text, kind, reason, conversation_id, None, None, None)
+    }
+
+    pub(crate) fn suggest_on_surface(
+        &mut self,
+        text: &str,
+        kind: &str,
+        reason: &str,
+        surface: &crate::state::ActionSurface,
+    ) -> Option<MemorySuggestion> {
+        self.suggest_with_metadata(
+            text,
+            kind,
+            reason,
+            &surface.conversation_id,
+            surface.thread_id.as_deref(),
+            surface.agent_id.as_deref(),
+            surface.agent_name.as_deref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn suggest_with_metadata(
+        &mut self,
+        text: &str,
+        kind: &str,
+        reason: &str,
+        conversation_id: &str,
+        thread_id: Option<&str>,
+        agent_id: Option<&str>,
+        agent_name: Option<&str>,
+    ) -> Option<MemorySuggestion> {
         let text = normalize(text);
         if text.is_empty() || text.chars().count() > MAX_FACT_CHARS {
             return None;
@@ -931,6 +969,9 @@ impl MemoryState {
             reason: reason.to_string(),
             created_at: now_millis(),
             conversation_id: conversation_id.to_string(),
+            thread_id: thread_id.map(str::to_owned),
+            agent_id: agent_id.map(str::to_owned),
+            agent_name: agent_name.map(str::to_owned),
         };
         self.suggestions.push(suggestion.clone());
         Some(suggestion)

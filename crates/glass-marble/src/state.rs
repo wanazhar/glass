@@ -333,6 +333,61 @@ pub struct TaskRecord {
     pub routine_id: String,
 }
 
+/// The user-facing chat a human-action item belongs to. Engine sessions for
+/// Everyone, group threads, and routed helper work are internal; surfaces and
+/// notifications need the chat the person is actually watching.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ActionSurface {
+    pub conversation_id: String,
+    pub thread_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub engine_conversation_id: Option<String>,
+}
+
+impl ActionSurface {
+    pub(crate) fn direct(conversation_id: &str) -> Self {
+        let thread_id = crate::everyone::scoped_thread(conversation_id).map(str::to_owned);
+        let agent_id = crate::everyone::session_speaker(conversation_id).map(str::to_owned);
+        let surface = if crate::everyone::is_thread_scoped_session(conversation_id) {
+            if crate::everyone::group_session_thread(conversation_id).is_some() {
+                crate::threads::GROUP_CONVERSATION
+            } else {
+                crate::everyone::EVERYONE_CONVERSATION
+            }
+        } else {
+            conversation_id
+        };
+        Self {
+            conversation_id: surface.to_owned(),
+            thread_id,
+            agent_id: agent_id.clone(),
+            agent_name: agent_id,
+            engine_conversation_id: (surface != conversation_id)
+                .then(|| conversation_id.to_owned()),
+        }
+    }
+
+    pub(crate) fn annotate(&self, value: &mut Value) {
+        if !value.is_object() {
+            return;
+        }
+        value["conversationId"] = json!(self.conversation_id);
+        if let Some(thread) = &self.thread_id {
+            value["threadId"] = json!(thread);
+        }
+        if let Some(agent) = &self.agent_id {
+            value["agentId"] = json!(agent);
+        }
+        if let Some(name) = &self.agent_name {
+            value["agentName"] = json!(name);
+        }
+        if let Some(engine) = &self.engine_conversation_id {
+            value["engineConversationId"] = json!(engine);
+        }
+    }
+}
+
 /// One inbound runtime tool request awaiting an explicit host decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -345,9 +400,20 @@ pub struct PendingApproval {
     /// say what approving would do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<String>,
-    /// The chat whose turn is waiting on this decision.
+    /// The user-facing chat whose turn is waiting on this decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// The internal engine session, kept only when it differs from the chat id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -696,6 +762,65 @@ pub struct ProductState {
 }
 
 impl ProductState {
+    /// Resolve the surface metadata a human-action item should carry. Thread-
+    /// scoped engine sessions are implementation details; the action belongs to
+    /// the Everyone plane, the group thread, or the explicit chat that asked for
+    /// the work.
+    pub(crate) fn action_surface(&self, conversation_id: &str, task_id: &str) -> ActionSurface {
+        let mut surface = ActionSurface::direct(conversation_id);
+        if let Some(thread) = self.task_threads.get(task_id) {
+            surface.thread_id = Some(thread.clone());
+        }
+        if crate::everyone::is_thread_scoped_session(conversation_id)
+            && let Some(thread) = surface
+                .thread_id
+                .as_deref()
+                .and_then(|id| self.threads.iter().find(|thread| thread.id == id))
+        {
+            surface.conversation_id = thread.conversation_id.clone();
+        }
+        let task_agent = self
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(|task| task.marble_id.trim())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let record_agent = self
+            .conversations
+            .iter()
+            .find(|record| record.id == conversation_id)
+            .and_then(|record| record.marble_id.clone())
+            .filter(|id| !id.trim().is_empty());
+        let owner_agent = self
+            .prism
+            .owner_of(conversation_id)
+            .or_else(|| self.prism.owner_of(&surface.conversation_id))
+            .map(|agent| agent.id.clone());
+        if let Some(agent) = task_agent
+            .or_else(|| surface.agent_id.clone())
+            .or(record_agent)
+            .or(owner_agent)
+        {
+            surface.agent_name = Some(
+                self.prism
+                    .get(&agent)
+                    .map(|marble| marble.name.clone())
+                    .unwrap_or_else(|| {
+                        if agent == "marble" {
+                            self.prism.default_marble().name
+                        } else {
+                            agent.clone()
+                        }
+                    }),
+            );
+            surface.agent_id = Some(agent);
+        }
+        surface.engine_conversation_id =
+            (surface.conversation_id != conversation_id).then(|| conversation_id.to_owned());
+        surface
+    }
+
     pub(crate) fn retain_deleted_chat(
         &mut self,
         id: &str,
@@ -1294,19 +1419,48 @@ impl ProductState {
     }
 
     pub fn push_transcript(&mut self, mut entry: TranscriptEntry) {
-        let pending = matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
+        let key = format!("task:{}", entry.task_id);
+        let mention_ordered = entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
+            && matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
+            && self
+                .everyone_orders
+                .values()
+                .any(|order| order.contains(&key));
+        let pending_index = matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
             .then(|| {
-                self.transcript.iter().find(|previous| {
+                self.transcript.iter().position(|previous| {
                     previous.kind == "pending"
                         && previous.conversation_id == entry.conversation_id
                         && previous.task_id == entry.task_id
                 })
             })
             .flatten();
-        let replacing_pending = pending.is_some();
-        if let Some(previous) = pending {
+        if mention_ordered {
+            // A same-message mention round is the one place Everyone keeps
+            // mention order. While a later mention waits its turn, its
+            // placeholder must remain visible as the active working row; when
+            // the round flushes, recursion removes it and appends the settled
+            // reply at the live tail.
+            if let Some(index) = pending_index {
+                entry.id = self.transcript[index].id.clone();
+                entry.thread_id = self.transcript[index].thread_id.clone();
+            }
+            self.everyone_ready.insert(key, entry);
+            self.flush_everyone();
+            return;
+        }
+        let replacing_pending = pending_index.is_some()
+            && entry.conversation_id != crate::everyone::EVERYONE_CONVERSATION;
+        if let Some(index) = pending_index {
+            let previous = if replacing_pending {
+                self.transcript[index].clone()
+            } else {
+                self.transcript.remove(index)
+            };
             entry.id = previous.id.clone();
-            entry.at = previous.at;
+            if replacing_pending {
+                entry.at = previous.at;
+            }
             entry.thread_id = previous.thread_id.clone();
         }
         if entry.kind == "user"
@@ -1381,20 +1535,11 @@ impl ProductState {
                 entry.thread_id = Some(thread);
             }
         }
-        let key = format!("task:{}", entry.task_id);
-        if entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
-            && !replacing_pending
-            && matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
-            && self
-                .everyone_orders
-                .values()
-                .any(|order| order.contains(&key))
-        {
-            self.everyone_ready.insert(key, entry);
-            self.flush_everyone();
-            return;
-        }
         let thread = entry.thread_id.clone();
+        let visible_everyone_reply = (entry.conversation_id
+            == crate::everyone::EVERYONE_CONVERSATION
+            && matches!(entry.kind.as_str(), "assistant" | "failure" | "system"))
+        .then(|| (entry.id.clone(), entry.task_id.clone()));
         if let Some(send) = self
             .client_sends
             .iter_mut()
@@ -1443,6 +1588,7 @@ impl ProductState {
                 }
             }
         } else if entry.kind == "tool"
+            && entry.conversation_id != crate::everyone::EVERYONE_CONVERSATION
             && !entry.task_id.is_empty()
             && let Some(pending_index) = self.transcript.iter().position(|existing| {
                 existing.kind == "pending"
@@ -1455,11 +1601,46 @@ impl ProductState {
         } else {
             self.transcript.push(entry);
         }
+        if let Some((reply_id, task_id)) = visible_everyone_reply {
+            self.pair_everyone_reasoning_with_reply(&reply_id, &task_id);
+        }
         if let Some(id) = thread {
             if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
                 thread.last_activity_at = thread.last_activity_at.max(now_millis());
             }
             self.refresh_thread(&id);
+        }
+    }
+
+    fn pair_everyone_reasoning_with_reply(&mut self, reply_id: &str, task_id: &str) {
+        if task_id.is_empty() {
+            return;
+        }
+        let mut reasoning = Vec::new();
+        let mut index = 0;
+        while index < self.transcript.len() {
+            if self.transcript[index].conversation_id == crate::everyone::EVERYONE_CONVERSATION
+                && self.transcript[index].task_id == task_id
+                && self.transcript[index].kind == "reasoning"
+            {
+                reasoning.push(self.transcript.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        if reasoning.is_empty() {
+            return;
+        }
+        if let Some(reply_index) = self
+            .transcript
+            .iter()
+            .position(|entry| entry.id == reply_id)
+        {
+            for (offset, entry) in reasoning.into_iter().enumerate() {
+                self.transcript.insert(reply_index + offset, entry);
+            }
+        } else {
+            self.transcript.extend(reasoning);
         }
     }
 
@@ -1881,6 +2062,68 @@ mod tests {
         let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
         assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
+    #[test]
+    fn action_surface_maps_thread_scoped_engine_sessions_to_their_chat() {
+        let mut state = super::ProductState::default();
+        state.threads.push(crate::threads::Thread {
+            id: "thread-1".into(),
+            conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+            ..Default::default()
+        });
+        state
+            .task_threads
+            .insert("task-1".into(), "thread-1".into());
+        state.tasks.push(super::TaskRecord {
+            id: "task-1".into(),
+            conversation_id: "everyone-session-thread-1__lead".into(),
+            marble_id: "lead".into(),
+            ..Default::default()
+        });
+
+        let surface = state.action_surface("everyone-session-thread-1__lead", "task-1");
+        assert_eq!(surface.conversation_id, "everyone");
+        assert_eq!(surface.thread_id.as_deref(), Some("thread-1"));
+        assert_eq!(surface.agent_id.as_deref(), Some("lead"));
+        assert_eq!(
+            surface.engine_conversation_id.as_deref(),
+            Some("everyone-session-thread-1__lead")
+        );
+
+        state.threads.push(crate::threads::Thread {
+            id: "group-thread-1".into(),
+            conversation_id: crate::threads::GROUP_CONVERSATION.into(),
+            ..Default::default()
+        });
+        state
+            .task_threads
+            .insert("task-2".into(), "group-thread-1".into());
+        state.tasks.push(super::TaskRecord {
+            id: "task-2".into(),
+            conversation_id: "everyone-session-group-thread-1__lead".into(),
+            marble_id: "lead".into(),
+            ..Default::default()
+        });
+        let group = state.action_surface("everyone-session-group-thread-1__lead", "task-2");
+        assert_eq!(group.conversation_id, crate::threads::GROUP_CONVERSATION);
+        assert_eq!(group.thread_id.as_deref(), Some("group-thread-1"));
+
+        let ticket = state.action_surface("ticket-session-group-thread-1__lead", "task-2");
+        assert_eq!(ticket.conversation_id, crate::threads::GROUP_CONVERSATION);
+        assert_eq!(ticket.thread_id.as_deref(), Some("group-thread-1"));
+
+        state.threads.push(crate::threads::Thread {
+            id: "thread-direct".into(),
+            conversation_id: "chat-direct".into(),
+            ..Default::default()
+        });
+        state
+            .task_threads
+            .insert("task-3".into(), "thread-direct".into());
+        let direct = state.action_surface("ticket-session-thread-direct__lead", "task-3");
+        assert_eq!(direct.conversation_id, "chat-direct");
+        assert_eq!(direct.thread_id.as_deref(), Some("thread-direct"));
     }
 
     fn row(id: &str, kind: &str, task: &str) -> super::TranscriptEntry {
@@ -2469,7 +2712,7 @@ mod tests {
             let row = state.transcript.iter().find(|e| e.id == slot.id).unwrap();
             assert_eq!(row.kind, "failure");
             assert_eq!(row.task_id, "queued-default");
-            assert_eq!(row.at, slot.at);
+            assert!(row.at >= slot.at);
             assert_eq!(row.thread_id, slot.thread_id);
             assert!(row.failure.as_ref().unwrap().retryable);
             assert!(state.everyone_pending.is_empty());
@@ -2789,6 +3032,40 @@ mod everyone_tests {
         assert_eq!(state.prune_everyone_entries(), 2);
         let left = everyone_in(&state);
         assert_eq!(left.len(), 3, "{left:?}");
+    }
+
+    #[test]
+    fn everyone_tool_rows_append_chronologically_at_the_tail() {
+        let mut state = ProductState::default();
+        for (text, kind, task, at) in [
+            ("first question", "user", "task-a", 1),
+            ("working", "pending", "task-a", 2),
+            ("second question", "user", "task-b", 3),
+            ("read /etc/resolv.conf", "tool", "task-a", 4),
+        ] {
+            state.push_transcript(TranscriptEntry {
+                conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+                kind: kind.into(),
+                text: text.into(),
+                task_id: task.into(),
+                at,
+                ..Default::default()
+            });
+        }
+        let order: Vec<_> = state
+            .transcript
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "first question",
+                "working",
+                "second question",
+                "read /etc/resolv.conf"
+            ]
+        );
     }
 
     #[test]

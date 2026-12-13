@@ -106,6 +106,22 @@ impl Lifecycle {
     }
 }
 
+fn gnome_bwrap_isolation_args() -> Vec<&'static str> {
+    vec![
+        "--bind",
+        "/",
+        "/",
+        "--dev-bind",
+        "/dev",
+        "/dev",
+        "--tmpfs",
+        "/run/systemd",
+        "--ro-bind-try",
+        "/run/systemd/resolve",
+        "/run/systemd/resolve",
+    ]
+}
+
 pub(super) fn start_session_with_environment(
     workspace: &Path,
     root: &Path,
@@ -285,19 +301,8 @@ fn start_session_impl(
         .map_err(|error| format!("Creating private desktop startup log: {error}"))?;
     // A private runtime view makes GNOME use its supported non-logind path.
     // This changes no host services and keeps the real workspace accessible.
-    let mut isolated_args = vec![
-        "--bind",
-        "/",
-        "/",
-        "--dev-bind",
-        "/dev",
-        "/dev",
-        "--tmpfs",
-        "/run/systemd",
-        "--die-with-parent",
-        "--",
-        "dbus-run-session",
-    ];
+    let mut isolated_args = gnome_bwrap_isolation_args();
+    isolated_args.extend(["--die-with-parent", "--", "dbus-run-session"]);
     isolated_args.extend(desktop_args.iter().copied());
     let mut desktop_command = if environment == Environment::Gnome {
         command("bwrap", &isolated_args)
@@ -462,22 +467,9 @@ pub(super) fn environment_dependency_error(environment: Environment) -> Option<S
         if environment == Environment::Gnome {
             static CHECK: OnceLock<Option<String>> = OnceLock::new();
             if let Some(reason) = CHECK.get_or_init(|| {
-                let isolation = command(
-                    "bwrap",
-                    &[
-                        "--bind",
-                        "/",
-                        "/",
-                        "--dev-bind",
-                        "/dev",
-                        "/dev",
-                        "--tmpfs",
-                        "/run/systemd",
-                        "--",
-                        "/bin/true",
-                    ],
-                )
-                .status();
+                let mut isolation_args = gnome_bwrap_isolation_args();
+                isolation_args.extend(["--", "/bin/true"]);
+                let isolation = command("bwrap", &isolation_args).status();
                 if !isolation.is_ok_and(|status| status.success()) {
                     return Some(
                         "GNOME requires working private runtime namespaces (Bubblewrap)".into(),
@@ -1021,6 +1013,24 @@ fn wait_for_display(display: &str, auth_file: &Path, child: &mut Child) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_bwrap_args_restore_systemd_resolver_after_private_tmpfs() {
+        let args = gnome_bwrap_isolation_args();
+        let tmpfs = args
+            .windows(2)
+            .position(|pair| pair == ["--tmpfs", "/run/systemd"])
+            .expect("GNOME isolation must mount a private /run/systemd");
+        assert_eq!(
+            &args[tmpfs + 2..tmpfs + 5],
+            [
+                "--ro-bind-try",
+                "/run/systemd/resolve",
+                "/run/systemd/resolve"
+            ],
+            "the host systemd-resolved data must be restored immediately after the tmpfs: {args:?}"
+        );
+    }
 
     #[test]
     fn ffmpeg_frame_rate_mode_flag_matches_installed_release() {

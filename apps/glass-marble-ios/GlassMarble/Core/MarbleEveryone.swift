@@ -235,6 +235,7 @@ enum MarbleEveryoneTimeline {
         entry.kind = kind
         entry.text = text
         entry.taskId = event.taskId
+        entry.at = event.data.at?.milliseconds ?? at
         if let sender = event.data.sender, !sender.isEmpty { entry.speakerName = sender }
         entry.failure = event.data.failure
         entry.cancelled = event.data.cancelled
@@ -243,11 +244,20 @@ enum MarbleEveryoneTimeline {
 
     static func applying(_ updates: [MarbleEntry], to entries: [MarbleEntry]) -> [MarbleEntry] {
         var rows = entries
+        let isEveryone = updates.contains { $0.conversationId == everyoneConversationId }
+            || entries.contains { $0.conversationId == everyoneConversationId }
         for update in updates {
             if let index = rows.firstIndex(where: { $0.id == update.id }) {
-                if update.kind != "pending" || rows[index].kind == "pending" {
+                if isEveryone,
+                   rows[index].kind == "pending",
+                   ["assistant", "failure"].contains(update.kind) {
+                    rows.remove(at: index)
+                    rows.append(update)
+                } else if update.kind != "pending" || rows[index].kind == "pending" {
                     rows[index] = update
                 }
+            } else if isEveryone {
+                rows.append(update)
             } else {
                 let index = update.kind == "user" ? rows.firstIndex {
                     $0.kind == "pending" && $0.at >= update.at
@@ -255,6 +265,19 @@ enum MarbleEveryoneTimeline {
                 rows.insert(update, at: index ?? rows.endIndex)
             }
         }
+        return rows
+    }
+
+    /// Active reply reservations are live indicators, not historical messages.
+    /// Keep them below the newest durable row so work started for an older
+    /// message never appears to answer a newer one.
+    static func floatingPendingToTail(_ entries: [MarbleEntry]) -> [MarbleEntry] {
+        guard entries.contains(where: { $0.conversationId == everyoneConversationId && $0.kind == "pending" })
+        else { return entries }
+        var rows = entries
+        let pending = rows.filter { $0.conversationId == everyoneConversationId && $0.kind == "pending" }
+        rows.removeAll { $0.conversationId == everyoneConversationId && $0.kind == "pending" }
+        rows.append(contentsOf: pending)
         return rows
     }
 

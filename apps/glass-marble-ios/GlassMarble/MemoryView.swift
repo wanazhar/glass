@@ -333,7 +333,6 @@ struct SavedKnowledgeView: View {
 struct MarbleKnowledgeCards: View {
     @EnvironmentObject private var store: MarbleStore
     var entry: MarbleEntry
-    var chooseMemory: ((MarbleMemoryConsent) -> Void)?
     @State private var item: MarbleSavedItem?
 
     var body: some View {
@@ -356,43 +355,6 @@ struct MarbleKnowledgeCards: View {
             }
             .buttonStyle(.plain)
             .frame(minHeight: 44, alignment: .leading)
-        }
-        ForEach((store.memory.pruningProposals ?? []).filter { $0.taskId == entry.taskId }) { proposal in
-            MarblePruningCard(proposal: proposal)
-        }
-        if let chooseMemory {
-            consentCards(chooseMemory: chooseMemory)
-        }
-    }
-
-    private func consentCards(chooseMemory: @escaping (MarbleMemoryConsent) -> Void) -> some View {
-        ForEach((store.memory.consentRequests ?? []).filter { $0.taskId == entry.taskId && $0.threadId == entry.threadId }) { request in
-            let hasMemory = store.memory.facts.contains { $0.owner == request.owner }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(hasMemory ? "Use a private memory here?" : "No private memories available")
-                    .font(.subheadline.weight(.semibold))
-                if hasMemory {
-                    Text("Only the memory you choose can be used in this chat.")
-                        .font(.footnote).foregroundStyle(MarbleTheme.muted)
-                }
-                MarbleAdaptiveRow {
-                    consentActions(request, hasMemory: hasMemory, chooseMemory: chooseMemory)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MarbleTheme.wash, in: MarbleTheme.panel)
-        }
-    }
-
-    @ViewBuilder
-    private func consentActions(_ request: MarbleMemoryConsent, hasMemory: Bool,
-                                chooseMemory: @escaping (MarbleMemoryConsent) -> Void) -> some View {
-        MarbleInlineButton(title: hasMemory ? "Not now" : "Dismiss", expands: true) {
-            Task { await store.updateKnowledge(id: request.id, .resolveConsent) }
-        }
-        if hasMemory {
-            MarbleInlineButton(title: "Choose memory", prominent: true, expands: true) { chooseMemory(request) }
         }
     }
 
@@ -429,7 +391,7 @@ struct MarbleMemoryConsentPicker: View {
     }
 }
 
-private struct MarblePruningCard: View {
+struct MarblePruningCard: View {
     @EnvironmentObject private var store: MarbleStore
     var proposal: MarblePruningProposal
     @State private var unchecked: Set<String> = []
@@ -573,6 +535,7 @@ struct SuggestionCard: View {
 
 extension MarbleStore {
     func owner(of suggestion: MarbleMemorySuggestion) -> String {
+        if let agentId = suggestion.agentId, !agentId.isEmpty { return agentId }
         guard let id = suggestion.conversationId, !id.isEmpty else { return "marble" }
         return prism.marbles.first { $0.conversationId == id }?.id ?? "marble"
     }

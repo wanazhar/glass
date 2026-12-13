@@ -570,6 +570,11 @@ impl ApprovalInbox {
                 arguments,
                 conflict,
                 conversation_id: None,
+                task_id: None,
+                thread_id: None,
+                agent_id: None,
+                agent_name: None,
+                engine_conversation_id: None,
                 category: context.risk.as_ref().map(|risk| risk.category.clone()),
                 detail: context.risk.map(|risk| risk.detail),
                 reason: Some(context.reason),
@@ -659,6 +664,24 @@ impl ApprovalInbox {
             && !conversation_id.is_empty()
         {
             pending.conversation_id = Some(conversation_id.to_owned());
+        }
+    }
+
+    /// Place a request in the user-facing surface while retaining enough
+    /// metadata for chat rows and diagnostics to explain which agent is waiting.
+    pub(crate) fn place_surface(
+        &self,
+        request_id: &str,
+        task_id: &str,
+        surface: &crate::state::ActionSurface,
+    ) {
+        if let Some(pending) = self.pending_map().get_mut(request_id) {
+            pending.conversation_id = Some(surface.conversation_id.clone());
+            pending.task_id = (!task_id.is_empty()).then(|| task_id.to_owned());
+            pending.thread_id = surface.thread_id.clone();
+            pending.agent_id = surface.agent_id.clone();
+            pending.agent_name = surface.agent_name.clone();
+            pending.engine_conversation_id = surface.engine_conversation_id.clone();
         }
     }
 
@@ -1385,6 +1408,25 @@ fn marble_reasoning_budget(configured: Option<u32>) -> Option<u32> {
 }
 
 impl Conversation {
+    /// Resolve the user-facing chat surface for the active turn.
+    fn action_surface(&self, conversation_id: &str, task_id: &str) -> crate::state::ActionSurface {
+        self.product
+            .as_ref()
+            .map(|product| {
+                product
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .action_surface(conversation_id, task_id)
+            })
+            .unwrap_or_else(|| crate::state::ActionSurface::direct(conversation_id))
+    }
+
+    /// Publish a human-action event on the surface where the person is waiting.
+    fn publish_action(&self, kind: &str, data: Value, surface: &crate::state::ActionSurface) {
+        self.events
+            .publish(&surface.conversation_id, &self.active_task, kind, data);
+    }
+
     /// Add a settled turn's token usage to its task, for chat stats.
     pub(crate) fn record_usage(&self, task_id: &str, usage: Option<&serde_json::Value>) {
         let (Some(product), Some(usage)) = (&self.product, usage) else {
@@ -3141,9 +3183,14 @@ impl Conversation {
                     }
                     return;
                 }
-                let prompt =
-                    crate::human::open(frame["id"].clone(), params, &self.active_conversation);
-                self.publish("human_input", prompt);
+                let surface = self.action_surface(&self.active_conversation, &self.active_task);
+                let prompt = crate::human::open_with_surface(
+                    frame["id"].clone(),
+                    params,
+                    &self.active_conversation,
+                    &surface,
+                );
+                self.publish_action("human_input", prompt, &surface);
             }
             Some("human/input/cancel") => {
                 let params = &frame["params"];
@@ -3152,9 +3199,11 @@ impl Conversation {
                     params["requestId"].as_str().unwrap_or_default(),
                 );
                 if crate::human::close(&ticket) {
-                    self.publish(
+                    let surface = self.action_surface(&self.active_conversation, &self.active_task);
+                    self.publish_action(
                         "human_input_closed",
                         value!({"ticket": ticket, "status": "withdrawn"}),
+                        &surface,
                     );
                 }
             }
@@ -3171,9 +3220,11 @@ impl Conversation {
             }
             let (frame, status) = crate::human::reply(request_id, answer);
             let delivered = self.client.send(frame).is_ok();
-            self.publish(
+            let surface = self.action_surface(&self.active_conversation, &self.active_task);
+            self.publish_action(
                 "human_input_closed",
                 value!({"ticket": ticket, "status": if delivered { status } else { "undelivered" }}),
+                &surface,
             );
         }
     }
@@ -3607,22 +3658,21 @@ impl Conversation {
                             "no existing profile rule or grant covers this exact governed call"
                         }
                     };
-                    self.publish(
-                        "approval_pending",
-                        value!({
-                            "requestId": key,
-                            "callId": call.call_id,
-                            "tool": call.name,
-                            "arguments": event_arguments,
-                            "category": risk.as_ref().map(|risk| risk.category.as_str()),
-                            "detail": card_detail.as_deref(),
-                            "reason": approval_reason,
-                            "signIn": sign_in.clone(),
-                            "rememberable": rememberable,
-                            "conflict": conflict_note.clone(),
-                            "conversationId": scope.conversation_id,
-                        }),
-                    );
+                    let surface = self.action_surface(&scope.conversation_id, &scope.task_id);
+                    let mut pending_event = value!({
+                        "requestId": key,
+                        "callId": call.call_id,
+                        "tool": call.name,
+                        "arguments": event_arguments,
+                        "category": risk.as_ref().map(|risk| risk.category.as_str()),
+                        "detail": card_detail.as_deref(),
+                        "reason": approval_reason,
+                        "signIn": sign_in.clone(),
+                        "rememberable": rememberable,
+                        "conflict": conflict_note.clone(),
+                        "taskId": scope.task_id,
+                    });
+                    surface.annotate(&mut pending_event);
                     crate::diagnostics::log(
                         "approval_request",
                         value!({
@@ -3654,7 +3704,8 @@ impl Conversation {
                             scope_value: path.clone(),
                         },
                     );
-                    self.approvals.place(key, &scope.conversation_id);
+                    self.approvals.place_surface(key, &scope.task_id, &surface);
+                    self.publish_action("approval_pending", pending_event, &surface);
                     let wait = wait_for_approval(&receiver, self.approval_timeout, cancel);
                     if matches!(wait, ApprovalWait::Cancelled) {
                         // The turn was stopped while this call was parked:
@@ -3662,9 +3713,10 @@ impl Conversation {
                         // can settle, and let the caller abort the task.
                         self.approvals.take_credentials(key);
                         self.approvals.resolve(key, Approval::Deny);
-                        self.publish(
+                        self.publish_action(
                             "approval_resolved",
                             value!({"requestId": key, "approved": false}),
+                            &surface,
                         );
                         crate::diagnostics::log(
                             "approval_decision",
@@ -3684,9 +3736,10 @@ impl Conversation {
                     if matches!(wait, ApprovalWait::TimedOut) {
                         self.approvals.take_credentials(key);
                         self.approvals.resolve(key, Approval::Deny);
-                        self.publish(
+                        self.publish_action(
                             "approval_resolved",
                             value!({"requestId": key, "approved": false}),
+                            &surface,
                         );
                         crate::diagnostics::log(
                             "approval_decision",
@@ -3732,9 +3785,10 @@ impl Conversation {
                         }
                     }
                     self.approvals.resolve(key, decision);
-                    self.publish(
+                    self.publish_action(
                         "approval_resolved",
                         value!({"requestId": key, "approved": decision.is_approved()}),
+                        &surface,
                     );
                     let (decision_label, reason) = match decision {
                         Approval::Approve => ("approved", "approved on this surface"),

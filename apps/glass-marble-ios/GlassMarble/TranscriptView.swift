@@ -25,18 +25,13 @@ struct TranscriptView: View {
     var conversationId: String?
     var threadId: String? = nil
     @State private var showsCollaboration = false
-    @State private var showsDesktop = false
-    @State private var desktopSignInNote = false
     @State private var selectedCollaborationID: String?
-    @State private var answeredQuestion: String?
-    @State private var answeredQuestionTicket: String?
-    @State private var approvalResponses: [String: ApprovalResponse] = [:]
 
     private var needsYouScrollTarget: String? {
         guard let target = navigation.state.pendingNeedsYou,
               target.conversationId == conversationId,
               (store.state.approvals.contains(where: { $0.id == target.approvalId })
-                || store.humanInput?.ticket == target.approvalId) else { return nil }
+                || store.humanInputRequests.contains(where: { $0.ticket == target.approvalId })) else { return nil }
         return "approval-\(target.approvalId)"
     }
 
@@ -169,134 +164,10 @@ struct TranscriptView: View {
                             showsCollaboration = true
                         }
                     }
-                    if let desktop = store.desktopControl(for: conversationId),
-                       desktop.available, desktop.visibleHolder != nil {
-                        MarbleDesktopControlRow(status: desktop) {
-                            showsDesktop = true
-                        }
-                    }
                     ForEach(followUps.unmatched) { item in
                         MarbleQueuedFollowUpRow(item: item)
                     }
-                    ForEach(store.memory.suggestions) { SuggestionCard(suggestion: $0) }
-                    ForEach(store.state.approvals.filter {
-                        ($0.conversationId == nil || $0.conversationId == conversationId)
-                            && approvalResponses[$0.id] == nil
-                    }) { approval in
-                        ApprovalCard(approval: approval) { allow, grantMode, credentials in
-                            let decision = await store.decide(
-                                approval, allow: allow, grantMode: grantMode, credentials: credentials
-                            )
-                            let succeeded = decision.succeeded
-                            if succeeded {
-                                let flow = MarbleApprovalFlow.flow(for: approval)
-                                let needsDesktopSignIn = flow.takesDesktopControl
-                                if allow, needsDesktopSignIn {
-                                    try? await store.setDesktopControl(.take)
-                                    desktopSignInNote = true
-                                    showsDesktop = true
-                                }
-                                let decidedAt = Date.now
-                                let formattedTime = decidedAt.formatted(date: .omitted, time: .shortened)
-                                let response: ApprovalResponse
-                                switch flow {
-                                case .needsYou(let category):
-                                    let line = MarbleNeedsYouPresentation.resolvedLine(
-                                        category: category,
-                                        detail: approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
-                                            category: category, detail: nil, origin: approval.signIn?.origin
-                                        ),
-                                        approved: allow,
-                                        time: formattedTime,
-                                        origin: approval.signIn?.origin
-                                    )
-                                    response = ApprovalResponse(line: line, signIn: nil)
-                                case .browserSignIn, .desktopSignIn:
-                                    response = ApprovalResponse(
-                                        line: nil,
-                                        signIn: SignInApprovalResolution(
-                                            approval: approval,
-                                            approved: allow,
-                                            decidedAt: decidedAt,
-                                            formattedTime: formattedTime
-                                        )
-                                    )
-                                case .browserApproval, .ordinary:
-                                    let outcome: String
-                                    if !allow {
-                                        outcome = "Denied"
-                                    } else {
-                                        switch grantMode {
-                                        case .always: outcome = decision.grantCreated ? "Always allowed" : "Allowed"
-                                        case .session: outcome = decision.grantCreated ? "Allowed for this session" : "Allowed"
-                                        case .once: outcome = "Allowed"
-                                        }
-                                    }
-                                    let action = MarbleDecisionWords.approvalSummary(approval).action
-                                    response = ApprovalResponse(
-                                        line: "\(outcome) · \(action)",
-                                        signIn: nil
-                                    )
-                                }
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
-                                    approvalResponses[approval.id] = response
-                                }
-                            }
-                            return succeeded
-                        }
-                        .id("approval-\(approval.id)")
-                    }
-                    ForEach(approvalResponses.keys.sorted(), id: \.self) { id in
-                        if let response = approvalResponses[id] {
-                            let failed = response.signIn.map {
-                                $0.approved && MarbleNeedsYouPresentation.signInFailed(
-                                    approval: $0.approval,
-                                    decidedAt: $0.decidedAt,
-                                    entries: allEntries
-                                )
-                            } ?? false
-                            let line = response.signIn.map {
-                                MarbleNeedsYouPresentation.resolvedLine(
-                                    category: .signIn,
-                                    detail: $0.approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
-                                        category: .signIn, detail: nil, origin: $0.approval.signIn?.origin
-                                    ),
-                                    approved: $0.approved,
-                                    time: $0.formattedTime,
-                                    origin: $0.approval.signIn?.origin,
-                                    failed: failed
-                                )
-                            } ?? response.line ?? ""
-                            let denied = response.line?.hasPrefix("Denied") ?? false
-                            MarbleProgressRow {
-                                Image(systemName: failed || denied
-                                      ? "xmark.circle.fill" : "checkmark.circle.fill")
-                                    .foregroundStyle(failed || denied ? MarbleTheme.muted : MarbleTheme.tint)
-                            } content: {
-                                Text(line).lineLimit(1)
-                            }
-                            .accessibilityIdentifier("chat.approval.resolved")
-                        }
-                    }
-                    if let request = store.humanInput, request.isQuestion,
-                       request.conversationId == conversationId, request.threadId == threadId {
-                        MarbleHumanQuestionCard(request: request) { response in
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
-                                answeredQuestion = response
-                                answeredQuestionTicket = request.ticket
-                            }
-                        }
-                        .id("approval-\(request.ticket)")
-                    } else if let answeredQuestion {
-                        MarbleProgressRow {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(MarbleTheme.tint)
-                        } content: {
-                            Text("You replied · \(answeredQuestion)")
-                                .lineLimit(1)
-                        }
-                        .accessibilityIdentifier("chat.question.answered")
-                    }
+                    MarbleInlineNeedsYou(conversationId: conversationId, threadId: threadId, entries: allEntries)
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 14)
                 }
                 .marbleHistoryScrollTargets()
@@ -315,10 +186,6 @@ struct TranscriptView: View {
                                      desktopActivities: desktopActivities,
                                      desktopControl: store.desktopControl(for: conversationId))
         }
-        .fullScreenCover(isPresented: $showsDesktop, onDismiss: { desktopSignInNote = false }) {
-            MarbleDesktopLiveView(conversationId: conversationId, signInNote: desktopSignInNote)
-                .environmentObject(store)
-        }
         .task(id: conversationId) {
             await store.refreshDesktopStatus(for: conversationId)
         }
@@ -328,10 +195,6 @@ struct TranscriptView: View {
             )
         }
         .marbleInAppBrowser()
-        .onChange(of: store.humanInput?.ticket) { _, ticket in
-            if let ticket, ticket != answeredQuestionTicket { answeredQuestion = nil }
-        }
-        .onChange(of: conversationId) { _, _ in approvalResponses.removeAll() }
         .marbleFollowsLatest(
             hasMessages: !entries.isEmpty,
             outgoing: store.lastOutgoing(to: target),
@@ -452,7 +315,6 @@ struct MarbleEntryView: View {
     var onCollaborationStatus: (() -> Void)? = nil
     var allowsThreads = true
     var usesThreadActionsDialog = false
-    var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
 
     /// Rewind and fork from one message; Core keeps the context.
     @ViewBuilder private var historyActions: some View {
@@ -534,7 +396,7 @@ struct MarbleEntryView: View {
                 .accessibilityIdentifier("everyone.routing")
             }
             if entry.kind == "assistant" && !failure {
-                MarbleKnowledgeCards(entry: entry, chooseMemory: chooseMemory)
+                MarbleKnowledgeCards(entry: entry)
             }
             if !failure && MarbleTurnFailure.isStoppedPartialReply(entry, taskStatus: task?.status) {
                 MarbleFailedTurnRow(task: task, entry: entry, sender: speaker?.name)
@@ -2198,7 +2060,8 @@ struct ApprovalCard: View {
             } else if let category = approval.category {
                 HStack(alignment: .top, spacing: 10) {
                     MarbleAvatar(
-                        agent: MarbleAgent(agentName: store.agentName(forConversation: approval.conversationId) ?? "Marble")
+                        agent: MarbleAgent(agentName: approval.agentName
+                            ?? store.agentName(forConversation: approval.conversationId) ?? "Marble")
                             ?? .marble,
                         mood: .thinking,
                         size: .list,
@@ -2206,7 +2069,7 @@ struct ApprovalCard: View {
                         isActive: false
                     )
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(store.agentName(forConversation: approval.conversationId) ?? "Marble")
+                        Text(approval.agentName ?? store.agentName(forConversation: approval.conversationId) ?? "Marble")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(MarbleTheme.tint)
                         Text(MarbleNeedsYouPresentation.sentence(
@@ -2320,7 +2183,7 @@ struct ApprovalCard: View {
         case .desktopSignIn:
             needsYouActions(category: approval.category ?? .signIn) { decide(true, .once) }
         case .needsYou(let category):
-            if category == .desktopControl {
+            if category == .desktopControl && !approval.tool.hasPrefix("glass.desktop.") {
                 grantDecisionButtons(allowTitle: "Allow", prominent: true)
             } else {
                 needsYouActions(category: category) { decide(true, .once) }
@@ -2337,7 +2200,11 @@ struct ApprovalCard: View {
         category: MarbleNeedsYouCategory,
         mainAction: @escaping () -> Void
     ) -> some View {
-        let presentation = MarbleNeedsYouPresentation.actions(category: category, detail: approval.detail)
+        let presentation = MarbleNeedsYouPresentation.actions(
+            category: category,
+            detail: approval.detail,
+            tool: approval.tool
+        )
         MarbleAdaptiveRow {
             Button(presentation.main, role: presentation.mainIsDestructive ? .destructive : nil) {
                 mainAction()

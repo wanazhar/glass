@@ -370,8 +370,6 @@ private struct MarbleThreadView: View {
     @State private var confirmDelete = false
     @State private var showingNewChat = false
     @State private var showingGroupInfo = false
-    @State private var memoryConsent: MarbleMemoryConsent?
-    @State private var pendingMemoryGrant: (requestId: String, factId: String)?
     @State private var respondingToSuggestion = false
     @State private var loadGeneration = UUID()
 
@@ -484,13 +482,6 @@ private struct MarbleThreadView: View {
         .sheet(isPresented: $showingGroupInfo) {
             if let group = page?.thread.group { groupInfo(group) }
         }
-        .sheet(item: $memoryConsent, onDismiss: grantMemoryAccess) { request in
-            MarbleMemoryConsentPicker(request: request) { factId in
-                pendingMemoryGrant = (request.id, factId)
-                memoryConsent = nil
-            }
-            .marbleSheetSurface()
-        }
         .confirmationDialog("Delete this thread?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete thread", role: .destructive) { update("delete") }
         }
@@ -515,14 +506,6 @@ private struct MarbleThreadView: View {
             } catch {
                 changeFailed = true
             }
-        }
-    }
-
-    private func grantMemoryAccess() {
-        guard let grant = pendingMemoryGrant else { return }
-        pendingMemoryGrant = nil
-        Task {
-            await store.updateKnowledge(id: grant.requestId, .resolveConsent, .init(factId: grant.factId))
         }
     }
 
@@ -565,31 +548,21 @@ private struct MarbleThreadView: View {
         let workingGroupNames = page.thread.group == nil ? [] : runningResponders
             .compactMap { store.agentName(for: $0.id) }
         let suggestion = page.thread.group?.suggestions.first
-        let question = store.humanInput.flatMap {
-            $0.isQuestion && $0.conversationId == conversationId && $0.threadId == id ? $0 : nil
-        }
-        let footer: (() -> AnyView)?
-        if suggestion != nil || question != nil {
-            footer = {
-                AnyView(VStack(spacing: 12) {
-                    if let suggestion { suggestionCard(suggestion) }
-                    if let question {
-                        MarbleHumanQuestionCard(request: question) { _ in }
-                    }
-                })
-            }
-        } else {
-            footer = nil
+        let entries = store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id)
+        let footer: (() -> AnyView)? = {
+            AnyView(VStack(spacing: 12) {
+                if let suggestion { suggestionCard(suggestion) }
+                MarbleInlineNeedsYou(conversationId: conversationId, threadId: id, entries: entries)
+            })
         }
         return MarbleJumpTimeline(
-            entries: store.withLiveToolRows(presentation.entries, conversationId: conversationId, threadId: id),
+            entries: entries,
             jump: jump, thread: page.thread, parentId: page.thread.parentEntryId, outgoing: store.lastOutgoing(to: target),
             workingNames: Array(Set(presentation.responders.filter { !reserved.contains($0) }.map { id in
                 store.prism.marbles.first { $0.id == id }?.name ?? page.thread.participants.first ?? "Marble"
             })).sorted().filter { !workingGroupNames.contains($0) },
             runningResponders: runningResponders,
             loadOlder: { await store.loadOlderThread(id, beforePrepend: $0) },
-            chooseMemory: { memoryConsent = $0 },
             footer: footer
         )
     }
@@ -778,7 +751,6 @@ private struct MarbleJumpTimeline: View {
     var workingNames: [String] = []
     var runningResponders: [MarbleTask] = []
     var loadOlder: MarbleOlderHistoryLoader? = nil
-    var chooseMemory: ((MarbleMemoryConsent) -> Void)? = nil
     var footer: (() -> AnyView)? = nil
     @State private var highlight: String?
 
@@ -806,7 +778,7 @@ private struct MarbleJumpTimeline: View {
                             MarbleEntryView(entry: entry, speaker: store.speakerStyle(for: entry),
                                             reasoning: transcript.attached[entry.id], toolRows: transcript.tools[entry.id] ?? [],
                                             timestamp: transcript.timestamps[entry.id],
-                                            allowsThreads: parentId == nil, chooseMemory: chooseMemory)
+                                            allowsThreads: parentId == nil)
                         }
                         .padding(.bottom, MarbleTranscriptSpacing.after(entry))
                         .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,

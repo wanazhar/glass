@@ -1217,7 +1217,7 @@ fn run_command(
     match result {
         Ok(reply) => {
             cancels.forget(&reply.task_id);
-            let (snapshot, suggestion) = {
+            let (snapshot, suggestion, memory_surface) = {
                 let mut guard = lock(state);
                 guard.presence.mark_settled();
                 guard.presence.runtime.note_ok();
@@ -1264,14 +1264,15 @@ fn run_command(
                     &attachments,
                 );
                 guard.settle_knowledge(&reply, "marble", &prompt);
+                let surface = guard.action_surface(&reply.conversation_id, &reply.task_id);
                 // A durable detail is offered, never memorized silently.
                 let suggestion = memory::detect(&prompt).and_then(|(text, kind, reason)| {
                     guard
                         .memory
-                        .suggest(&text, &kind, &reason, &reply.conversation_id)
+                        .suggest_on_surface(&text, &kind, &reason, &surface)
                         .map(|suggestion| (suggestion, kind))
                 });
-                (guard.clone(), suggestion)
+                (guard.clone(), suggestion, surface)
             };
             store::persist_optional(store, &snapshot);
             let state_event = events.publish(
@@ -1285,13 +1286,17 @@ fn run_command(
             );
             if let Some((suggestion, kind)) = suggestion {
                 let memory_event = events.publish(
-                    &reply.conversation_id,
+                    &memory_surface.conversation_id,
                     &reply.task_id,
                     "memory_suggestion",
                     json!({
                         "suggestionId": suggestion.id,
                         "text": suggestion.text,
                         "kind": kind,
+                        "conversationId": memory_surface.conversation_id.clone(),
+                        "threadId": memory_surface.thread_id.clone(),
+                        "agentId": memory_surface.agent_id.clone(),
+                        "agentName": memory_surface.agent_name.clone(),
                     }),
                 );
                 notify::spawn_delivery(
@@ -1301,7 +1306,7 @@ fn run_command(
                         "memory",
                         "Remember this?",
                         format!("Marble can remember: {}", suggestion.text),
-                        &reply.conversation_id,
+                        &memory_surface.conversation_id,
                         &reply.task_id,
                     )
                     .with_source_event(memory_event.sequence),

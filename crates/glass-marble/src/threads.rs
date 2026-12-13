@@ -287,6 +287,22 @@ impl ProductState {
         entries
     }
 
+    fn waiting_everyone_mirror(&self, entry: &TranscriptEntry) -> bool {
+        if entry.task_id.is_empty()
+            || !(crate::everyone::is_session(&entry.conversation_id)
+                || crate::everyone::is_group_session(&entry.conversation_id))
+        {
+            return false;
+        }
+        let key = format!("task:{}", entry.task_id);
+        self.everyone_pending.contains_key(&key)
+            || self.everyone_ready.contains_key(&key)
+            || self
+                .everyone_orders
+                .values()
+                .any(|order| order.contains(&key))
+    }
+
     fn thread_entry_visible(&self, thread: &Thread, entry: &TranscriptEntry) -> bool {
         if entry.id == thread.parent_entry_id {
             return true;
@@ -301,6 +317,9 @@ impl ProductState {
         }
         if thread.group.is_some() && entry.kind == "user" {
             return entry.conversation_id == GROUP_CONVERSATION;
+        }
+        if self.waiting_everyone_mirror(entry) {
+            return false;
         }
         if thread.conversation_id != crate::everyone::EVERYONE_CONVERSATION
             || entry.conversation_id == thread.conversation_id
@@ -341,6 +360,9 @@ impl ProductState {
                 .iter()
                 .find(|t| t.id == id)
                 .is_some_and(|thread| self.thread_entry_visible(thread, entry));
+        }
+        if self.waiting_everyone_mirror(entry) {
+            return false;
         }
         entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
             || entry.task_id.is_empty()

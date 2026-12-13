@@ -344,10 +344,14 @@ struct MarbleToolActivity: Identifiable, Equatable {
         }.sorted { $0.0 < $1.0 }
         var rows = entries
         for (_, entry) in live {
-            let index = rows.firstIndex {
-                $0.taskId == entry.taskId && ["pending", "assistant", "failure"].contains($0.kind)
+            if conversationId == everyoneConversationId {
+                rows.append(entry)
+            } else {
+                let index = rows.firstIndex {
+                    $0.taskId == entry.taskId && ["pending", "assistant", "failure"].contains($0.kind)
+                }
+                rows.insert(entry, at: index ?? rows.endIndex)
             }
-            rows.insert(entry, at: index ?? rows.endIndex)
         }
         return rows
     }
@@ -404,7 +408,7 @@ struct MarbleReasoningAssociation {
     let timestamps: [String: String]
 
     init(_ entries: [MarbleEntry], keepVisible entryId: String? = nil) {
-        let ordered = Self.normalizeToolOrdering(entries)
+        let ordered = Self.normalizeToolOrdering(MarbleEveryoneTimeline.floatingPendingToTail(entries))
         let outcomes = Dictionary((ordered.filter { ["assistant", "failure", "error"].contains($0.kind) }
             + ordered.filter { $0.kind == "pending" }).compactMap { entry -> (String, String)? in
                 guard !entry.taskId.isEmpty else { return nil }
@@ -467,12 +471,19 @@ struct MarbleReasoningAssociation {
     /// mid-turn before running further tools.
     private static func normalizeToolOrdering(_ entries: [MarbleEntry]) -> [MarbleEntry] {
         var assistantCounts: [String: Int] = [:]
-        for entry in entries where !entry.taskId.isEmpty && ["assistant", "failure", "error"].contains(entry.kind) {
-            assistantCounts[entry.taskId, default: 0] += 1
+        var everyoneTasks: Set<String> = []
+        for entry in entries where !entry.taskId.isEmpty {
+            if ["assistant", "failure", "error"].contains(entry.kind) {
+                assistantCounts[entry.taskId, default: 0] += 1
+            }
+            if entry.conversationId == everyoneConversationId {
+                everyoneTasks.insert(entry.taskId)
+            }
         }
         var rows = entries
         var movedTasks: Set<String> = []
-        for entry in entries where !entry.taskId.isEmpty && assistantCounts[entry.taskId] == 1 {
+        for entry in entries where !entry.taskId.isEmpty && assistantCounts[entry.taskId] == 1
+            && !everyoneTasks.contains(entry.taskId) {
             guard movedTasks.insert(entry.taskId).inserted else { continue }
             guard let answerIndex = rows.firstIndex(where: {
                 $0.taskId == entry.taskId && ["assistant", "failure", "error"].contains($0.kind)

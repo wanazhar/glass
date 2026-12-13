@@ -640,11 +640,17 @@ type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send 
 
 struct PendingHumanInput {
     question: bool,
-    question_secrets: Vec<bool>,
+    question_secrets: Vec<SecretQuestion>,
     request_id: String,
     session_id: String,
     turn_id: Value,
     response: Option<Result<HumanSecretAnswer, String>>,
+}
+
+#[derive(Clone)]
+struct SecretQuestion {
+    redact: bool,
+    option_labels: Vec<String>,
 }
 
 enum HumanSecretAnswer {
@@ -653,40 +659,52 @@ enum HumanSecretAnswer {
     Cancelled(Option<String>),
 }
 
-fn question_secret_flags(questions: &Value) -> Vec<bool> {
+fn question_secret_metadata(questions: &Value) -> Vec<SecretQuestion> {
     questions
         .as_array()
         .map(|questions| {
             questions
                 .iter()
-                .map(|question| {
-                    question["secret"].as_bool() == Some(true)
+                .map(|question| SecretQuestion {
+                    redact: question["secret"].as_bool() == Some(true)
                         || question["masked"].as_bool() == Some(true)
                         || question["question"]
                             .as_str()
                             .is_some_and(glass_redaction::asks_for_credential)
                         || question["header"]
                             .as_str()
-                            .is_some_and(glass_redaction::asks_for_credential)
+                            .is_some_and(glass_redaction::asks_for_credential),
+                    option_labels: question["options"]
+                        .as_array()
+                        .map(|options| {
+                            options
+                                .iter()
+                                .filter_map(|option| option["label"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn scrub_secret_question_answers(result: &mut Value, secret_questions: &[bool]) {
+fn scrub_secret_question_answers(result: &mut Value, secret_questions: &[SecretQuestion]) {
     let Some(answers) = result["answers"].as_array_mut() else {
         return;
     };
-    for (secret, answer) in secret_questions.iter().zip(answers.iter_mut()) {
-        if !secret {
+    for (question, answer) in secret_questions.iter().zip(answers.iter_mut()) {
+        if !question.redact {
             continue;
         }
         let Some(chosen) = answer["answers"].as_array_mut() else {
             continue;
         };
         for value in chosen {
-            if value.is_string() {
+            let predefined = value
+                .as_str()
+                .is_some_and(|text| question.option_labels.iter().any(|label| label == text));
+            if value.is_string() && !predefined {
                 *value = json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER);
             }
         }
@@ -840,7 +858,7 @@ impl Wire {
         let turn_id = turn.clone();
         self.pending_human_input = Some(PendingHumanInput {
             question,
-            question_secrets: question_secret_flags(&questions),
+            question_secrets: question_secret_metadata(&questions),
             request_id: request_id.clone(),
             session_id: session.to_owned(),
             turn_id: turn.clone(),
@@ -3329,12 +3347,21 @@ mod tests {
         {
             let pending = secret_question_wire.pending_human_input.as_mut().unwrap();
             pending.question = true;
-            pending.question_secrets = vec![true, false];
+            pending.question_secrets = vec![
+                SecretQuestion {
+                    redact: true,
+                    option_labels: vec!["Keep existing password".into()],
+                },
+                SecretQuestion {
+                    redact: false,
+                    option_labels: Vec::new(),
+                },
+            ];
         }
         let mut secret_answers = json!({
             "id":"human-1",
             "result":{"status":"answered","answers":[
-                {"answers":["sk-live-plaintext"]},
+                {"answers":["Keep existing password","sk-live-plaintext"]},
                 {"answers":["Staging"]}
             ]}
         });
@@ -3347,7 +3374,8 @@ mod tests {
         assert!(matches!(
             secret_question_wire.pending_human_input.as_ref().unwrap().response.as_ref(),
             Some(Ok(HumanSecretAnswer::Answers(answers)))
-                if answers[0]["answers"][0] == glass_redaction::SECRET_ANSWER_PLACEHOLDER
+                if answers[0]["answers"][0] == "Keep existing password"
+                    && answers[0]["answers"][1] == glass_redaction::SECRET_ANSWER_PLACEHOLDER
                     && answers[1]["answers"][0] == "Staging"
         ));
 

@@ -14,19 +14,54 @@ const REDACTED: &str = "[redacted]";
 /// must be acknowledged without copying the value into model context or state.
 pub const SECRET_ANSWER_PLACEHOLDER: &str = "[secret provided]";
 
-/// Whether free-text prompt wording is asking for credential material. This
-/// deliberately over-matches unusual uses of "key": losing one plaintext
-/// answer is harmless compared with persisting a credential.
-pub fn asks_for_credential(text: &str) -> bool {
+const CREDENTIAL_TERM: &str = r"(?:password|passphrase|passwd|passcode|secret|token|pin|key|api[-_ ]?key|credential|otp|2fa|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code)";
+
+fn credential_decision_pattern() -> &'static regex::Regex {
     static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
-    PATTERN
-        .get_or_init(|| {
-            regex::Regex::new(
-                r"(?i)(?:^|[^A-Za-z0-9])(password|passphrase|passwd|secret|token|pin|key|apikey|credential|otp|2fa)(?:$|[^A-Za-z0-9])|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code",
-            )
-            .expect("credential-question pattern compiles")
-        })
-        .is_match(text)
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^\s*(?:should\s+(?:i|we|the|this|it)\b|what\s+(?:should|do)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer)\b|would\s+you\s+(?:like|prefer)\b|which\b)",
+        )
+        .expect("credential-decision pattern compiles")
+    })
+}
+
+fn credential_request_patterns() -> &'static [regex::Regex] {
+    static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let term = CREDENTIAL_TERM;
+        [
+            format!(
+                r"(?i)\b(?:enter|type|provide|paste|input|supply|share|send|give|submit|confirm)\b[^?.!\n]{{0,80}}\b{term}\b"
+            ),
+            format!(
+                r"(?i)\bwhat(?:['’]s|s|\s+is)\s+(?:(?:your|the|this|that)\s+)?(?:[\w-]+\s+){{0,2}}\b{term}\b"
+            ),
+            format!(
+                r"(?i)\b(?:i|we)\s+(?:need|require)\s+(?:(?:your|the)\s+)?\b{term}\b"
+            ),
+            r"(?i)\b(?:choose|set|create)\s+(?:(?:a|your|the|new)\s+){0,2}(?:password|passphrase|pin)\b".to_owned(),
+            format!(r"(?i)\b{term}\s+(?:is\s+)?(?:required|needed)\b"),
+            format!(r"(?i)^\s*(?:please\s+)?\b{term}\b[\s?.!,]*(?:please[\s?.!,]*)?$"),
+        ]
+        .into_iter()
+        .map(|pattern| regex::Regex::new(&pattern).expect("credential-request pattern compiles"))
+        .collect()
+    })
+}
+
+/// Whether free-text prompt wording asks the person to enter credential
+/// material. Credential nouns also appear in yes/no decisions ("should I reset
+/// the password?"); those answers are ordinary choices and must not be hidden
+/// from the agent, so detection looks for request wording rather than the
+/// noun alone.
+pub fn asks_for_credential(text: &str) -> bool {
+    if credential_decision_pattern().is_match(text) {
+        return false;
+    }
+    credential_request_patterns()
+        .iter()
+        .any(|pattern| pattern.is_match(text))
 }
 
 fn sensitive_key(key: &str) -> bool {
@@ -197,11 +232,24 @@ mod tests {
             "Provide the access token",
             "Type the one-time code",
             "Paste API_KEY here",
+            "Choose a new password",
+            "What’s your passcode?",
+            "API key, please",
         ] {
             assert!(asks_for_credential(text), "{text}");
         }
-        assert!(!asks_for_credential("Which region should deploy use?"));
-        assert!(!asks_for_credential("Do you want keyboard shortcuts?"));
+        for text in [
+            "Which region should deploy use?",
+            "Do you want keyboard shortcuts?",
+            "Should I reset the password?",
+            "Should I provide the password?",
+            "What password should I use?",
+            "Do you want to enter your password?",
+            "Which API key should I use?",
+            "What should I do about the expired token?",
+        ] {
+            assert!(!asks_for_credential(text), "{text}");
+        }
     }
 
     #[test]

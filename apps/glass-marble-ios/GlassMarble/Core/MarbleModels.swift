@@ -307,10 +307,18 @@ struct MarbleHumanQuestion: Decodable, Equatable {
     }
 
     private static func asksForCredential(_ text: String) -> Bool {
-        text.range(
-            of: #"(?i)(?:^|[^A-Za-z0-9])(password|passphrase|passwd|secret|token|pin|key|apikey|credential|otp|2fa)(?:$|[^A-Za-z0-9])|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code"#,
-            options: .regularExpression
-        ) != nil
+        let term = #"(?:password|passphrase|passwd|passcode|secret|token|pin|key|api[-_ ]?key|credential|otp|2fa|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code)"#
+        let decision = #"(?i)^\s*(?:should\s+(?:i|we|the|this|it)\b|what\s+(?:should|do)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer)\b|would\s+you\s+(?:like|prefer)\b|which\b)"#
+        guard text.range(of: decision, options: .regularExpression) == nil else { return false }
+        let requests = [
+            #"(?i)\b(?:enter|type|provide|paste|input|supply|share|send|give|submit|confirm)\b[^?.!\n]{0,80}\b"# + term + #"\b"#,
+            #"(?i)\bwhat(?:['’]s|s|\s+is)\s+(?:(?:your|the|this|that)\s+)?(?:[\w-]+\s+){0,2}\b"# + term + #"\b"#,
+            #"(?i)\b(?:i|we)\s+(?:need|require)\s+(?:(?:your|the)\s+)?\b"# + term + #"\b"#,
+            #"(?i)\b(?:choose|set|create)\s+(?:(?:a|your|the|new)\s+){0,2}(?:password|passphrase|pin)\b"#,
+            #"(?i)\b"# + term + #"\s+(?:is\s+)?(?:required|needed)\b"#,
+            #"(?i)^\s*(?:please\s+)?\b"# + term + #"\b[\s?.!,]*(?:please[\s?.!,]*)?$"#,
+        ]
+        return requests.contains { text.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// The answers to send: chosen options, then any typed answer.

@@ -75,14 +75,6 @@ fn question_is_secret(question: &Value) -> bool {
             .is_some_and(glass_redaction::asks_for_credential)
 }
 
-fn answer_is_predefined_option(question: &Value, answer: &str) -> bool {
-    question["options"].as_array().is_some_and(|options| {
-        options
-            .iter()
-            .any(|option| option["label"].as_str() == Some(answer))
-    })
-}
-
 fn normalized_questions(questions: &Value) -> Value {
     let mut normalized = questions.clone();
     if let Some(questions) = normalized.as_array_mut() {
@@ -230,13 +222,7 @@ pub fn answer_questions(ticket: &str, answers: Vec<Vec<String>>) -> Result<(), &
                 // flow instead.
                 chosen
                     .into_iter()
-                    .map(|answer| {
-                        if answer_is_predefined_option(question, &answer) {
-                            answer
-                        } else {
-                            glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned()
-                        }
-                    })
+                    .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
                     .collect()
             } else {
                 chosen
@@ -375,7 +361,7 @@ mod tests {
             "sessionId": "s-secret-question", "turnId": "t", "kind": "question",
             "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
             "questions": [
-                {"question": "What is the API key?"},
+                {"question": "What is the API key?", "options": [{"label": "sk-live-plaintext"}]},
                 {"question": "Which environment?", "options": [{"label": "Staging"}]},
                 {"question": "Should I reset the password?", "options": [{"label": "Yes"}, {"label": "No"}]}
             ]
@@ -383,7 +369,7 @@ mod tests {
         let prompt = open(json!("human-secret-q"), &params, "chat-secret-q");
         assert_eq!(prompt["questions"][0]["secret"], true);
         assert!(prompt["questions"][1].get("secret").is_none());
-        assert_eq!(prompt["questions"][2]["secret"], true);
+        assert!(prompt["questions"][2].get("secret").is_none());
         let ticket = prompt["ticket"].as_str().unwrap().to_owned();
         assert!(ticket_has_secret_answers(&ticket));
         answer_questions(

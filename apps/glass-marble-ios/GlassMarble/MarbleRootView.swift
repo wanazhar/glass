@@ -853,8 +853,7 @@ struct MarbleHumanQuestionCard: View {
         guard let value else { return "Skipped" }
         let response = value.enumerated().flatMap { index, answers in
             guard index < questions.count, questions[index].isSecret else { return answers }
-            let predefined = Set((questions[index].options ?? []).map(\.label))
-            return answers.map { predefined.contains($0) ? $0 : "••••••••" }
+            return answers.map { _ in "••••••••" }
         }.joined(separator: ", ")
         return response.isEmpty ? "Skipped" : response
     }

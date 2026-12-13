@@ -2183,8 +2183,18 @@ struct ApprovalCard: View {
         case .desktopSignIn:
             needsYouActions(category: approval.category ?? .signIn) { decide(true, .once) }
         case .needsYou(let category):
-            if category == .desktopControl && !approval.tool.hasPrefix("glass.desktop.") {
-                grantDecisionButtons(allowTitle: "Allow", prominent: true)
+            if category == .desktopControl {
+                if approval.tool.hasPrefix("glass.desktop.") {
+                    grantDecisionButtons(
+                        allowTitle: "Run",
+                        denyTitle: "Don’t run",
+                        sessionTitle: "Run this session",
+                        alwaysTitle: "Always run",
+                        prominent: true
+                    )
+                } else {
+                    grantDecisionButtons(allowTitle: "Allow", prominent: true)
+                }
             } else {
                 needsYouActions(category: category) { decide(true, .once) }
             }
@@ -2217,11 +2227,17 @@ struct ApprovalCard: View {
         }
     }
 
-    @ViewBuilder private func grantDecisionButtons(allowTitle: LocalizedStringKey, prominent: Bool) -> some View {
-        MarbleInlineButton(title: "Deny", role: .destructive, expands: true) { decide(false, .once) }
+    @ViewBuilder private func grantDecisionButtons(
+        allowTitle: LocalizedStringKey,
+        denyTitle: LocalizedStringKey = "Deny",
+        sessionTitle: LocalizedStringKey = "This session",
+        alwaysTitle: LocalizedStringKey = "Always allow",
+        prominent: Bool
+    ) -> some View {
+        MarbleInlineButton(title: denyTitle, role: .destructive, expands: true) { decide(false, .once) }
         if approval.rememberable {
-            MarbleInlineButton(title: "This session", expands: true) { decide(true, .session) }
-            MarbleInlineButton(title: "Always allow", expands: true) { decide(true, .always) }
+            MarbleInlineButton(title: sessionTitle, expands: true) { decide(true, .session) }
+            MarbleInlineButton(title: alwaysTitle, expands: true) { decide(true, .always) }
         }
         MarbleInlineButton(title: allowTitle, prominent: prominent, expands: true) { decide(true, .once) }
     }

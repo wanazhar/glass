@@ -2079,32 +2079,10 @@ final class MarbleStore: ObservableObject {
         return desktopActivitiesByConversation[conversationId] ?? []
     }
 
-    func desktopControl(for conversationId: String?, threadId: String? = nil) -> MarbleDesktopStatus? {
-        guard let conversationId else { return desktopControlsByConversation[""] }
-        if let exact = desktopControlsByConversation[conversationId] { return exact }
-        if conversationId == everyoneConversationId {
-            let matchesThread: (String) -> Bool = { key in
-                guard let threadId, !threadId.isEmpty else { return true }
-                return key.hasPrefix("everyone-session-\(threadId)__")
-                    || key.hasPrefix("ticket-session-\(threadId)__")
-            }
-            if let scoped = desktopControlsByConversation.first(where: { key, _ in
-                (key.hasPrefix("everyone-session-") || key.hasPrefix("ticket-session-")) && matchesThread(key)
-            })?.value {
-                return scoped
-            }
-        }
-        if conversationId == "group-chats" {
-            let matchesThread: (String) -> Bool = { key in
-                guard let threadId, !threadId.isEmpty else { return key.contains("group-thread-") }
-                return key.hasPrefix("everyone-session-\(threadId)__")
-                    || key.hasPrefix("ticket-session-\(threadId)__")
-            }
-            if let scoped = desktopControlsByConversation.first(where: { key, _ in matchesThread(key) })?.value {
-                return scoped
-            }
-        }
-        return desktopControlsByConversation[""]
+    func desktopControl(for _: String?, threadId _: String? = nil) -> MarbleDesktopStatus? {
+        // Desktop control is host-wide: the holder, queue, and sign-in request
+        // are not scoped to the engine conversation that last touched the desktop.
+        desktopControlsByConversation[""]
     }
 
     func fetchDesktopStatus() async throws -> MarbleDesktopStatus {
@@ -2138,10 +2116,10 @@ final class MarbleStore: ObservableObject {
         return try await client.fetchAttachment(scopeId: scopeId, id: id)
     }
 
-    func refreshDesktopStatus(for conversationId: String?) async {
-        guard let conversationId, let client else { return }
+    func refreshDesktopStatus(for _: String?) async {
+        guard let client else { return }
         do {
-            desktopControlsByConversation[conversationId] = try await client.desktopStatus()
+            desktopControlsByConversation[""] = try await client.desktopStatus()
         } catch {
             presentError(error)
         }
@@ -3324,13 +3302,13 @@ final class MarbleStore: ObservableObject {
                 desktopActivitiesByConversation[event.conversationId] = Array(activities.suffix(200))
             }
         case "desktop.control":
-            desktopControlsByConversation[event.conversationId] = MarbleDesktopStatus(
+            desktopControlsByConversation[""] = MarbleDesktopStatus(
                 available: true,
                 holder: MarbleDesktopHolder.normalized(event.data.holder),
                 queue: event.data.queue ?? [],
                 needsUser: event.data.needsUser
             )
-            Task { await refreshDesktopStatus(for: event.conversationId) }
+            Task { await refreshDesktopStatus(for: nil) }
             scheduleEventRefresh()
         case "everyone":
             everyoneTimeline = MarbleEveryoneTimeline.applying(event, to: everyoneTimeline)

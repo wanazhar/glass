@@ -107,10 +107,10 @@ public struct MarbleNavigation: Sendable, Equatable {
         threadConversation: (String) -> String?
     ) -> String? {
         switch activeChatRoute {
-        case .everyoneLive: return nil
+        case .everyoneLive: return everyoneConversationId
         case .marbleChat(let id): return namedConversation(id)
-        case .conversation(let id): return id == everyoneConversationId ? nil : id
-        case .searchHit(let id, nil, nil): return id == everyoneConversationId ? nil : id
+        case .conversation(let id): return id
+        case .searchHit(let id, nil, _): return id
         case .thread(let id), .searchHit(_, let id?, _): return threadConversation(id)
         default: return nil
         }
@@ -248,7 +248,7 @@ public struct MarbleNavigation: Sendable, Equatable {
     /// A notification tap takes the person straight to that chat in Chats.
     public mutating func notificationTapped(_ id: String) {
         tab = .everyone
-        if id == everyoneConversationId {
+        if id == everyoneConversationId || id.hasPrefix("everyone-session-") {
             everyonePath = [.everyoneLive]
             return
         }

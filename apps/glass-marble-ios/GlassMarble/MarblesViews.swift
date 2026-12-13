@@ -143,6 +143,7 @@ struct EveryoneHistoryView: View {
                     let agent = store.prism.marbles.first { $0.id == id }
                     MarbleThinkingBubble(name: agent?.name ?? "Marble")
                 }
+                MarbleInlineNeedsYou(conversationId: everyoneConversationId, entries: entries)
                 MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
             }
             .marbleHistoryScrollTargets()
@@ -832,6 +833,7 @@ struct MarbleChatScreen: View {
                     ForEach(followUps.unmatched) { item in
                         MarbleQueuedFollowUpRow(item: item)
                     }
+                    MarbleInlineNeedsYou(conversationId: marble.conversationId, entries: entries)
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }
                 .marbleHistoryScrollTargets()

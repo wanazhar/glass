@@ -203,7 +203,7 @@ impl EventBus {
                         .map(|task| task.prompt.clone())
                 })
                 .unwrap_or_default();
-            let mut data = json!({"id":entry.id, "kind":entry.kind, "text":entry.text, "sender":snapshot.entry_sender(entry), "task_id":entry.task_id, "task_prompt":task_prompt});
+            let mut data = json!({"id":entry.id, "kind":entry.kind, "text":entry.text, "sender":snapshot.entry_sender(entry), "task_id":entry.task_id, "task_prompt":task_prompt, "at":entry.at});
             if let Some(failure) = &entry.failure {
                 data["failure"] = json!(failure);
             }
@@ -462,6 +462,13 @@ mod tests {
         state
             .everyone_pending
             .insert("task:later".into(), "marble".into());
+        state.push_transcript(crate::TranscriptEntry {
+            conversation_id: "everyone-session-lobby__marble".into(),
+            task_id: "later".into(),
+            kind: "assistant".into(),
+            text: "buffered".into(),
+            ..Default::default()
+        });
         crate::everyone::mirror_settlement(&mut state, "later", "buffered", "completed", &[]);
         bus.publish_replies(&state);
         assert!(bus.since(0).is_empty());
@@ -472,7 +479,17 @@ mod tests {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].conversation_id, "everyone");
         assert_eq!(replies[0].data["task_id"], "later");
-        assert_eq!(replies[0].data["id"], state.transcript[1].id);
+        let visible = state
+            .transcript
+            .iter()
+            .find(|entry| {
+                entry.conversation_id == "everyone"
+                    && entry.task_id == "later"
+                    && entry.kind == "assistant"
+            })
+            .expect("the buffered mirror is visible after the lead settles");
+        assert_eq!(replies[0].data["id"], visible.id);
+        assert_eq!(replies[0].data["at"].as_u64(), Some(visible.at));
     }
 
     #[test]

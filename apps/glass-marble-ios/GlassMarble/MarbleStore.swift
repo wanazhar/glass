@@ -121,7 +121,8 @@ final class MarbleStore: ObservableObject {
     }
     @Published private(set) var activeTaskId: String?
     @Published var errorMessage: String?
-    @Published var humanInput: MarbleHumanInputRequest?
+    @Published var humanInputRequests: [MarbleHumanInputRequest] = []
+    var humanInput: MarbleHumanInputRequest? { humanInputRequests.first }
     /// Last accepted Prism change, shown inside the Prism sheet.
     @Published var prismNotice: String?
     @Published var needsToken = false
@@ -525,12 +526,13 @@ final class MarbleStore: ObservableObject {
         if let approval = state.approvals.first(where: {
             $0.category != nil && $0.conversationId?.isEmpty == false
         }), let category = approval.category, let conversationId = approval.conversationId {
-            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+            let agent = approval.agentId.flatMap { id in prism.marbles.first { $0.id == id } }
+                ?? prism.marbles.first(where: { $0.conversationId == conversationId })
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))
             content.insert(.init(
                 taskID: "needs-you:\(approval.id)",
-                agentName: agent?.name ?? "Marble",
+                agentName: approval.agentName ?? agent?.name ?? "Marble",
                 glyph: style?.glyph ?? "circle",
                 hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
                 isEveryone: conversationId == everyoneConversationId
@@ -547,12 +549,13 @@ final class MarbleStore: ObservableObject {
             ), at: 0)
         }
         if let request = humanInput, let conversationId = request.conversationId {
-            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+            let agent = request.agentId.flatMap { id in prism.marbles.first { $0.id == id } }
+                ?? prism.marbles.first(where: { $0.conversationId == conversationId })
                 ?? prism.marbles.first(where: \.isDefault)
             let style = agent.map(rosterStyle(for:))
             content.insert(.init(
                 taskID: "needs-you:\(request.id)",
-                agentName: agent?.name ?? "Marble",
+                agentName: request.agentName ?? agent?.name ?? "Marble",
                 glyph: style?.glyph ?? "circle",
                 hue: style?.hue ?? MarbleSpeakerStyle.defaultHue,
                 isEveryone: conversationId == everyoneConversationId
@@ -2076,9 +2079,32 @@ final class MarbleStore: ObservableObject {
         return desktopActivitiesByConversation[conversationId] ?? []
     }
 
-    func desktopControl(for conversationId: String?) -> MarbleDesktopStatus? {
-        guard let conversationId else { return nil }
-        return desktopControlsByConversation[conversationId]
+    func desktopControl(for conversationId: String?, threadId: String? = nil) -> MarbleDesktopStatus? {
+        guard let conversationId else { return desktopControlsByConversation[""] }
+        if let exact = desktopControlsByConversation[conversationId] { return exact }
+        if conversationId == everyoneConversationId {
+            let matchesThread: (String) -> Bool = { key in
+                guard let threadId, !threadId.isEmpty else { return true }
+                return key.hasPrefix("everyone-session-\(threadId)__")
+                    || key.hasPrefix("ticket-session-\(threadId)__")
+            }
+            if let scoped = desktopControlsByConversation.first(where: { key, _ in
+                (key.hasPrefix("everyone-session-") || key.hasPrefix("ticket-session-")) && matchesThread(key)
+            })?.value {
+                return scoped
+            }
+        }
+        if conversationId == "group-chats" {
+            let matchesThread: (String) -> Bool = { key in
+                guard let threadId, !threadId.isEmpty else { return key.contains("group-thread-") }
+                return key.hasPrefix("everyone-session-\(threadId)__")
+                    || key.hasPrefix("ticket-session-\(threadId)__")
+            }
+            if let scoped = desktopControlsByConversation.first(where: { key, _ in matchesThread(key) })?.value {
+                return scoped
+            }
+        }
+        return desktopControlsByConversation[""]
     }
 
     func fetchDesktopStatus() async throws -> MarbleDesktopStatus {
@@ -2280,13 +2306,11 @@ final class MarbleStore: ObservableObject {
     }
 
     func refreshHumanInput() async {
-        guard let client else { humanInput = nil; return }
+        guard let client else { humanInputRequests = []; return }
         let open = (try? await client.humanInputRequests()) ?? []
-        if let current = humanInput, open.contains(current) {
-            scanNeedsYouNotifications()
-            return
+        if humanInputRequests != open {
+            humanInputRequests = open
         }
-        humanInput = open.first
         scanNeedsYouNotifications()
     }
 
@@ -2297,7 +2321,7 @@ final class MarbleStore: ObservableObject {
         guard let client else { return "Marble isn't connected to your host." }
         do {
             try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
-            humanInput = nil
+            humanInputRequests.removeAll { $0.ticket == request.ticket }
             // The host publishes `human_input_closed` immediately after taking
             // the answer; waiting on a second foreground GET here can hold the
             // question card and composer hostage for the full network timeout.
@@ -2305,7 +2329,7 @@ final class MarbleStore: ObservableObject {
             return nil
         } catch {
             if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
-                humanInput = nil
+                humanInputRequests.removeAll { $0.ticket == request.ticket }
                 scheduleEventRefresh()
                 return nil
             }
@@ -2757,7 +2781,8 @@ final class MarbleStore: ObservableObject {
     private func scanNeedsYouNotifications() {
         for approval in state.approvals where approval.conversationId?.isEmpty == false {
             guard !notifiedNeedsYou.contains(approval.id) else { continue }
-            let agent = prism.marbles.first(where: { $0.conversationId == approval.conversationId })
+            let agent = approval.agentId.flatMap { id in prism.marbles.first { $0.id == id } }
+                ?? prism.marbles.first(where: { $0.conversationId == approval.conversationId })
                 ?? prism.marbles.first(where: \.isDefault)
             let reason = MarbleNeedsYouPresentation.liveActivityReason(
                 category: approval.category ?? .irreversible,
@@ -2767,15 +2792,17 @@ final class MarbleStore: ObservableObject {
             if postNeedsYouNotification(
                 id: "approval.\(approval.id)",
                 conversationId: approval.conversationId ?? "",
-                agentName: agent?.name ?? "Marble",
+                agentName: approval.agentName ?? agent?.name ?? "Marble",
                 body: reason
             ) {
                 notifiedNeedsYou.insert(approval.id)
             }
         }
-        if let request = humanInput, let conversationId = request.conversationId,
-           !notifiedNeedsYou.contains(request.id) {
-            let agent = prism.marbles.first(where: { $0.conversationId == conversationId })
+        for request in humanInputRequests {
+            guard let conversationId = request.conversationId,
+                  !notifiedNeedsYou.contains(request.id) else { continue }
+            let agent = request.agentId.flatMap { id in prism.marbles.first { $0.id == id } }
+                ?? prism.marbles.first(where: { $0.conversationId == conversationId })
                 ?? prism.marbles.first(where: \.isDefault)
             let question = request.questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines)
             let purpose = request.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2784,7 +2811,7 @@ final class MarbleStore: ObservableObject {
             if postNeedsYouNotification(
                 id: "question.\(request.id)",
                 conversationId: conversationId,
-                agentName: agent?.name ?? "Marble",
+                agentName: request.agentName ?? agent?.name ?? "Marble",
                 body: body
             ) {
                 notifiedNeedsYou.insert(request.id)
@@ -2922,6 +2949,7 @@ final class MarbleStore: ObservableObject {
                             Task {
                                 guard self.hostGeneration.isCurrent(openedGeneration) else { return }
                                 await self.refresh()
+                                await self.refreshHumanInput()
                             }
                         case .activity:
                             self.status.streamEvent()
@@ -3229,6 +3257,10 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
             return
         }
+        if event.kind == "human_input" || event.kind == "human_input_closed" {
+            scheduleEventRefresh()
+            Task { await refreshHumanInput() }
+        }
         if event.kind == "reply" {
             if let liveAfter, event.sequence > liveAfter { presentReply(event) }
             if selectedConversationId == event.conversationId { syncLive() }
@@ -3249,7 +3281,10 @@ final class MarbleStore: ObservableObject {
             if ["everyone", "settled"].contains(event.kind) {
                 threadEventSequences[threadId] = event.sequence
             }
-            if ["state", "approval_pending", "approval_resolved", "error", "settled"].contains(event.kind) {
+            if [
+                "state", "approval_pending", "approval_resolved", "error", "settled",
+                "human_input", "human_input_closed", "memory_suggestion",
+            ].contains(event.kind) {
                 scheduleEventRefresh()
             }
             if event.kind == "settled" { saveCursor() }
@@ -3269,7 +3304,7 @@ final class MarbleStore: ObservableObject {
             }
         case "approval_pending":
             scheduleEventRefresh()
-        case "approval_resolved", "state", "memory", "control":
+        case "approval_resolved", "state", "memory", "memory_suggestion", "control":
             scheduleEventRefresh()
         case "browser.step", "desktop.step":
             if let activity = MarbleDesktopActivity.from(event) {
@@ -3326,8 +3361,6 @@ final class MarbleStore: ObservableObject {
             scheduleEventRefresh()
         case "cancel_requested":
             errorMessage = nil
-        case "human_input", "human_input_closed":
-            Task { await refreshHumanInput() }
         case "turn_start":
             if !event.taskId.isEmpty && buffers.taskId != event.taskId {
                 buffers = LiveBuffers(taskId: event.taskId)

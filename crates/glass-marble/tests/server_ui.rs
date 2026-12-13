@@ -72,6 +72,11 @@ fn test_state() -> ProductState {
         arguments: serde_json::json!({}),
         conflict: None,
         conversation_id: None,
+        task_id: None,
+        thread_id: None,
+        agent_id: None,
+        agent_name: None,
+        engine_conversation_id: None,
         category: None,
         detail: None,
         reason: None,
@@ -7163,7 +7168,7 @@ fn everyone_reserves_reply_order_even_when_the_last_agent_finishes_first() {
     assert_eq!(code, 202, "{body}");
     let deadline = Instant::now() + Duration::from_secs(5);
     let ids = loop {
-        let state = fixture.state.lock().unwrap();
+        let mut state = fixture.state.lock().unwrap();
         if state
             .tasks
             .iter()
@@ -7175,6 +7180,21 @@ fn everyone_reserves_reply_order_even_when_the_last_agent_finishes_first() {
                     .iter()
                     .any(|t| t.owner == "agent" && t.status == "running")
             );
+            if !state
+                .transcript
+                .iter()
+                .any(|entry| entry.text == "NEWER_FOREIGN_REPLY")
+            {
+                glass_marble::everyone::mirror(
+                    &mut state,
+                    "other",
+                    "Other",
+                    "assistant",
+                    "NEWER_FOREIGN_REPLY",
+                    "",
+                    None,
+                );
+            }
             let rows: Vec<_> = state
                 .transcript
                 .iter()
@@ -7187,7 +7207,7 @@ fn everyone_reserves_reply_order_even_when_the_last_agent_finishes_first() {
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0].kind, "pending");
             assert_eq!(rows[0].speaker, "marble");
-            assert_eq!(rows[1].kind, "assistant");
+            assert_eq!(rows[1].kind, "pending");
             assert_eq!(rows[1].speaker, fixture.marble_id);
             break rows.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         }
@@ -7226,6 +7246,22 @@ fn everyone_reserves_reply_order_even_when_the_last_agent_finishes_first() {
         .map(|e| e.id.clone())
         .collect();
     assert_eq!(replies, ids);
+    let newer_index = state
+        .transcript
+        .iter()
+        .position(|entry| entry.text == "NEWER_FOREIGN_REPLY")
+        .expect("newer row was injected before the lead finished");
+    for id in &replies {
+        let index = state
+            .transcript
+            .iter()
+            .position(|entry| entry.id == *id)
+            .unwrap();
+        assert!(
+            index > newer_index,
+            "settled replies must append after newer chat rows"
+        );
+    }
     for sessions in [
         fixture.root.join("default-sessions"),
         fixture.session_root(
@@ -7314,7 +7350,10 @@ fn everyone_retries_transient_generation_once_with_stable_entries_and_tasks() {
                     e.kind == "entry" && e.data["kind"] == "pending" && e.data["id"] == reply.id
                 })
                 .expect("reply was not reserved before dispatch");
-            assert_eq!(created.data["at"], reply.at);
+            assert!(
+                reply.at >= created.data["at"].as_u64().unwrap(),
+                "settled replies keep their completion time, not the reservation time"
+            );
             let accepted = fixture
                 .events
                 .since(0)
@@ -10494,17 +10533,32 @@ fn activity_and_core_capability_endpoints_respond_with_structured_state() {
                 reason: "approved once".into(),
             });
     }
+    let approvals = ApprovalInbox::default();
     let server = MarbleServer::new(MarbleServerParts {
         listener: TcpListener::bind("127.0.0.1:0").unwrap(),
         state: Arc::clone(&state),
         store: None,
-        approvals: ApprovalInbox::default(),
+        approvals: approvals.clone(),
         events: EventBus::default(),
         turn_tx: TurnSender::detached(),
         steer_tx: mpsc::channel().0,
         policy: AccessPolicy::new(None),
         cancels: CancelRegistry::default(),
     });
+
+    let _approval_receiver = approvals.register(
+        "live-approval-1",
+        "call-live-1",
+        "glass.workspace.list",
+        json!({}),
+        None,
+        glass_marble::conversation::ApprovalContext {
+            reason: "activity fixture".into(),
+            rememberable: false,
+            scope_kind: glass_marble::control::GrantScopeKind::Path,
+            ..Default::default()
+        },
+    );
 
     // A13: GET /api/activity returns run-grouped snapshot + filter support.
     let (status, body) = server.handle("GET", "/api/activity", "");
@@ -10513,6 +10567,10 @@ fn activity_and_core_capability_endpoints_respond_with_structured_state() {
     assert_eq!(act["runs"].as_array().unwrap().len(), 1);
     assert_eq!(act["runs"][0]["toolCount"], 1);
     assert_eq!(act["counts"]["approvals"], 1);
+    assert_eq!(
+        act["pendingApprovals"].as_array().unwrap()[0]["requestId"],
+        "live-approval-1"
+    );
 
     // B1: stats, fork, rewind, compact, models, auth/status, commands.
     let (status, body) = server.handle("GET", "/api/conversations/conv-b1/stats", "");

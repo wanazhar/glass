@@ -22,8 +22,7 @@ struct ActivityView: View {
     }
 
     private var pendingApprovals: [MarbleApproval] {
-        let remote = store.activitySnapshot.pendingApprovals
-        return remote.isEmpty ? store.state.approvals : remote
+        store.state.approvals
     }
 
     private var displayedRuns: [MarbleActivityRun] {

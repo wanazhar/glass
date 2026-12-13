@@ -559,6 +559,91 @@ fn valid_device_time_zone(zone: &str) -> bool {
         )
 }
 
+fn normalized_pending_approvals(
+    snapshot: &ProductState,
+    pending: &[PendingApproval],
+) -> Vec<PendingApproval> {
+    pending
+        .iter()
+        .cloned()
+        .map(|mut approval| {
+            let Some(conversation) = approval
+                .engine_conversation_id
+                .clone()
+                .or_else(|| approval.conversation_id.clone())
+            else {
+                return approval;
+            };
+            if conversation.trim().is_empty() {
+                return approval;
+            }
+            let task = approval.task_id.clone().unwrap_or_default();
+            let surface = snapshot.action_surface(&conversation, &task);
+            approval.conversation_id = Some(surface.conversation_id.clone());
+            approval.thread_id = surface
+                .thread_id
+                .clone()
+                .or_else(|| approval.thread_id.clone());
+            approval.agent_id = surface
+                .agent_id
+                .clone()
+                .or_else(|| approval.agent_id.clone());
+            approval.agent_name = surface
+                .agent_name
+                .clone()
+                .or_else(|| approval.agent_name.clone());
+            approval.engine_conversation_id = surface
+                .engine_conversation_id
+                .clone()
+                .or_else(|| approval.engine_conversation_id.clone());
+            approval
+        })
+        .collect()
+}
+
+fn annotate_memory_item(snapshot: &ProductState, item: &mut Value, task_id: &str) {
+    let conversation = item["conversationId"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            (!task_id.is_empty()).then(|| {
+                snapshot
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .map(|task| task.conversation_id.clone())
+                    .unwrap_or_default()
+            })
+        })
+        .unwrap_or_default();
+    if conversation.is_empty() {
+        return;
+    }
+    let surface = snapshot.action_surface(&conversation, task_id);
+    surface.annotate(item);
+}
+
+fn normalized_memory_document(snapshot: &ProductState) -> Value {
+    let mut document = snapshot.memory.document();
+    if let Some(items) = document
+        .get_mut("suggestions")
+        .and_then(Value::as_array_mut)
+    {
+        for item in items {
+            annotate_memory_item(snapshot, item, "");
+        }
+    }
+    for key in ["pruningProposals", "consentRequests"] {
+        if let Some(items) = document.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items {
+                let task_id = item["taskId"].as_str().unwrap_or_default().to_owned();
+                annotate_memory_item(snapshot, item, &task_id);
+            }
+        }
+    }
+    document
+}
+
 impl MarbleServer {
     pub fn new(parts: MarbleServerParts) -> Self {
         let (initial_revision, initial_snapshot) = {
@@ -2492,8 +2577,27 @@ impl MarbleServer {
         let pending_approvals = self.approvals.pending();
         let approvals = pending_approvals.len();
         let mut approval_hash = 0xcbf2_9ce4_8422_2325_u64;
-        for approval in &pending_approvals {
-            for byte in approval.request_id.as_bytes() {
+        let mut approval_fingerprints: Vec<String> = pending_approvals
+            .iter()
+            .map(|approval| {
+                format!(
+                    "{}|{}|{}|{}|{}|{}|{}",
+                    approval.request_id,
+                    approval.conversation_id.as_deref().unwrap_or_default(),
+                    approval.task_id.as_deref().unwrap_or_default(),
+                    approval.thread_id.as_deref().unwrap_or_default(),
+                    approval.agent_id.as_deref().unwrap_or_default(),
+                    approval.agent_name.as_deref().unwrap_or_default(),
+                    approval
+                        .engine_conversation_id
+                        .as_deref()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        approval_fingerprints.sort();
+        for fingerprint in &approval_fingerprints {
+            for byte in fingerprint.as_bytes() {
                 approval_hash ^= u64::from(*byte);
                 approval_hash = approval_hash.wrapping_mul(0x0000_0100_0000_01b3);
             }
@@ -2517,7 +2621,10 @@ impl MarbleServer {
         let transcript_count = cached.transcript.len();
         let mut value = snapshot.encode();
         if let Value::Object(ref mut map) = value {
-            map.insert("approvals".into(), json!(pending_approvals));
+            map.insert(
+                "approvals".into(),
+                json!(normalized_pending_approvals(snapshot, &pending_approvals)),
+            );
             map.insert(
                 "deletedChats".into(),
                 json!(
@@ -2562,7 +2669,7 @@ impl MarbleServer {
             // Derived documents: the raw counters are not the whole story.
             map.insert("presence".into(), snapshot.presence.document(snapshot));
             map.insert("prism".into(), snapshot.prism_document());
-            map.insert("memory".into(), snapshot.memory.document());
+            map.insert("memory".into(), normalized_memory_document(snapshot));
             map.insert("routines".into(), snapshot.routines.document());
             map.insert("notifications".into(), snapshot.notifications.document());
             map.insert("voice".into(), snapshot.voice.document());
@@ -2711,7 +2818,9 @@ impl MarbleServer {
     fn activity_response(&self, head: &RequestHead) -> Response {
         let filter = crate::activity::ActivityFilter::parse(head.query_param("filter").as_deref());
         let state = self.cached_state();
-        let snapshot = crate::activity::build_snapshot(state.as_ref(), filter);
+        let mut snapshot = crate::activity::build_snapshot(state.as_ref(), filter);
+        snapshot.pending_approvals =
+            normalized_pending_approvals(state.as_ref(), &self.approvals.pending());
         Response::json(200, json!(snapshot))
     }
 
@@ -4068,9 +4177,13 @@ impl MarbleServer {
         Response::json(200, guard.presence.document(&guard))
     }
 
-    fn memory_response(&self) -> Response {
+    fn memory_document(&self) -> Value {
         let guard = self.cached_state();
-        Response::json(200, guard.memory.document())
+        normalized_memory_document(&guard)
+    }
+
+    fn memory_response(&self) -> Response {
+        Response::json(200, self.memory_document())
     }
 
     fn update_knowledge(&self, id: &str, action: &str, body: &str) -> Response {
@@ -4164,7 +4277,7 @@ impl MarbleServer {
             return Response::error(404, "unknown_saved_item");
         }
         state.bump();
-        let document = state.memory.document();
+        let document = normalized_memory_document(&state);
         drop(state);
         self.save_state();
         self.events
@@ -4248,7 +4361,7 @@ impl MarbleServer {
                     json!({
                         "ok": true,
                         "remembered": fact,
-                        "memory": self.lock_state().memory.document(),
+                        "memory": self.memory_document(),
                     }),
                 )
             }
@@ -4294,7 +4407,7 @@ impl MarbleServer {
                     json!({
                         "ok": true,
                         "remembered": fact,
-                        "memory": self.lock_state().memory.document(),
+                        "memory": self.memory_document(),
                     }),
                 )
             }
@@ -4323,7 +4436,7 @@ impl MarbleServer {
         }
         Response::json(
             if forgotten { 200 } else { 404 },
-            json!({"ok": forgotten, "memory": self.lock_state().memory.document()}),
+            json!({"ok": forgotten, "memory": self.memory_document()}),
         )
     }
 
@@ -4346,7 +4459,7 @@ impl MarbleServer {
             json!({
                 "ok": true,
                 "forgotten": forgotten,
-                "memory": self.lock_state().memory.document(),
+                "memory": self.memory_document(),
             }),
         )
     }
@@ -4360,11 +4473,13 @@ impl MarbleServer {
                 .iter()
                 .find(|suggestion| suggestion.id == id)
                 .map(|suggestion| {
-                    guard
-                        .prism
-                        .owner_of(&suggestion.conversation_id)
-                        .map(|marble| marble.id.clone())
-                        .unwrap_or_else(|| "marble".to_string())
+                    suggestion.agent_id.clone().unwrap_or_else(|| {
+                        guard
+                            .prism
+                            .owner_of(&suggestion.conversation_id)
+                            .map(|marble| marble.id.clone())
+                            .unwrap_or_else(|| "marble".to_string())
+                    })
                 })
                 .unwrap_or_else(|| "marble".to_string());
             let fact = guard.memory.accept(id, &owner);
@@ -4384,7 +4499,7 @@ impl MarbleServer {
                 );
                 Response::json(
                     200,
-                    json!({"ok": true, "remembered": fact, "memory": self.lock_state().memory.document()}),
+                    json!({"ok": true, "remembered": fact, "memory": self.memory_document()}),
                 )
             }
             None => Response::json(404, json!({"error": "unknown_suggestion", "id": id})),
@@ -4405,7 +4520,7 @@ impl MarbleServer {
         }
         Response::json(
             if dismissed { 200 } else { 404 },
-            json!({"ok": dismissed, "memory": self.lock_state().memory.document()}),
+            json!({"ok": dismissed, "memory": self.memory_document()}),
         )
     }
 
@@ -7925,6 +8040,134 @@ mod tests {
             cancels: crate::worker::CancelRegistry::default(),
         })
         .with_desktop(desktop)
+    }
+
+    fn everyone_action_surface_fixture() -> ProductState {
+        let mut state = ProductState::default();
+        state.threads.push(crate::threads::Thread {
+            id: "thread-1".into(),
+            conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+            ..Default::default()
+        });
+        state
+            .task_threads
+            .insert("task-1".into(), "thread-1".into());
+        state.tasks.push(crate::state::TaskRecord {
+            id: "task-1".into(),
+            conversation_id: "everyone-session-thread-1__lead".into(),
+            marble_id: "lead".into(),
+            ..Default::default()
+        });
+        state
+    }
+
+    #[test]
+    fn state_normalizes_everyone_approvals_to_the_visible_chat() {
+        let snapshot = everyone_action_surface_fixture();
+        let approval = PendingApproval {
+            request_id: "request-1".into(),
+            call_id: "call-1".into(),
+            tool: "glass.workspace.list".into(),
+            arguments: Value::Null,
+            conflict: None,
+            conversation_id: Some("everyone-session-thread-1__lead".into()),
+            task_id: Some("task-1".into()),
+            thread_id: None,
+            agent_id: None,
+            agent_name: None,
+            engine_conversation_id: None,
+            category: None,
+            detail: None,
+            reason: None,
+            rememberable: false,
+            sign_in: None,
+            scope_kind: None,
+            scope_value: None,
+        };
+
+        let normalized = normalized_pending_approvals(&snapshot, &[approval]);
+        assert_eq!(normalized[0].conversation_id.as_deref(), Some("everyone"));
+        assert_eq!(normalized[0].thread_id.as_deref(), Some("thread-1"));
+        assert_eq!(normalized[0].agent_id.as_deref(), Some("lead"));
+        assert_eq!(normalized[0].agent_name.as_deref(), Some("lead"));
+        assert_eq!(
+            normalized[0].engine_conversation_id.as_deref(),
+            Some("everyone-session-thread-1__lead")
+        );
+    }
+
+    #[test]
+    fn human_input_prompts_and_memory_items_use_the_visible_everyone_chat() {
+        let mut snapshot = everyone_action_surface_fixture();
+        let surface = snapshot.action_surface("everyone-session-thread-1__lead", "task-1");
+        let prompt = crate::human::open_with_surface(
+            json!("request-1"),
+            &json!({
+                "sessionId": "everyone-session-thread-1__lead",
+                "kind": "question",
+                "questions": [{"question": "Continue?"}],
+            }),
+            "everyone-session-thread-1__lead",
+            &surface,
+        );
+        assert_eq!(prompt["conversationId"], "everyone");
+        assert_eq!(prompt["threadId"], "thread-1");
+        assert_eq!(prompt["agentId"], "lead");
+        let ticket = prompt["ticket"].as_str().unwrap().to_owned();
+        let server = test_server(None);
+        let (status, body) = server.handle("GET", "/api/human-input", "");
+        assert_eq!(status, 200, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let pending = body["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|request| request["ticket"] == ticket)
+            .expect("the open prompt is served");
+        assert_eq!(pending["conversationId"], "everyone");
+        assert_eq!(pending["threadId"], "thread-1");
+        assert_eq!(pending["agentId"], "lead");
+        assert!(crate::human::close(&ticket));
+
+        snapshot
+            .memory
+            .suggest_on_surface(
+                "Uses Rust for tools",
+                "preference",
+                "explicitly stated",
+                &surface,
+            )
+            .expect("memory suggestion fixture");
+        snapshot
+            .memory
+            .pruning_proposals
+            .push(crate::memory::PruningProposal {
+                id: "prune-1".into(),
+                owner: "lead".into(),
+                task_id: "task-1".into(),
+                item_ids: vec!["fact-1".into()],
+            });
+        snapshot
+            .memory
+            .consent_requests
+            .push(crate::memory::MemoryConsent {
+                id: "consent-1".into(),
+                owner: "lead".into(),
+                thread_id: "thread-1".into(),
+                task_id: "task-1".into(),
+            });
+
+        let memory = normalized_memory_document(&snapshot);
+        for (key, index) in [
+            ("suggestions", 0),
+            ("pruningProposals", 0),
+            ("consentRequests", 0),
+        ] {
+            let item = &memory[key][index];
+            assert_eq!(item["conversationId"], "everyone", "{key}");
+            assert_eq!(item["threadId"], "thread-1", "{key}");
+            assert_eq!(item["agentId"], "lead", "{key}");
+        }
     }
 
     #[test]

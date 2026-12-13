@@ -39,34 +39,39 @@ struct MarbleRootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingNewChat = false
 
-    private var humanInputSheetRequest: Binding<MarbleHumanInputRequest?> {
-        Binding(
-            get: {
-                store.humanInput.flatMap { request in
-                    let visibleConversation = navigation.state.visibleTranscriptConversation(
-                        namedConversation: { id in
-                            store.prism.marbles.first { $0.id == id }?.conversationId
-                        },
-                        threadConversation: { id in store.threadPage(id)?.thread.conversationId }
-                    )
-                    if request.isQuestion,
-                       navigation.state.suppressesNeedsYouQuestionSheet(
-                        ticket: request.ticket, conversationId: request.conversationId
-                       ) {
-                        return nil
-                    }
-                    let isRenderedInline = request.isQuestion
-                        && request.conversationId == visibleConversation
-                        && request.threadId == navigation.state.visibleThreadId
-                    return isRenderedInline ? nil : request
+    @State private var modalHumanInput: MarbleHumanInputRequest?
+    @State private var presentedModalTicket: String?
+    @State private var dismissedModalTickets: Set<String> = []
+
+    private var visibleActionSurface: (conversationId: String?, threadId: String?) {
+        (
+            navigation.state.visibleTranscriptConversation(
+                namedConversation: { id in
+                    store.prism.marbles.first { $0.id == id }?.conversationId
+                },
+                threadConversation: { id in
+                    store.threadPage(id)?.thread.conversationId ?? store.threadUpdates[id]?.conversationId
                 }
-            },
-            set: { value in
-                if value == nil, store.humanInput?.isQuestion == false || store.humanInput?.conversationId == nil {
-                    store.humanInput = nil
-                }
-            }
+            ),
+            navigation.state.visibleThreadId
         )
+    }
+
+    private func rendersInline(_ request: MarbleHumanInputRequest) -> Bool {
+        let surface = visibleActionSurface
+        guard let conversationId = surface.conversationId else { return false }
+        return MarbleChatActionMatching.humanInput(
+            request,
+            surfaceConversation: conversationId,
+            surfaceThread: surface.threadId
+        )
+    }
+
+    private var modalHumanInputCandidate: MarbleHumanInputRequest? {
+        return store.humanInputRequests.first { request in
+            if dismissedModalTickets.contains(request.ticket) { return false }
+            return !rendersInline(request)
+        }
     }
 
     var body: some View {
@@ -109,7 +114,7 @@ struct MarbleRootView: View {
         }
         .marbleSurface()
         .tint(MarbleTheme.tint)
-        .sheet(item: humanInputSheetRequest) { request in
+        .sheet(item: $modalHumanInput) { request in
             if request.isQuestion {
                 MarbleHumanQuestionSheet(request: request)
             } else {
@@ -123,6 +128,22 @@ struct MarbleRootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(store.hostPauseError ?? "")
+        }
+        .onChange(of: modalHumanInputCandidate, initial: true) { _, candidate in
+            if candidate?.ticket != modalHumanInput?.ticket {
+                modalHumanInput = candidate
+            }
+        }
+        .onChange(of: modalHumanInput?.ticket) { _, ticket in
+            if let ticket {
+                presentedModalTicket = ticket
+            } else if let ticket = presentedModalTicket {
+                presentedModalTicket = nil
+                if let request = store.humanInputRequests.first(where: { $0.ticket == ticket }),
+                   !rendersInline(request) {
+                    dismissedModalTickets.insert(ticket)
+                }
+            }
         }
         .task { store.start() }
         .onAppear {
@@ -745,14 +766,15 @@ struct MarbleHumanQuestionCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
                 MarbleAvatar(
-                    agent: MarbleAgent(agentName: store.agentName(forConversation: request.conversationId) ?? "Marble")
+                    agent: MarbleAgent(agentName: request.agentName
+                        ?? store.agentName(forConversation: request.conversationId) ?? "Marble")
                         ?? .marble,
                     mood: .thinking,
                     size: .activity,
                     surface: .card,
                     isActive: false
                 )
-                Text("\(store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
+                Text("\(request.agentName ?? store.agentName(forConversation: request.conversationId) ?? "Marble") asks")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(MarbleTheme.tint)
             }
@@ -959,7 +981,7 @@ struct MarbleHumanQuestionSheet: View {
                 }
             }
             .navigationTitle(
-                store.agentName(forConversation: request.conversationId).map { "\($0) asks" } ?? "Question"
+                (request.agentName ?? store.agentName(forConversation: request.conversationId)).map { "\($0) asks" } ?? "Question"
             )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1044,12 +1066,12 @@ struct MarbleHumanInputSheet: View {
                         .submitLabel(.send)
                         .onSubmit(send)
                 } footer: {
-                    Text(problem ?? "\(store.agentName(forConversation: request.conversationId) ?? "Marble") passes it straight to this request. It isn't saved or shown in the chat.")
+                    Text(problem ?? "\(request.agentName ?? store.agentName(forConversation: request.conversationId) ?? "Marble") passes it straight to this request. It isn't saved or shown in the chat.")
                         .foregroundStyle(problem == nil ? MarbleTheme.muted : MarbleTheme.problem)
                 }
             }
             .navigationTitle(
-                store.agentName(forConversation: request.conversationId).map { "\($0) needs a secret" }
+                (request.agentName ?? store.agentName(forConversation: request.conversationId)).map { "\($0) needs a secret" }
                     ?? "Secret needed"
             )
             .navigationBarTitleDisplayMode(.inline)

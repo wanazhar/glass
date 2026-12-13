@@ -98,12 +98,32 @@ pub fn ticket_has_secret_answers(ticket: &str) -> bool {
 
 /// Hold Core's request and return the prompt the app shows.
 pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
+    open_inner(request_id, params, conversation_id, None)
+}
+
+/// Hold Core's request while presenting it in the user-facing chat surface.
+/// The engine session remains the owner that may consume the answer.
+pub(crate) fn open_with_surface(
+    request_id: Value,
+    params: &Value,
+    owner_conversation_id: &str,
+    surface: &crate::state::ActionSurface,
+) -> Value {
+    open_inner(request_id, params, owner_conversation_id, Some(surface))
+}
+
+fn open_inner(
+    request_id: Value,
+    params: &Value,
+    owner_conversation_id: &str,
+    surface: Option<&crate::state::ActionSurface>,
+) -> Value {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
     let turn_id = params.get("turnId").map(id_text).unwrap_or_default();
     let ticket = ticket(&text("sessionId"), &id_text(&request_id));
     let mut prompt = json!({
         "ticket": ticket,
-        "conversationId": conversation_id,
+        "conversationId": owner_conversation_id,
         "kind": text("kind"),
         "purpose": text("purpose"),
         "destination": text("destination"),
@@ -114,18 +134,18 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     });
     if params["kind"] == "question" {
         prompt["questions"] = normalized_questions(&params["questions"]);
-        if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
-            prompt["threadId"] = json!(thread_id);
-        }
     }
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
         prompt["threadId"] = json!(thread_id);
+    }
+    if let Some(surface) = surface {
+        surface.annotate(&mut prompt);
     }
     pending_map().insert(
         ticket,
         Pending {
             request_id,
-            conversation_id: conversation_id.to_owned(),
+            conversation_id: owner_conversation_id.to_owned(),
             turn_id,
             prompt: prompt.clone(),
             answer: None,

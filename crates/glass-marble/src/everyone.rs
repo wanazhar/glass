@@ -121,7 +121,7 @@ pub(crate) fn is_thread_scoped_session(id: &str) -> bool {
     is_session(id) || is_ticket_session(id)
 }
 
-fn scoped_thread(id: &str) -> Option<&str> {
+pub(crate) fn scoped_thread(id: &str) -> Option<&str> {
     let rest = id
         .strip_prefix(SESSION_PREFIX)
         .or_else(|| id.strip_prefix(TICKET_SESSION_PREFIX))?;
@@ -129,12 +129,23 @@ fn scoped_thread(id: &str) -> Option<&str> {
     (thread != "lobby").then_some(thread)
 }
 
+pub(crate) fn session_speaker(id: &str) -> Option<&str> {
+    let rest = id
+        .strip_prefix(SESSION_PREFIX)
+        .or_else(|| id.strip_prefix(TICKET_SESSION_PREFIX))?;
+    let (_, speaker) = rest.split_once("__")?;
+    (!speaker.is_empty()).then_some(speaker)
+}
+
 pub(crate) fn is_group_session(id: &str) -> bool {
     group_session_thread(id).is_some()
 }
 
 pub(crate) fn group_session_thread(id: &str) -> Option<&str> {
-    let (thread, _) = id.strip_prefix(SESSION_PREFIX)?.split_once("__")?;
+    let rest = id
+        .strip_prefix(SESSION_PREFIX)
+        .or_else(|| id.strip_prefix(TICKET_SESSION_PREFIX))?;
+    let (thread, _) = rest.split_once("__")?;
     thread.starts_with("group-thread-").then_some(thread)
 }
 
@@ -725,14 +736,16 @@ pub fn mirror_settlement(
     };
     if !text.trim().is_empty() || (kind == "assistant" && !attachments.is_empty()) {
         mirror(state, &speaker, &name, kind, text, task_id, None);
-        if kind == "assistant"
-            && let Some(entry) = state.transcript.iter_mut().rev().find(|entry| {
+        if kind == "assistant" {
+            if let Some(entry) = state.transcript.iter_mut().rev().find(|entry| {
                 entry.conversation_id == EVERYONE_CONVERSATION
                     && entry.task_id == task_id
                     && entry.kind == "assistant"
-            })
-        {
-            entry.attachments = attachments.to_vec();
+            }) {
+                entry.attachments = attachments.to_vec();
+            } else if let Some(entry) = state.everyone_ready.get_mut(&format!("task:{task_id}")) {
+                entry.attachments = attachments.to_vec();
+            }
         }
     }
     let reasoning: Vec<_> = state
@@ -761,10 +774,7 @@ pub fn mirror_settlement(
         if let Some(reply_index) = state.transcript.iter().position(|entry| {
             entry.conversation_id == EVERYONE_CONVERSATION
                 && entry.task_id == task_id
-                && matches!(
-                    entry.kind.as_str(),
-                    "pending" | "assistant" | "failure" | "system"
-                )
+                && matches!(entry.kind.as_str(), "assistant" | "failure" | "system")
         }) && reasoning_index > reply_index
         {
             let entry = state.transcript.remove(reasoning_index);
@@ -1102,6 +1112,126 @@ mod tests {
     }
 
     #[test]
+    fn buffered_reply_reasoning_stays_at_the_live_tail() {
+        let mut state = roster();
+        let later = state.prism.marbles[0].id.clone();
+        mirror(
+            &mut state,
+            USER_SPEAKER,
+            "You",
+            "user",
+            "question",
+            "",
+            None,
+        );
+        let group = state.transcript.last().unwrap().id.clone();
+        reserve(&mut state, &group, "marble:lead", "marble", "Marble", None);
+        reserve(&mut state, &group, "marble:later", &later, "Later", None);
+        claim(&mut state, "marble:lead", "lead");
+        claim(&mut state, "marble:later", "later");
+        mirror(
+            &mut state,
+            USER_SPEAKER,
+            "You",
+            "user",
+            "newer question",
+            "",
+            None,
+        );
+        let newer_index = state.transcript.len() - 1;
+        state.push_transcript(crate::TranscriptEntry {
+            conversation_id: "everyone-session-lobby__later".into(),
+            task_id: "later".into(),
+            kind: "reasoning".into(),
+            text: "thinking".into(),
+            ..Default::default()
+        });
+
+        mirror_settlement(&mut state, "later", "Later answer", "completed", &[]);
+
+        let reasoning_index = state
+            .transcript
+            .iter()
+            .position(|entry| {
+                entry.conversation_id == EVERYONE_CONVERSATION
+                    && entry.task_id == "later"
+                    && entry.kind == "reasoning"
+            })
+            .expect("buffered reply reasoning is mirrored");
+        assert!(
+            reasoning_index > newer_index,
+            "reasoning must not jump above newer chat rows while its reply is buffered"
+        );
+    }
+
+    #[test]
+    fn a_late_reply_to_an_older_message_lands_after_newer_replies() {
+        let mut state = roster();
+        let ada = state.prism.marbles[0].id.clone();
+        let ben = state.prism.marbles[1].id.clone();
+        mirror(
+            &mut state,
+            USER_SPEAKER,
+            "You",
+            "user",
+            "first question",
+            "",
+            None,
+        );
+        let first_group = state.transcript.last().unwrap().id.clone();
+        reserve(&mut state, &first_group, "marble:ada", &ada, "Ada", None);
+        let first_placeholder_at = 10;
+        state.transcript.last_mut().unwrap().at = first_placeholder_at;
+        assert!(claim(&mut state, "marble:ada", "task-a"));
+
+        mirror(
+            &mut state,
+            USER_SPEAKER,
+            "You",
+            "user",
+            "second question",
+            "",
+            None,
+        );
+        let second_group = state.transcript.last().unwrap().id.clone();
+        reserve(&mut state, &second_group, "marble:ben", &ben, "Ben", None);
+        assert!(claim(&mut state, "marble:ben", "task-b"));
+
+        mirror_settlement(&mut state, "task-b", "Ben answer", "completed", &[]);
+        let before_a_settles = crate::worker::now_millis();
+        mirror_settlement(&mut state, "task-a", "Ada answer", "completed", &[]);
+
+        let visible: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|entry| matches!(entry.kind.as_str(), "user" | "assistant"))
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                "first question",
+                "second question",
+                "Ben answer",
+                "Ada answer"
+            ]
+        );
+        let ada_reply = state
+            .transcript
+            .iter()
+            .find(|entry| entry.text == "Ada answer")
+            .unwrap();
+        assert!(ada_reply.at >= before_a_settles);
+        assert_ne!(ada_reply.at, first_placeholder_at);
+        assert!(
+            !state
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "pending" && entry.task_id == "task-a")
+        );
+    }
+
+    #[test]
     fn cancelled_lead_releases_buffered_replies() {
         for status in ["cancelled", "completed"] {
             let mut state = roster();
@@ -1179,6 +1309,43 @@ mod tests {
             .transcript
             .iter()
             .find(|entry| entry.task_id == "chart-task" && entry.kind == "assistant")
+            .unwrap();
+        assert_eq!(reply.attachments, [attachment]);
+    }
+
+    #[test]
+    fn buffered_mention_replies_keep_their_attachments_when_flushed() {
+        let mut state = roster();
+        state.everyone_orders.insert(
+            "message".into(),
+            ["marble:lead".into(), "marble:next".into()].into(),
+        );
+        state
+            .everyone_pending
+            .insert("marble:lead".into(), "marble".into());
+        state
+            .everyone_pending
+            .insert("marble:next".into(), state.prism.marbles[0].id.clone());
+        claim(&mut state, "marble:lead", "first");
+        claim(&mut state, "marble:next", "second");
+        let attachment = crate::attachments::AttachmentRecord {
+            id: "chart".into(),
+            media_type: "application/json".into(),
+            ..Default::default()
+        };
+        mirror_settlement(
+            &mut state,
+            "second",
+            "Second answer",
+            "completed",
+            std::slice::from_ref(&attachment),
+        );
+        assert!(state.transcript.is_empty());
+        mirror_settlement(&mut state, "first", "Lead answer", "completed", &[]);
+        let reply = state
+            .transcript
+            .iter()
+            .find(|entry| entry.task_id == "second" && entry.kind == "assistant")
             .unwrap();
         assert_eq!(reply.attachments, [attachment]);
     }

@@ -2899,6 +2899,33 @@ mod tests {
     }
 
     #[test]
+    fn read_only_desktop_diagnostics_are_not_external_actions() {
+        for command in [
+            "cat /etc/resolv.conf",
+            "resolvectl",
+            "resolvectl status",
+            "ip route",
+        ] {
+            for arguments in [
+                serde_json::json!({"action":"text","text":command}),
+                serde_json::json!({"command":command}),
+            ] {
+                let tool = if arguments.get("command").is_some() {
+                    crate::desktop::DESKTOP_LAUNCH_APP
+                } else {
+                    crate::desktop::DESKTOP_INPUT
+                };
+                let risk = classify_desktop_action(tool, &arguments)
+                    .expect("desktop diagnostic input has a classification");
+                assert_eq!(
+                    risk.category, "desktop_control",
+                    "{command} must not be treated as acting as the user externally"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unattended_answers_but_denied_paths_still_win() {
         let control = ControlState {
             profile: ControlProfile::Unattended,

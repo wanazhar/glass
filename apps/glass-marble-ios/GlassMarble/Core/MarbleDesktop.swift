@@ -815,7 +815,12 @@ enum MarbleNeedsYouPresentation {
         }
     }
 
-    static func actions(category: MarbleNeedsYouCategory, detail: String?) -> MarbleNeedsYouActions {
+    static func actions(
+        category: MarbleNeedsYouCategory,
+        detail: String?,
+        tool: String? = nil
+    ) -> MarbleNeedsYouActions {
+        let desktopAction = tool?.hasPrefix("glass.desktop.") == true
         switch category {
         case .signIn:
             return MarbleNeedsYouActions(main: "Sign in", secondary: "Not now", mainIsDestructive: false)
@@ -824,13 +829,17 @@ enum MarbleNeedsYouPresentation {
             return MarbleNeedsYouActions(main: amount.map { "Pay \($0)" } ?? "Pay",
                                           secondary: "Cancel", mainIsDestructive: false)
         case .sendAsUser:
-            return MarbleNeedsYouActions(main: "Send", secondary: "Don’t send", mainIsDestructive: false)
+            return desktopAction
+                ? MarbleNeedsYouActions(main: "Run", secondary: "Don’t run", mainIsDestructive: false)
+                : MarbleNeedsYouActions(main: "Send", secondary: "Don’t send", mainIsDestructive: false)
         case .delete:
             return MarbleNeedsYouActions(main: "Delete", secondary: "Keep", mainIsDestructive: true)
         case .irreversible:
             return MarbleNeedsYouActions(main: "Continue", secondary: "Not now", mainIsDestructive: true)
         case .desktopControl:
-            return MarbleNeedsYouActions(main: "Allow", secondary: "Deny", mainIsDestructive: false)
+            return desktopAction
+                ? MarbleNeedsYouActions(main: "Run", secondary: "Don’t run", mainIsDestructive: false)
+                : MarbleNeedsYouActions(main: "Allow", secondary: "Deny", mainIsDestructive: false)
         }
     }
 

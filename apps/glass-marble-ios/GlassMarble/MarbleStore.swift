@@ -813,10 +813,7 @@ final class MarbleStore: ObservableObject {
             if buffers.taskId != selectedTask || settledSelectedTask {
                 if let selectedTask {
                     buffers.taskId = selectedTask
-                } else {
-                    // Keep any already-streamed text while the durable reply is
-                    // caught up, but never let it keep a finished turn looking
-                    // active. Stop/Send follow the task id, not the text buffer.
+                } else if buffers.text.isEmpty && buffers.reasoning.isEmpty {
                     buffers.taskId = nil
                 }
                 live[selectedId] = buffers.isEmpty ? nil : buffers

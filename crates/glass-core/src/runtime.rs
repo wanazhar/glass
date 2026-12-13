@@ -665,9 +665,12 @@ fn question_secret_flags(questions: &Value) -> Vec<bool> {
                         || question["question"]
                             .as_str()
                             .is_some_and(glass_redaction::asks_for_credential)
-                        || question["header"]
+                        || (question["question"]
                             .as_str()
-                            .is_some_and(glass_redaction::asks_for_credential)
+                            .is_none_or(|text| !glass_redaction::decision_question_opening(text))
+                            && question["header"]
+                                .as_str()
+                                .is_some_and(glass_redaction::asks_for_credential))
                 })
                 .collect()
         })

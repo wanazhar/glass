@@ -26,6 +26,20 @@ fn credential_decision_pattern() -> &'static regex::Regex {
     })
 }
 
+/// Whether this wording opens as a choice or decision rather than a direct
+/// request for a value.
+pub fn decision_question_opening(text: &str) -> bool {
+    credential_decision_pattern().is_match(text)
+}
+
+fn credential_clause_pattern() -> &'static regex::Regex {
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r"(?i)[.?!\n;]+|\b(?:then|if so)\b")
+            .expect("credential-clause pattern compiles")
+    })
+}
+
 fn credential_request_patterns() -> &'static [regex::Regex] {
     static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
@@ -56,12 +70,12 @@ fn credential_request_patterns() -> &'static [regex::Regex] {
 /// from the agent, so detection looks for request wording rather than the
 /// noun alone.
 pub fn asks_for_credential(text: &str) -> bool {
-    if credential_decision_pattern().is_match(text) {
-        return false;
-    }
-    credential_request_patterns()
-        .iter()
-        .any(|pattern| pattern.is_match(text))
+    credential_clause_pattern().split(text).any(|clause| {
+        !decision_question_opening(clause)
+            && credential_request_patterns()
+                .iter()
+                .any(|pattern| pattern.is_match(clause))
+    })
 }
 
 fn sensitive_key(key: &str) -> bool {
@@ -235,6 +249,8 @@ mod tests {
             "Choose a new password",
             "What’s your passcode?",
             "API key, please",
+            "Should I continue? Enter the password.",
+            "Should I continue, and if so enter the new password?",
         ] {
             assert!(asks_for_credential(text), "{text}");
         }

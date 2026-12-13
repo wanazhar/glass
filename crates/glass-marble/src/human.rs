@@ -70,9 +70,12 @@ fn question_is_secret(question: &Value) -> bool {
         || question["question"]
             .as_str()
             .is_some_and(glass_redaction::asks_for_credential)
-        || question["header"]
+        || (question["question"]
             .as_str()
-            .is_some_and(glass_redaction::asks_for_credential)
+            .is_none_or(|text| !glass_redaction::decision_question_opening(text))
+            && question["header"]
+                .as_str()
+                .is_some_and(glass_redaction::asks_for_credential))
 }
 
 fn normalized_questions(questions: &Value) -> Value {
@@ -363,7 +366,7 @@ mod tests {
             "questions": [
                 {"question": "What is the API key?", "options": [{"label": "sk-live-plaintext"}]},
                 {"question": "Which environment?", "options": [{"label": "Staging"}]},
-                {"question": "Should I reset the password?", "options": [{"label": "Yes"}, {"label": "No"}]}
+                {"question": "Should I reset the password?", "header": "Password", "options": [{"label": "Yes"}, {"label": "No"}]}
             ]
         });
         let prompt = open(json!("human-secret-q"), &params, "chat-secret-q");

@@ -303,13 +303,18 @@ struct MarbleHumanQuestion: Decodable, Equatable {
         secret == true
             || masked == true
             || Self.asksForCredential(question)
-            || Self.asksForCredential(header ?? "")
+            || (!Self.decisionQuestionOpening(question) && Self.asksForCredential(header ?? ""))
+    }
+
+    private static func decisionQuestionOpening(_ text: String) -> Bool {
+        text.range(
+            of: #"(?i)^\s*(?:should\s+(?:i|we|the|this|it)\b|what\s+(?:should|do)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer)\b|would\s+you\s+(?:like|prefer)\b|which\b)"#,
+            options: .regularExpression
+        ) != nil
     }
 
     private static func asksForCredential(_ text: String) -> Bool {
         let term = #"(?:password|passphrase|passwd|passcode|secret|token|pin|key|api[-_ ]?key|credential|otp|2fa|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code)"#
-        let decision = #"(?i)^\s*(?:should\s+(?:i|we|the|this|it)\b|what\s+(?:should|do)\s+(?:i|we)\b|do\s+you\s+(?:want|prefer)\b|would\s+you\s+(?:like|prefer)\b|which\b)"#
-        guard text.range(of: decision, options: .regularExpression) == nil else { return false }
         let requests = [
             #"(?i)\b(?:enter|type|provide|paste|input|supply|share|send|give|submit|confirm)\b[^?.!\n]{0,80}\b"# + term + #"\b"#,
             #"(?i)\bwhat(?:['’]s|s|\s+is)\s+(?:(?:your|the|this|that)\s+)?(?:[\w-]+\s+){0,2}\b"# + term + #"\b"#,
@@ -318,7 +323,16 @@ struct MarbleHumanQuestion: Decodable, Equatable {
             #"(?i)\b"# + term + #"\s+(?:is\s+)?(?:required|needed)\b"#,
             #"(?i)^\s*(?:please\s+)?\b"# + term + #"\b[\s?.!,]*(?:please[\s?.!,]*)?$"#,
         ]
-        return requests.contains { text.range(of: $0, options: .regularExpression) != nil }
+        let clauseText = text.replacingOccurrences(
+            of: #"(?i)\b(?:then|if so)\b"#,
+            with: "\n",
+            options: .regularExpression
+        )
+        return clauseText.split(omittingEmptySubsequences: true) { ".?!\n;".contains($0) }.contains { clause in
+            let clause = String(clause)
+            return !decisionQuestionOpening(clause)
+                && requests.contains { clause.range(of: $0, options: .regularExpression) != nil }
+        }
     }
 
     /// The answers to send: chosen options, then any typed answer.

@@ -27,7 +27,8 @@ impl Question {
         self.secret
             || self.masked
             || glass_redaction::asks_for_credential(&self.question)
-            || glass_redaction::asks_for_credential(&self.header)
+            || (!glass_redaction::decision_question_opening(&self.question)
+                && glass_redaction::asks_for_credential(&self.header))
     }
 }
 #[derive(Deserialize)]
@@ -303,7 +304,7 @@ mod remote_tests {
             glass_redaction::SECRET_ANSWER_PLACEHOLDER
         );
 
-        let decision = json!({"questions":[{"question":"Should I reset the password?","options":[{"label":"Yes"},{"label":"No"}]}]});
+        let decision = json!({"questions":[{"question":"Should I reset the password?","header":"Password","options":[{"label":"Yes"},{"label":"No"}]}]});
         let output = remote(&decision, |shown| {
             assert!(shown["questions"][0].get("secret").is_none());
             Ok(json!({"status":"answered","answers":[{"answers":["Yes"]}]}))

@@ -534,10 +534,21 @@ private struct MarbleInlineSecretCard: View {
     }
 
     var body: some View {
+        let host = request.host.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-            Text("The secret is sent only to the host and is not written into the chat.")
+            if !host.isEmpty {
+                Text("Sent only to \(host)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MarbleTheme.ink)
+            }
+            if let operation = request.operation?.trimmingCharacters(in: .whitespacesAndNewlines), !operation.isEmpty {
+                Text("For \(operation)")
+                    .font(.caption)
+                    .foregroundStyle(MarbleTheme.muted)
+            }
+            Text("The secret is passed straight to this request. It isn't saved or shown in the chat.")
                 .font(.caption)
                 .foregroundStyle(MarbleTheme.muted)
             SecureField("Secret", text: $secret)

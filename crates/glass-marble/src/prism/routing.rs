@@ -358,8 +358,8 @@ impl PrismPool {
                 desktop_step_event_data(&marble.id, name, app, outcome.is_error),
             );
             self.events.publish(
-                &scope.conversation_id,
-                &scope.task_id,
+                "",
+                "",
                 "desktop.control",
                 self.desktop_control_payload(),
             );

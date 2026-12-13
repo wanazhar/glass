@@ -59,10 +59,10 @@ struct MarbleRootView: View {
 
     private func rendersInline(_ request: MarbleHumanInputRequest) -> Bool {
         let surface = visibleActionSurface
-        guard let conversationId = surface.conversationId else { return false }
+        guard surface.conversationId != nil || surface.threadId?.isEmpty == false else { return false }
         return MarbleChatActionMatching.humanInput(
             request,
-            surfaceConversation: conversationId,
+            surfaceConversation: surface.conversationId,
             surfaceThread: surface.threadId
         )
     }

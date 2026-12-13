@@ -11661,3 +11661,56 @@ fn shutdown_releases_a_turn_waiting_for_human_input() {
         "shutdown waited for an unanswered human-input turn"
     );
 }
+
+#[test]
+fn renaming_a_marble_withdraws_its_unanswered_question() {
+    if !python3_available() {
+        return;
+    }
+    let fixture =
+        NamedTurnFixture::with_args("human-rename-close", vec!["--pause-for-human".into()]);
+    let events = fixture.events.subscribe();
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": "Wait for an answer"}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let human = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the question reaches the product event stream");
+        if event.kind == "human_input" {
+            break event;
+        }
+    };
+    let ticket = human.data["ticket"].as_str().unwrap().to_owned();
+
+    let update = format!("/api/prism/marbles/{}/update", fixture.marble_id);
+    let (status, body) = fixture.post(&update, json!({"persona":"Answer as a careful reviewer."}));
+    assert_eq!(status, 200, "{body}");
+
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("shutdown withdraws the unanswered question");
+        if event.kind == "human_input_closed" && event.data["ticket"] == ticket {
+            assert_eq!(event.data["status"], "withdrawn");
+            break;
+        }
+    }
+    let (status, body) = fixture.server.handle("GET", "/api/human-input", "");
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        !body["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["ticket"] == ticket)
+    );
+    let (status, body) = fixture.post(
+        "/api/human-input",
+        json!({"ticket": ticket, "answers": [["Staging"]]}),
+    );
+    assert_eq!(status, 404, "{body}");
+}

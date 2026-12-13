@@ -2836,6 +2836,7 @@ impl Conversation {
         let mut reasoning_started = None;
         loop {
             if self.shutdown_requested.load(Ordering::Relaxed) {
+                self.close_human_input_for_shutdown();
                 return Err(MarbleError::Protocol(
                     "host shutdown interrupted the turn".into(),
                 ));
@@ -3220,6 +3221,21 @@ impl Conversation {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn close_human_input_for_shutdown(&mut self) {
+        let tickets = crate::human::close_for_owner(&self.active_conversation, self.engine_id);
+        if tickets.is_empty() {
+            return;
+        }
+        let surface = self.action_surface(&self.active_conversation, &self.active_task);
+        for ticket in tickets {
+            self.publish_action(
+                "human_input_closed",
+                value!({"ticket": ticket, "status": "withdrawn"}),
+                &surface,
+            );
         }
     }
 

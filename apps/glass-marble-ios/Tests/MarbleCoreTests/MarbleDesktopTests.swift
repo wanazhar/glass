@@ -821,6 +821,12 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(MarbleNeedsYouLink.target(from: legacyURL), MarbleNeedsYouTarget(
             conversationId: "old-chat", approvalId: "old-approval"
         ))
+        let threadURL = try XCTUnwrap(MarbleNeedsYouLink.url(
+            conversationId: "chat", approvalId: "approval", threadId: "thread 1"
+        ))
+        XCTAssertEqual(MarbleNeedsYouLink.target(from: threadURL), MarbleNeedsYouTarget(
+            conversationId: "chat", approvalId: "approval", threadId: "thread 1"
+        ))
         XCTAssertNil(MarbleNeedsYouLink.target(from: URL(string: "https://example.com")!))
     }
 

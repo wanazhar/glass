@@ -155,6 +155,11 @@ struct MarbleRootView: View {
             guard let id = note.object as? String, !store.isDeletedConversation(id) else { return }
             navigation.notificationTapped(id)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .marbleOpenNeedsYou)) { note in
+            guard let target = note.object as? MarbleNeedsYouTarget,
+                  !store.isDeletedConversation(target.conversationId) else { return }
+            navigation.openNeedsYou(target)
+        }
         .onChange(of: store.onboarded) { _, onboarded in
             if !onboarded { navigation.signOut() }
         }

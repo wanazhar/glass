@@ -2,11 +2,24 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Read the deep-link target out of a local notification.
+/// Read the deep-link target out of a notification.
 func marbleConversationId(from userInfo: [AnyHashable: Any]) -> String? {
     guard let marble = userInfo["marble"] as? [String: Any] else { return nil }
     let id = marble["conversationId"] as? String
     return (id?.isEmpty == false) ? id : nil
+}
+
+/// Read a waiting approval or question out of a notification.
+func marbleNeedsYouTarget(from userInfo: [AnyHashable: Any]) -> MarbleNeedsYouTarget? {
+    guard let marble = userInfo["marble"] as? [String: Any],
+          let conversationId = marbleConversationId(from: userInfo),
+          let cardId = marble["cardId"] as? String,
+          !cardId.isEmpty else { return nil }
+    return MarbleNeedsYouTarget(
+        conversationId: conversationId,
+        approvalId: cardId,
+        threadId: marble["threadId"] as? String
+    )
 }
 
 @main
@@ -45,7 +58,10 @@ final class MarbleAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotific
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let id = marbleConversationId(from: response.notification.request.content.userInfo) {
+        let userInfo = response.notification.request.content.userInfo
+        if let target = marbleNeedsYouTarget(from: userInfo) {
+            NotificationCenter.default.post(name: .marbleOpenNeedsYou, object: target)
+        } else if let id = marbleConversationId(from: userInfo) {
             NotificationCenter.default.post(name: .marbleOpenConversation, object: id)
         }
         completionHandler()
@@ -146,9 +162,13 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
             ) ?? false
         }
         // A notification or deep link can launch the app cold; honour its target too.
-        if let response = connectionOptions.notificationResponse,
-           let id = marbleConversationId(from: response.notification.request.content.userInfo) {
-            navigation.queuePendingOpen(id)
+        if let response = connectionOptions.notificationResponse {
+            let userInfo = response.notification.request.content.userInfo
+            if let target = marbleNeedsYouTarget(from: userInfo) {
+                navigation.openNeedsYou(target)
+            } else if let id = marbleConversationId(from: userInfo) {
+                navigation.queuePendingOpen(id)
+            }
         }
         if let url = connectionOptions.urlContexts.first?.url {
             openNeedsYouURL(url)
@@ -221,4 +241,6 @@ final class MarbleSceneDelegate: UIResponder, UIWindowSceneDelegate {
 extension Notification.Name {
     /// Posted with a conversation id when a notification asks to open one.
     static let marbleOpenConversation = Notification.Name("marble.open.conversation")
+    /// Posted with a needs-you target when a notification asks to open one.
+    static let marbleOpenNeedsYou = Notification.Name("marble.open.needs.you")
 }

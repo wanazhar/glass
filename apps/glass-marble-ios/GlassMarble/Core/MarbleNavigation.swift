@@ -41,24 +41,28 @@ public enum ChatRoute: Hashable, Sendable {
 public struct MarbleNeedsYouTarget: Equatable, Sendable {
     public var conversationId: String
     public var approvalId: String
+    public var threadId: String?
 
-    public init(conversationId: String, approvalId: String) {
+    public init(conversationId: String, approvalId: String, threadId: String? = nil) {
         self.conversationId = conversationId
         self.approvalId = approvalId
+        self.threadId = threadId?.isEmpty == false ? threadId : nil
     }
 }
 
 public enum MarbleNeedsYouLink {
     public static let scheme = "glassmarble"
 
-    public static func url(conversationId: String, approvalId: String) -> URL? {
+    public static func url(conversationId: String, approvalId: String, threadId: String? = nil) -> URL? {
         var components = URLComponents()
         components.scheme = scheme
         components.host = "needs-you"
-        components.queryItems = [
-            URLQueryItem(name: "conversation", value: conversationId),
-            URLQueryItem(name: "card", value: approvalId),
-        ]
+        var queryItems = [URLQueryItem(name: "conversation", value: conversationId)]
+        if let threadId, !threadId.isEmpty {
+            queryItems.append(URLQueryItem(name: "thread", value: threadId))
+        }
+        queryItems.append(URLQueryItem(name: "card", value: approvalId))
+        components.queryItems = queryItems
         return components.url
     }
 
@@ -72,7 +76,9 @@ public enum MarbleNeedsYouLink {
               let approvalId = queryItems.first(where: { $0.name == "card" })?.value
                 ?? queryItems.first(where: { $0.name == "approvalId" })?.value,
               !approvalId.isEmpty else { return nil }
-        return MarbleNeedsYouTarget(conversationId: conversationId, approvalId: approvalId)
+        let threadId = queryItems.first(where: { $0.name == "thread" })?.value
+            ?? queryItems.first(where: { $0.name == "threadId" })?.value
+        return MarbleNeedsYouTarget(conversationId: conversationId, approvalId: approvalId, threadId: threadId)
     }
 }
 
@@ -256,7 +262,12 @@ public struct MarbleNavigation: Sendable, Equatable {
     }
 
     public mutating func openNeedsYou(_ target: MarbleNeedsYouTarget) {
-        notificationTapped(target.conversationId)
+        if let threadId = target.threadId, !threadId.isEmpty {
+            tab = .everyone
+            everyonePath = [.thread(threadId)]
+        } else {
+            notificationTapped(target.conversationId)
+        }
         pendingNeedsYou = target
     }
 

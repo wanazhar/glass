@@ -146,6 +146,13 @@ final class MarbleNotificationTests: XCTestCase {
         XCTAssertEqual(navigation.pendingNeedsYou, target)
     }
 
+    func testSpecificMessageSearchIsNotAnInlineTranscriptSurface() {
+        var navigation = MarbleNavigation()
+        navigation.everyonePath = [.searchHit(conversationId: "chat", threadId: nil, entryId: "message")]
+
+        XCTAssertNil(navigation.visibleTranscriptConversation(namedConversation: { _ in nil }, threadConversation: { _ in nil }))
+    }
+
     func testPrivateCopyOfEveryoneReplyIsMutedWhenEitherChatIsVisible() throws {
         let payload = #"{"sequence":11,"conversationId":"ada-chat","taskId":"ada-turn","kind":"reply","data":{"id":"private","kind":"assistant","text":"Ready"}}"#
         let reply = try JSONDecoder().decode(MarbleEvent.self, from: Data(payload.utf8))

@@ -2,8 +2,9 @@
 //!
 //! Core asks either a question (`ask_user_question`) or for a masked secret.
 //! The request waits here until the person answers in the app; the
-//! conversation that owns it then replies to Core. Secrets are held in memory
-//! only, never persisted or published.
+//! conversation that owns it then replies to Core. Dedicated secrets are held
+//! in memory only, never persisted or published; credential-shaped question
+//! answers are redacted before they can leave this module at all.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -63,6 +64,40 @@ fn id_text(id: &Value) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+fn question_is_secret(question: &Value) -> bool {
+    question["secret"].as_bool() == Some(true)
+        || question["masked"].as_bool() == Some(true)
+        || question["question"]
+            .as_str()
+            .is_some_and(glass_redaction::asks_for_credential)
+        || question["header"]
+            .as_str()
+            .is_some_and(glass_redaction::asks_for_credential)
+}
+
+fn normalized_questions(questions: &Value) -> Value {
+    let mut normalized = questions.clone();
+    if let Some(questions) = normalized.as_array_mut() {
+        for question in questions {
+            if question_is_secret(question) {
+                question["secret"] = json!(true);
+            }
+        }
+    }
+    normalized
+}
+
+/// Whether answering this ticket can carry credential material inside the
+/// answer arrays. Secret-question values get the same transport protection as
+/// the dedicated secret field.
+pub fn ticket_has_secret_answers(ticket: &str) -> bool {
+    pending_map().get(ticket).is_some_and(|pending| {
+        pending.prompt["questions"]
+            .as_array()
+            .is_some_and(|questions| questions.iter().any(question_is_secret))
+    })
+}
+
 /// Hold Core's request and return the prompt the app shows.
 pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
@@ -80,7 +115,7 @@ pub fn open(request_id: Value, params: &Value, conversation_id: &str) -> Value {
         "maxBytes": params["maxBytes"].as_u64().unwrap_or(4096),
     });
     if params["kind"] == "question" {
-        prompt["questions"] = params["questions"].clone();
+        prompt["questions"] = normalized_questions(&params["questions"]);
         if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
             prompt["threadId"] = json!(thread_id);
         }
@@ -175,12 +210,27 @@ pub fn answer_questions(ticket: &str, answers: Vec<Vec<String>>) -> Result<(), &
             return Err("invalid_answer");
         }
     }
-    pending.answer = Some(Answer::Answers(Value::Array(
-        answers
-            .into_iter()
-            .map(|chosen| json!({"answers": chosen}))
-            .collect(),
-    )));
+    let answers: Vec<Value> = questions
+        .iter()
+        .zip(answers)
+        .map(|(question, chosen)| {
+            let chosen: Vec<String> = if question_is_secret(question) {
+                // A credential-shaped ask_user_question answer is only an
+                // acknowledgement. The value never enters the host-core
+                // response, product state, transcripts, or diagnostics; a
+                // usable credential must go through the dedicated secretRef
+                // flow instead.
+                chosen
+                    .into_iter()
+                    .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
+                    .collect()
+            } else {
+                chosen
+            };
+            json!({"answers": chosen})
+        })
+        .collect();
+    pending.answer = Some(Answer::Answers(Value::Array(answers)));
     Ok(())
 }
 
@@ -303,6 +353,38 @@ mod tests {
         let (frame, status) = reply(id, answer);
         assert_eq!(status, "answered");
         assert_eq!(frame["result"]["answers"][1]["answers"][1], "Tue");
+    }
+
+    #[test]
+    fn a_secret_question_is_marked_and_never_returns_the_plaintext_answer() {
+        let params = json!({
+            "sessionId": "s-secret-question", "turnId": "t", "kind": "question",
+            "tool": "ask_user_question", "expiresAtMs": now_ms() + 60_000,
+            "questions": [
+                {"question": "What is the API key?"},
+                {"question": "Which environment?", "options": [{"label": "Staging"}]}
+            ]
+        });
+        let prompt = open(json!("human-secret-q"), &params, "chat-secret-q");
+        assert_eq!(prompt["questions"][0]["secret"], true);
+        assert!(prompt["questions"][1].get("secret").is_none());
+        let ticket = prompt["ticket"].as_str().unwrap().to_owned();
+        assert!(ticket_has_secret_answers(&ticket));
+        answer_questions(
+            &ticket,
+            vec![vec!["sk-live-plaintext".into()], vec!["Staging".into()]],
+        )
+        .unwrap();
+        let (_, id, answer) = take_answered("chat-secret-q").into_iter().next().unwrap();
+        let (frame, status) = reply(id, answer);
+        assert_eq!(status, "answered");
+        let encoded = frame.to_string();
+        assert!(!encoded.contains("sk-live-plaintext"), "{encoded}");
+        assert_eq!(
+            frame["result"]["answers"][0]["answers"][0],
+            glass_redaction::SECRET_ANSWER_PLACEHOLDER
+        );
+        assert_eq!(frame["result"]["answers"][1]["answers"][0], "Staging");
     }
 
     #[test]

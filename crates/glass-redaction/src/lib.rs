@@ -10,6 +10,25 @@ use std::sync::OnceLock;
 
 const REDACTED: &str = "[redacted]";
 
+/// Placeholder used when a human supplied a credential-shaped answer that
+/// must be acknowledged without copying the value into model context or state.
+pub const SECRET_ANSWER_PLACEHOLDER: &str = "[secret provided]";
+
+/// Whether free-text prompt wording is asking for credential material. This
+/// deliberately over-matches unusual uses of "key": losing one plaintext
+/// answer is harmless compared with persisting a credential.
+pub fn asks_for_credential(text: &str) -> bool {
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)(?:^|[^A-Za-z0-9])(password|passphrase|passwd|secret|token|pin|key|apikey|credential|otp|2fa)(?:$|[^A-Za-z0-9])|(?:verification|authentication|auth|one[-_ ]?time)[-_ ]?code",
+            )
+            .expect("credential-question pattern compiles")
+        })
+        .is_match(text)
+}
+
 fn sensitive_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
@@ -168,6 +187,22 @@ pub fn redacted_environment() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_question_wording_is_detected_conservatively() {
+        for text in [
+            "What is the password?",
+            "Paste the API key",
+            "Enter your PIN",
+            "Provide the access token",
+            "Type the one-time code",
+            "Paste API_KEY here",
+        ] {
+            assert!(asks_for_credential(text), "{text}");
+        }
+        assert!(!asks_for_credential("Which region should deploy use?"));
+        assert!(!asks_for_credential("Do you want keyboard shortcuts?"));
+    }
 
     #[test]
     fn labelled_and_structured_secrets_are_removed() {

@@ -54,7 +54,7 @@ final class MarbleClient: @unchecked Sendable {
             body: body,
             acceptsEventStream: acceptsEventStream
         )
-        if method == "POST" && ["/api/turns", "/api/turns/retry", "/api/everyone", "/api/prism/dispatch"].contains(path) {
+        if method == "POST" && ["/api/turns", "/api/turns/retry", "/api/turns/follow-up", "/api/turns/steer", "/api/everyone", "/api/prism/dispatch"].contains(path) {
             request.setValue(TimeZone.autoupdatingCurrent.identifier, forHTTPHeaderField: "X-Marble-Time-Zone")
         }
         return request
@@ -118,9 +118,10 @@ final class MarbleClient: @unchecked Sendable {
         }
     }
 
-    private func post(_ path: String, body: Encodable? = nil, acceptsNotFound: Bool = false) async throws {
+    private func post(_ path: String, body: Encodable? = nil, acceptsNotFound: Bool = false, timeout: TimeInterval? = nil) async throws {
         let data = try body.map { try JSONEncoder().encode($0) }
-        let request = try makeRequest(path: path, method: "POST", body: data)
+        var request = try makeRequest(path: path, method: "POST", body: data)
+        if let timeout { request.timeoutInterval = timeout }
         do {
             let (responseData, response) = try await session.data(for: request)
             try marbleValidate(response, data: responseData, acceptsNotFound: acceptsNotFound)
@@ -279,7 +280,9 @@ final class MarbleClient: @unchecked Sendable {
                 attachmentIds: attachmentIds?.isEmpty == false ? attachmentIds : nil
             )
         )
-        return try await fetch(try makeRequest(path: "/api/turns/follow-up", method: "POST", body: data))
+        var request = try makeRequest(path: "/api/turns/follow-up", method: "POST", body: data)
+        request.timeoutInterval = 15
+        return try await fetch(request)
     }
 
     /// Correct the running turn without stopping and restarting it.
@@ -291,7 +294,8 @@ final class MarbleClient: @unchecked Sendable {
         }
         try await post(
             "/api/turns/steer",
-            body: Body(text: text, conversationId: conversationId, taskId: taskId)
+            body: Body(text: text, conversationId: conversationId, taskId: taskId),
+            timeout: 15
         )
     }
 
@@ -354,6 +358,7 @@ final class MarbleClient: @unchecked Sendable {
         var request = try makeRequest(
             path: "/api/human-input", method: "POST",
             body: try JSONSerialization.data(withJSONObject: object))
+        request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let (data, response) = try await answerSession.data(for: request)

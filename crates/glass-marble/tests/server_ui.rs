@@ -11434,3 +11434,70 @@ fn follow_up_queues_behind_busy_agent_and_runs_after_active_turn() {
             .any(|q| q.id == queue_id)
     );
 }
+
+#[test]
+fn answer_then_steer_and_follow_up_are_accepted_while_the_turn_resumes() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args("human-resume", vec!["--pause-for-human".into()]);
+    let events = fixture.events.subscribe();
+    let prompt = "Ask before continuing";
+    let (status, body) = fixture.post(
+        "/api/turns",
+        json!({"marbleId": fixture.marble_id, "text": prompt}),
+    );
+    assert_eq!(status, 202, "{body}");
+
+    let human = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the question reaches the product event stream");
+        if event.kind == "human_input" {
+            break event;
+        }
+    };
+    let ticket = human.data["ticket"].as_str().unwrap();
+    let (answer_status, answer_body) = fixture.post(
+        "/api/human-input",
+        json!({"ticket": ticket, "answers": [["Staging"]]}),
+    );
+    assert_eq!(answer_status, 200, "{answer_body}");
+
+    // The first turn has resumed but is still active. A new message must be
+    // admitted as a queued follow-up, and a correction must remain steerable.
+    let (follow_status, follow_body) = fixture.post(
+        "/api/turns/follow-up",
+        json!({
+            "conversationId": human.conversation_id,
+            "text": "Follow-up after answer"
+        }),
+    );
+    assert_eq!(follow_status, 202, "{follow_body}");
+    assert_eq!(follow_body["queued"], true);
+    let (steer_status, steer_body) = fixture.post(
+        "/api/turns/steer",
+        json!({
+            "conversationId": human.conversation_id,
+            "taskId": human.task_id,
+            "text": "Finish with that answer"
+        }),
+    );
+    assert_eq!(steer_status, 202, "{steer_body}");
+
+    let first_done = fixture.completed(prompt);
+    assert_eq!(first_done.id, human.task_id);
+    let second_done = fixture.completed("Follow-up after answer");
+    assert_eq!(second_done.conversation_id, human.conversation_id);
+
+    // Host delivery is FIFO: the answer Core was waiting for must arrive
+    // before the correction typed immediately after it.
+    let order_path = fixture
+        .session_root(&human.conversation_id, &fixture.marble_id)
+        .join("fixture-human-order.jsonl");
+    let order = std::fs::read_to_string(&order_path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", order_path.display()));
+    let answer_at = order.find("answer").expect("answer was delivered");
+    let steer_at = order.find("steer").expect("steer was delivered");
+    assert!(answer_at < steer_at, "{order}");
+}

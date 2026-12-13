@@ -640,6 +640,7 @@ type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send 
 
 struct PendingHumanInput {
     question: bool,
+    question_secrets: Vec<bool>,
     request_id: String,
     session_id: String,
     turn_id: Value,
@@ -650,6 +651,46 @@ enum HumanSecretAnswer {
     Provided(Zeroizing<String>),
     Answers(Value),
     Cancelled(Option<String>),
+}
+
+fn question_secret_flags(questions: &Value) -> Vec<bool> {
+    questions
+        .as_array()
+        .map(|questions| {
+            questions
+                .iter()
+                .map(|question| {
+                    question["secret"].as_bool() == Some(true)
+                        || question["masked"].as_bool() == Some(true)
+                        || question["question"]
+                            .as_str()
+                            .is_some_and(glass_redaction::asks_for_credential)
+                        || question["header"]
+                            .as_str()
+                            .is_some_and(glass_redaction::asks_for_credential)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn scrub_secret_question_answers(result: &mut Value, secret_questions: &[bool]) {
+    let Some(answers) = result["answers"].as_array_mut() else {
+        return;
+    };
+    for (secret, answer) in secret_questions.iter().zip(answers.iter_mut()) {
+        if !secret {
+            continue;
+        }
+        let Some(chosen) = answer["answers"].as_array_mut() else {
+            continue;
+        };
+        for value in chosen {
+            if value.is_string() {
+                *value = json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER);
+            }
+        }
+    }
 }
 
 fn scrub_human_input_secret_fields(message: &mut Value) {
@@ -709,7 +750,11 @@ impl Wire {
         let pending_session = pending.session_id.clone();
         let pending_turn = pending.turn_id.clone();
         let question = pending.question;
+        let question_secrets = pending.question_secrets.clone();
         let mut result = std::mem::replace(&mut message["result"], Value::Null);
+        if question {
+            scrub_secret_question_answers(&mut result, &question_secrets);
+        }
         let secret_value = std::mem::replace(&mut result["secret"], Value::Null);
         let secret = match secret_value {
             Value::String(secret) => Some(Zeroizing::new(secret)),
@@ -795,6 +840,7 @@ impl Wire {
         let turn_id = turn.clone();
         self.pending_human_input = Some(PendingHumanInput {
             question,
+            question_secrets: question_secret_flags(&questions),
             request_id: request_id.clone(),
             session_id: session.to_owned(),
             turn_id: turn.clone(),
@@ -836,13 +882,22 @@ impl Wire {
         loop {
             let mut interrupted = None;
             self.pump(&mut interrupted, session, turn);
-            if self.disconnected || interrupted.is_some() {
+            // An empty interruption is cancellation (or a poisoned durable
+            // store); either one deliberately abandons the pending answer.
+            if self.disconnected || interrupted.as_deref() == Some("") {
                 self.cancel_human_input(session, &request_id);
                 return Err(format!("Human cancelled or interrupted the {what}"));
             }
             if let Some(pending) = self.pending_human_input.as_mut()
                 && let Some(response) = pending.response.take()
             {
+                // The answer and a correction can arrive in the same input
+                // batch when the person types immediately after replying. The
+                // answer completes this request first; keep the correction for
+                // the next provider/tool pump instead of discarding either one.
+                if let Some(correction) = interrupted.take() {
+                    self.steer = Some(correction);
+                }
                 self.pending_human_input = None;
                 return match response {
                     Ok(HumanSecretAnswer::Provided(mut secret)) => {
@@ -863,6 +918,10 @@ impl Wire {
                         Err(error)
                     }
                 };
+            }
+            if interrupted.is_some() {
+                self.cancel_human_input(session, &request_id);
+                return Err(format!("Human cancelled or interrupted the {what}"));
             }
             if Instant::now() >= deadline {
                 self.cancel_human_input(session, &request_id);
@@ -3213,6 +3272,7 @@ mod tests {
             human_input_counter: 1,
             pending_human_input: Some(PendingHumanInput {
                 question: false,
+                question_secrets: Vec::new(),
                 request_id: "human-1".into(),
                 session_id: "session-1".into(),
                 turn_id: json!("turn-1"),
@@ -3263,6 +3323,32 @@ mod tests {
         assert!(matches!(
             question_wire.pending_human_input.as_ref().unwrap().response.as_ref(),
             Some(Ok(HumanSecretAnswer::Answers(answers))) if answers[0]["answers"][0] == "Work"
+        ));
+
+        let mut secret_question_wire = wire_for_human_input();
+        {
+            let pending = secret_question_wire.pending_human_input.as_mut().unwrap();
+            pending.question = true;
+            pending.question_secrets = vec![true, false];
+        }
+        let mut secret_answers = json!({
+            "id":"human-1",
+            "result":{"status":"answered","answers":[
+                {"answers":["sk-live-plaintext"]},
+                {"answers":["Staging"]}
+            ]}
+        });
+        assert!(secret_question_wire.consume_human_input_response(
+            &mut secret_answers,
+            "session-1",
+            &json!("turn-1")
+        ));
+        assert!(!secret_answers.to_string().contains("sk-live-plaintext"));
+        assert!(matches!(
+            secret_question_wire.pending_human_input.as_ref().unwrap().response.as_ref(),
+            Some(Ok(HumanSecretAnswer::Answers(answers)))
+                if answers[0]["answers"][0] == glass_redaction::SECRET_ANSWER_PLACEHOLDER
+                    && answers[1]["answers"][0] == "Staging"
         ));
 
         let mut cancelled_wire = wire_for_human_input();
@@ -3333,6 +3419,36 @@ mod tests {
                 .as_ref(),
             Some(Err(_))
         ));
+    }
+
+    #[test]
+    fn a_human_answer_in_the_same_batch_as_a_correction_keeps_both() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut wire = wire_for_human_input();
+        wire.rx = rx;
+        wire.pending_human_input = None;
+        wire.human_input_counter = 0;
+        tx.send(Ok(json!({
+            "id":"human-1",
+            "result":{"status":"answered","answers":[{"answers":["Work"]}]}
+        })))
+        .unwrap();
+        tx.send(Ok(json!({
+            "id":"steer-1",
+            "method":"turn/steer",
+            "params":{"sessionId":"session-1","text":"Correction after answer"}
+        })))
+        .unwrap();
+
+        let result = wire
+            .request_secret_input(
+                &json!({"kind":"question","request":{"questions":[{"question":"Which account?"}]}}),
+                "session-1",
+                &json!("turn-1"),
+            )
+            .unwrap();
+        assert_eq!(result["answers"][0]["answers"][0], "Work");
+        assert_eq!(wire.steer.as_deref(), Some("Correction after answer"));
     }
 
     #[test]

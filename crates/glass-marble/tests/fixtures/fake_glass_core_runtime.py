@@ -37,6 +37,7 @@ LATE_ABORT_ACK = "--late-abort-ack" in sys.argv
 PARKED_RUN = {}
 STALE_TASK = {}
 WAIT_FOR_STEER = "--wait-for-steer" in sys.argv or os.environ.get("MARBLE_FIXTURE_WAIT_FOR_STEER") == "1"
+PAUSE_FOR_HUMAN = "--pause-for-human" in sys.argv
 
 SESSION_ID = "fixture-session"
 STORAGE_DIR = None
@@ -74,6 +75,13 @@ def note_steer(message):
     text = str(params.get("text") or "")
     with open(os.path.join(STORAGE_DIR, "fixture-steer.json"), "w", encoding="utf-8") as handle:
         json.dump({"sessionId": params.get("sessionId"), "text": text}, handle)
+
+
+def note_order(label):
+    if not STORAGE_DIR:
+        return
+    with open(os.path.join(STORAGE_DIR, "fixture-human-order.jsonl"), "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"event": label}) + "\n")
 
 
 def event(turn, kind, data):
@@ -449,6 +457,12 @@ def main():
         method = message.get("method")
         identifier = message.get("id")
         params = message.get("params") or {}
+        if method is None:
+            if PAUSE_FOR_HUMAN and identifier == PARKED_RUN.get("human"):
+                note_order("answer")
+                PARKED_RUN["human_answered"] = True
+                event("turn-1", "text", {"text": "Answer accepted. "})
+            continue
         if method == "initialize":
             STORAGE_DIR = params.get("storageDir")
             if STORAGE_DIR:
@@ -615,6 +629,29 @@ def main():
                     event("turn-1", "tool_start", {"callId": call, "name": "read", "title": "Read README.md"})
                     event("turn-1", "tool_end", {"callId": call, "isError": False})
                 continue
+            if PAUSE_FOR_HUMAN and not PARKED_RUN.get("used"):
+                PARKED_RUN["used"] = True
+                PARKED_RUN["id"] = identifier
+                PARKED_RUN["human"] = "human-fixture-1"
+                event("turn-1", "turn_start", {})
+                send({
+                    "jsonrpc": "2.0",
+                    "id": PARKED_RUN["human"],
+                    "method": "human/input/request",
+                    "params": {
+                        "sessionId": SESSION_ID,
+                        "turnId": "turn-1",
+                        "kind": "question",
+                        "tool": "ask_user_question",
+                        "expiresAtMs": int(time.time() * 1000) + 60000,
+                        "questions": [{
+                            "question": "Which environment should deploy use?",
+                            "header": "Deploy",
+                            "options": [{"label": "Staging"}],
+                        }],
+                    },
+                })
+                continue
             if WAIT_FOR_STEER:
                 PARKED_RUN["id"] = identifier
                 event("turn-1", "turn_start", {})
@@ -635,8 +672,9 @@ def main():
             reply(identifier, {"aborted": True, "taskId": params.get("taskId")})
         elif method == "turn/steer":
             note_steer(message)
+            note_order("steer")
             reply(identifier, {"steered": True})
-            if WAIT_FOR_STEER and (running := PARKED_RUN.pop("id", None)):
+            if (WAIT_FOR_STEER or (PAUSE_FOR_HUMAN and PARKED_RUN.get("human_answered"))) and (running := PARKED_RUN.pop("id", None)):
                 event("turn-1", "text", {"text": " With your correction in mind: " + params["text"]})
                 event("turn-1", "settled", {"reason": "completed"})
                 reply(running, {"sessionId": SESSION_ID, "settled": True})

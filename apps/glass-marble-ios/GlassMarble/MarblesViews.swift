@@ -153,10 +153,13 @@ struct EveryoneHistoryView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .marbleFollowsLatest(
-            hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target), startsAtLatest: true
-        ) { beforePrepend in
-            await store.loadOlderHistory(everyoneConversationId, beforePrepend: beforePrepend)
-        }
+            hasMessages: !entries.isEmpty,
+            outgoing: store.lastOutgoing(to: target),
+            startsAtLatest: true,
+            loadOlder: { beforePrepend in
+                await store.loadOlderHistory(everyoneConversationId, beforePrepend: beforePrepend)
+            }
+        )
         .marbleComposerInset { composer }
         .task { await store.openEveryoneHistory() }
         .navigationTitle("Everyone")
@@ -838,9 +841,13 @@ struct MarbleChatScreen: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .marbleFollowsLatest(hasMessages: !entries.isEmpty, outgoing: store.lastOutgoing(to: target)) { beforePrepend in
-            await store.loadOlderHistory(marble.conversationId, beforePrepend: beforePrepend)
-        }
+        .marbleFollowsLatest(
+            hasMessages: !entries.isEmpty,
+            outgoing: store.lastOutgoing(to: target),
+            loadOlder: { beforePrepend in
+                await store.loadOlderHistory(marble.conversationId, beforePrepend: beforePrepend)
+            }
+        )
         .task(id: marble.conversationId) { await store.openMarbleHistory(marble) }
         .onDisappear { store.closeMarbleHistory(marble.conversationId) }
         .marbleComposerInset {

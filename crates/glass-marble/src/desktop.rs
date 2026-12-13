@@ -269,6 +269,7 @@ pub struct DesktopProxy {
     launched_apps: Mutex<HashMap<String, Vec<String>>>,
     target_metadata: Mutex<HashMap<(String, u64, String), DesktopTargetMetadata>>,
     manager: Option<DesktopManager>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ensure_lock: Mutex<()>,
     ensure_in_progress: AtomicBool,
     status_cache: Mutex<Option<Value>>,
@@ -276,7 +277,9 @@ pub struct DesktopProxy {
 
 #[derive(Clone, Debug)]
 struct DesktopManager {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     core_binary: PathBuf,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     workspace: PathBuf,
 }
 
@@ -509,7 +512,7 @@ impl DesktopProxy {
     pub fn ensure_ready(&self) -> Result<(), String> {
         #[cfg(not(target_os = "linux"))]
         {
-            return Err("No desktop on this host".into());
+            Err("No desktop on this host".into())
         }
         #[cfg(target_os = "linux")]
         {
@@ -1370,6 +1373,11 @@ impl DesktopProxy {
             let timeout = timeout_override.unwrap_or_else(|| {
                 if matches!(action, "start" | "start_selected") {
                     Duration::from_secs(75)
+                } else if action == "launch_app" && value["action"].as_str() != Some("list") {
+                    // The desktop service can spend most of half a minute
+                    // verifying a cold browser window. Do not abandon that
+                    // healthy launch at the ordinary control-call deadline.
+                    Duration::from_secs(40)
                 } else {
                     Duration::from_secs(15)
                 }
@@ -1420,7 +1428,7 @@ impl DesktopProxy {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (action, value, workspace);
+            let _ = (action, value, workspace, timeout_override);
             Err("No desktop on this host.".into())
         }
     }

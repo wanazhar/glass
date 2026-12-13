@@ -1,4 +1,5 @@
 import ActivityKit
+import CryptoKit
 import Foundation
 import Network
 import OSLog
@@ -367,6 +368,7 @@ final class MarbleStore: ObservableObject {
         stopStreaming()
         hostBuild = nil
         engineHealth = nil
+        attachmentImageCache.removeAll()
         setConnectionPaused(false)
         if let endpoint { Self.removeCache(for: endpoint) }
         MarblePreferences.signOut()
@@ -807,12 +809,16 @@ final class MarbleStore: ObservableObject {
             let selectedTask = mainChatTask(in: selectedConversationId, state: snapshot)?.id
             let selectedId = selectedConversationId ?? ""
             var buffers = live[selectedId] ?? LiveBuffers()
-            if buffers.taskId != selectedTask && (selectedTask != nil || buffers.text.isEmpty) {
-                buffers = selectedTask.map { taskId -> LiveBuffers in
-                    var b = buffers
-                    b.taskId = taskId
-                    return b
-                } ?? LiveBuffers()
+            let settledSelectedTask = buffers.taskId.map { finished.contains($0) || settledToolTasks.contains($0) } == true
+            if buffers.taskId != selectedTask || settledSelectedTask {
+                if let selectedTask {
+                    buffers.taskId = selectedTask
+                } else {
+                    // Keep any already-streamed text while the durable reply is
+                    // caught up, but never let it keep a finished turn looking
+                    // active. Stop/Send follow the task id, not the text buffer.
+                    buffers.taskId = nil
+                }
                 live[selectedId] = buffers.isEmpty ? nil : buffers
                 syncLive()
             }
@@ -846,7 +852,9 @@ final class MarbleStore: ObservableObject {
         desktopControlsByConversation = [:]
         hostAutonomy = MarbleAutonomy()
         outgoing = []
-        attachmentImages.removeAllObjects()
+        attachmentImageLoadEpoch &+= 1
+        attachmentImageLoads = [:]
+        attachmentImageCache.clearMemory()
         draftResolutions = [:]
         everyoneTimeline = []
         everyoneHistoryLoaded = false
@@ -1185,22 +1193,26 @@ final class MarbleStore: ObservableObject {
         try? await client.deleteAttachment(scopeId: scopeId, id: id)
     }
 
-    private let attachmentImages: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 32
-        cache.totalCostLimit = 64 * 1024 * 1024
-        return cache
-    }()
+    private let attachmentImageCache = MarbleAttachmentImageCache()
+    private var attachmentImageLoads: [String: Task<UIImage?, Error>] = [:]
+    private var attachmentImageLoadEpoch: UInt64 = 0
+
+    private var attachmentCacheHost: String {
+        endpoint?.baseURL.absoluteString ?? "signed-out"
+    }
 
     func cachedAttachmentImage(id: String) -> UIImage? {
-        attachmentImages.object(forKey: id as NSString)
+        attachmentImageCache.image(host: attachmentCacheHost, id: id)
     }
 
     @discardableResult
     func cacheAttachmentImage(id: String, data: Data) -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
-        attachmentImages.setObject(image, forKey: id as NSString, cost: data.count)
-        return image
+        attachmentImageCache.store(
+            host: attachmentCacheHost,
+            id: id,
+            data: data,
+            epoch: attachmentImageCache.currentEpoch
+        )
     }
 
     func loadAttachmentData(_ attachment: MarbleAttachment) async throws -> Data {
@@ -1211,16 +1223,29 @@ final class MarbleStore: ObservableObject {
 
     func loadAttachmentImage(_ attachment: MarbleAttachment) async throws -> UIImage? {
         if let cached = cachedAttachmentImage(id: attachment.id) { return cached }
-        // The fetch runs shielded in its own task: a row scrolling off-screen cancels
-        // the awaiting caller, but the download still finishes and lands in the cache,
-        // so the next appearance renders instead of fetching again.
-        let fetch = Task {
-            try await withChatClient {
-                try await $0.fetchAttachment(scopeId: attachment.scopeId, id: attachment.id)
-            }
+        if let inFlight = attachmentImageLoads[attachment.id] {
+            return try await inFlight.value
         }
-        let data = try await fetch.value
-        return cachedAttachmentImage(id: attachment.id) ?? cacheAttachmentImage(id: attachment.id, data: data)
+        guard let client else { throw MarbleClientError.offline("") }
+        let host = attachmentCacheHost
+        let cache = attachmentImageCache
+        let epoch = cache.currentEpoch
+        let loadEpoch = attachmentImageLoadEpoch
+        let id = attachment.id
+        let scopeId = attachment.scopeId
+        // One unstructured fetch owns the download and the cache write. View tasks
+        // come and go during layout, but every waiter shares this same result.
+        let fetch = Task<UIImage?, Error> {
+            defer {
+                if self.attachmentImageLoadEpoch == loadEpoch {
+                    self.attachmentImageLoads[id] = nil
+                }
+            }
+            let data = try await client.fetchAttachment(scopeId: scopeId, id: id)
+            return cache.store(host: host, id: id, data: data, epoch: epoch)
+        }
+        attachmentImageLoads[id] = fetch
+        return try await fetch.value
     }
 
     func loadLinkPreview(url: String) async throws -> MarbleLinkPreview {
@@ -1433,7 +1458,10 @@ final class MarbleStore: ObservableObject {
                 return false
             }
             errorMessage = nil
-            await refresh()
+            // The POST already carries the acceptance. Refreshing the whole
+            // product here can occupy the composer for a full network timeout,
+            // so state catches up through the event-driven refresh instead.
+            scheduleEventRefresh()
             return true
         } catch {
             presentError(error)
@@ -2273,12 +2301,15 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
             humanInput = nil
-            await refreshHumanInput()
+            // The host publishes `human_input_closed` immediately after taking
+            // the answer; waiting on a second foreground GET here can hold the
+            // question card and composer hostage for the full network timeout.
+            scheduleEventRefresh()
             return nil
         } catch {
             if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
                 humanInput = nil
-                await refreshHumanInput()
+                scheduleEventRefresh()
                 return nil
             }
             return error.localizedDescription
@@ -3330,6 +3361,171 @@ final class MarbleStore: ObservableObject {
     func presentError(_ error: Error) {
         if let message = MarbleErrorPresenter.message(for: error) {
             errorMessage = message
+        }
+    }
+}
+
+/// Attachment images survive process relaunches without making the transcript
+/// store responsible for byte arrays. The memory tier keeps scrolling cheap;
+/// the small per-host disk tier is best-effort and disappears on sign-out.
+private final class MarbleAttachmentImageCache: @unchecked Sendable {
+    private static let memoryCountLimit = 32
+    private static let memoryByteLimit = 64 * 1024 * 1024
+    private static let diskByteLimit = 96 * 1024 * 1024
+    private static let diskFileLimit = 128
+
+    private let memory = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var diskMisses: Set<String> = []
+    private var generation: UInt64 = 0
+
+    init() {
+        memory.countLimit = Self.memoryCountLimit
+        memory.totalCostLimit = Self.memoryByteLimit
+    }
+
+    var currentEpoch: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func image(host: String, id: String) -> UIImage? {
+        let key = memoryKey(host: host, id: id)
+        if let image = memory.object(forKey: key as NSString) { return image }
+        lock.lock()
+        let missed = diskMisses.contains(key)
+        let readEpoch = generation
+        lock.unlock()
+        guard !missed, let file = diskFile(host: host, id: id) else { return nil }
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+              let image = UIImage(data: data) else {
+            try? FileManager.default.removeItem(at: file)
+            lock.lock()
+            diskMisses.insert(key)
+            lock.unlock()
+            return nil
+        }
+        lock.lock()
+        if generation == readEpoch {
+            memory.setObject(image, forKey: key as NSString, cost: Self.memoryCost(for: image, data: data))
+        }
+        lock.unlock()
+        return image
+    }
+
+    @discardableResult
+    func store(host: String, id: String, data: Data, epoch: UInt64) -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        let key = memoryKey(host: host, id: id)
+        let file = diskFile(host: host, id: id)
+        var wroteDisk = false
+        if let file {
+            do {
+                let directory = file.deletingLastPathComponent()
+                try FileManager.default.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                try data.write(to: file, options: .atomic)
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: file.path
+                )
+                wroteDisk = true
+            } catch {
+                // A cache write is best-effort; the memory image is already usable.
+            }
+        }
+
+        lock.lock()
+        let current = generation
+        let valid = epoch == current
+        if valid {
+            memory.setObject(image, forKey: key as NSString, cost: Self.memoryCost(for: image, data: data))
+            if wroteDisk { diskMisses.remove(key) }
+        }
+        lock.unlock()
+
+        if wroteDisk, let directory = file?.deletingLastPathComponent() {
+            if valid {
+                prune(directory: directory)
+            } else {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(Self.digest(id)))
+            }
+        }
+        return image
+    }
+
+    func clearMemory() {
+        memory.removeAllObjects()
+        lock.lock()
+        diskMisses.removeAll()
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        generation &+= 1
+        diskMisses.removeAll()
+        memory.removeAllObjects()
+        lock.unlock()
+        if let root = Self.root {
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+
+    private func memoryKey(host: String, id: String) -> String {
+        "\(host)\u{1f}\(id)"
+    }
+
+    private static var root: URL? {
+        FileManager.default
+            .urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("MarbleAttachmentImages", isDirectory: true)
+    }
+
+    private func diskFile(host: String, id: String) -> URL? {
+        Self.root?
+            .appendingPathComponent(Self.digest(host), isDirectory: true)
+            .appendingPathComponent(Self.digest(id), isDirectory: false)
+    }
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private static func memoryCost(for image: UIImage, data: Data) -> Int {
+        guard let pixels = image.cgImage else { return data.count }
+        let decoded = Int64(pixels.width) * Int64(pixels.height) * 4
+        return Int(min(Int64(memoryByteLimit), max(Int64(data.count), decoded)))
+    }
+
+    private func prune(directory: URL) {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let entries: [(url: URL, modified: Date, size: Int)] = files.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { return nil }
+            return (url, values.contentModificationDate ?? .distantPast, values.fileSize ?? 0)
+        }
+        var keptBytes = 0
+        var kept = 0
+        for entry in entries.sorted(by: { $0.modified > $1.modified }) {
+            if kept < Self.diskFileLimit && keptBytes + entry.size <= Self.diskByteLimit {
+                kept += 1
+                keptBytes += entry.size
+            } else {
+                try? FileManager.default.removeItem(at: entry.url)
+            }
         }
     }
 }

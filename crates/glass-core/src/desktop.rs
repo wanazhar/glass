@@ -2169,13 +2169,13 @@ impl Desktop {
             .map_err(|e| format!("Connect desktop service is unavailable: {e}"))?;
         stream
             .set_read_timeout(Some(Duration::from_secs(
-                if matches!(
-                    request["action"].as_str(),
-                    Some("start" | "start_selected" | "stop")
-                ) {
-                    90
-                } else {
-                    12
+                match request["action"].as_str() {
+                    Some("start" | "start_selected" | "stop") => 90,
+                    // A launch can legitimately spend 8 seconds in its starter
+                    // and another 20 waiting for a slow first browser window;
+                    // the caller must not abandon an otherwise healthy launch.
+                    Some("launch_app") => 40,
+                    _ => 12,
                 },
             )))
             .map_err(|e| e.to_string())?;

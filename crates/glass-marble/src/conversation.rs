@@ -2808,8 +2808,12 @@ impl Conversation {
                     }
                 }
             }
-            self.drain_steering(&mut auxiliary);
+            // A submitted answer must reach Core before a correction typed
+            // immediately after it. FIFO delivery preserves the user's order;
+            // reversing it makes Core treat the correction as an interruption
+            // and discard the answer it was waiting for.
             self.answer_human_input();
+            self.drain_steering(&mut auxiliary);
             if let Some(token) = cancel
                 && token.is_requested()
                 && !cancelled

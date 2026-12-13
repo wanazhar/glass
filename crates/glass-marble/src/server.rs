@@ -7825,7 +7825,13 @@ fn models_text(models: &Value) -> String {
 fn carries_secret(head: &RequestHead, body: &str) -> bool {
     head.method == "POST"
         && head.path() == "/api/human-input"
-        && serde_json::from_str::<Value>(body).is_ok_and(|parsed| parsed["secret"].is_string())
+        && serde_json::from_str::<Value>(body).is_ok_and(|parsed| {
+            parsed["secret"].is_string()
+                || parsed["answers"].is_array()
+                    && parsed["ticket"]
+                        .as_str()
+                        .is_some_and(crate::human::ticket_has_secret_answers)
+        })
 }
 
 fn is_tls_handshake(buf: &[u8]) -> bool {
@@ -8291,6 +8297,29 @@ mod tests {
         // Alert record, not a handshake.
         assert!(!is_tls_handshake(&[0x15, 0x03, 0x01]));
         assert!(!is_tls_handshake(&[0x16, 0x03, 0x05]));
+    }
+
+    #[test]
+    fn secret_question_answers_require_tls_transport() {
+        let prompt = crate::human::open(
+            json!("human-tls-test"),
+            &json!({
+                "sessionId":"s-tls-test",
+                "turnId":"turn-tls-test",
+                "kind":"question",
+                "tool":"ask_user_question",
+                "expiresAtMs":4_000_000_000_000_u64,
+                "questions":[{"question":"What is the password?"}]
+            }),
+            "chat-tls-test",
+        );
+        let ticket = prompt["ticket"].as_str().unwrap();
+        let answer = RequestHead::new("POST", "/api/human-input");
+        assert!(carries_secret(
+            &answer,
+            &json!({"ticket":ticket,"answers":[["hunter2"]]}).to_string()
+        ));
+        assert!(crate::human::close(ticket));
     }
 
     #[test]

@@ -292,6 +292,7 @@ pub struct Notification {
     pub conversation_id: String,
     pub task_id: String,
     pub card_id: Option<String>,
+    pub thread_id: Option<String>,
     /// Event-bus sequence that caused the notification, when there is one.
     pub source_event_id: Option<u64>,
 }
@@ -320,6 +321,7 @@ impl Notification {
             conversation_id: conversation_id.to_string(),
             task_id: task_id.to_string(),
             card_id: None,
+            thread_id: None,
             source_event_id: None,
         }
     }
@@ -330,6 +332,12 @@ impl Notification {
         self
     }
 
+    pub fn with_thread(mut self, thread_id: impl Into<String>) -> Self {
+        let thread_id = thread_id.into();
+        self.thread_id = (!thread_id.trim().is_empty()).then_some(thread_id);
+        self
+    }
+
     pub fn with_source_event(mut self, sequence: u64) -> Self {
         self.source_event_id = Some(sequence);
         self
@@ -337,6 +345,10 @@ impl Notification {
 
     fn needs_you_link(&self) -> String {
         let mut query = format!("conversation={}", query_component(&self.conversation_id));
+        if let Some(thread) = self.thread_id.as_deref() {
+            query.push_str("&thread=");
+            query.push_str(&query_component(thread));
+        }
         if let Some(card) = self.card_id.as_deref() {
             query.push_str("&card=");
             query.push_str(&query_component(card));
@@ -354,6 +366,7 @@ impl Notification {
             "conversationId": self.conversation_id,
             "taskId": self.task_id,
             "cardId": self.card_id,
+            "threadId": self.thread_id,
             "deepLink": self.needs_you_link(),
             "at": now_millis(),
         })
@@ -372,6 +385,7 @@ impl Notification {
                 "conversationId": self.conversation_id,
                 "taskId": self.task_id,
                 "cardId": self.card_id,
+                "threadId": self.thread_id,
                 "deepLink": self.needs_you_link(),
             }
         })
@@ -411,6 +425,11 @@ fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
         .get("category")
         .and_then(Value::as_str)
         .filter(|category| !category.is_empty());
+    let thread_id = event
+        .data
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|thread| !thread.is_empty());
     let body = match (category, detail) {
         (Some(category), Some(detail)) => {
             format!("{tool} needs your approval ({category}): {detail}")
@@ -419,7 +438,7 @@ fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
         (Some(category), None) => format!("{tool} needs your approval ({category})."),
         (None, None) => format!("{tool} is waiting for your decision."),
     };
-    Notification::new(
+    let notification = Notification::new(
         "approval",
         "Marble needs your approval",
         body,
@@ -427,7 +446,12 @@ fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
         &event.task_id,
     )
     .with_card(request_id)
-    .with_source_event(event.sequence)
+    .with_source_event(event.sequence);
+    if let Some(thread) = thread_id {
+        notification.with_thread(thread)
+    } else {
+        notification
+    }
 }
 
 /// Outcome of one delivery attempt, useful for logs and the test route.
@@ -1268,6 +1292,33 @@ mod tests {
         assert_eq!(
             payload["body"],
             json!("glass.browser.type needs your approval (sign_in): Sign in to example.com.")
+        );
+    }
+
+    #[test]
+    fn approval_notifications_deep_link_to_their_thread() {
+        let event = crate::events::TurnEvent {
+            sequence: 2,
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "approval_pending".into(),
+            data: json!({
+                "requestId": "approval-1",
+                "threadId": "thread 1",
+                "tool": "glass.desktop.act",
+                "category": "desktop_control"
+            }),
+        };
+        let notification = approval_notification(&event);
+        let webhook = notification.webhook_payload();
+        assert_eq!(webhook["threadId"], json!("thread 1"));
+        assert_eq!(
+            webhook["deepLink"],
+            json!("glassmarble://needs-you?conversation=chat&thread=thread%201&card=approval-1")
+        );
+        assert_eq!(
+            notification.apns_payload()["marble"]["threadId"],
+            json!("thread 1")
         );
     }
 

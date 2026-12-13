@@ -2792,6 +2792,8 @@ final class MarbleStore: ObservableObject {
             if postNeedsYouNotification(
                 id: "approval.\(approval.id)",
                 conversationId: approval.conversationId ?? "",
+                threadId: approval.threadId,
+                cardId: approval.id,
                 agentName: approval.agentName ?? agent?.name ?? "Marble",
                 body: reason
             ) {
@@ -2811,6 +2813,8 @@ final class MarbleStore: ObservableObject {
             if postNeedsYouNotification(
                 id: "question.\(request.id)",
                 conversationId: conversationId,
+                threadId: request.threadId,
+                cardId: request.ticket,
                 agentName: request.agentName ?? agent?.name ?? "Marble",
                 body: body
             ) {
@@ -2821,7 +2825,7 @@ final class MarbleStore: ObservableObject {
 
     @discardableResult
     private func postNeedsYouNotification(
-        id: String, conversationId: String, agentName: String, body: String
+        id: String, conversationId: String, threadId: String?, cardId: String, agentName: String, body: String
     ) -> Bool {
         guard localNotificationsEnabled, appInBackground,
               backgroundConnection.isKeepingAlive, !conversationId.isEmpty else { return false }
@@ -2829,7 +2833,12 @@ final class MarbleStore: ObservableObject {
         content.title = "\(agentName) needs you"
         content.body = String(body.prefix(180))
         content.sound = .default
-        content.userInfo = ["marble": ["conversationId": conversationId]]
+        var marble = [
+            "conversationId": conversationId,
+            "cardId": cardId,
+        ]
+        if let threadId, !threadId.isEmpty { marble["threadId"] = threadId }
+        content.userInfo = ["marble": marble]
         let notificationIdentifier = "marble.needsyou.\(id)"
         let notificationTitle = content.title
         let notificationBody = content.body

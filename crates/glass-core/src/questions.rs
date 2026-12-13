@@ -29,10 +29,6 @@ impl Question {
             || glass_redaction::asks_for_credential(&self.question)
             || glass_redaction::asks_for_credential(&self.header)
     }
-
-    fn redacts_answer(&self, answer: &str) -> bool {
-        self.is_secret() && !self.options.iter().any(|option| option.label == answer)
-    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,13 +166,7 @@ pub fn run(value: &Value, keys: Option<&crate::input::KeyReader>) -> Result<Valu
         if q.is_secret() {
             selected = selected
                 .iter()
-                .map(|answer| {
-                    if q.redacts_answer(answer) {
-                        glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned()
-                    } else {
-                        answer.clone()
-                    }
-                })
+                .map(|_| glass_redaction::SECRET_ANSWER_PLACEHOLDER.to_owned())
                 .collect();
         }
         answers.push(json!({"question":q.question,"answers":selected}));
@@ -221,16 +211,7 @@ pub fn remote(
         let presented: Vec<Value> = if question.is_secret() {
             selected
                 .iter()
-                .map(|answer| {
-                    if answer
-                        .as_str()
-                        .is_some_and(|answer| !question.redacts_answer(answer))
-                    {
-                        answer.clone()
-                    } else {
-                        json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER)
-                    }
-                })
+                .map(|_| json!(glass_redaction::SECRET_ANSWER_PLACEHOLDER))
                 .collect()
         } else {
             selected.clone()
@@ -292,7 +273,7 @@ mod remote_tests {
 
     #[test]
     fn credential_questions_are_normalized_and_answers_are_redacted() {
-        let question = json!({"questions":[{"question":"What is the API key?"}]});
+        let question = json!({"questions":[{"question":"What is the API key?","options":[{"label":"sk-live-plaintext"}]}]});
         let output = remote(&question, |shown| {
             assert_eq!(shown["questions"][0]["secret"], true);
             Ok(json!({"status":"answered","answers":[{"answers":["sk-live-plaintext"]}]}))
@@ -323,7 +304,8 @@ mod remote_tests {
         );
 
         let decision = json!({"questions":[{"question":"Should I reset the password?","options":[{"label":"Yes"},{"label":"No"}]}]});
-        let output = remote(&decision, |_| {
+        let output = remote(&decision, |shown| {
+            assert!(shown["questions"][0].get("secret").is_none());
             Ok(json!({"status":"answered","answers":[{"answers":["Yes"]}]}))
         })
         .unwrap();

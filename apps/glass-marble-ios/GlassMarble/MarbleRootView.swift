@@ -749,12 +749,11 @@ struct MarbleCommandsView: View {
     }
 }
 
-/// Core asked for a secret mid-task. It goes only to the named destination
-/// and is never saved or shown in the chat.
+/// Core asked one or more questions mid-task. Secret answers use write-only
+/// fields and are cleared after the host accepts them.
 struct MarbleHumanQuestionCard: View {
     @EnvironmentObject private var store: MarbleStore
     let request: MarbleHumanInputRequest
-    let onAnswered: (String) -> Void
     @State private var chosen: [Int: Set<String>] = [:]
     @State private var typed: [Int: String] = [:]
     @State private var sending = false
@@ -876,15 +875,6 @@ struct MarbleHumanQuestionCard: View {
         chosen[index] = selected
     }
 
-    private func maskedResponse(_ value: [[String]]?) -> String {
-        guard let value else { return "Skipped" }
-        let response = value.enumerated().flatMap { index, answers in
-            guard index < questions.count, questions[index].isSecret else { return answers }
-            return answers.map { _ in "••••••••" }
-        }.joined(separator: ", ")
-        return response.isEmpty ? "Skipped" : response
-    }
-
     private func clearSecretAnswers() {
         for index in questions.indices where questions[index].isSecret {
             typed[index] = ""
@@ -900,7 +890,6 @@ struct MarbleHumanQuestionCard: View {
             sending = false
             if issue == nil {
                 clearSecretAnswers()
-                onAnswered(maskedResponse(value))
             }
         }
     }

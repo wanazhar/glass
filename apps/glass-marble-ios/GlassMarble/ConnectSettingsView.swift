@@ -4,7 +4,7 @@ import UIKit
 /// Settings submenus, grouped by what they are for. Activity and Scheduled
 /// live here instead of in their own tabs.
 enum MarbleSettingsRoute: String, Hashable, CaseIterable {
-    case connection, marbles, autonomy, connectors, activity, scheduled, notifications, data, about
+    case connection, marbles, autonomy, connectors, signIns, activity, tasks, scheduled, notifications, data, about
 
     var title: String {
         switch self {
@@ -12,7 +12,9 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .marbles: "Agents and models"
         case .autonomy: "What Marbles can do on their own"
         case .connectors: "Connectors"
+        case .signIns: "Browser sign-ins"
         case .activity: "Approvals"
+        case .tasks: "Task board"
         case .scheduled: "Scheduled"
         case .notifications: "Notifications"
         case .data: "Chats and data"
@@ -26,7 +28,9 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .marbles: "circle.hexagongrid"
         case .autonomy: "hand.raised"
         case .connectors: "cable.connector"
+        case .signIns: "person.badge.key"
         case .activity: "checkmark.shield"
+        case .tasks: "checklist"
         case .scheduled: "clock"
         case .notifications: "bell"
         case .data: "tray.full"
@@ -41,7 +45,9 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .marbles: MarblesModelsSettingsView()
         case .autonomy: MarbleAutonomySettingsView()
         case .connectors: ConnectorsView()
+        case .signIns: SignInHandoffsView()
         case .activity: ApprovalPolicySettingsView()
+        case .tasks: TaskBoardView()
         case .scheduled: ScheduledView()
         case .notifications: NotificationSettingsView()
         case .data: DataSettingsView()
@@ -65,6 +71,7 @@ struct SettingsView: View {
                 link(.marbles)
                 link(.autonomy)
                 link(.connectors)
+                link(.signIns)
             }
             .marbleRowBackground()
             Section {
@@ -72,6 +79,10 @@ struct SettingsView: View {
                     rowLabel(.activity, detail: waiting > 0 ? Text("\(waiting) waiting") : nil)
                 }
                 .accessibilityIdentifier("settings.activity")
+                NavigationLink(value: MarbleSettingsRoute.tasks) {
+                    rowLabel(.tasks, detail: activeTaskCount > 0 ? Text("\(activeTaskCount) active") : nil)
+                }
+                .accessibilityIdentifier("settings.tasks")
                 NavigationLink(value: MarbleSettingsRoute.scheduled) {
                     let count = store.routines.routines.count
                     rowLabel(.scheduled, detail: count > 0 ? Text("\(count)") : nil)
@@ -120,6 +131,14 @@ struct SettingsView: View {
         store.state.approvals.count + store.memory.suggestions.count
     }
 
+    private var activeTaskCount: Int {
+        var latest: [String: MarbleTask] = [:]
+        for task in store.boardTasks + store.state.tasks {
+            if task.sortDate >= (latest[task.id]?.sortDate ?? 0) { latest[task.id] = task }
+        }
+        return latest.values.filter(\.isActive).count
+    }
+
     private func link(_ route: MarbleSettingsRoute) -> some View {
         NavigationLink(value: route) {
             rowLabel(route)
@@ -147,6 +166,7 @@ struct MarbleAutonomySettingsView: View {
                     .disabled(true)
                     .accessibilityIdentifier("autonomy.payment")
                 Toggle("Sending or posting as you", isOn: binding(\.sendAsUser))
+                    .disabled(true)
                     .accessibilityIdentifier("autonomy.sendAsUser")
                 Toggle("Deleting things", isOn: binding(\.delete))
                     .accessibilityIdentifier("autonomy.delete")

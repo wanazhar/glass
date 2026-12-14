@@ -2202,3 +2202,414 @@ final class MarbleParityWaveOneTests: XCTestCase {
         XCTAssertTrue(connector.tools.isEmpty)
     }
 }
+
+final class MarbleParityWaveTwoTests: XCTestCase {
+    func testContractTaskDecodesProgressItemsUsageAndOwnership() throws {
+        let json = """
+        {
+          "id":"task-1",
+          "parentId":"task-parent",
+          "conversationId":"conversation-1",
+          "ownerMarbleId":"ada",
+          "workerId":"worker-1",
+          "kind":"delegation",
+          "title":"Watch PR 177",
+          "status":"waiting",
+          "createdAt":10,
+          "updatedAt":20,
+          "startedAt":15,
+          "finishedAt":0,
+          "progress":{"completed":1,"total":3,"message":"Checking CI"},
+          "items":[{"id":"item-1","title":"CI","status":"running","message":"Waiting"}],
+          "usage":{"inputTokens":10,"outputTokens":4,"cachedInputTokens":2,"reasoningTokens":3,"totalTokens":17,"costMicros":25},
+          "error":""
+        }
+        """
+        let task = try JSONDecoder().decode(MarbleTask.self, from: Data(json.utf8))
+        XCTAssertEqual(task.ownerId, "ada")
+        XCTAssertEqual(task.workerId, "worker-1")
+        XCTAssertEqual(task.kind, "delegation")
+        XCTAssertEqual(task.displayTitle, "Watch PR 177")
+        XCTAssertTrue(task.isActive)
+        XCTAssertFalse(task.isFinished)
+        XCTAssertEqual(task.progress?.completed, 1)
+        XCTAssertEqual(task.items.first?.title, "CI")
+        XCTAssertEqual(task.usage?.totalTokens, 17)
+        XCTAssertEqual(task.usage?.costMicros, 25)
+        XCTAssertEqual(task.sortDate, 20)
+    }
+
+    func testLegacyTaskShapeKeepsOwnerAndCreatedTime() throws {
+        let json = #"{"id":"task-old","conversationId":"chat","status":"running","owner":"prism","prompt":"Work","at":9}"#
+        let task = try JSONDecoder().decode(MarbleTask.self, from: Data(json.utf8))
+        XCTAssertEqual(task.ownerId, "marble")
+        XCTAssertEqual(task.at, 9)
+        XCTAssertTrue(task.isRunning)
+        XCTAssertTrue(task.items.isEmpty)
+
+        let interrupted = try JSONDecoder().decode(
+            MarbleTask.self,
+            from: Data(#"{"id":"task-interrupted","conversationId":"chat","status":"interrupted","owner":"prism","prompt":"Work","at":10}"#.utf8)
+        )
+        XCTAssertTrue(interrupted.isFinished)
+        XCTAssertFalse(interrupted.isActive)
+    }
+
+    func testContractWorkerUsesSafeDefaults() throws {
+        let json = #"{"id":"worker-1","marbleId":"ada","kind":"pebble","status":"running","taskIds":["task-1"],"createdAt":1,"updatedAt":2,"lastError":""}"#
+        let worker = try JSONDecoder().decode(MarbleWorker.self, from: Data(json.utf8))
+        XCTAssertEqual(worker.marbleId, "ada")
+        XCTAssertEqual(worker.taskIds, ["task-1"])
+        XCTAssertTrue(worker.isActive)
+
+        let sparse = try JSONDecoder().decode(MarbleWorker.self, from: Data(#"{"id":"worker-sparse"}"#.utf8))
+        XCTAssertEqual(sparse.marbleId, "marble")
+        XCTAssertEqual(sparse.status, "idle")
+    }
+
+    func testConnectorOAuthDecodesBrowserFrameDisplay() throws {
+        let json = """
+        {
+          "ok":true,
+          "oauthId":"oauth-1",
+          "connectorId":"connector-1",
+          "authorizationUrl":"https://provider.example/authorize",
+          "display":{"mode":"browserFrame","desktopSessionId":"desktop-1","framePath":"/api/desktop/stream"},
+          "expiresAt":123
+        }
+        """
+        let flow = try JSONDecoder().decode(MarbleConnectorOAuth.self, from: Data(json.utf8))
+        XCTAssertEqual(flow.oauthId, "oauth-1")
+        XCTAssertEqual(flow.connectorId, "connector-1")
+        XCTAssertEqual(flow.display?.mode, "browserFrame")
+        XCTAssertEqual(flow.display?.framePath, "/api/desktop/stream")
+        XCTAssertEqual(flow.expiresAt, 123)
+    }
+
+    func testBrowserProfileAndSignInHandoffDecode() throws {
+        let profileJSON = #"{"id":"profile-1","marbleId":"ada","name":"ada-main","pathSafeName":"ada-main","createdAt":1,"lastUsedAt":2,"persistent":true}"#
+        let profile = try JSONDecoder().decode(MarbleBrowserProfile.self, from: Data(profileJSON.utf8))
+        XCTAssertEqual(profile.name, "ada-main")
+        XCTAssertTrue(profile.persistent)
+
+        let handoffJSON = """
+        {
+          "id":"handoff-1",
+          "marbleId":"ada",
+          "conversationId":"conversation-1",
+          "taskId":"task-1",
+          "profileId":"profile-1",
+          "origin":"https://example.com/login",
+          "status":"active",
+          "desktopSessionId":"desktop-1",
+          "framePath":"/api/desktop/stream",
+          "createdAt":1,
+          "expiresAt":9999999999999,
+          "resolvedAt":0
+        }
+        """
+        let handoff = try JSONDecoder().decode(MarbleSignInHandoff.self, from: Data(handoffJSON.utf8))
+        XCTAssertEqual(handoff.originHost, "example.com")
+        XCTAssertTrue(handoff.isOpen)
+        XCTAssertFalse(handoff.isExpired)
+        XCTAssertEqual(handoff.framePath, "/api/desktop/stream")
+    }
+
+    func testSignInHandoffDisplayOriginDropsCredentialsAndQuery() throws {
+        let json = #"{"id":"handoff-unsafe","origin":"https://user:secret@example.com/login?code=secret#fragment"}"#
+        let handoff = try JSONDecoder().decode(MarbleSignInHandoff.self, from: Data(json.utf8))
+        XCTAssertEqual(handoff.originHost, "example.com")
+        XCTAssertEqual(handoff.displayOrigin, "https://example.com")
+        XCTAssertFalse(handoff.displayOrigin.contains("secret"))
+    }
+
+    func testMemoryContractFieldsAndSearchHitDecode() throws {
+        let json = """
+        {
+          "id":"fact-1",
+          "text":"Azhar prefers concise status updates.",
+          "kind":"preference",
+          "createdAt":1,
+          "updatedAt":2,
+          "uses":3,
+          "explicit":true,
+          "conversationId":"conversation-1",
+          "owner":"ada",
+          "threadId":"thread-1",
+          "sourceEntryId":"entry-1",
+          "permittedThreads":["thread-1"],
+          "shared":false,
+          "confidence":"high",
+          "metadata":{"source":"owner"}
+        }
+        """
+        let fact = try JSONDecoder().decode(MarbleMemoryFact.self, from: Data(json.utf8))
+        XCTAssertEqual(fact.kindLabel, "Preference")
+        XCTAssertEqual(fact.updatedAt, 2)
+        XCTAssertTrue(fact.explicit)
+        XCTAssertEqual(fact.permittedThreads, ["thread-1"])
+        XCTAssertEqual(fact.confidence, "high")
+        XCTAssertEqual(fact.metadata?.string(["source"]), "owner")
+
+        let hitJSON = #"{"memory":{"id":"fact-1","text":"Remembered","kind":"fact","createdAt":1},"score":0.75,"snippet":"Remembered"}"#
+        let hit = try JSONDecoder().decode(MarbleMemorySearchHit.self, from: Data(hitJSON.utf8))
+        XCTAssertEqual(hit.memory.id, "fact-1")
+        XCTAssertEqual(hit.score, 0.75)
+    }
+
+    func testMemoryDocumentDecodesKindsAndLimits() throws {
+        let json = #"{"facts":[],"suggestions":[],"kinds":["behaviorRule","workstream","person"],"limits":{"facts":1000,"factChars":2000}}"#
+        let memory = try JSONDecoder().decode(MarbleMemory.self, from: Data(json.utf8))
+        XCTAssertEqual(memory.kinds, ["behaviorRule", "workstream", "person"])
+        XCTAssertEqual(memory.limits?.facts, 1000)
+        XCTAssertEqual(memory.limits?.factChars, 2000)
+    }
+
+    func testNestedInlineHumanActionDecodesOnTranscriptEntry() throws {
+        let json = """
+        {
+          "id":"entry-1",
+          "conversationId":"conversation-1",
+          "kind":"system",
+          "text":"",
+          "taskId":"task-1",
+          "at":10,
+          "speaker":"marble",
+          "speakerName":"Ada",
+          "humanAction":{
+            "id":"human-1",
+            "kind":"signInHandoff",
+            "status":"pending",
+            "title":"Sign in to Example",
+            "body":"Use the browser frame to finish signing in.",
+            "createdAt":10,
+            "resolvedAt":0,
+            "turnId":"turn-1",
+            "taskId":"task-1",
+            "payload":{"handoffId":"handoff-1"}
+          }
+        }
+        """
+        let entry = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8))
+        let action = try XCTUnwrap(entry.humanAction)
+        XCTAssertEqual(action.id, "human-1")
+        XCTAssertEqual(action.kind, "signInHandoff")
+        XCTAssertTrue(action.isPending)
+        XCTAssertEqual(action.payload?.string(["handoffId"]), "handoff-1")
+    }
+
+    func testFlattenedInlineHumanActionDecodesForCompatibility() throws {
+        let json = """
+        {
+          "id":"entry-1",
+          "conversationId":"conversation-1",
+          "kind":"human_action",
+          "text":"Use the browser frame.",
+          "taskId":"task-1",
+          "at":10,
+          "speaker":"marble",
+          "speakerName":"Ada",
+          "actionKind":"connectorOAuth",
+          "status":"cancelled",
+          "title":"Connector sign-in",
+          "created_at":9,
+          "resolved_at":11,
+          "turn_id":"turn-1",
+          "payload":{"connectorId":"connector-1","oauthId":"oauth-1"}
+        }
+        """
+        let entry = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8))
+        let action = try XCTUnwrap(entry.humanAction)
+        XCTAssertEqual(action.kind, "connectorOAuth")
+        XCTAssertEqual(action.status, "cancelled")
+        XCTAssertTrue(action.isResolved)
+        XCTAssertEqual(action.turnId, "turn-1")
+        XCTAssertEqual(action.payload?.string(["oauthId"]), "oauth-1")
+    }
+
+    func testActionKindEntryDecodesWithoutActionKindAlias() throws {
+        let json = """
+        {
+          "id":"entry-oauth",
+          "conversationId":"conversation-1",
+          "kind":"connectorOAuth",
+          "text":"Authorize GitHub in the host browser.",
+          "taskId":"task-1",
+          "at":20,
+          "status":"pending",
+          "title":"GitHub sign-in",
+          "payload":{"connector":{"id":"connector-1"},"oauth":{"id":"oauth-1"}}
+        }
+        """
+        let entry = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8))
+        let action = try XCTUnwrap(entry.humanAction)
+        XCTAssertEqual(action.kind, "connectorOAuth")
+        XCTAssertTrue(action.isPending)
+        XCTAssertEqual(action.payload?.string(["connector"]), "connector-1")
+        XCTAssertEqual(action.payload?.string(["oauth"]), "oauth-1")
+    }
+
+    func testContractHumanActionObjectDecodesAsTranscriptEntry() throws {
+        let json = """
+        {
+          "id":"human-1",
+          "kind":"connectorOAuth",
+          "status":"pending",
+          "title":"GitHub sign-in",
+          "body":"Authorize GitHub in the host browser.",
+          "createdAt":1767220000000,
+          "resolvedAt":0,
+          "turnId":"turn-1",
+          "taskId":"task-1",
+          "payload":{"oauthId":"oauth-1"}
+        }
+        """
+        let entry = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8))
+        XCTAssertEqual(entry.serverID, "human-1")
+        XCTAssertEqual(entry.at, 1_767_220_000_000)
+        XCTAssertEqual(entry.taskId, "turn-1")
+        XCTAssertEqual(entry.text, "Authorize GitHub in the host browser.")
+        let action = try XCTUnwrap(entry.humanAction)
+        XCTAssertEqual(action.id, "human-1")
+        XCTAssertEqual(action.kind, "connectorOAuth")
+        XCTAssertEqual(action.turnId, "turn-1")
+        XCTAssertEqual(action.taskId, "task-1")
+        XCTAssertEqual(action.createdAt, 1_767_220_000_000)
+        XCTAssertTrue(action.isPending)
+        XCTAssertTrue(entry.conversationId.isEmpty)
+        let scoped = try XCTUnwrap([entry].scopedToConversation("conversation-1", threadId: "thread-1").first)
+        XCTAssertEqual(scoped.conversationId, "conversation-1")
+        XCTAssertEqual(scoped.threadId, "thread-1")
+    }
+
+    func testStateScopesInlineHumanActionsThroughTheirTurnTask() throws {
+        let json = """
+        {
+          "id":"human-1",
+          "kind":"question",
+          "status":"pending",
+          "title":"Question",
+          "body":"Which option?",
+          "createdAt":1767220000000,
+          "resolvedAt":0,
+          "turnId":"turn-1",
+          "taskId":"task-1",
+          "payload":{}
+        }
+        """
+        let entry = try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8))
+        var state = MarbleState.empty
+        state.tasks = [MarbleTask(
+            id: "task-1", conversationId: "conversation-1", status: "waiting",
+            owner: "agent", prompt: "Answer", at: 1
+        )]
+        state.transcript = [entry]
+        state.scopeInlineActionsUsingTasks()
+        XCTAssertEqual(state.transcript.first?.conversationId, "conversation-1")
+    }
+
+    func testHumanActionPayloadHelpersRecoverContractIdentifiersAndOAuthFlow() {
+        let action = MarbleHumanAction(
+            id: "human-oauth",
+            kind: "connectorOAuth",
+            status: "pending",
+            payload: .object([
+                "connector": .object(["id": .string("connector-1")]),
+                "oauth": .object([
+                    "oauthId": .string("oauth-1"),
+                    "authorizationUrl": .string("https://provider.example/authorize"),
+                    "display": .object(["mode": .string("browserFrame")]),
+                ]),
+            ])
+        )
+        XCTAssertEqual(action.connectorId, "connector-1")
+        XCTAssertEqual(action.connectorOAuthId, "oauth-1")
+        let flow = action.connectorOAuthFlow
+        XCTAssertEqual(flow?.oauthId, "oauth-1")
+        XCTAssertEqual(flow?.connectorId, "connector-1")
+        XCTAssertEqual(flow?.authorizationUrl, "https://provider.example/authorize")
+
+        let handoff = MarbleHumanAction(
+            id: "human-sign-in",
+            kind: "signInHandoff",
+            status: "pending",
+            payload: .object(["handoff": .object(["id": .string("handoff-1")])])
+        )
+        XCTAssertEqual(handoff.signInHandoffId, "handoff-1")
+
+        let draft = MarbleHumanAction(
+            id: "human-send",
+            kind: "sendConfirmation",
+            status: "pending",
+            payload: .object(["draft": .object(["id": .string("draft-1")])])
+        )
+        XCTAssertEqual(draft.channelDraftId, "draft-1")
+
+        let directChannelDraft = MarbleHumanAction(
+            id: "human-send-direct",
+            kind: "sendConfirmation",
+            status: "pending",
+            payload: .object(["channelDraftId": .string("draft-2")])
+        )
+        XCTAssertEqual(directChannelDraft.channelDraftId, "draft-2")
+    }
+
+    func testOrdinaryTranscriptEntriesStillRequireTheirEnvelopeFields() {
+        let json = #"{"id":"entry-ordinary","kind":"assistant"}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(MarbleEntry.self, from: Data(json.utf8)))
+    }
+
+    func testGlobalWaveTwoEventDecodesWithoutConversationOrTask() throws {
+        let event = try JSONDecoder().decode(
+            MarbleEvent.self,
+            from: Data(#"{"sequence":42,"kind":"task.updated","data":{"status":"running"}}"#.utf8)
+        )
+        XCTAssertEqual(event.sequence, 42)
+        XCTAssertEqual(event.conversationId, "")
+        XCTAssertEqual(event.taskId, "")
+        XCTAssertEqual(event.kind, "task.updated")
+        XCTAssertEqual(event.data.status, "running")
+    }
+
+    func testWaveTwoRoutesUseContractPathsAndQueries() {
+        let memorySearch = MarbleRoute.memorySearch(query: "GitHub PR", kind: "workstream", owner: "ada", limit: 8)
+        XCTAssertEqual(memorySearch.path, "/api/memory/search")
+        XCTAssertEqual(
+            memorySearch.query,
+            [
+                URLQueryItem(name: "q", value: "GitHub PR"),
+                URLQueryItem(name: "limit", value: "8"),
+                URLQueryItem(name: "kind", value: "workstream"),
+                URLQueryItem(name: "owner", value: "ada"),
+            ]
+        )
+
+        let tasks = MarbleRoute.tasks(conversationId: "conversation-1", status: "running")
+        XCTAssertEqual(tasks.path, "/api/tasks")
+        XCTAssertEqual(
+            tasks.query,
+            [
+                URLQueryItem(name: "conversationId", value: "conversation-1"),
+                URLQueryItem(name: "status", value: "running"),
+            ]
+        )
+        XCTAssertEqual(MarbleRoute.workers.path, "/api/workers")
+        XCTAssertEqual(MarbleRoute.browserProfiles.path, "/api/browser/profiles")
+        XCTAssertEqual(
+            MarbleRoute.signInHandoffs(status: "active"),
+            MarbleRoute(path: "/api/sign-in-handoffs", query: [URLQueryItem(name: "status", value: "active")])
+        )
+    }
+
+    func testMarbleJSONRoundTripsStructuredMemoryMetadata() throws {
+        let metadata: MarbleJSON = .object([
+            "repositories": .array([.string("wanazhar/glass")]),
+            "priority": .number(2),
+            "active": .bool(true),
+        ])
+        let data = try JSONEncoder().encode(metadata)
+        let decoded = try JSONDecoder().decode(MarbleJSON.self, from: data)
+        XCTAssertEqual(decoded, metadata)
+        XCTAssertEqual(decoded.string(["repositories"]), nil)
+    }
+}

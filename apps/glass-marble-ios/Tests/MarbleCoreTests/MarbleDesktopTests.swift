@@ -354,7 +354,7 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(event.data.needsUser?.reason, "sign in")
     }
 
-    func testAutonomyDefaultsMissingKeysAndLocksSignInAndPaymentOn() throws {
+    func testAutonomyDefaultsMissingKeysAndLocksOwnerOnlyActionsOn() throws {
         let defaults = try JSONDecoder().decode(MarbleAutonomy.self, from: Data("{}".utf8))
         XCTAssertTrue(defaults.signIn)
         XCTAssertTrue(defaults.payment)
@@ -365,7 +365,7 @@ final class MarbleDesktopTests: XCTestCase {
 
         let attemptedUnlock = try JSONDecoder().decode(
             MarbleAutonomy.self,
-            from: Data(#"{"signIn":false,"payment":false,"delete":false}"#.utf8)
+            from: Data(#"{"signIn":false,"payment":false,"sendAsUser":false,"delete":false}"#.utf8)
         )
         XCTAssertTrue(attemptedUnlock.signIn)
         XCTAssertTrue(attemptedUnlock.payment)
@@ -466,13 +466,13 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(browse, native: shopper.tools.native))
         XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: shopper.tools.native))
 
-        shopper.autonomy = MarbleAutonomy(sendAsUser: false)
+        shopper.autonomy = MarbleAutonomy(delete: false)
         let saved = try JSONDecoder().decode(MarbleAgentCard.self, from: JSONEncoder().encode(shopper))
 
         XCTAssertEqual(saved.tools.native, ["browser"])
         XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(browse, native: saved.tools.native))
         XCTAssertTrue(MarbleAgentTools.accessGroupEnabled(websiteActions, native: saved.tools.native))
-        XCTAssertFalse(saved.autonomySettings.sendAsUser)
+        XCTAssertTrue(saved.autonomySettings.sendAsUser)
     }
 
     func testRetiredNativeIDsAreStrippedAndSwitchIDsKept() throws {
@@ -518,7 +518,7 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertNotNil(card.autonomy)
         XCTAssertTrue(card.autonomySettings.signIn)
         XCTAssertTrue(card.autonomySettings.payment)
-        XCTAssertFalse(card.autonomySettings.sendAsUser)
+        XCTAssertTrue(card.autonomySettings.sendAsUser)
         XCTAssertFalse(card.autonomySettings.delete)
         XCTAssertFalse(card.autonomySettings.irreversible)
         XCTAssertTrue(card.autonomySettings.askBeforeEverything)

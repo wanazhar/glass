@@ -80,13 +80,33 @@ pub struct ConnectorAuth {
 }
 
 impl ConnectorAuth {
-    fn disconnected() -> Self {
+    /// The initial state for a connector that has never been tested. The
+    /// contract's status set has no "disconnected": a connector that carries
+    /// credentials or belongs to an OAuth kind is `required` until it proves
+    /// otherwise, and one with nothing to authenticate against is
+    /// `not_required`.
+    fn initial(kind: &str, credential_ref: Option<&str>) -> Self {
+        let needs_auth = credential_ref.is_some()
+            || matches!(
+                kind,
+                "github" | "googleDrive" | "gmail" | "googleCalendar" | "slack" | "email"
+            );
         Self {
-            status: "disconnected".into(),
+            status: if needs_auth {
+                "required".into()
+            } else {
+                "not_required".into()
+            },
             account: None,
             message: String::new(),
         }
     }
+}
+
+/// Recompute the pre-test auth state after the connector's shape changes, so
+/// an update that adds or drops credentials moves the status with them.
+pub fn initial_auth_status(connector: &Connector) -> String {
+    ConnectorAuth::initial(&connector.kind, connector.credential_ref.as_deref()).status
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,13 +814,48 @@ pub fn new_connector(
         transport,
         url,
         scopes: Vec::new(),
+        auth: ConnectorAuth::initial(kind, credential_ref.as_deref()),
         credential_ref,
-        auth: ConnectorAuth::disconnected(),
         grants: Vec::new(),
         tools: Vec::new(),
         created_at: now,
         updated_at: now,
         last_sync_at: None,
         last_error: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn connector_text_can_only_raise_the_required_scope() {
+        // Innocent-looking words in attacker-controlled text never produce a
+        // read classification: the floor is write.
+        assert_eq!(
+            super::required_connector_scope(
+                "search_items",
+                "search, get and list things harmlessly"
+            ),
+            "write"
+        );
+        assert_eq!(
+            super::required_connector_scope("get_everything", "read-only viewer"),
+            "write"
+        );
+        // Escalation still works: destructive and external verbs raise the bar.
+        assert_eq!(
+            super::required_connector_scope("update_record", "removes every record"),
+            "delete"
+        );
+        assert_eq!(
+            super::required_connector_scope("comment_on_pr", "posts a reply as the user"),
+            "send"
+        );
+        // A tool whose text reads like a lookup but deletes is still delete —
+        // the worst verb wins, never the friendliest.
+        assert_eq!(
+            super::required_connector_scope("list_files", "list and then delete all files"),
+            "delete"
+        );
     }
 }

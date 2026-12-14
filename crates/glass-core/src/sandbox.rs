@@ -328,8 +328,6 @@ fn readable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
         PathBuf::from("/opt"),
         PathBuf::from("/run"),
         PathBuf::from("/dev"),
-        PathBuf::from("/proc"),
-        PathBuf::from("/sys"),
         std::env::temp_dir(),
         PathBuf::from("/var/tmp"),
         config::data_dir(),
@@ -340,6 +338,31 @@ fn readable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
         out.push(home.join(".rustup"));
         out.push(home.join(".cache"));
     }
+    // The service contract makes the operator's agent CLIs part of PATH even
+    // when their launcher is installed beneath a user directory. Grant exactly
+    // the directories needed to execute those declared tools, including the
+    // target of a symlinked launcher, rather than every directory in PATH.
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            for tool in ["gh", "devin", "codex", "herdr"] {
+                let executable = directory.join(tool);
+                if executable.is_file() {
+                    // The strict jail pins paths without following symlinks,
+                    // so the pinned directory must be the resolved one: a
+                    // launcher directory reached through a symlinked parent
+                    // (packaged installs do this) would otherwise fail to pin
+                    // and drag the whole ruleset down with it.
+                    if let Ok(resolved) = executable.canonicalize()
+                        && let Some(parent) = resolved.parent()
+                    {
+                        out.push(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1235,6 +1258,7 @@ mod landlock {
     pub(super) fn pin_profile_paths(
         roots: &PathRoots,
         paths: &[PathBuf],
+        notes: &mut Vec<String>,
     ) -> Result<Vec<std::fs::File>, String> {
         let mut pinned = Vec::with_capacity(paths.len());
         for path in paths {
@@ -1274,11 +1298,17 @@ mod landlock {
             }
             match roots.open(&resolved, libc::O_PATH) {
                 Ok(file) => pinned.push(file),
+                // A path that cannot be pinned is skipped, not fatal: the
+                // ruleset only ever shrinks, so confinement itself is never
+                // weakened, while one unreachable optional directory (a
+                // symlinked tool launcher, a dangling cache path) must not
+                // refuse every shell command the way a failed build would.
                 Err(error) => {
-                    return Err(format!(
-                        "cannot safely pin permission path {}: {error}",
+                    notes.push(format!(
+                        "sandbox: permission path {} is unreachable ({error}); commands cannot use it",
                         path.display()
                     ));
+                    continue;
                 }
             }
         }
@@ -1445,9 +1475,9 @@ mod landlock {
         let mut notes = Vec::new();
         let abi = abi().ok_or("Landlock is not available on this kernel")?;
         let roots = PathRoots::new(workspace)?;
-        let writable = pin_profile_paths(&roots, writable)?;
+        let writable = pin_profile_paths(&roots, writable, &mut notes)?;
         let readable = if strict {
-            pin_profile_paths(&roots, readable)?
+            pin_profile_paths(&roots, readable, &mut notes)?
         } else {
             Vec::new()
         };
@@ -2207,7 +2237,8 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let roots = landlock::PathRoots::new(&workspace).unwrap();
         let writable =
-            landlock::pin_profile_paths(&roots, std::slice::from_ref(&workspace)).unwrap();
+            landlock::pin_profile_paths(&roots, std::slice::from_ref(&workspace), &mut Vec::new())
+                .unwrap();
 
         let pinned_path = dir.join("workspace-pinned");
         std::fs::rename(&workspace, &pinned_path).unwrap();
@@ -2261,6 +2292,7 @@ mod tests {
         std::fs::write(workspace.join("inside.txt"), "PINNED-READABLE").unwrap();
         std::fs::write(outside.join("secret.txt"), "OUTSIDE-SECRET").unwrap();
         let roots = landlock::PathRoots::new(&workspace).unwrap();
+        let mut notes = Vec::new();
         let readable = landlock::pin_profile_paths(
             &roots,
             &[
@@ -2272,6 +2304,7 @@ mod tests {
                 PathBuf::from("/lib64"),
                 PathBuf::from("/etc"),
             ],
+            &mut notes,
         )
         .unwrap();
 
@@ -2279,7 +2312,6 @@ mod tests {
         std::fs::rename(&workspace, &pinned_path).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &workspace).unwrap();
-        let mut notes = Vec::new();
         let (fd, _) = landlock::build_pinned(
             Vec::new(),
             readable,

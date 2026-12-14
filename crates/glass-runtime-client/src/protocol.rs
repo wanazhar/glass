@@ -54,6 +54,14 @@ pub struct SessionOptions {
     /// turns them off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_limit: Option<u8>,
+    /// Extra Core extension command vectors for this session. The host owns
+    /// these commands; they are never read from the model-visible transcript.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// Spend the configured reasoning budget on planning and recovery rounds,
+    /// and disable provider reasoning on routine tool-result rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_reasoning: Option<bool>,
 }
 impl SessionOptions {
     pub fn host(cwd: impl Into<PathBuf>, tools: Vec<ToolDefinition>) -> Self {
@@ -72,6 +80,8 @@ impl SessionOptions {
             native_tools: None,
             browser_tools: None,
             subagent_limit: None,
+            extensions: Vec::new(),
+            adaptive_reasoning: None,
         }
     }
 

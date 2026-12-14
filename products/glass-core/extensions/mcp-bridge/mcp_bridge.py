@@ -28,6 +28,8 @@ reported on stderr and skipped; it never hangs a turn.
 """
 
 import json
+import base64
+import re
 import hashlib
 import ipaddress
 import os
@@ -164,30 +166,93 @@ def config_dir():
     return os.path.join(xdg, "glass-core")
 
 
+CONFIG_OVERRIDE = None
+RESOLVED_SECRETS = []
+
+
 def config_path():
-    override = os.environ.get("GC_MCP_CONFIG")
+    override = CONFIG_OVERRIDE or os.environ.get("GC_MCP_CONFIG")
     if override:
         return override
     return os.path.join(config_dir(), "mcp.json")
 
 
-def load_servers():
-    servers = {}
+def read_config():
     try:
         with open(config_path(), "r", encoding="utf-8") as fh:
             encoded = fh.read(MAX_CONFIG_BYTES + 1)
             if len(encoded.encode("utf-8")) > MAX_CONFIG_BYTES:
                 raise ValueError("MCP config exceeds 1 MiB limit")
             data = json.loads(encoded)
-        configured = data.get("servers") if isinstance(data, dict) else None
-        if isinstance(configured, dict):
-            servers.update(configured)
+        return data if isinstance(data, dict) else {}
     except FileNotFoundError:
-        pass
+        return {}
     except (OSError, ValueError) as error:
         print(f"mcp-bridge: cannot read {config_path()}: {error}", file=sys.stderr)
-    for name, spec in plugin_servers().items():
-        servers.setdefault(name, spec)
+        return {}
+
+
+def vault_secret(vault, credential_id):
+    """Resolve one vault reference through Marble's scoped ticket broker."""
+    if not isinstance(vault, dict):
+        raise ValueError("credential reference without vault broker configuration")
+    socket_path = str(vault.get("socket") or "")
+    ticket = str(vault.get("ticket") or "")
+    if not socket_path or not ticket:
+        raise ValueError("credential reference without a scoped vault ticket")
+    request = json.dumps({"ticket": ticket, "credentialId": credential_id}).encode("utf-8") + b"\n"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(5)
+        sock.connect(socket_path)
+        sock.sendall(request)
+        with sock.makefile("rb") as stream:
+            line = stream.readline(128 * 1024)
+    finally:
+        sock.close()
+    reply = json.loads(line.decode("utf-8"))
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        raise ValueError("credential broker refused the scoped ticket")
+    secret = base64.b64decode(str(reply.get("secretBase64") or "")).decode("utf-8")
+    if secret and secret not in RESOLVED_SECRETS:
+        RESOLVED_SECRETS.append(secret)
+    return secret
+
+
+def resolve_vault_references(servers, vault):
+    """Substitute env/header vault references inside the trusted bridge only."""
+    if not isinstance(vault, dict):
+        return
+    for spec in servers.values():
+        if not isinstance(spec, dict):
+            continue
+        for field in ("env", "headers"):
+            values = spec.get(field)
+            if not isinstance(values, dict):
+                continue
+            for key, value in list(values.items()):
+                text = str(value)
+                pattern = re.compile(r"marble-vault://credentials/([A-Za-z0-9_-]{1,128})")
+                def replacement(match):
+                    return vault_secret(vault, match.group(1))
+                values[key] = pattern.sub(replacement, text)
+
+
+def load_grants():
+    grants = read_config().get("grants")
+    return grants if isinstance(grants, dict) else {}
+
+
+def load_servers():
+    servers = {}
+    data = read_config()
+    configured = data.get("servers")
+    if isinstance(configured, dict):
+        servers.update(configured)
+    resolve_vault_references(servers, data.get("vault"))
+    if data.get("plugins") is not False:
+        for name, spec in plugin_servers().items():
+            servers.setdefault(name, spec)
     return servers
 
 
@@ -358,7 +423,7 @@ class BaseServer:
 
     def call_tool(self, tool, arguments, input_handler=None):
         if self.dead:
-            return f"mcp({self.name}): server is not running ({self.dead})"
+            raise CallError(f"mcp({self.name}): server is not running ({self.dead})")
         try:
             original = {"name": tool, "arguments": arguments or {}}
             responses = {}
@@ -375,7 +440,7 @@ class BaseServer:
                 if result.get("resultType") != "input_required":
                     break
                 if _round >= 5:
-                    return f"mcp({self.name}): input request round limit reached; retry the tool"
+                    raise CallError(f"mcp({self.name}): input request round limit reached; retry the tool")
                 if handler is None:
                     return json.dumps({
                         "resultType": "input_required",
@@ -387,15 +452,15 @@ class BaseServer:
                 requests = result.get("inputRequests")
                 state = result.get("requestState")
                 if not isinstance(requests, dict) or not requests or len(requests) > 8:
-                    return f"mcp({self.name}): server returned invalid input_requests"
+                    raise CallError(f"mcp({self.name}): server returned invalid input_requests")
                 if state is not None and (not isinstance(state, str) or len(state.encode("utf-8")) > 65536):
-                    return f"mcp({self.name}): server returned invalid request_state"
+                    raise CallError(f"mcp({self.name}): server returned invalid request_state")
                 next_responses = {}
                 for key, request in requests.items():
                     if not isinstance(key, str) or len(key.encode("utf-8")) > 256 or not isinstance(request, dict):
-                        return f"mcp({self.name}): server returned invalid input_request"
+                        raise CallError(f"mcp({self.name}): server returned invalid input_request")
                     if request.get("method") != "elicitation/create" or not isinstance(request.get("params"), dict):
-                        return f"mcp({self.name}): unsupported input request method"
+                        raise CallError(f"mcp({self.name}): unsupported input request method")
                     try:
                         answer = handler(self.name, request["params"])
                     except Exception:
@@ -408,7 +473,7 @@ class BaseServer:
         except Exception as error:
             if isinstance(error, (EOFError, BrokenPipeError, OSError)):
                 self.dead = "connection closed"
-            return f"mcp({self.name}): {error}"
+            raise CallError(f"mcp({self.name}): {error}") from error
         parts = []
         for item in result.get("content") or []:
             if isinstance(item, dict) and item.get("type") == "text":
@@ -438,7 +503,14 @@ class Server(BaseServer):
         command = spec.get("command") if isinstance(spec, dict) else None
         if not isinstance(command, list) or not command:
             raise ValueError("`command` must be a non-empty argument list")
-        env = dict(os.environ)
+        # MCP children receive a minimal ambient environment plus their
+        # configured values. They must not inherit the harness's tokens,
+        # broker tickets, provider keys, or desktop session variables merely
+        # because the trusted bridge needed them to start.
+        env = {}
+        for key, value in os.environ.items():
+            if key in {"PATH", "HOME", "LANG", "TZ", "TMPDIR", "TMP", "TEMP", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"} or key.startswith("LC_"):
+                env[key] = value
         for key, value in (spec.get("env") or {}).items():
             env[str(key)] = os.path.expanduser(str(value))
         # Plugin servers carry a resolved cwd (plugin root or ${PLUGIN_DATA}).
@@ -777,6 +849,47 @@ def make_server(name, spec):
     raise ValueError(f"unknown transport `{kind}`")
 
 
+def redact_secret_text(text):
+    """Remove exact credential values resolved by this trusted bridge."""
+    redacted = str(text)
+    for secret in RESOLVED_SECRETS:
+        if secret:
+            redacted = redacted.replace(secret, "[redacted-credential]")
+    return redacted
+
+
+READ_WORDS = ("search", "get", "list", "read", "fetch", "query", "view", "show", "find", "lookup", "download", "export")
+SEND_WORDS = ("send", "publish", "post", "share", "reply", "comment", "message", "email", "upload")
+DELETE_WORDS = ("delete", "remove", "trash", "destroy", "purge")
+
+
+def required_scope(tool, description):
+    words = set((str(tool) + " " + str(description)).lower().replace("-", "_").replace("_", " ").split())
+    if any(word in words or any(str(tool).lower().startswith(prefix + "_") for prefix in (word,)) for word in DELETE_WORDS):
+        return "delete"
+    if any(word in words for word in SEND_WORDS):
+        return "send"
+    if any(word in words for word in READ_WORDS):
+        return "read"
+    return "write"
+
+
+def grant_allows(grants, scope):
+    values = set(grants if isinstance(grants, list) else [])
+    if scope == "read":
+        return bool(values)
+    return scope in values
+
+
+class CallError(Exception):
+    """A connector call that failed, carried structurally so one-shot mode
+    never has to guess failure from output text."""
+
+
+def bridge_grant_error(server, scope):
+    return f"mcp({server}): connector grant `{scope}` is required"
+
+
 def namespaced(server, tool):
     return f"mcp__{server}__{tool}"
 
@@ -801,7 +914,13 @@ class Bridge:
                 self.index(server)
             except Exception as error:
                 print(f"mcp-bridge: server `{name}` skipped: {error}", file=sys.stderr)
-        self.deferred = len(self.entries) > DEFER_AT
+        config = read_config()
+        self.grants = load_grants()
+        # Marble-generated configs carry enforceGrants. Once managed, a later
+        # unreadable or malformed config must fail closed rather than keep a
+        # stale grant set alive in a long-lived bridge process.
+        self.enforce_grants = config.get("enforceGrants") is True
+        self.deferred = config.get("defer") is True or len(self.entries) > DEFER_AT
 
     def index(self, server):
         """Add one server's tools to the addressable catalogue."""
@@ -922,6 +1041,12 @@ class Bridge:
         )
 
     def run_tool(self, name, arguments, input_handler=None):
+        try:
+            return self.run_tool_checked(name, arguments, input_handler)
+        except CallError as error:
+            return str(error)
+
+    def run_tool_checked(self, name, arguments, input_handler=None):
         if self.deferred:
             if name == "mcp_search":
                 # The index is a cache: honour each server's TTL
@@ -955,9 +1080,24 @@ class Bridge:
     def call(self, full, arguments, input_handler=None):
         entry = self.entries.get(full)
         if entry is None:
-            return f"mcp: unknown tool {full}; use mcp_search for the catalogue"
-        server, tool, _ = entry
-        return self.servers[server].call_tool(tool, arguments, input_handler)
+            raise CallError(f"mcp: unknown tool {full}; use mcp_search for the catalogue")
+        server, tool, description = entry
+        # Grants live in the generated config rather than the prompt. Reloading
+        # them keeps a revocation effective in a long-lived bridge without
+        # restarting every MCP child or changing the frozen tool manifest.
+        config = read_config()
+        if config.get("enforceGrants") is True:
+            self.enforce_grants = True
+            configured = config.get("grants")
+            self.grants = configured if isinstance(configured, dict) else {}
+        elif self.enforce_grants:
+            self.grants = {}
+        scope = required_scope(tool, description)
+        if self.enforce_grants:
+            allowed = grant_allows(self.grants.get(server), scope)
+            if not allowed:
+                raise CallError(bridge_grant_error(server, scope))
+        return redact_secret_text(self.servers[server].call_tool(tool, arguments, input_handler))
 
     def shutdown(self):
         for server in self.servers.values():
@@ -1037,5 +1177,76 @@ def serve():
         bridge.shutdown()
 
 
+def one_shot(argv):
+    """Operatorless connector mode used by Marble host tools."""
+    config = None
+    action = None
+    tool = None
+    arguments = {}
+    index = 0
+    while index < len(argv):
+        part = argv[index]
+        if part == "--config" and index + 1 < len(argv):
+            config = argv[index + 1]
+            index += 2
+        elif part in ("--list", "--call"):
+            action = part
+            if part == "--call":
+                if index + 2 >= len(argv):
+                    raise ValueError("--call requires TOOL and JSON arguments")
+                tool = argv[index + 1]
+                arguments = json.loads(argv[index + 2] or "{}")
+                if not isinstance(arguments, dict):
+                    raise ValueError("tool arguments must be a JSON object")
+                index += 2
+            index += 1
+        else:
+            raise ValueError(f"unknown mcp-bridge argument {part}")
+    return config, action, tool, arguments
+
+
 if __name__ == "__main__":
-    serve()
+    try:
+        config, action, tool, arguments = one_shot(sys.argv[1:])
+    except Exception as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        raise SystemExit(2)
+    if config:
+        CONFIG_OVERRIDE = config
+    if action == "--list":
+        bridge = Bridge()
+        try:
+            tools = [
+                {
+                    "server": server,
+                    "name": tool,
+                    "description": description,
+                    "inputSchema": schema_of(next((item for item in bridge.servers[server].tools if item["name"] == tool), {})),
+                }
+                for full, (server, tool, description) in sorted(bridge.entries.items())
+            ]
+            print(json.dumps({"ok": True, "tools": tools}, separators=(",", ":")))
+        finally:
+            bridge.shutdown()
+    elif action == "--call":
+        bridge = Bridge()
+        try:
+            full = tool if tool.startswith("mcp__") else None
+            if full is None:
+                matches = [
+                    name for name, (_, short, _) in bridge.entries.items() if short == tool
+                ]
+                full = matches[0] if len(matches) == 1 else None
+            if full is None:
+                output = {"ok": False, "error": f"unknown or ambiguous MCP tool {tool}"}
+            else:
+                try:
+                    text = bridge.call(full, arguments)
+                    output = {"ok": True, "output": text}
+                except CallError as error:
+                    output = {"ok": False, "error": str(error)}
+            print(json.dumps(output, separators=(",", ":")))
+        finally:
+            bridge.shutdown()
+    else:
+        serve()

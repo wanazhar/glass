@@ -504,14 +504,35 @@ pub fn cancel_notifications(owner: &str) {
     }
 }
 
-/// Batch terminal events; append before acknowledging so a write failure cannot
-/// silently consume the notification. Output is bounded and remains tool data.
-pub fn take_completion(
+/// One terminal process batch ready to resume its owning conversation.
+pub struct CompletionNotice {
+    pub prompt: String,
+    pub jobs: Vec<u32>,
+}
+
+/// Cheap prefilter used by runtime idle scans before reconstructing a session.
+pub fn completion_ready(workspace: &Path, owner: &str) -> bool {
+    let Ok(mut r) = registry().lock() else {
+        return false;
+    };
+    let Some(jobs) = r.get_mut(&owner_key(workspace, owner)) else {
+        return false;
+    };
+    jobs.refresh();
+    jobs.auto_wakes < 8
+        && jobs.jobs.values().any(|job| {
+            job.notify
+                && !job.notified
+                && job.exit.is_some()
+                && job.drains.iter().all(|handle| handle.is_finished())
+        })
+}
+
+fn completion_notice(
     workspace: &Path,
-    session: &mut crate::session::Session,
+    session: &crate::session::Session,
     notes: &mut crate::tools::State,
-) -> Result<Option<String>, String> {
-    notes.load_todo_once(session)?;
+) -> Result<Option<CompletionNotice>, String> {
     let mut r = registry().lock().map_err(err)?;
     let Some(jobs) = r.get_mut(&owner_key(workspace, &session.id)) else {
         return Ok(None);
@@ -569,14 +590,52 @@ pub fn take_completion(
             "output_tail":result["output"],"task_id":job.task_id
         })));
     }
-    session
-        .append_checked(&[crate::session::Record::User(prompt.clone())])
-        .map_err(err)?;
-    for id in ready.iter().take(8) {
-        jobs.jobs.get_mut(id).unwrap().notified = true;
+    Ok(Some(CompletionNotice {
+        prompt,
+        jobs: ready.into_iter().take(8).collect(),
+    }))
+}
+
+/// Acknowledge a notice after its continuation has been durably accepted.
+pub fn mark_completion_notified(workspace: &Path, owner: &str, ready: &[u32]) {
+    if let Ok(mut r) = registry().lock()
+        && let Some(jobs) = r.get_mut(&owner_key(workspace, owner))
+    {
+        for id in ready {
+            if let Some(job) = jobs.jobs.get_mut(id) {
+                job.notified = true;
+            }
+        }
+        jobs.auto_wakes += 1;
     }
-    jobs.auto_wakes += 1;
-    Ok(Some(prompt))
+}
+
+/// Batch terminal events; append before acknowledging so a write failure cannot
+/// silently consume the notification. Output is bounded and remains tool data.
+pub fn take_completion(
+    workspace: &Path,
+    session: &mut crate::session::Session,
+    notes: &mut crate::tools::State,
+) -> Result<Option<String>, String> {
+    notes.load_todo_once(session)?;
+    let Some(notice) = completion_notice(workspace, session, notes)? else {
+        return Ok(None);
+    };
+    session
+        .append_checked(&[crate::session::Record::User(notice.prompt.clone())])
+        .map_err(err)?;
+    mark_completion_notified(workspace, &session.id, &notice.jobs);
+    Ok(Some(notice.prompt))
+}
+
+/// Read a completion without appending it, for a durable runtime that hands the
+/// prompt to its host rather than injecting it into a projection itself.
+pub(crate) fn completion_for_host(
+    workspace: &Path,
+    session: &crate::session::Session,
+    notes: &mut crate::tools::State,
+) -> Result<Option<CompletionNotice>, String> {
+    completion_notice(workspace, session, notes)
 }
 
 pub fn attention(workspace: &Path, owner: &str) -> Vec<Value> {

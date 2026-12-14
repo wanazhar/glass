@@ -377,6 +377,12 @@ pub struct Agent<'a> {
     pub image_input: bool,
     pub max_tokens: u32,
     pub reasoning: Option<u32>,
+    /// Whether ordinary tool-result rounds suppress provider reasoning while
+    /// planning and error recovery still use the configured bounded budget.
+    adaptive_reasoning: bool,
+    /// Set after a clean tool batch; cleared by an error, validation repair,
+    /// cancellation, or other surprise that deserves a deliberate next step.
+    skip_reasoning_round: bool,
     /// Cap on tool calls per turn, so a confused model cannot loop forever.
     pub max_tool_rounds: usize,
     /// Model-invoked context tools (checkpoint/rewind/wait): off by default,
@@ -659,6 +665,8 @@ impl<'a> Agent<'a> {
             image_input: true,
             max_tokens: 16_000,
             reasoning: None,
+            adaptive_reasoning: false,
+            skip_reasoning_round: false,
             max_tool_rounds: usize::MAX,
             base_prompt: String::new(),
             catalogue: None,
@@ -1160,6 +1168,13 @@ impl<'a> Agent<'a> {
         self
     }
 
+    /// Keep reasoning available for planning and recovery while suppressing it
+    /// on routine rounds that only consume clean tool results.
+    pub fn with_adaptive_reasoning(mut self, enabled: bool) -> Self {
+        self.adaptive_reasoning = enabled;
+        self
+    }
+
     /// Stream exactly one model turn, without running any tools.
     ///
     /// Takes `&mut self` because context compaction rewrites the session,
@@ -1266,7 +1281,9 @@ impl<'a> Agent<'a> {
             messages: &messages,
             tools: &tools,
             max_tokens: self.max_tokens,
-            reasoning: if self.empty_correction {
+            reasoning: if self.empty_correction
+                || (self.adaptive_reasoning && self.skip_reasoning_round)
+            {
                 Some(0)
             } else {
                 self.reasoning
@@ -1876,6 +1893,7 @@ impl<'a> Agent<'a> {
         self.overflow_recovered = false;
         self.empty_recovered = false;
         self.loop_window.clear();
+        self.skip_reasoning_round = false;
         let mut repairs = 0;
         let mut checklist_continuations = 0;
         let mut checklist_revision = None;
@@ -2068,6 +2086,7 @@ impl<'a> Agent<'a> {
                 );
             }
             if errors.iter().any(Option::is_some) {
+                self.skip_reasoning_round = false;
                 repairs += 1;
                 let exhausted = repairs > crate::tool_repair::MAX_REPAIRS;
                 let outcome = if exhausted {
@@ -2212,6 +2231,9 @@ impl<'a> Agent<'a> {
                 );
             }
             self.run_tool_batch(&executable, &mut |slot| pump(slot));
+            if self.adaptive_reasoning {
+                self.skip_reasoning_round = !self.batch_had_errors(&executable);
+            }
             if let Some(trace_id) = self.active_trace_id {
                 crate::requests::diagnostic_phase(
                     trace_id,
@@ -2303,6 +2325,30 @@ impl<'a> Agent<'a> {
             }
         }
         Ok((last, Stop::ToolBudget))
+    }
+
+    /// Whether any result in the executed batch reported failure. Bash uses
+    /// its typed exit record; every other tool uses the typed error flag.
+    fn batch_had_errors(&self, executable: &[ToolCall]) -> bool {
+        executable.iter().any(|call| {
+            self.session
+                .records
+                .iter()
+                .rev()
+                .any(|record| match record {
+                    Record::ToolResult {
+                        call_id,
+                        is_error: Some(true),
+                        ..
+                    } => call_id == &call.id,
+                    Record::Bash {
+                        call_id: Some(call_id),
+                        exit_code,
+                        ..
+                    } => call_id == &call.id && exit_code != &Some(0),
+                    _ => false,
+                })
+        })
     }
 
     /// The refusal for a web read already made twice on this request, which

@@ -884,6 +884,44 @@ pub fn new_connector(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn initial_auth_status_follows_the_kind_and_the_credential() {
+        // The credentialed kinds start out required: they authenticate before
+        // they can do anything, so "connected" would be a lie.
+        for kind in [
+            "github",
+            "googleDrive",
+            "gmail",
+            "googleCalendar",
+            "slack",
+            "email",
+        ] {
+            assert_eq!(
+                super::ConnectorAuth::initial(kind, None).status,
+                "required",
+                "{kind} needs auth"
+            );
+        }
+        // Kinds without credentials have nothing to authenticate against.
+        for kind in ["mcp", "http", "webhook", "custom"] {
+            assert_eq!(
+                super::ConnectorAuth::initial(kind, None).status,
+                "not_required",
+                "{kind} has nothing to authenticate"
+            );
+        }
+        // A credential reference forces the requirement whatever the kind:
+        // the connector carries a secret it has not proven yet.
+        assert_eq!(
+            super::ConnectorAuth::initial("mcp", Some("credential-id")).status,
+            "required"
+        );
+        assert_eq!(
+            super::ConnectorAuth::initial("custom", Some("credential-id")).status,
+            "required"
+        );
+    }
+
+    #[test]
     fn connector_text_can_only_raise_the_required_scope() {
         // Innocent-looking words in attacker-controlled text never produce a
         // read classification: the floor is write.

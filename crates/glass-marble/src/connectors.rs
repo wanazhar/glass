@@ -176,7 +176,10 @@ fn valid_name(value: &str, max: usize) -> bool {
 }
 
 pub fn validate_scope(scope: &str) -> bool {
-    matches!(scope, "read" | "write" | "send" | "delete")
+    // No "read": classification floors at write, so a read grant could never
+    // authorize anything — offering it would be a placebo. The scopes an
+    // owner can actually grant are exactly the ones classification produces.
+    matches!(scope, "write" | "send" | "delete")
 }
 
 pub fn validate_connector_shape(
@@ -764,7 +767,7 @@ pub fn grant_allows(connector: &Connector, scope: &str) -> Option<usize> {
         grant
             .expires_at
             .is_none_or(|expires| expires > now_millis())
-            && (grant.scope == scope || (scope == "read" && validate_scope(&grant.scope)))
+            && grant.scope == scope
     })
 }
 
@@ -778,7 +781,7 @@ pub(crate) fn sync_control_grant(state: &mut ProductState, grant: &crate::contro
     let Some((connector_id, scope)) = grant.scope_value.split_once(':') else {
         return;
     };
-    if !validate_scope(scope) && !matches!(scope, "read" | "write" | "send" | "delete") {
+    if !validate_scope(scope) {
         return;
     }
     if let Some(connector) = state

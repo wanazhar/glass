@@ -2471,7 +2471,7 @@ impl MarbleServer {
                 &connector.id,
                 &credential_ids,
             );
-            connector.auth.status = "disconnected".into();
+            connector.auth.status = crate::connectors::initial_auth_status(&connector);
             connector.auth.message.clear();
             connector.updated_at = crate::worker::now_millis();
             guard.connectors[index] = connector.clone();

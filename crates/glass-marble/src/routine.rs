@@ -95,9 +95,9 @@ pub enum Schedule {
     Interval {
         #[serde(rename = "everySeconds")]
         every_seconds: u64,
-        #[serde(default, skip_serializing_if = "is_zero")]
+        #[serde(rename = "startAt", default, skip_serializing_if = "is_zero")]
         start_at: u64,
-        #[serde(default, skip_serializing_if = "is_zero")]
+        #[serde(rename = "endAt", default, skip_serializing_if = "is_zero")]
         end_at: u64,
     },
     #[serde(rename = "cron")]
@@ -129,9 +129,11 @@ enum ScheduleWire {
     #[serde(rename_all = "camelCase")]
     Interval {
         every_seconds: u64,
-        #[serde(default)]
+        // State saved by the first routines build wrote snake_case keys; the
+        // alias keeps those bounds readable instead of silently dropping them.
+        #[serde(default, alias = "start_at")]
         start_at: u64,
-        #[serde(default)]
+        #[serde(default, alias = "end_at")]
         end_at: u64,
     },
     #[serde(rename_all = "camelCase")]
@@ -1378,6 +1380,30 @@ mod tests {
             updated.next_run_at, settled_next,
             "an unchanged schedule must not reset next_run_at"
         );
+    }
+
+    #[test]
+    fn interval_bounds_round_trip_in_camel_case() {
+        let bounded = Schedule::Interval {
+            every_seconds: 900,
+            start_at: 1_767_000_000_000,
+            end_at: 1_797_000_000_000,
+        };
+        let encoded = serde_json::to_value(&bounded).unwrap();
+        assert_eq!(encoded["startAt"], json!(1_767_000_000_000u64));
+        assert_eq!(encoded["endAt"], json!(1_797_000_000_000u64));
+        assert!(encoded.get("start_at").is_none());
+        assert!(encoded.get("end_at").is_none());
+        let decoded: Schedule = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, bounded);
+        // State written by the first routines build used snake_case keys; the
+        // alias keeps those bounds instead of dropping them.
+        let legacy: Schedule = serde_json::from_value(json!({
+            "kind":"interval","everySeconds":900,
+            "start_at":1_767_000_000_000u64,"end_at":1_797_000_000_000u64
+        }))
+        .unwrap();
+        assert_eq!(legacy, bounded);
     }
 
     #[test]

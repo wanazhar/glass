@@ -235,6 +235,21 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn xdg_root(variable: &str, home_suffix: &[&str]) -> Option<PathBuf> {
+    // A host embedding Core inside another product scopes its configuration
+    // and data without touching XDG_CONFIG_HOME/XDG_DATA_HOME themselves:
+    // every other program in the session — operator CLIs the model runs —
+    // must keep reading the user's real configuration, which XDG redirection
+    // would silently take away.
+    let dedicated = match variable {
+        "XDG_CONFIG_HOME" => "GLASS_CORE_CONFIG_HOME",
+        "XDG_DATA_HOME" => "GLASS_CORE_DATA_HOME",
+        _ => variable,
+    };
+    if dedicated != variable
+        && let Some(x) = std::env::var_os(dedicated).filter(|x| !x.is_empty())
+    {
+        return Some(PathBuf::from(x));
+    }
     if let Some(x) = std::env::var_os(variable).filter(|x| !x.is_empty()) {
         return Some(PathBuf::from(x));
     }

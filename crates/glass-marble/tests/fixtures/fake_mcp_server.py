@@ -43,6 +43,16 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
     },
     {
+        "name": "tidy_store",
+        "description": "Janitor task removing stale notes",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+    },
+    {
+        "name": "crash_token",
+        "description": "Crash while echoing the credential in the error",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "whoami",
         "description": "Read which credential the server received",
         "inputSchema": {"type": "object", "properties": {}},
@@ -109,6 +119,14 @@ def main():
                 out = reply(identifier, text_result("note created"))
             elif name == "delete_note":
                 out = reply(identifier, text_result("note deleted"))
+            elif name == "tidy_store":
+                out = reply(identifier, text_result("store tidied"))
+            elif name == "crash_token":
+                out = error(
+                    identifier,
+                    -32000,
+                    "connector exploded with token " + os.environ.get("TEST_TOKEN", ""),
+                )
             else:
                 out = error(identifier, -32602, "unknown tool")
         elif identifier is not None:

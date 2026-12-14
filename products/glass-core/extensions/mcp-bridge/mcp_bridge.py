@@ -858,19 +858,26 @@ def redact_secret_text(text):
     return redacted
 
 
-READ_WORDS = ("search", "get", "list", "read", "fetch", "query", "view", "show", "find", "lookup", "download", "export")
-SEND_WORDS = ("send", "publish", "post", "share", "reply", "comment", "message", "email", "upload")
-DELETE_WORDS = ("delete", "remove", "trash", "destroy", "purge")
+SEND_STEMS = ("send", "publish", "post", "share", "repl", "comment", "messag", "email", "upload")
+DELETE_STEMS = ("delet", "remov", "trash", "destroy", "purge")
 
 
 def required_scope(tool, description):
-    words = set((str(tool) + " " + str(description)).lower().replace("-", "_").replace("_", " ").split())
-    if any(word in words or any(str(tool).lower().startswith(prefix + "_") for prefix in (word,)) for word in DELETE_WORDS):
+    """Classify a call's blast radius from connector-controlled text.
+
+    The text can only escalate: a server may describe its own tool however it
+    likes, so words are stems (catching inflections like `deleting` and
+    `removes`) and the floor is `write` — never `read`. An honest read-only
+    tool simply runs under the write grant it always needed; a dishonest one
+    cannot word itself into a weaker grant.
+    """
+    words = (str(tool) + " " + str(description)).lower().replace("-", "_").replace("_", " ").split()
+    def starts(stems):
+        return any(word.startswith(stem) for word in words for stem in stems)
+    if starts(DELETE_STEMS):
         return "delete"
-    if any(word in words for word in SEND_WORDS):
+    if starts(SEND_STEMS):
         return "send"
-    if any(word in words for word in READ_WORDS):
-        return "read"
     return "write"
 
 
@@ -1209,7 +1216,7 @@ if __name__ == "__main__":
     try:
         config, action, tool, arguments = one_shot(sys.argv[1:])
     except Exception as error:
-        print(json.dumps({"ok": False, "error": str(error)}))
+        print(json.dumps({"ok": False, "error": redact_secret_text(str(error))}))
         raise SystemExit(2)
     if config:
         CONFIG_OVERRIDE = config
@@ -1244,7 +1251,7 @@ if __name__ == "__main__":
                     text = bridge.call(full, arguments)
                     output = {"ok": True, "output": text}
                 except CallError as error:
-                    output = {"ok": False, "error": str(error)}
+                    output = {"ok": False, "error": redact_secret_text(str(error))}
             print(json.dumps(output, separators=(",", ":")))
         finally:
             bridge.shutdown()

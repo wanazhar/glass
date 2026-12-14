@@ -1096,6 +1096,38 @@ fn run(args: &[String]) -> Result<(), String> {
         cfg.sandbox = sandbox::Policy::Strict;
         cfg.sandbox_env = "scrub".into();
         cfg.extensions.clear();
+        // `--allow-cli NAME` before the `--` separator extends the operator's
+        // configured CLI allowances for this one run: the host that launches
+        // sandbox-run decides which agent CLIs may authenticate, scoped to
+        // exactly that tool's configuration directories and credential
+        // variables.
+        let separator = args.iter().position(|arg| arg == "--").unwrap_or(1);
+        let mut index = 1;
+        while index < separator {
+            let flag = &args[index];
+            let name = if flag == "--allow-cli" {
+                index += 1;
+                if index >= separator {
+                    return Err("sandbox-run --allow-cli requires a tool name".into());
+                }
+                args[index].clone()
+            } else if let Some(value) = flag.strip_prefix("--allow-cli=") {
+                value.to_string()
+            } else {
+                return Err(format!(
+                    "sandbox-run options before `--` are limited to --allow-cli (got `{flag}`)"
+                ));
+            };
+            if !sandbox::valid_cli_name(&name) {
+                return Err(format!(
+                    "sandbox-run --allow-cli names are lowercase tool names (got `{name}`)"
+                ));
+            }
+            if !cfg.sandbox_cli.contains(&name) {
+                cfg.sandbox_cli.push(name);
+            }
+            index += 1;
+        }
     } else {
         auth::apply(&mut cfg)?;
         addons::apply(&mut cfg)?;

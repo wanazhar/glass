@@ -975,7 +975,11 @@ fn core_config_source(command: &Command, workspace: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn scoped_core_config(source: &Path, session: &Path) -> std::io::Result<ScopedCoreConfig> {
+fn scoped_core_config(
+    source: &Path,
+    session: &Path,
+    cli: &[String],
+) -> std::io::Result<ScopedCoreConfig> {
     let config = match std::fs::read_to_string(source.join("config.toml")) {
         Ok(config) => config,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1020,6 +1024,15 @@ fn scoped_core_config(source: &Path, session: &Path) -> std::io::Result<ScopedCo
         config["sandbox_env"] = toml_edit::value("scrub");
         config["extensions"] = toml_edit::value(toml_edit::Array::new());
     }
+    // Operator-sanctioned CLIs the owner explicitly allowed: each keeps its
+    // own credential variables and configuration directories inside the
+    // confined engine, nothing more. The default empty list means no host
+    // credentials reach the sandbox at all.
+    let mut allowed = toml_edit::Array::new();
+    for name in cli {
+        allowed.push(name.as_str());
+    }
+    config["sandbox_cli"] = toml_edit::value(allowed);
     let root = ScopedCoreConfig(session.join(format!(".core-config-{}", crate::next_request_id())));
     let destination = root.0.join("glass-core");
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1748,6 +1761,7 @@ impl Conversation {
             record.checkpoint_engines.clear();
             record.retry_task_id.clear();
         }
+        let cli_tools = state.control.cli_tools.clone();
         drop(state);
         let root = store
             .conversation_root(id)
@@ -1785,7 +1799,7 @@ impl Conversation {
             let cwd = cwd.clone();
             let host_cwd = self.cwd.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
-            let config = scoped_core_config(&source, &root).map_err(MarbleError::Io)?;
+            let config = scoped_core_config(&source, &root, &cli_tools).map_err(MarbleError::Io)?;
             std::sync::Arc::new(move || {
                 let engine = factory()?;
                 let mut command = sandbox_conversation_runtime(&engine, &root, &cwd, &source);
@@ -1806,7 +1820,7 @@ impl Conversation {
             let root = root.clone();
             let host_cwd = self.cwd.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
-            let config = scoped_core_config(&source, &root).map_err(MarbleError::Io)?;
+            let config = scoped_core_config(&source, &root, &cli_tools).map_err(MarbleError::Io)?;
             std::sync::Arc::new(move || {
                 let mut command = factory()?;
                 let ScopedCoreConfig(path) = &config;
@@ -4906,7 +4920,7 @@ mod tests {
             .env("XDG_CONFIG_HOME", &config)
             .env("XDG_DATA_HOME", dir.join("data"));
         let source = core_config_source(&core, &workspace);
-        let scoped = scoped_core_config(&source, &session).unwrap();
+        let scoped = scoped_core_config(&source, &session, &[]).unwrap();
         let mut command = sandbox_conversation_runtime(&core, &session, &workspace, &source);
         command
             .current_dir(&workspace)

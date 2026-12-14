@@ -2246,6 +2246,14 @@ pub struct ControlState {
     pub paused: bool,
     #[serde(default)]
     pub grants: Vec<ControlGrant>,
+    /// Operator CLIs (gh, devin, codex, herdr, …) the sandbox treats as
+    /// sanctioned: each keeps exactly its own credential variables and
+    /// configuration directories inside skill sandboxes and marble engines.
+    /// Empty — the default — means a confined command sees no host
+    /// credentials at all. Owner-managed; applies to new skill runs
+    /// immediately and to marble engines at their next start.
+    #[serde(default)]
+    pub cli_tools: Vec<String>,
     /// Path components refused regardless of profile, grant, or approval.
     #[serde(default = "default_denied_paths")]
     pub denied_paths: Vec<String>,
@@ -2257,6 +2265,16 @@ pub struct ControlState {
     /// retries the user-initiated ones instead of only reopening admission.
     #[serde(default)]
     pub stopped_tasks: Vec<String>,
+}
+
+/// CLI allowance names mirror the core's `sandbox_cli` contract: lowercase
+/// tool names, bounded, so a typo can never widen the sandbox.
+pub(crate) fn valid_cli_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 fn default_denied_paths() -> Vec<String> {
@@ -2274,6 +2292,7 @@ impl Default for ControlState {
             browser_restricted: false,
             paused: false,
             grants: Vec::new(),
+            cli_tools: Vec::new(),
             denied_paths: default_denied_paths(),
             ledger: Vec::new(),
             queue: Vec::new(),

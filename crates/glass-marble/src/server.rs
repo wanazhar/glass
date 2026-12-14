@@ -1399,6 +1399,9 @@ impl MarbleServer {
         if head.method == "POST" && path == "/api/control/profile" {
             return self.set_profile(body);
         }
+        if head.method == "POST" && path == "/api/control/cli-tools" {
+            return self.set_cli_tools(body);
+        }
         if head.method == "POST" && path == "/api/control/pause" {
             return self.set_paused(true);
         }
@@ -6692,6 +6695,52 @@ impl MarbleServer {
             200,
             json!({"ok": true, "settings": self.settings_document()}),
         )
+    }
+
+    /// Replace the operator CLI allowance. The list is the whole policy —
+    /// scoped per tool, explicit by the owner — so an absent tool keeps no
+    /// credentials inside any sandbox. Applies to new skill runs at once and
+    /// to marble engines at their next start.
+    fn set_cli_tools(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(list) = parsed.get("cliTools").and_then(Value::as_array) else {
+            return Response::error(400, "invalid_cli_tools");
+        };
+        let mut tools: Vec<String> = Vec::new();
+        for entry in list {
+            let Some(name) = entry.as_str() else {
+                return Response::error(400, "invalid_cli_tools");
+            };
+            if !crate::control::valid_cli_tool_name(name) {
+                return Response::json(400, json!({"error": "invalid_cli_tool", "cliTool": name}));
+            }
+            if !tools.iter().any(|existing| existing == name) {
+                tools.push(name.to_string());
+            }
+        }
+        if tools.len() > 16 {
+            return Response::error(400, "too_many_cli_tools");
+        }
+        {
+            let mut guard = self.lock_state();
+            guard.control.cli_tools = tools.clone();
+            guard.control.note(
+                "",
+                "",
+                "",
+                "",
+                "allowed",
+                &format!("cli tool allowance set to {}", tools.join(", ")),
+            );
+            guard.bump();
+        }
+        self.save_state();
+        self.events
+            .publish("", "", "control", json!({"cliTools": tools}));
+        Response::json(200, json!({"ok": true, "control": self.control_document()}))
     }
 
     fn set_profile(&self, body: &str) -> Response {

@@ -128,6 +128,12 @@ pub struct Config {
     /// match at a dot boundary. Only consulted when `sandbox_egress =
     /// "policy"`.
     pub egress_allow: Vec<String>,
+    /// Agent CLIs the sandbox treats as operator-sanctioned: each named tool's
+    /// conventional configuration directories stay readable inside the jail
+    /// and its conventional credential variables survive the environment
+    /// scrub. Scoped to exactly what the tool needs to authenticate; empty
+    /// (the default) means confined commands see no host credentials at all.
+    pub sandbox_cli: Vec<String>,
     /// Per-record fsync policy for session logs: "off" (default) or "always".
     pub log_fsync: String,
     /// Host-owned affinity identity; never added to prompt text.
@@ -182,6 +188,7 @@ impl Default for Config {
             sandbox_egress: "off".into(),
             context_window: None,
             egress_allow: Vec::new(),
+            sandbox_cli: Vec::new(),
             log_fsync: "off".into(),
             provider_session: None,
             live_flush_ms: 250,
@@ -317,6 +324,7 @@ struct Raw {
     sandbox_egress: Option<String>,
     context_window: Option<u32>,
     egress_allow: Option<Vec<String>>,
+    sandbox_cli: Option<Vec<String>>,
     program_status: Option<String>,
     checkpoint_tools: Option<bool>,
     prewalk: Option<String>,
@@ -539,6 +547,16 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
             }
         }
         cfg.egress_allow = v.iter().map(|h| h.trim().to_string()).collect();
+    }
+    if let Some(names) = raw.sandbox_cli {
+        for name in &names {
+            if !crate::sandbox::valid_cli_name(name) {
+                return Err(LoadError::Invalid(format!(
+                    "sandbox_cli entries are lowercase tool names (got `{name}`)"
+                )));
+            }
+        }
+        cfg.sandbox_cli = names;
     }
     if let Some(v) = raw.log_fsync {
         let v = v.trim().to_ascii_lowercase();

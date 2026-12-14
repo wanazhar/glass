@@ -271,7 +271,13 @@ fn core_binary() -> PathBuf {
 /// Execute a skill's entrypoint inside a fresh strict Core sandbox. The input
 /// is passed as argv[1] and `MARBLE_SKILL_INPUT`; neither is interpreted by a
 /// shell. The temporary materialization is removed before this returns.
-pub fn run_skill(store: &StateStore, skill: &Skill, workspace: &Path, input: &str) -> ToolOutcome {
+pub fn run_skill(
+    store: &StateStore,
+    skill: &Skill,
+    workspace: &Path,
+    input: &str,
+    cli: &[String],
+) -> ToolOutcome {
     if input.chars().count() > MAX_SKILL_INPUT_CHARS {
         return ToolOutcome::error("skill input is at most 16,000 characters");
     }
@@ -288,8 +294,11 @@ pub fn run_skill(store: &StateStore, skill: &Skill, workspace: &Path, input: &st
     };
     let program = materialized.root.join(&entry.path);
     let mut command = std::process::Command::new(core_binary());
+    command.arg("sandbox-run");
+    for name in cli {
+        command.arg("--allow-cli").arg(name);
+    }
     command
-        .arg("sandbox-run")
         .arg("--")
         .arg(&program)
         .current_dir(workspace)
@@ -575,7 +584,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "hello");
+        let outcome = run_skill(&store, &skill, &workspace, "hello", &[]);
         assert!(
             outcome.text.contains("skill ran: hello/hello"),
             "the script ran inside the sandbox with argv and env input: {:?}",
@@ -614,7 +623,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "");
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
         assert!(
             outcome.is_error,
             "a nonzero exit is an error: {:?}",
@@ -626,6 +635,66 @@ mod tests {
             outcome.text
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_allowed_cli_keeps_exactly_its_own_credentials_inside_the_sandbox() {
+        if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
+        {
+            assert_core_binary();
+            return;
+        }
+        // `testcli` collides with nothing real: its config dir and token are
+        // the generic mechanism end to end — no special casing involved.
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        let config = home.join(".config").join("testcli");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("creds"), "marker-secret").unwrap();
+        // SAFETY: the variable is write-once before any spawn in this test and
+        // no other test depends on its absence — the scrub removes it without
+        // an allowance either way.
+        unsafe { std::env::set_var("TESTCLI_TOKEN", "testcli-token-value") };
+        let root = std::env::temp_dir().join(format!("skill-cli-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = test_store(&root);
+        let mut skill = test_skill("skill-cli-probe");
+        put_file(
+            &store,
+            &mut skill,
+            "run.sh",
+            b"#!/bin/sh\necho \"token=${TESTCLI_TOKEN:-missing}\"\ncat \"$HOME/.config/testcli/creds\" 2>/dev/null || echo unreadable\n",
+            true,
+        )
+        .unwrap();
+
+        let bare = run_skill(&store, &skill, &workspace, "", &[]);
+        assert!(
+            bare.text.contains("token=missing"),
+            "without an allowance the scrub hides the credential: {bare:?}"
+        );
+        assert!(
+            bare.text.contains("unreadable"),
+            "without an allowance the jail hides the config directory: {bare:?}"
+        );
+        assert!(
+            !bare.text.contains("marker-secret"),
+            "no credential material leaks: {bare:?}"
+        );
+
+        let allowed = run_skill(&store, &skill, &workspace, "", &["testcli".to_string()]);
+        assert!(
+            allowed.text.contains("token=testcli-token-value"),
+            "an explicit allowance keeps exactly this CLI's variables: {allowed:?}"
+        );
+        assert!(
+            allowed.text.contains("marker-secret"),
+            "an explicit allowance keeps exactly this CLI's config readable: {allowed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     #[test]

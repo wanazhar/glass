@@ -223,6 +223,9 @@ struct State {
     refusal: Option<String>,
     /// Remove credential-ish variables from shell children.
     scrub_env: bool,
+    /// Credential variables exempted from the scrub because the operator
+    /// explicitly allowed the CLI that needs them.
+    cli_env: Vec<String>,
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
@@ -245,6 +248,7 @@ impl State {
             profile: None,
             refusal: None,
             scrub_env: false,
+            cli_env: Vec::new(),
         }
     }
 }
@@ -315,8 +319,57 @@ fn workspace_edit_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
+/// A `sandbox_cli` entry names one operator CLI: lowercase letters, digits,
+/// and dashes, bounded so config mistakes surface instead of silently never
+/// matching an environment variable.
+pub fn valid_cli_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The configuration directories an allowed CLI reads its credentials from,
+/// read-only inside the jail. Scoped to the tool's conventional locations —
+/// never the whole home directory — so a confined command cannot browse
+/// unrelated dotfiles.
+fn cli_config_dirs(name: &str) -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    // Only directories that exist are pinned: a missing one carries no
+    // credentials, and a pin that cannot be resolved would weaken the whole
+    // ruleset build instead of simply protecting nothing.
+    [
+        home.join(".config").join(name),
+        home.join(format!(".{name}")),
+    ]
+    .into_iter()
+    .filter(|dir| dir.is_dir())
+    .collect()
+}
+
+/// The credential variables an allowed CLI needs, exempted from the
+/// environment scrub. Conventional `<CLI>_TOKEN` shapes cover most tools;
+/// idiosyncratic names are listed explicitly.
+fn cli_env_names(name: &str) -> Vec<String> {
+    let upper = name.to_ascii_uppercase().replace('-', "_");
+    let mut out = vec![
+        format!("{upper}_TOKEN"),
+        format!("{upper}_API_KEY"),
+        format!("{upper}_API_TOKEN"),
+    ];
+    if name == "gh" {
+        out.push("GITHUB_TOKEN".into());
+        out.push("GH_ENTERPRISE_TOKEN".into());
+    }
+    out
+}
+
 /// Paths a `strict` command may read and execute beneath.
-fn readable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
+fn readable_paths(workspace: &std::path::Path, cli: &[String]) -> Vec<PathBuf> {
     let mut out = vec![
         workspace.to_path_buf(),
         PathBuf::from("/usr"),
@@ -360,6 +413,9 @@ fn readable_paths(workspace: &std::path::Path) -> Vec<PathBuf> {
                 }
             }
         }
+    }
+    for name in cli {
+        out.extend(cli_config_dirs(name));
     }
     out.sort();
     out.dedup();
@@ -438,6 +494,7 @@ pub fn init(cfg: &config::Config) -> Vec<String> {
         State {
             permission_profile: cfg.permission_profile,
             scrub_env: scrub,
+            cli_env: Vec::new(),
             ..State::off()
         }
     } else {
@@ -456,6 +513,11 @@ pub fn init(cfg: &config::Config) -> Vec<String> {
         state.refusal.get_or_insert_with(|| reason.into());
     }
     state.extension_strict = cfg.extension_isolation == "strict";
+    state.cli_env = cfg
+        .sandbox_cli
+        .iter()
+        .flat_map(|name| cli_env_names(name))
+        .collect();
     let _ = STATE.set(state);
     warnings
 }
@@ -509,7 +571,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
     match landlock::build(
         &cfg.workspace,
         &writable,
-        &readable_paths(&cfg.workspace),
+        &readable_paths(&cfg.workspace, &cfg.sandbox_cli),
         strict,
         Some(ports),
     ) {
@@ -521,6 +583,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
                 jail: Some(fd),
                 refusal: None,
                 scrub_env: false,
+                cli_env: Vec::new(),
                 extension_strict: false,
             }
         }
@@ -535,6 +598,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
                     jail: None,
                     refusal: Some("the Landlock ruleset could not be created".into()),
                     scrub_env: false,
+                    cli_env: Vec::new(),
                     extension_strict: false,
                 }
             } else {
@@ -561,6 +625,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
                 profile: None,
                 refusal: Some("sandbox-exec is not available".into()),
                 scrub_env: false,
+                cli_env: Vec::new(),
                 extension_strict: false,
             };
         }
@@ -576,7 +641,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
         } else {
             writable_paths(&cfg.workspace)
         },
-        &readable_paths(&cfg.workspace),
+        &readable_paths(&cfg.workspace, &cfg.sandbox_cli),
         policy == Policy::Strict,
         cfg.permission_profile == PermissionProfile::ReadOnly,
     );
@@ -591,6 +656,7 @@ fn build_state(cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>)
         profile: Some(profile),
         refusal: None,
         scrub_env: false,
+        cli_env: Vec::new(),
         extension_strict: false,
     }
 }
@@ -606,6 +672,7 @@ fn build_state(_cfg: &config::Config, policy: Policy, warnings: &mut Vec<String>
             permission_profile: PermissionProfile::Unrestricted,
             refusal: Some("unsupported platform".into()),
             scrub_env: false,
+            cli_env: Vec::new(),
             extension_strict: false,
         }
     } else {
@@ -633,6 +700,27 @@ pub fn shell(command: &str) -> Command {
             // probes should not be sent through it.
             .env("NO_PROXY", "127.0.0.1,localhost");
     }
+    cmd
+}
+
+/// A directly spawned program confined like a shell command. macOS wraps the
+/// executable in sandbox-exec under the active profile; Linux relies on the
+/// caller applying [`harden`] so the Landlock jail enters pre-exec. Without
+/// active confinement this is a plain command — callers that promised
+/// confinement must check [`refusal`] first and fail closed.
+pub fn program(program: &str, args: &[String]) -> Command {
+    #[cfg(target_os = "macos")]
+    if let Some(state) = STATE.get()
+        && state.policy != Policy::Off
+        && let Some(profile) = &state.profile
+    {
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.args(["-p", profile, program]);
+        cmd.args(args);
+        return cmd;
+    }
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     cmd
 }
 
@@ -719,8 +807,14 @@ pub(crate) fn is_sensitive(name: &str) -> bool {
 pub fn scrub_env(cmd: &mut Command) {
     let scrub_all = STATE.get().is_some_and(|s| s.scrub_env);
     for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let exempted = STATE.get().is_some_and(|s| {
+            s.cli_env
+                .iter()
+                .any(|exempt| exempt == &name.to_ascii_uppercase())
+        });
         if key.as_encoded_bytes().starts_with(b"GLASS_SECRET_")
-            || (scrub_all && is_sensitive(&key.to_string_lossy()))
+            || (scrub_all && is_sensitive(&name) && !exempted)
         {
             cmd.env_remove(key);
         }

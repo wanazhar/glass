@@ -5204,6 +5204,26 @@
         },
         {
           "level": "2",
+          "title": "Skills",
+          "anchor": "skills"
+        },
+        {
+          "level": "2",
+          "title": "Connectors and credentials",
+          "anchor": "connectors-and-credentials"
+        },
+        {
+          "level": "2",
+          "title": "Models and reasoning",
+          "anchor": "models-and-reasoning"
+        },
+        {
+          "level": "2",
+          "title": "Background jobs",
+          "anchor": "background-jobs"
+        },
+        {
+          "level": "2",
           "title": "Reaching you",
           "anchor": "reaching-you"
         },

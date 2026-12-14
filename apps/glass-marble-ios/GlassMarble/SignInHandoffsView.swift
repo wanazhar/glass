@@ -12,6 +12,14 @@ struct SignInHandoffsView: View {
 
     var body: some View {
         List {
+            if store.signInRoutesAvailable == false {
+                Section {
+                    Label("Browser sign-ins are not supported by this host.", systemImage: "person.badge.key")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .marbleRowBackground()
+            } else {
             if let error = store.signInHandoffsError {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
@@ -102,6 +110,7 @@ struct SignInHandoffsView: View {
                 Text("Each marble can keep a persistent browser profile. Passwords and one-time codes are typed only by you or through a secret-fill approval.")
             }
             .marbleRowBackground()
+            }
 
         }
         .marbleFormBackground()

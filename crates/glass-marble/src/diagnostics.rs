@@ -52,35 +52,7 @@ pub fn configure(data_dir: &Path) {
 }
 
 fn rotate_if_needed(path: &Path, incoming: usize) -> std::io::Result<()> {
-    let len = fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    if len + incoming as u64 <= MAX_LOG_BYTES {
-        return Ok(());
-    }
-    let oldest = path.with_file_name(format!("{}.{LOG_BACKUPS}", file_name(path)));
-    let _ = fs::remove_file(&oldest);
-    glass_redaction::clear_jsonl_journal_scrubbed(&oldest);
-    for index in (1..LOG_BACKUPS).rev() {
-        let from = path.with_file_name(format!("{}.{index}", file_name(path)));
-        let to = path.with_file_name(format!("{}.{}", file_name(path), index + 1));
-        if from.exists() {
-            fs::rename(&from, &to)?;
-            let _ = glass_redaction::mark_jsonl_journal_scrubbed(&to);
-        }
-    }
-    if path.exists() {
-        let rotated = path.with_file_name(format!("{}.1", file_name(path)));
-        fs::rename(path, &rotated)?;
-        let _ = glass_redaction::mark_jsonl_journal_scrubbed(&rotated);
-    }
-    Ok(())
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "diagnostics.jsonl".into())
+    glass_redaction::rotate_jsonl_journal_file(path, incoming, MAX_LOG_BYTES, LOG_BACKUPS)
 }
 
 fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {

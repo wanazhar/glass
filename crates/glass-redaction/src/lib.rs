@@ -12,8 +12,8 @@ mod journal;
 
 pub use journal::{
     JournalScrubOutcome, clear_jsonl_journal_scrubbed, mark_jsonl_journal_scrubbed,
-    redact_core_journal_line, redact_core_journal_row, scrub_core_journal_file,
-    scrub_jsonl_journal_file, unreadable_journal_line,
+    redact_core_journal_line, redact_core_journal_row, rotate_jsonl_journal_file,
+    scrub_core_journal_file, scrub_jsonl_journal_file, unreadable_journal_line,
 };
 
 const REDACTED: &str = "[redacted]";
@@ -1310,6 +1310,46 @@ mod tests {
             serde_json::json!({"count":2,"names":["FOO","PATH"]})
         );
         assert!(!intermediate.to_string().contains("/private/owner"));
+    }
+
+    #[test]
+    fn rotated_journals_carry_their_scrub_marker_with_the_bytes() {
+        let unique = format!(
+            "glass-redaction-rotate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.tool-calls.jsonl");
+        std::fs::write(
+            &path,
+            r#"{"kind":"tool_call","arguments":{}}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            scrub_core_journal_file(&path).unwrap(),
+            JournalScrubOutcome::Scrubbed
+        );
+
+        rotate_jsonl_journal_file(&path, 1, 0, 2).unwrap();
+
+        let rotated = dir.join("session.tool-calls.jsonl.1");
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&rotated).unwrap(),
+            r#"{"arguments":{},"kind":"tool_call"}
+"#
+        );
+        assert_eq!(
+            scrub_core_journal_file(&rotated).unwrap(),
+            JournalScrubOutcome::AlreadyClean
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

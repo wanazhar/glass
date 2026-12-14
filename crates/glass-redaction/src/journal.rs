@@ -62,6 +62,50 @@ pub fn clear_jsonl_journal_scrubbed(path: &Path) {
     let _ = std::fs::remove_file(marker_path(path));
 }
 
+/// Rotate `path` and its numbered backups, carrying cleanliness markers with
+/// the unchanged bytes. Callers still decide whether a rotation failure is
+/// fatal for their particular journal.
+pub fn rotate_jsonl_journal_file(
+    path: &Path,
+    incoming_bytes: usize,
+    max_bytes: u64,
+    backups: usize,
+) -> std::io::Result<()> {
+    if backups == 0
+        || path
+            .metadata()
+            .map(|metadata| metadata.len() + incoming_bytes as u64 <= max_bytes)
+            .unwrap_or(true)
+    {
+        return Ok(());
+    }
+    let rotated = |index: usize| {
+        let mut name = path
+            .file_name()
+            .map(std::ffi::OsString::from)
+            .unwrap_or_else(|| std::ffi::OsString::from("diagnostics.jsonl"));
+        name.push(format!(".{index}"));
+        path.with_file_name(name)
+    };
+    let oldest = rotated(backups);
+    let _ = std::fs::remove_file(&oldest);
+    clear_jsonl_journal_scrubbed(&oldest);
+    for index in (1..backups).rev() {
+        let from = rotated(index);
+        let to = rotated(index + 1);
+        if from.exists() {
+            std::fs::rename(&from, &to)?;
+            let _ = mark_jsonl_journal_scrubbed(&to);
+        }
+    }
+    if path.exists() {
+        let first = rotated(1);
+        std::fs::rename(path, &first)?;
+        let _ = mark_jsonl_journal_scrubbed(&first);
+    }
+    Ok(())
+}
+
 pub fn mark_jsonl_journal_scrubbed(path: &Path) -> std::io::Result<()> {
     let (len, modified) = file_stamp(path)?;
     let marker = serde_json::json!({

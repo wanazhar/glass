@@ -1244,7 +1244,9 @@ mod tests {
             "session",
             &dir,
             &launch,
-            &crate::tools::Outcome::err("launch failed: os error 11"),
+            &crate::tools::Outcome::err(
+                "error: Starting installed desktop application: resource temporarily unavailable (os error 11)",
+            ),
             Some(3),
             None,
         );

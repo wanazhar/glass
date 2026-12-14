@@ -8258,6 +8258,73 @@ fn review_shared_skill_edit_rejects_private_memory_without_mutating_it() {
 }
 
 #[test]
+fn a_restored_skill_keeps_the_files_it_was_deleted_with() {
+    let root = std::env::temp_dir().join(format!("marble-restore-skill-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Arc::new(StateStore::in_data_dir(&root));
+    let mut initial = ProductState::default();
+    initial.memory.skills.push(glass_marble::memory::Skill {
+        id: "filed-skill".into(),
+        name: "Filed".into(),
+        when_to_use: "when testing".into(),
+        steps: vec!["run it".into()],
+        owner: "marble".into(),
+        shared_with: Vec::new(),
+        created_at: 1,
+        conversation_id: "chat".into(),
+        thread_id: None,
+        source_entry_id: None,
+        learned_from: None,
+        files: Vec::new(),
+        built_in: false,
+    });
+    // The durable file exists before the delete, exactly as a save left it.
+    {
+        let skill = initial
+            .memory
+            .skills
+            .iter_mut()
+            .find(|skill| skill.id == "filed-skill")
+            .unwrap();
+        glass_marble::skills::put_file(&store, skill, "run.sh", b"#!/bin/sh\necho filed\n", true)
+            .unwrap();
+    }
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::new(Mutex::new(initial)),
+        store: Some(store.clone()),
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+    let (status, body) = server.handle("POST", "/api/knowledge/filed-skill/delete", "");
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = server.handle("POST", "/api/knowledge/filed-skill/restore", "");
+    assert_eq!(status, 200, "{body}");
+    let state = server.state();
+    let skill = state
+        .memory
+        .skills
+        .iter()
+        .find(|skill| skill.id == "filed-skill")
+        .expect("the restore brings the skill back");
+    assert_eq!(
+        skill.files.len(),
+        1,
+        "the restored skill still carries its file metadata: {:?}",
+        skill.files
+    );
+    let bytes = glass_marble::skills::read_file(&store, skill, "run.sh")
+        .expect("the restored skill's file is still on disk");
+    assert_eq!(bytes, b"#!/bin/sh\necho filed\n");
+    drop(state);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn review_skill_sharing_drops_recipients_who_left_the_roster() {
     let mut state = ProductState::default();
     let recipient = state

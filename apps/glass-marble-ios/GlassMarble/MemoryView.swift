@@ -113,8 +113,8 @@ struct MemoryView: View {
                         Text(MarbleMemoryKindFilter.title(for: kind)).tag(kind)
                     }
                 }
-                if saveKinds == ["fact"] {
-                    Text("This host can save facts only.")
+                if saveKinds.count < MarbleMemoryCapabilities.saveKindOrder.count {
+                    Text("This host supports only the memory kinds shown.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
